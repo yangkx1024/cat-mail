@@ -94,9 +94,18 @@ pub fn follow_appearance() {
 
 /// The portal's `color-scheme` (a `u`, maybe boxed in a `v`).
 fn color_scheme(value: &glib::Variant) {
-    let value = value.as_variant().unwrap_or_else(|| value.clone());
-    if let Some(scheme) = value.get::<u32>() {
+    if let Some(scheme) = scheme(value) {
         super::appearance_changed(scheme == 1);
+    }
+}
+
+/// Unboxed only when it is boxed: `as_variant` on anything else logs a GLib critical,
+/// and `ReadOne` answers with the bare `u`.
+fn scheme(value: &glib::Variant) -> Option<u32> {
+    if value.is_type(glib::VariantTy::VARIANT) {
+        value.as_variant()?.get()
+    } else {
+        value.get()
     }
 }
 
@@ -105,6 +114,28 @@ mod tests {
     use catmail_frontend::system::tray::{DARK_ICON, LIGHT_ICON, badged};
 
     use super::*;
+
+    /// The handler runs on the thread that logs, so other tests' criticals don't count.
+    #[test]
+    fn the_color_scheme_is_read_bare_or_boxed_without_a_critical() {
+        thread_local!(static CRITICALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        let handler = glib::log_set_handler(
+            Some("GLib"),
+            glib::LogLevels::LEVEL_CRITICAL,
+            false,
+            false,
+            |_, _, _| CRITICALS.set(CRITICALS.get() + 1),
+        );
+        let bare = 1_u32.to_variant();
+        let read = [
+            scheme(&bare),
+            scheme(&glib::Variant::from_variant(&bare)),
+            scheme(&"dark".to_variant()),
+        ];
+        glib::log_remove_handler(Some("GLib"), handler);
+        assert_eq!(read, [Some(1), Some(1), None]);
+        assert_eq!(CRITICALS.get(), 0);
+    }
 
     /// The digits need the system's fonts, which usvg finds only with its `text` and
     /// `system-fonts` features.
