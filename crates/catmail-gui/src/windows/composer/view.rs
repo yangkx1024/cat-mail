@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::PoisonError;
 
 use catmail_core::{DraftAttachment, format_addresses};
 use catmail_frontend::composer::{Field, Finish, Lifecycle, Opening, senders, window_title};
@@ -11,28 +10,28 @@ use catmail_frontend::format;
 use futures_util::StreamExt as _;
 use nsh_base::rich_editor::view::rich_editor;
 use nsh_base::theme;
-use nsh_core::element::{Owner, input};
+use nsh_core::element::input;
 use nsh_core::prelude::*;
 
 use crate::buttons::{Size, icon_button, primary_button, separator};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::chrome;
+use crate::shell::local;
 use crate::toast;
 
 use super::{
-    Attachments, Composing, Formatting, From, LinkDialog, START, Shared, Shown, Typed, ask_link,
-    attach, changed, choose_sender, close_link_dialog, close_requested, composing, discard,
-    dropped, ending, field_index, focus, follow_identities, format, formatted, formatting_moved,
+    Attachments, Composing, Formatting, From, LinkDialog, Shared, Shown, Typed, ask_link, attach,
+    changed, choose_sender, close_link_dialog, close_requested, composing, discard, dropped,
+    ending, field_index, focus, follow_identities, format, formatted, formatting_moved,
     insert_images, link_to, pasted, remove_attachment, rich, send, text_changed,
 };
 use crate::shell::theme::SelectableText as _;
 
-#[component]
-pub fn Composer() -> impl IntoElement {
-    let start = START
-        .with_borrow(Clone::clone)
-        .expect("a composer's view is made by `root`");
+pub fn composer(
+    opening: Opening,
+    close_requests: futures_channel::mpsc::UnboundedReceiver<()>,
+) -> impl IntoElement {
     // Borrowed, not copied: the draft has the whole message quoted.
     let Opening {
         identities,
@@ -40,57 +39,49 @@ pub fn Composer() -> impl IntoElement {
         focus_body,
         images,
         ..
-    } = &start.opening;
+    } = &opening;
     let focus_body = *focus_body;
     let content = &draft.content;
-    crate::shell::tasks::own_tasks(Owner::current());
     crate::windows::settings::follow();
     crate::windows::settings::bind_keys(false);
-    global::<Shared>().set(Shared(Some(Rc::new(RefCell::new(Composing {
-        editor: start.opening.editor.clone(),
-        life: Lifecycle::new(&start.opening),
+    local::<Shared>().set(Shared(Some(Rc::new(RefCell::new(Composing {
+        editor: opening.editor.clone(),
+        life: Lifecycle::new(&opening),
         debounce: None,
-        owner: Owner::current(),
         inputs: [None; 3],
         rich: Rc::new(rich::Rich::new(&content.body, images.clone())),
     })))));
-    global::<Formatting>().set(Formatting::default());
-    global::<Typed>().set(Typed {
+    local::<Formatting>().set(Formatting::default());
+    local::<Typed>().set(Typed {
         to: format_addresses(&content.to),
         cc: format_addresses(&content.cc),
         bcc: format_addresses(&content.bcc),
         subject: content.subject.clone(),
     });
-    global::<From>().set(From {
+    local::<From>().set(From {
         senders: senders(identities),
         chosen: Some(draft.identity),
     });
-    global::<Attachments>().set(Attachments::of(&draft.attachments));
-    super::quote::start(&start.opening);
-    global::<Shown>().set(Shown {
+    local::<Attachments>().set(Attachments::of(&draft.attachments));
+    super::quote::start(&opening);
+    local::<Shown>().set(Shown {
         cc_bcc: !content.cc.is_empty() || !content.bcc.is_empty(),
         ..Shown::default()
     });
-    let close_requests = start
-        .close_requests
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(mut asks) = close_requests {
-        spawn(async move {
-            while asks.next().await.is_some() {
-                close_requested();
-            }
-        });
-    }
+    let mut asks = close_requests;
+    spawn(async move {
+        while asks.next().await.is_some() {
+            close_requested();
+        }
+    });
     spawn(follow_identities(draft.id));
-    let title = computed(move || window_title(&global::<Typed>().with(|t| t.subject.clone())));
+    let title = computed(move || window_title(&local::<Typed>().with(|t| t.subject.clone())));
     chrome::follow_title(title);
     // Ctrl+W is the window's, which asks the view to close.
     on_key("mod+enter", |_| send());
     // The window's keys come first: Escape closes the link dialog, when it is open.
     on_key("escape", |_| {
-        if global::<LinkDialog>().with_untracked(|d| d.0.is_some()) {
+        if local::<LinkDialog>().with_untracked(|d| d.0.is_some()) {
             close_link_dialog();
         } else {
             close_requested();
@@ -98,7 +89,7 @@ pub fn Composer() -> impl IntoElement {
     });
     on_key("mod+shift+a", |_| attach());
     on_key("mod+k", |_| ask_link());
-    global::<LinkDialog>().set(LinkDialog::default());
+    local::<LinkDialog>().set(LinkDialog::default());
 
     view()
         .flex_1()
@@ -116,7 +107,7 @@ pub fn Composer() -> impl IntoElement {
 }
 
 fn error() -> impl IntoElement {
-    let error = move || global::<Shown>().with(|s| s.error.clone());
+    let error = move || local::<Shown>().with(|s| s.error.clone());
     when(
         move || error().is_some(),
         move || {
@@ -159,7 +150,7 @@ fn header_input(value: String, on_change: impl Fn(&mut Typed, String) + 'static)
     input()
         .default_value(value)
         .on_change(move |text: &str| {
-            global::<Typed>().update(|t| on_change(t, text.to_owned()));
+            local::<Typed>().update(|t| on_change(t, text.to_owned()));
             changed();
         })
         .readonly(ending)
@@ -169,11 +160,11 @@ fn header_input(value: String, on_change: impl Fn(&mut Typed, String) + 'static)
 }
 
 fn fields(focus_body: bool) -> impl IntoElement {
-    let typed = global::<Typed>().with_untracked(Clone::clone);
+    let typed = local::<Typed>().with_untracked(Clone::clone);
     let border = move || theme().border;
-    let cc_bcc = move || global::<Shown>().with(|s| s.cc_bcc);
+    let cc_bcc = move || local::<Shown>().with(|s| s.cc_bcc);
     let show_cc_bcc = move || {
-        global::<Shown>().update(|s| s.cc_bcc = true);
+        local::<Shown>().update(|s| s.cc_bcc = true);
         focus(Field::Cc);
     };
     view()
@@ -209,7 +200,7 @@ fn fields(focus_body: bool) -> impl IntoElement {
             .into_element(),
         ))
         .child(when(cc_bcc, move || {
-            let typed = global::<Typed>().with_untracked(Clone::clone);
+            let typed = local::<Typed>().with_untracked(Clone::clone);
             view()
                 .child(address_row(
                     "Cc",
@@ -242,7 +233,7 @@ fn fields(focus_body: bool) -> impl IntoElement {
 /// identity.
 fn from() -> impl IntoElement {
     let title = move || {
-        global::<From>().with(|f| {
+        local::<From>().with(|f| {
             f.senders
                 .iter()
                 .find(|s| Some(s.identity) == f.chosen)
@@ -250,7 +241,7 @@ fn from() -> impl IntoElement {
                 .unwrap_or_default()
         })
     };
-    let choice = move || global::<From>().with(|f| f.senders.len() > 1);
+    let choice = move || local::<From>().with(|f| f.senders.len() > 1);
     view()
         .flex_row()
         .items_center()
@@ -285,7 +276,7 @@ fn address_row(
     let input_ref = element_ref();
     composing().borrow_mut().inputs[field_index(field)] = Some(input_ref);
     let error = move || {
-        global::<Shown>().with(|s| {
+        local::<Shown>().with(|s| {
             s.field_error
                 .as_ref()
                 .filter(|(f, _)| *f == field)
@@ -343,7 +334,7 @@ fn body(focus_body: bool) -> impl IntoElement {
 /// window, however small.
 fn attachments() -> impl IntoElement {
     when(
-        move || global::<Attachments>().with(|a| !a.0.is_empty()),
+        move || local::<Attachments>().with(|a| !a.0.is_empty()),
         move || {
             scroll().flex_shrink_0().max_h(px(128.0)).child(
                 view()
@@ -353,7 +344,7 @@ fn attachments() -> impl IntoElement {
                     .px(px(20.0))
                     .py(px(10.0))
                     .child(each(
-                        move || global::<Attachments>().with(|a| a.0.clone()),
+                        move || local::<Attachments>().with(|a| a.0.clone()),
                         |a| a.id,
                         |attachment, _| attachment_chip(attachment),
                     )),
@@ -390,8 +381,8 @@ fn attachment_chip(attachment: ReadSignal<DraftAttachment>) -> impl IntoElement 
 }
 
 fn footer() -> impl IntoElement {
-    let sending = move || global::<Shown>().with(|s| s.ending == Some(Finish::Send));
-    let status = move || global::<Shown>().with(|s| s.status.clone());
+    let sending = move || local::<Shown>().with(|s| s.ending == Some(Finish::Send));
+    let status = move || local::<Shown>().with(|s| s.status.clone());
     view()
         .flex_row()
         .items_center()
@@ -512,7 +503,7 @@ fn format_button(
 /// Where the selection links to, asked while the dialog is open: an address, or none to
 /// take the link off.
 fn link_dialog() -> impl IntoElement {
-    dynamic(move || match global::<LinkDialog>().get().0 {
+    dynamic(move || match local::<LinkDialog>().get().0 {
         Some(href) => link_form(href).into_element(),
         None => view().into_element(),
     })

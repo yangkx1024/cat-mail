@@ -5,7 +5,9 @@
 //! is the platform's: GLib's `GNotification` on Linux (`linux.rs`), UserNotifications on
 //! macOS (`macos.rs`), toasts on Windows (`windows.rs`).
 //!
-//! ⚠️ nsh's notifications go through a view's root, and the app runs on without one.
+//! nsh's are the app root's on `run_app` and could do on macOS and Windows; on Linux they
+//! go to `org.freedesktop.Notifications` straight, not through the portal, and a click
+//! from GNOME Shell or the portal (`ActivateAction`) wouldn't reach the app.
 
 use std::cell::RefCell;
 

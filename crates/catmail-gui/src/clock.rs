@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use catmail_frontend::format::{self, Calendar, Clock, Hours};
-use nsh_core::element::Owner;
 use nsh_core::prelude::*;
+
+use crate::shell::{in_window, local};
 
 /// The time zone and 12- or 24-hour time. Reading it subscribes, so the times shown follow
 /// the settings when the user changes them, or travels.
@@ -19,7 +20,7 @@ pub fn calendar() -> Calendar {
     clocks().calendar.get()
 }
 
-/// The surface's clock and calendar, made the first time they are read: one look at the
+/// The window's clock and calendar, made the first time they are read: one look at the
 /// locale settings and the tz database for every time shown.
 #[derive(Clone, Copy)]
 struct Clocks {
@@ -35,11 +36,11 @@ struct Shared(Option<Clocks>);
 const DAY_CHECK: Duration = Duration::from_secs(10 * 60);
 
 fn clocks() -> Clocks {
-    if let Some(clocks) = global::<Shared>().with_untracked(|s| s.0) {
+    if let Some(clocks) = local::<Shared>().with_untracked(|s| s.0) {
         return clocks;
     }
-    // As the surface's globals are: not the reader's that reads them first.
-    let clocks = Owner::detached().run(|| {
+    // The window's, as its other state: not the reader's that reads them first.
+    let clocks = in_window(|| {
         let clock = computed(|| {
             let settings = locale_settings();
             let hours = if settings.hour_cycle.twelve_hour() {
@@ -67,6 +68,6 @@ fn clocks() -> Clocks {
         });
         Clocks { clock, calendar }
     });
-    global::<Shared>().set(Shared(Some(clocks)));
+    local::<Shared>().set(Shared(Some(clocks)));
     clocks
 }

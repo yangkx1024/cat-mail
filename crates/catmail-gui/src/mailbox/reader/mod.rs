@@ -25,6 +25,7 @@ use nsh_core::prelude::*;
 
 use crate::engine::client;
 use crate::mailbox::listing;
+use crate::shell::local;
 use crate::shell::tasks::{in_view, off_thread};
 use crate::toast::{Level, notify, report};
 use crate::web;
@@ -100,7 +101,7 @@ struct Page {
 struct PageState(Rc<RefCell<Page>>);
 
 fn page_state() -> Rc<RefCell<Page>> {
-    global::<PageState>().with_untracked(|p| p.0.clone())
+    local::<PageState>().with_untracked(|p| p.0.clone())
 }
 
 /// Opens the message selected; anything else empties the pane (drafts and the outbox
@@ -109,11 +110,11 @@ fn page_state() -> Rc<RefCell<Page>> {
 pub fn follow_selection() {
     // Read here so the page is made again when the appearance changes.
     let dark = dark();
-    global::<Retry>().with(|r| r.0);
+    local::<Retry>().with(|r| r.0);
     let selected = listing::selected_id();
-    let id = untracked(|| global::<Reading>().with(|r| r.id));
+    let id = untracked(|| local::<Reading>().with(|r| r.id));
     if id != selected {
-        global::<ShowDetails>().set(ShowDetails(false));
+        local::<ShowDetails>().set(ShowDetails(false));
         web::with_pages(|p| p.forget_message());
         if let Some(fetch) = page_state().borrow_mut().fetch.take() {
             fetch.cancel();
@@ -125,7 +126,7 @@ pub fn follow_selection() {
         }
         // A blank page in the web view, which stays: its web process is running when a
         // message opens (it takes a moment to start).
-        None => global::<Reading>().set(Reading {
+        None => local::<Reading>().set(Reading {
             page: web::with_pages(|p| p.blank(&web::appearance(dark))).into(),
             page_dark: dark,
             ..Reading::default()
@@ -134,7 +135,7 @@ pub fn follow_selection() {
 }
 
 async fn open_message(id: MessageId, dark: bool) {
-    let reading = global::<Reading>();
+    let reading = local::<Reading>();
     // Open already, made again (in another appearance): its fetch of remote images, which
     // only another message cancels, goes on.
     let again = reading.with_untracked(|r| r.id == Some(id));
@@ -155,7 +156,7 @@ async fn open_message(id: MessageId, dark: bool) {
         });
         in_view(async move {
             timer(STAYS_SHOWN).await;
-            let reading = global::<Reading>();
+            let reading = local::<Reading>();
             if reading.with_untracked(|r| r.id == Some(id) && r.state == State::Loading) {
                 tracing::debug!(message = %id, "still loading; showing that it is");
                 reading.update(|r| show_loading(r, id));
@@ -264,7 +265,7 @@ fn show_loading(r: &mut Reading, id: MessageId) {
 
 /// Fetches the open message's remote images, because the user asked (`web`).
 fn show_remote_images() {
-    let Some(id) = global::<Reading>().with_untracked(|r| r.id) else {
+    let Some(id) = local::<Reading>().with_untracked(|r| r.id) else {
         return;
     };
     let Some(fetch) = web::show_remote_images(Open(id)) else {
@@ -282,13 +283,13 @@ struct Open(MessageId);
 
 impl web::RemoteImagesAt for Open {
     fn wanted(self) -> bool {
-        global::<Reading>().with_untracked(|r| r.id == Some(self.0))
+        local::<Reading>().with_untracked(|r| r.id == Some(self.0))
     }
 
     fn update<T>(self, f: impl FnOnce(&mut RemoteImages) -> T) -> Option<T> {
         let mut f = Some(f);
         let mut out = None;
-        global::<Reading>().update(|r| out = f.take().map(|f| f(&mut r.remote)));
+        local::<Reading>().update(|r| out = f.take().map(|f| f(&mut r.remote)));
         out
     }
 }
@@ -297,7 +298,7 @@ impl web::RemoteImagesAt for Open {
 /// once that is the page's own height. The first page grows the web view, and WebKit
 /// shows the part grown blank until it paints there.
 fn page_painted(height: f32) {
-    let page_height = global::<BodyHeight>().with_untracked(|h| h.0);
+    let page_height = local::<BodyHeight>().with_untracked(|h| h.0);
     if !catmail_frontend::html::tall_enough(height, page_height) {
         return;
     }
@@ -309,7 +310,7 @@ fn page_painted(height: f32) {
 
 /// Shows message `id`'s page if it is the one open and still hidden, logging `why`.
 fn show_page(id: MessageId, why: &'static str) {
-    let reading = global::<Reading>();
+    let reading = local::<Reading>();
     if reading.with_untracked(|r| r.hidden && r.state == State::Open && r.id == Some(id)) {
         tracing::info!(message = %id, "{why}");
         reading.update(|r| r.hidden = false);
@@ -355,7 +356,7 @@ fn save_attachment(attachment: Attachment) {
 /// Writes the message as a standalone page and hands it to the system browser. The
 /// inline parts go in as loaded; remote images stay blocked there.
 fn open_in_browser() {
-    let Some((title, html)) = global::<Reading>().with_untracked(|r| {
+    let Some((title, html)) = local::<Reading>().with_untracked(|r| {
         let html = r.html.clone()?;
         Some((r.header.subject.clone(), html))
     }) else {

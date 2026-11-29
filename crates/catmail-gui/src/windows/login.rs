@@ -17,6 +17,7 @@ use nsh_core::prelude::*;
 use crate::accounts::with_account;
 use crate::engine::client;
 use crate::form::{self, field, modal, text_input};
+use crate::shell::local;
 
 #[derive(Clone, Copy)]
 struct LoginFields {
@@ -219,7 +220,7 @@ fn radio(chosen: Signal<Security>, mode: Security, label: &'static str) -> AnyEl
 pub struct SignIn(pub Option<bool>);
 
 pub fn add_account(cancellable: bool) {
-    global::<SignIn>().set(SignIn(Some(cancellable)));
+    local::<SignIn>().set(SignIn(Some(cancellable)));
 }
 
 pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
@@ -249,12 +250,10 @@ pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
         });
         // Background sync syncs it: its folders and messages appear through the engine's
         // events, and how that goes in its status.
-        form::submit(submission, request, |_| {
-            global::<SignIn>().set(SignIn(None))
-        });
+        form::submit(submission, request, |_| local::<SignIn>().set(SignIn(None)));
     });
     let cancel: Option<Rc<dyn Fn()>> =
-        cancellable.then(|| Rc::new(|| global::<SignIn>().set(SignIn(None))) as Rc<dyn Fn()>);
+        cancellable.then(|| Rc::new(|| local::<SignIn>().set(SignIn(None))) as Rc<dyn Fn()>);
     let submit = sign_in.clone();
     scroll().flex_1().bg(move || theme().background).child(
         view().items_center().child(
@@ -292,11 +291,11 @@ pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
 struct AddIdentity(Option<AccountId>);
 
 pub fn add_identity(account: AccountId) {
-    global::<AddIdentity>().set(AddIdentity(Some(account)));
+    local::<AddIdentity>().set(AddIdentity(Some(account)));
 }
 
 fn close_identity_form() {
-    global::<AddIdentity>().set(AddIdentity(None));
+    local::<AddIdentity>().set(AddIdentity(None));
 }
 
 /// The form, over Settings, while it is open. The login is tried before the address is
@@ -304,7 +303,7 @@ fn close_identity_form() {
 /// the account when the sidebar reads it again.
 pub fn identity_dialog() -> impl IntoElement {
     dynamic(move || {
-        let Some(account) = global::<AddIdentity>().get().0 else {
+        let Some(account) = local::<AddIdentity>().get().0 else {
             return view().into_element();
         };
         let entry = with_account(account, Clone::clone);

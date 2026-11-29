@@ -8,8 +8,8 @@ use crate::shell;
 #[test]
 fn settings_change_the_appearance() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
     app.press_key("mod+,").unwrap();
     app.press("Appearance").unwrap();
     app.press("label:Dark").unwrap();
@@ -25,12 +25,12 @@ fn settings_change_the_appearance() {
 #[test]
 fn the_text_size_keys_step_it_and_put_it_back() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    main.app.press_key("mod+=").unwrap();
+    let (mut desktop, _main) = mail.open();
+    desktop.app.press_key("mod+=").unwrap();
     wait_until("the text is larger", || {
         shell::settings().text_size > DEFAULT_TEXT_SIZE
     });
-    main.app.press_key("mod+0").unwrap();
+    desktop.app.press_key("mod+0").unwrap();
     wait_until("the text is as it was", || {
         shell::settings().text_size == DEFAULT_TEXT_SIZE
     });
@@ -39,28 +39,29 @@ fn the_text_size_keys_step_it_and_put_it_back() {
 #[test]
 fn runs_on_without_a_window_until_told_not_to() {
     let mail = TestMail::start();
-    let (desktop, main) = mail.open();
-    desktop.close(shell::APP_NAME);
-    main.wait_closed();
+    let (mut desktop, main) = mail.open();
+    desktop.close(&main);
+    desktop.wait_closed(&main);
     // Running on: the tray, say, opens the window again.
-    desktop.on_main(|| shell::show_at(None, None));
-    let mut main = desktop.window(shell::APP_NAME);
-    main.app.wait_for_within("Weekend plans", WAIT).unwrap();
+    shell::show_at(None, None);
+    let main = desktop.window(shell::APP_NAME);
+    let app = &mut desktop.app;
+    app.wait_for_within(&main.at("Weekend plans"), WAIT)
+        .unwrap();
 
-    main.app.press_key("mod+,").unwrap();
-    main.app
-        .press("Keep running after the window is closed")
+    app.press_key("mod+,").unwrap();
+    app.press("Keep running after the window is closed")
         .unwrap();
     wait_until("keeping running is off", || !shell::settings().keep_running);
-    desktop.close(shell::APP_NAME);
+    desktop.close(&main);
     desktop.wait_quit();
 }
 
 #[test]
 fn signs_in_from_the_window() {
     let mail = TestMail::without_account();
-    let (_desktop, mut main) = mail.open_window();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open_window();
+    let app = &mut desktop.app;
     app.wait_for_within("Add an account", WAIT).unwrap();
     app.type_text("label:Email", "alice@example.com").unwrap();
     app.type_text("label:Password", "pw").unwrap();

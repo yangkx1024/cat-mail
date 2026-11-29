@@ -12,6 +12,7 @@ use crate::mailbox::listing::Selected;
 use crate::mailbox::picker::picker;
 use crate::mailbox::sidebar;
 use crate::motion;
+use crate::shell::local;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
@@ -46,7 +47,7 @@ const LIST_WIDTHS: (f32, f32) = (256.0, 640.0);
 /// `range`. Each move goes from the width when the drag began, so a drag whose end goes
 /// missing leaves nothing behind: the next starts from what is shown.
 fn edge_handle(field: fn(&mut PaneWidths) -> &mut f32, range: (f32, f32)) -> impl IntoElement {
-    let widths = global::<PaneWidths>();
+    let widths = local::<PaneWidths>();
     let from = stored(0.0_f32);
     resize_handle()
         .edge(HandleEdge::Trailing)
@@ -70,7 +71,7 @@ pub fn panes() -> impl IntoElement {
     // By the kind of row alone: going from one message to the next doesn't make the panes
     // again.
     let pane = computed(|| {
-        global::<Selected>().with(|s| {
+        local::<Selected>().with(|s| {
             s.0.map(|row| match row {
                 RowId::Message(_) => Pane::Reader,
                 RowId::Draft(_) => Pane::Draft,
@@ -91,7 +92,7 @@ pub fn panes() -> impl IntoElement {
         }
         None => last.get(),
     });
-    let widths = global::<PaneWidths>();
+    let widths = local::<PaneWidths>();
     // Apart, so a drag of one edge restyles only what that width places.
     let sidebar_width = computed(move || widths.with(|w| w.sidebar));
     let list_width = computed(move || widths.with(|w| w.list));

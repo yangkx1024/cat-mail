@@ -29,12 +29,26 @@ Win32 和 WebView2。它起初是
 
 ## P1 应用骨架
 
-- [x] 自建 `gtk::Application` / `NSApplication`，每个窗口放一个 `AppView`，替换 `run_app`（`shell/`）。引擎由应用
-      持有（`engine.rs`），主循环结束后 `shut_down` 并等它关好；Ctrl+Q、Ctrl+W、SIGINT / SIGTERM 都走这个退出流程
+- [x] 跑在 nsh 的 `run_app` 上（window model v2，#413）：根（`shell/app.rs`）不显示、一直活着，用 `open_window` 开
+      主窗口和写信窗口，一个引擎渲染所有窗口；窗口自己的状态用 `shell::local`，不用 `global`。引擎由应用持有
+      （`engine.rs`），退出时先存写信窗口，再 `shut_down` 并等它关好，最后 `quit()`。到 2026-11 是自建的
+      `gtk::Application` / `NSApplication` / Win32 消息循环，每个窗口一个 `AppView`。⚠️ 缺口：
+      - Windows、Linux 的会话结束不问应用（longbridge/nsh#3669）：写信窗口来不及存，也不能拒绝注销；Linux 的
+        SIGTERM 也是 nsh 直接关窗口。见下面的待办
+      - 设置里的文字大小不生效：`set_font_scale` 只在嵌入的 `AppView` 上
+      - Windows 的 Ctrl+Q：nsh 只在应用菜单（菜单栏）的 Quit 项上接，又不让应用绑，用 `WH_GETMESSAGE` hook 补
+      - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
+        message-only 窗口）：输入框失焦、GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
+      - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、输入框失焦的 monitor 在 nsh 自己的
+        窗口里是否找得到根视图）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 的点击）、Linux 的画面
+- [ ] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：等 longbridge/nsh#3669。外壳已经对所有平台设了
+      `QuitRequestOptions::system`，nsh 做到以后不用改代码，在两个平台上验证（见 gui.md 的"升级 nsh 时核对"）
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）
-- [x] 读 `settings.json`，应用外观和文字大小（`AppView::set_font_scale`）
+- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）。⚠️ 文字大小见上。⚠️ Linux 上 nsh 只在
+      外观变化时给自己的窗口加 `.nsh-dark`，窗口打开时不加，菜单（右键菜单、下拉菜单）就是亮色：`gtk.rs` 按 GTK 的
+      `prefer-dark` 设置给每个窗口补上（longbridge/nsh#3679）
 - [x] 图标：Heroicons SVG，`include_str!` 后用 nsh 的 `svg` 画，`currentColor` 跟随文字色（`icons.rs`）
 
 ## P2 侧栏（gui.md「侧栏」）
@@ -89,7 +103,7 @@ Win32 和 WebView2。它起初是
 
 ## P5 写信窗口（gui.md「写信窗口」）
 
-每个视图跑在自己的 nsh 线程上，写信窗口的视图和主线程之间用 `shell::on_main` 与一个关窗请求的通道来回。
+写信窗口和主窗口在同一个 nsh 引擎里，状态各是自己的（`shell::local`）；外壳经一个关窗请求的通道问写信窗口的视图。
 
 - [x] 每封草稿一个窗口；一开始就是草稿，没改就关窗时删掉；停顿 800 ms 自动保存，同一草稿的引擎调用不重叠
 - [x] 地址栏的解析和显示、From 下拉（原生 `popup_menu`）、附件（选文件或拖进窗口，nsh file-drop）
@@ -132,24 +146,24 @@ Win32 和 WebView2。它起初是
       窗口，第二个信号直接退出；日志记 `quitting reason=…`。⚠️ GTK 常驻时仍连着显示服务器
 - [x] 新邮件通知（Linux）：⚠️ nsh 的通知要经过视图的根，常驻时没有视图，改用 GLib 的 `GNotification`。点击走应用的 `open-mail` action，打开
       对应账户的 Inbox，列表读到那封后选中它（`Reveal`）。为让 Flatpak Notification portal 和 GNOME Shell 的点击
-      能经 `org.freedesktop.Application.ActivateAction` 唤起应用，`shell/gtk.rs` 在 startup 时主动占用 app id
-      （`DO_NOT_QUEUE`，单实例仍由 socket 负责，见 `background.md`）
+      能经 `org.freedesktop.Application.ActivateAction` 唤起应用，`shell/gtk.rs` 在 nsh 的 GTK 应用跑起来后主动
+      占用 app id（`DO_NOT_QUEUE`，单实例仍由 socket 负责，见 `background.md`）
 - [x] 系统唤醒后马上同步：⚠️ nsh 的 `wake_count()` 记在视图上，常驻时没有视图，所以自己听 logind 的
       `PrepareForSleep(false)`（Linux，GIO 的 D-Bus，Flatpak 里要 `--system-talk-name=org.freedesktop.login1`）和
       `NSWorkspaceDidWakeNotification`（macOS），调 `MailClient::resume()`（`wake.rs`）。听不到时靠引擎自己发现睡眠（`sleep.rs`，最多晚 30 秒）。⚠️ 还没在真机的
       睡眠上确认过（看日志的 `the frontend says the computer woke`）
 - [x] 开机启动（macOS）：Settings › General 的 "Open at login" 是 `SMAppService.mainApp`（frontend 的 `system::autostart`），
-      只在 bundle 里、macOS 13 起显示。`--background` 和登录时的启动不开窗口（`shell::launched`）；登录时的启动按
-      启动的 Apple Event 判断，⚠️ 还没在真的登录上确认过（看日志的 `launched opened=…`）
+      只在 bundle 里、macOS 13 起显示。`--background` 和登录时的启动不开窗口（`shell/app.rs` 的 `launched`）；
+      登录时的启动按启动的 Apple Event 判断，⚠️ 还没在真的登录上确认过（看日志的 `launched opened=…`）
 - [x] 开机启动（Linux）：XDG autostart 文件，Flatpak 里经 Background portal 的 `RequestBackground`，都带
       `--background`（frontend 的 `system::autostart::platform`）。Flatpak 里的状态是 portal 上次的答复。Flatpak 里对真
       portal 的请求试过，写出、删掉都对。⚠️ 还没在真的登录上确认过；portal 配置里没有 Background 的桌面
       （wlroots 系常见）按开关会报错
 - [x] macOS 常驻时切到 Accessory 激活策略：只留状态栏图标，Dock 图标和应用切换器里都没有，开窗时切回 Regular
-      （`toolkit::resident`、`Window::present`）；`--background` 一开始就是 Accessory。⚠️ 有窗口（Regular）时在别的
-      应用的全屏 Space 里点状态栏图标不出菜单，是 AppKit 的限制，见 background.md「两个状态」；要解决得把状态栏项
-      拆成单独的 `LSUIElement` 辅助应用
-- [x] 退出时等引擎关闭有上限：主循环结束后最多等 2 秒（`shell::ENGINE_CLOSING`，平时关引擎不到 1 ms），到时间记
+      （`toolkit::resident`、`toolkit::presented`）；`--background` 一开始就是 Accessory
+      （`AppOptions::activation_policy`）。⚠️ 有窗口（Regular）时在别的应用的全屏 Space 里点状态栏图标不出菜单，是
+      AppKit 的限制，见 background.md「两个状态」；要解决得把状态栏项拆成单独的 `LSUIElement` 辅助应用
+- [x] 退出时等引擎关闭有上限：最多等 2 秒（`shell::app::ENGINE_CLOSING`，平时关引擎不到 1 ms），到时间记
       `the engine didn't close in time` 直接退出，引擎里一次卡住的写入不再让进程退不出去、会话结束时等不到它
 - [x] Linux 新邮件通知的正文转义（主题带 `&`、`<`）：GLib 的 freedesktop 后端不转义，portal 和
       `org.gtk.Notifications` 不读标记，`new_mail/linux.rs` 照 GLib 的选路决定转不转义（#331，见
@@ -178,8 +192,8 @@ Win32 和 WebView2。它起初是
 
 - [x] 字体：Pango 自己做回退，已确认中文各字重、粗体正常
 - [x] 测试：用 nsh-testing 无头驱动窗口（读信、写信、设置、文件夹），对着假 IMAP / SMTP 服务器（`src/tests/`）。
-      外壳在测试里换成无头的工具包（`shell/headless.rs`）：每个窗口一个 `Headless`，开写信窗口、关窗、退出、
-      常驻都走真实的外壳代码。web view 里的正文、画出来的样子不在其内（docs/architecture/testing.md）
+      一个 `Headless` 跑应用的根和它开的每个窗口（`shell/headless.rs`），开写信窗口、关窗、退出、常驻都走真实的
+      外壳代码。web view 里的正文、画出来的样子不在其内（docs/architecture/testing.md）
 - [x] 在主 workspace 里：longbridge/nsh#966 在上游 main 修好（#1022），曾用 git 依赖钉在 main 的 commit 上。
       nsh 0.6.0 起声音（GStreamer）、HTTP、WebSocket、SVG 都是可选的 feature，只打开 `webview` 和画图标的
       `svg`，开发 shell 和 CI 不再装 GStreamer 的开发包
@@ -209,13 +223,14 @@ Win32 和 WebView2。它起初是
       `cargo run` 起的没有 bundle，仍显示可执行文件名
 - [x] macOS 新邮件通知：⚠️ nsh 的通知要经过视图的根，常驻时没有视图，所以应用直接用 `UNUserNotificationCenter`，
       自己做 delegate（`new_mail/macos.rs`）。只在 bundle 里有，`cargo run` 起的没有
-- [x] macOS：注销时不取消。`applicationShouldTerminate` 答 `TerminateLater`，写信窗口存完再答可以退出，AppKit 自己
-      结束进程，引擎在 `applicationWillTerminate:` 里关；有写信窗口关不了时答不退出，注销随之取消
+- [x] macOS：注销时不取消。nsh 的 `QuitRequestOptions::system` 把注销交给 `on_quit_request`，写信窗口存完、引擎关好
+      再 `quit()`；有写信窗口关不了时 `cancel_quit_request`，注销随之取消。⚠️ 还没在真的注销上确认过
 - [x] **Windows 外壳**：接上 nsh 的 Windows 后端（`nsh-platform-windows`：Win32、Direct2D、DirectWrite、正文在 WebView2），
       外壳的第三个工具包 `shell/win32.rs`：自己的消息循环和隐藏窗口（主线程的任务、定时器、会话结束），nsh 的窗口
       子类化（关闭询问、写信窗口最小尺寸），Ctrl+W / Ctrl+Q，Ctrl+C（debug 的控制台），注销时先存写信窗口，
       系统唤醒（电源管理的回调）。⚠️ nsh 的 `AppView` 不让应用问关窗、定最小尺寸，也没有快捷键的入口，所以用子类化和
-      消息循环补上；nsh 关掉最后一个窗口时 `PostQuitMessage`，外壳的循环不理它
+      消息循环补上；nsh 关掉最后一个窗口时 `PostQuitMessage`，外壳的循环不理它。迁到 `run_app` 后（#413）这些都
+      没了，只剩 UI 线程上的 message-only 窗口和 Ctrl+Q 的 hook
 - [x] **Windows 托盘**（#109）：frontend 的 `system::tray::windows`，`Shell_NotifyIconW` 挂在自己的隐藏窗口上，带角标的
       应用图标跟任务栏的亮暗，Win32 菜单。⚠️ nsh 的托盘挂在视图的窗口上，常驻时没有视图，所以不用它；菜单的亮暗
       跟着 nsh 设给进程的菜单主题

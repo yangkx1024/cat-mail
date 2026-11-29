@@ -17,6 +17,7 @@ use nsh_core::prelude::*;
 use crate::buttons::{Size, fold_button, icon_button};
 use crate::form::fact;
 use crate::icons::Icon;
+use crate::shell::local;
 use crate::shell::tasks::off_thread;
 use crate::web;
 
@@ -54,7 +55,7 @@ pub(super) fn start(opening: &Opening) {
             Some((id.clone(), path.to_path_buf(), a.mime_type.clone()))
         })
         .collect();
-    global::<Quoting>().set(Quoting {
+    local::<Quoting>().set(Quoting {
         quote,
         images,
         ..Quoting::default()
@@ -63,11 +64,11 @@ pub(super) fn start(opening: &Opening) {
 
 /// The draft keeps its quote: it hasn't been taken out.
 pub(super) fn quoted() -> bool {
-    global::<Quoting>().with_untracked(|q| q.quote.is_some())
+    local::<Quoting>().with_untracked(|q| q.quote.is_some())
 }
 
 fn toggle() {
-    global::<Quoting>().update(|q| {
+    local::<Quoting>().update(|q| {
         q.expanded = !q.expanded;
         q.made |= q.expanded;
     });
@@ -79,7 +80,7 @@ fn remove() {
     if untracked(ending) {
         return;
     }
-    global::<Quoting>().update(|q| q.quote = None);
+    local::<Quoting>().update(|q| q.quote = None);
     changed();
 }
 
@@ -89,12 +90,12 @@ fn answer_in() {
     if untracked(ending) {
         return;
     }
-    let Some(quote) = global::<Quoting>().with_untracked(|q| q.quote.clone()) else {
+    let Some(quote) = local::<Quoting>().with_untracked(|q| q.quote.clone()) else {
         return;
     };
     let rich = rich();
     rich.answer_in(&quote);
-    global::<Quoting>().update(|q| q.quote = None);
+    local::<Quoting>().update(|q| q.quote = None);
     text_changed();
     rich.focus();
 }
@@ -111,7 +112,7 @@ fn make_page(quote: &Quote, dark: bool) -> (Rc<str>, bool) {
     });
     let remote = made.remote_urls;
     // Made again in another appearance: a fetch on its way goes on.
-    global::<Quoting>().update(|q| q.remote.again(remote.clone()));
+    local::<Quoting>().update(|q| q.remote.again(remote.clone()));
     load_images();
     in_window(async move {
         web::add_remote_images(Quoted, web::cached_remote_images(remote).await);
@@ -121,7 +122,7 @@ fn make_page(quote: &Quote, dark: bool) -> (Rc<str>, bool) {
 
 /// Puts the quote's images in its page, those not there yet: read from their files.
 fn load_images() {
-    let images: Vec<_> = global::<Quoting>().with_untracked(|q| {
+    let images: Vec<_> = local::<Quoting>().with_untracked(|q| {
         (q.images.iter())
             .filter(|(id, ..)| !web::with_pages(|p| p.has_inline(id)))
             .cloned()
@@ -169,7 +170,7 @@ impl web::RemoteImagesAt for Quoted {
     fn update<T>(self, f: impl FnOnce(&mut RemoteImages) -> T) -> Option<T> {
         let mut f = Some(f);
         let mut out = None;
-        global::<Quoting>().update(|q| out = f.take().map(|f| f(&mut q.remote)));
+        local::<Quoting>().update(|q| out = f.take().map(|f| f(&mut q.remote)));
         out
     }
 }
@@ -177,16 +178,16 @@ impl web::RemoteImagesAt for Quoted {
 /// Under the text, while the draft has a quote: its bar, and the message once shown,
 /// which shares the window's height with the text.
 pub(super) fn quote() -> impl IntoElement {
-    when(|| global::<Quoting>().with(|q| q.quote.is_some()), section)
+    when(|| local::<Quoting>().with(|q| q.quote.is_some()), section)
 }
 
 fn expanded() -> bool {
-    global::<Quoting>().with(|q| q.expanded)
+    local::<Quoting>().with(|q| q.expanded)
 }
 
 fn section() -> View {
     // The quote stays as it is while this is shown: taken out, this goes.
-    let quote = global::<Quoting>()
+    let quote = local::<Quoting>()
         .with_untracked(|q| q.quote.clone())
         .expect("shown with a quote");
     view()
@@ -196,13 +197,13 @@ fn section() -> View {
         .style_when(expanded, |s| s.flex_1().min_h(px(0.0)))
         .child(bar(quote_heading(&quote)))
         .child(when(
-            || global::<Quoting>().with(|q| q.made),
+            || local::<Quoting>().with(|q| q.made),
             move || message(quote.clone()),
         ))
 }
 
 fn bar(heading: String) -> impl IntoElement {
-    let offered = move || global::<Quoting>().with(|q| q.remote.offered().filter(|_| q.expanded));
+    let offered = move || local::<Quoting>().with(|q| q.remote.offered().filter(|_| q.expanded));
     view()
         .flex_row()
         .items_center()

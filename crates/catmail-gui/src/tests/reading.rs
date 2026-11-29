@@ -10,8 +10,8 @@ use crate::shell;
 #[test]
 fn opens_a_message_from_the_list_and_marks_it_read() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
     app.wait_for("3 unread").unwrap();
 
     open_message(app, "Lunch on Friday");
@@ -35,8 +35,8 @@ fn opens_a_message_from_the_list_and_marks_it_read() {
 #[test]
 fn escape_pressed_twice_still_lays_the_list_out_alone() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
     app.wait_for("3 unread").unwrap();
     let alone = app.screen().layout("text:Quarterly report").unwrap();
 
@@ -51,21 +51,20 @@ fn escape_pressed_twice_still_lays_the_list_out_alone() {
 #[test]
 fn a_notification_opening_a_message_far_down_the_list_scrolls_to_it() {
     let mail = TestMail::start_with_older(60);
-    let (desktop, mut main) = mail.open();
+    let (mut desktop, _main) = mail.open();
     let oldest = older_subject(0);
     let (account, message) = mail.inbox_message(&oldest);
     let in_list = format!("id:list >> text:{oldest}");
     // Too far down for its row to be made.
-    assert!(!main.app.screen().matches(&in_list).unwrap());
+    assert!(!desktop.app.screen().matches(&in_list).unwrap());
 
-    desktop.on_main(move || {
-        let to = Destination::Inbox {
-            account,
-            message: Some(message),
-        };
-        shell::show_at(Some(to), None);
-    });
-    let app = &mut main.app;
+    let to = Destination::Inbox {
+        account,
+        message: Some(message),
+    };
+    // From the main thread, as a notification's click.
+    shell::show_at(Some(to), None);
+    let app = &mut desktop.app;
     app.wait_for_within(&format!("id:reader >> text:{oldest}"), WAIT)
         .unwrap();
     app.wait(std::time::Duration::from_secs(1)).unwrap();
@@ -79,8 +78,8 @@ fn a_notification_opening_a_message_far_down_the_list_scrolls_to_it() {
 #[test]
 fn a_message_still_downloading_shows_its_header_and_that_it_loads() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
     let gate = mail.imap.state().hold_body_fetches();
 
     app.press("Quarterly report").unwrap();
@@ -104,8 +103,8 @@ fn a_message_still_downloading_shows_its_header_and_that_it_loads() {
 #[test]
 fn archiving_opens_the_next_message() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
 
     open_message(app, "Quarterly report");
     app.press("label:Archive").unwrap();
@@ -120,8 +119,8 @@ fn archiving_opens_the_next_message() {
 #[test]
 fn deleting_from_trash_asks_first() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
 
     open_message(app, "Weekend plans");
     app.press("label:Delete").unwrap();
@@ -162,8 +161,8 @@ fn deleting_from_trash_asks_first() {
 #[test]
 fn the_move_to_picker_closes_from_its_button() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
 
     open_message(app, "Lunch on Friday");
     app.press_key("mod+shift+m").unwrap();

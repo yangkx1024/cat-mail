@@ -30,6 +30,7 @@ use crate::mailbox::folder_commands::{folder_menu, rename_selected};
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::report;
 use crate::{form, shell::chrome, windows::settings};
@@ -39,7 +40,7 @@ use crate::{form, shell::chrome, windows::settings};
 struct Reads(Rc<RefCell<SidebarModel>>);
 
 fn reads() -> Rc<RefCell<SidebarModel>> {
-    global::<Reads>().with_untracked(|r| r.0.clone())
+    local::<Reads>().with_untracked(|r| r.0.clone())
 }
 
 /// Events were missed, a `DraftsChanged` among them maybe. Call it before reading the
@@ -60,8 +61,8 @@ pub fn load() {
         let again = reads.borrow_mut().finish_read();
         match loaded {
             Ok(overviews) => {
-                let place = global::<SelectedPlace>().with_untracked(|p| p.0);
-                let loaded = global::<Accounts>().with_untracked(|shown| {
+                let place = local::<SelectedPlace>().with_untracked(|p| p.0);
+                let loaded = local::<Accounts>().with_untracked(|shown| {
                     let status = |id| client().account_status(id);
                     let shown = shown.0.as_deref();
                     reads
@@ -81,7 +82,7 @@ pub fn load() {
 }
 
 fn show(loaded: Loaded) {
-    global::<Accounts>().set(Accounts(Some(loaded.accounts)));
+    local::<Accounts>().set(Accounts(Some(loaded.accounts)));
     listing::set_labels();
     match loaded.selection {
         Selection::Keep => {}
@@ -143,7 +144,7 @@ pub fn status_changed(account: AccountId) {
 }
 
 fn update_account(account: AccountId, change: impl FnOnce(&mut AccountEntry)) {
-    let accounts = global::<Accounts>();
+    let accounts = local::<Accounts>();
     let shown = |a: &Accounts| {
         a.0.iter()
             .flatten()
@@ -172,7 +173,7 @@ fn update_account(account: AccountId, change: impl FnOnce(&mut AccountEntry)) {
 /// Selects `place`, unfolding its account, and syncs the folders it shows that weren't
 /// synced lately: background sync keeps only INBOX current.
 pub fn select(place: Option<Place>) {
-    let selected = global::<SelectedPlace>();
+    let selected = local::<SelectedPlace>();
     if selected.with_untracked(|p| p.0) == place && place.is_some() {
         // Back from a search to the place it was made in: nothing follows the selection,
         // which didn't change.
@@ -182,10 +183,10 @@ pub fn select(place: Option<Place>) {
         }
         return;
     }
-    let account = global::<Accounts>()
+    let account = local::<Accounts>()
         .with_untracked(|a| Some(place?.account_in(a.0.as_deref()?)?.account.id));
     if let Some(account) = account {
-        global::<Folds>().update(|f| f.set_account_open(account, true));
+        local::<Folds>().update(|f| f.set_account_open(account, true));
     }
     selected.set(SelectedPlace(place));
     for folder in shown_folders() {
@@ -204,7 +205,7 @@ pub fn select(place: Option<Place>) {
 /// The folders whose messages the selected place lists: one, or for All Inboxes each
 /// account's INBOX; none for the drafts and the outbox. Untracked.
 pub fn shown_folders() -> Vec<FolderId> {
-    let place = global::<SelectedPlace>().with_untracked(|p| p.0);
+    let place = local::<SelectedPlace>().with_untracked(|p| p.0);
     let Some(place) = place else {
         return Vec::new();
     };
@@ -212,20 +213,19 @@ pub fn shown_folders() -> Vec<FolderId> {
 }
 
 fn toggle_folder(key: &str) {
-    global::<Folds>().update(|f| f.toggle_folder(key));
+    local::<Folds>().update(|f| f.toggle_folder(key));
 }
 
 pub fn sidebar() -> impl IntoElement {
     // `CATMAIL_GUI_UNFOLD` set opens every account, for looking at the places without a
     // mouse (screenshots).
     if std::env::var_os("CATMAIL_GUI_UNFOLD").is_some() {
-        global::<Folds>().update(|f| f.unfold_all = true);
+        local::<Folds>().update(|f| f.unfold_all = true);
     }
     let groups = computed(move || {
-        global::<Folds>()
-            .with(|folds| global::<Accounts>().with(|a| sidebar_groups(a.list(), folds)))
+        local::<Folds>().with(|folds| local::<Accounts>().with(|a| sidebar_groups(a.list(), folds)))
     });
-    let note = computed(move || global::<Accounts>().with(|a| mailbox::connection_note(a.list())));
+    let note = computed(move || local::<Accounts>().with(|a| mailbox::connection_note(a.list())));
     form::keys_without_dialog(|| on_key("F2", move |_| rename_selected()));
     // As wide as the pane it is in, which the user drags.
     view()
@@ -345,7 +345,7 @@ fn heading(group: ReadSignal<Group>) -> View {
     let toggle = move || {
         if let Some(account) = account() {
             let open = !open();
-            global::<Folds>().update(|f| f.set_account_open(account, open));
+            local::<Folds>().update(|f| f.set_account_open(account, open));
         }
     };
     view()
@@ -440,7 +440,7 @@ fn place_row(item: ReadSignal<Item>) -> View {
     let place = move || item.with(|i| i.place);
     let selected = move || {
         let place = place();
-        place.is_some() && global::<SelectedPlace>().with(|p| p.0) == place
+        place.is_some() && local::<SelectedPlace>().with(|p| p.0) == place
     };
     let open = move || item.with(|i| i.open == Some(true));
     menu_item(

@@ -1,63 +1,67 @@
-//! The shell on GTK 4 (Linux): a `gtk::Application`, its windows, and GLib's loop for the
-//! main thread's work.
+//! The shell's main thread on GTK 4 (Linux): GLib's loop, which nsh's `run_app` runs, for
+//! the main thread's work, and what GTK has and nsh's GTK backend hasn't: the app id owned
+//! on the session bus, SIGHUP and SIGINT, the press that takes the focus off a text field,
+//! and a window taking the focus with an activation token.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::time::Duration;
 
-use catmail_frontend::system::resident::QuitReason;
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
-use nsh_platform_linux::{AppOptions, AppView, Appearance};
 
-use super::{APP_ID, Hooks, Spec};
+/// Before nsh's `run_app`: nothing, GTK's application is nsh's.
+pub fn launching() {}
 
-/// Runs `app` on the main thread: this one.
-pub fn on_ui_thread(app: impl FnOnce() -> u8 + Send + 'static) -> u8 {
-    app()
+/// nsh's `run_app` runs its `gtk::Application`, on this thread: the app id is owned on
+/// the session bus, the signals quit as Ctrl+Q does, and every window of the app's takes
+/// the focus off a text field on a press outside it, and has its menus in the app's
+/// appearance. Once, from the app's root.
+pub fn started() {
+    let Some(app) = application() else {
+        tracing::warn!("no GTK application: nsh's `run_app` runs none");
+        return;
+    };
+    own_app_id(app.upcast_ref());
+    quit_on_signals();
+    for window in app.windows() {
+        blur_on_press_outside(&window);
+        follow_scheme(&window);
+    }
+    app.connect_window_added(|_, window| {
+        blur_on_press_outside(window);
+        follow_scheme(window);
+    });
+    if let Some(settings) = gtk::Settings::default() {
+        settings.connect_gtk_application_prefer_dark_theme_notify(move |_| {
+            for window in app.windows() {
+                follow_scheme(&window);
+            }
+        });
+    }
 }
 
-/// Runs the application until it quits. `started` runs once, before its first window.
-pub fn run(started: impl FnOnce() + 'static) -> u8 {
-    glib::set_prgname(Some(APP_ID));
-    // Not unique through D-Bus: one app per data directory is the instance socket's job
-    // (`catmail_frontend::system::instance`).
-    let app = gtk::Application::builder()
-        .application_id(APP_ID)
-        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-    let started = RefCell::new(Some(started));
-    app.connect_startup(move |app| {
-        own_app_id(app.upcast_ref());
-        if let Some(started) = started.borrow_mut().take() {
-            started();
-        }
-        install_quit(app);
-        quit_on_signals();
-    });
-    // The launch's, then the desktop's (its bus name activated).
-    let launched = Cell::new(false);
-    app.connect_activate(move |_| {
-        if launched.replace(true) {
-            super::show(None);
-        } else {
-            super::launched(false);
-        }
-    });
-    app.connect_window_removed(|_, _| super::window_removed());
-    // Held for as long as it runs: GTK's app would end with its last window, and the
-    // shell decides that ([`end`]).
-    let _hold = app.hold();
-    // GTK must not parse the app's own arguments.
-    let code = app.run_with_args::<&str>(&[]);
-    code.get()
+/// Gives `window` the app's appearance, for its menus: nsh draws them dark inside
+/// `.nsh-dark`, which it puts on a window of the app's own only as the appearance
+/// changes, not as the window opens (longbridge/nsh#3679). ⚠️ Read from GTK's
+/// `prefer-dark` setting, which nsh keeps to the app's appearance.
+fn follow_scheme(window: &gtk::Window) {
+    let dark = gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme());
+    if dark {
+        window.add_css_class("nsh-dark");
+    } else {
+        window.remove_css_class("nsh-dark");
+    }
+}
+
+/// Only macOS knows whether the launch was the login's.
+pub fn launched_at_login() -> bool {
+    false
 }
 
 /// Owns the app id on the session bus, where the desktop looks for the app when one of
 /// its notifications is clicked: the portal (in a Flatpak) and GNOME Shell call
-/// `org.freedesktop.Application.ActivateAction` there. A `NON_UNIQUE` app exports that
-/// interface and its actions at its object path all the same; it only leaves the name
-/// alone. Owned while the app runs. The instance of another data directory may have it
-/// already: then clicks on this one's notifications reach that one, which ignores them.
+/// `org.freedesktop.Application.ActivateAction` there. nsh's `NON_UNIQUE` app exports
+/// that interface and its actions at its object path all the same; it only leaves the
+/// name alone. Owned while the app runs. The instance of another data directory may have
+/// it already: then clicks on this one's notifications reach that one, which ignores them.
 fn own_app_id(app: &gtk::gio::Application) {
     let (Some(bus), Some(id)) = (app.dbus_connection(), app.application_id()) else {
         return;
@@ -90,123 +94,34 @@ pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
     glib::timeout_add_local_once(delay, f);
 }
 
-pub fn windows() -> Vec<Window> {
-    let Some(app) = application() else {
-        return Vec::new();
-    };
-    app.windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<gtk::ApplicationWindow>().ok())
-        .map(|window| Window(window.downgrade()))
-        .collect()
-}
-
-/// The app ends, with whatever windows it has.
-pub fn end() {
-    if let Some(app) = application() {
-        app.quit();
-    }
-}
-
-/// [`super::quit`] was called off: GTK asked nothing of the app, so there is no one to
-/// answer.
-pub fn quit_called_off() {}
-
 /// The app runs on with no window: nothing changes, the tray's item was there already.
+/// ⚠️ GTK stays connected to the display meanwhile.
 pub fn resident() {}
 
-/// Each view sets its window's appearance itself.
-pub fn set_appearance(_appearance: Appearance) {}
-
-/// A window's view.
-pub type View = AppView;
-
-pub fn new_view(options: AppOptions) -> Rc<AppView> {
-    AppView::new(options)
-}
-
-/// Weak: GTK keeps a window while it is open, and it is disposed of (its view stopped) as
-/// soon as it is closed, not when the last handle goes (maybe as the thread ends, after
-/// nsh's own thread locals).
-#[derive(Clone)]
-pub struct Window(glib::WeakRef<gtk::ApplicationWindow>);
-
-impl Window {
-    /// A window showing `view`, which it keeps while it is open and stops when it is gone.
-    /// Not shown yet.
-    pub fn open(spec: &Spec, view: &Rc<AppView>, hooks: Hooks) -> Self {
-        let window = gtk::ApplicationWindow::builder()
-            .title(spec.title)
-            .default_width(spec.size.0)
-            .default_height(spec.size.1)
-            .build();
-        if let Some(app) = application() {
-            window.set_application(Some(&app));
-        }
-        if let Some((width, height)) = spec.min_size {
-            window.set_size_request(width, height);
-        }
-        window.set_child(Some(&view.widget()));
-        close_on_ctrl_w(&window);
-        blur_on_press_outside(&window);
-        if let Some(close_requested) = hooks.close_requested {
-            window.connect_close_request(move |_| {
-                if close_requested() {
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            });
-        }
-        // The window keeps the view and its nsh engine; closing it stops them.
-        let kept = RefCell::new(Some((view.clone(), hooks.gone)));
-        window.connect_destroy(move |_| {
-            if let Some((view, gone)) = kept.borrow_mut().take() {
-                view.stop();
-                gone();
-            }
-        });
-        Self(window.downgrade())
-    }
-
-    /// Shows the window in front. `activation_token` is what asked for it gave, if
-    /// anything, to take the focus on Wayland.
-    pub fn present(&self, activation_token: Option<&str>) {
-        let Some(window) = self.0.upgrade() else {
-            return;
-        };
-        if let Some(token) = activation_token {
-            window.set_startup_id(token);
-        }
+/// The main window was shown: with the activation token the tray or a later launch gave,
+/// it takes the focus on Wayland (nsh's focusing has no token to give). ⚠️ Found by its
+/// title: nsh hands out no window's widget.
+pub fn presented(activation_token: Option<&str>) {
+    let Some(token) = activation_token else {
+        return;
+    };
+    let Some(app) = application() else {
+        return;
+    };
+    let window = app
+        .windows()
+        .into_iter()
+        .find(|window| window.title().is_some_and(|t| t == super::APP_NAME));
+    if let Some(window) = window {
+        window.set_startup_id(token);
         window.present();
     }
-
-    /// Closes the window as the user would: [`Hooks::close_requested`] may keep it.
-    pub fn close(&self) {
-        if let Some(window) = self.0.upgrade() {
-            window.close();
-        }
-    }
-
-    /// Closes the window, without asking.
-    pub fn destroy(&self) {
-        if let Some(window) = self.0.upgrade() {
-            window.destroy();
-        }
-    }
 }
 
-/// Ctrl+Q quits as the tray's Quit does.
-fn install_quit(app: &gtk::Application) {
-    let quit_ = gtk::gio::SimpleAction::new("quit", None);
-    quit_.connect_activate(|_, _| super::quit(QuitReason::Shortcut));
-    app.add_action(&quit_);
-    app.set_accels_for_action("app.quit", &["<Control>q"]);
-}
-
-/// SIGHUP, SIGINT and SIGTERM, on GTK's loop.
+/// SIGHUP and SIGINT, on GTK's loop. SIGTERM is nsh's: it ends the app as the session
+/// ending does. ⚠️ Without asking the composers.
 fn quit_on_signals() {
-    const SIGNALS: [(i32, &str); 3] = [(1, "SIGHUP"), (2, "SIGINT"), (15, "SIGTERM")];
+    const SIGNALS: [(i32, &str); 2] = [(1, "SIGHUP"), (2, "SIGINT")];
     for (signal, name) in SIGNALS {
         glib_unix::unix_signal_add_local(signal, move || {
             super::signalled(name);
@@ -215,24 +130,13 @@ fn quit_on_signals() {
     }
 }
 
-/// GTK's window shortcut, as nsh's own windows have it. Bubbling, so a view that binds
-/// Ctrl+W itself comes first.
-fn close_on_ctrl_w(window: &gtk::ApplicationWindow) {
-    let close = gtk::ShortcutController::new();
-    close.set_propagation_phase(gtk::PropagationPhase::Bubble);
-    close.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("<Control>w"),
-        Some(gtk::NamedAction::new("window.close")),
-    ));
-    window.add_controller(close);
-}
-
 /// A press outside the text field that has the focus takes the focus off it, as in a
 /// browser: typing in the search field, then clicking a row, gives the keys back to the
 /// window (E, X, L act on messages only while no field takes them). nsh's backend only
 /// sends a press to the innermost view that handles it, so no view of the app sees them
 /// all; the window does, before its widgets (capture), and leaves the press to them.
-fn blur_on_press_outside(window: &gtk::ApplicationWindow) {
+/// ⚠️ nsh should have it (#248).
+fn blur_on_press_outside(window: &gtk::Window) {
     let press = gtk::GestureClick::new();
     press.set_button(0);
     press.set_propagation_phase(gtk::PropagationPhase::Capture);

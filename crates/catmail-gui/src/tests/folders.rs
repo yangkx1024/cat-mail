@@ -7,8 +7,8 @@ use super::{TestMail, WAIT, wait_until};
 #[test]
 fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
 
     app.right_click("text:alice@example.com >> nth=0").unwrap();
     app.choose_menu_item("New folder").unwrap();
@@ -40,8 +40,8 @@ fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
 #[test]
 fn accounts_and_folders_fold_and_unfold() {
     let mail = TestMail::start();
-    let (_desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
     let new_folder = |app: &mut nsh_testing::Headless, on: &str, label: &str, name: &str| {
         app.right_click(on).unwrap();
         app.choose_menu_item("New folder").unwrap();

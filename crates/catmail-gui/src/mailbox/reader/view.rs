@@ -16,6 +16,7 @@ use crate::mailbox::compose;
 use crate::mailbox::list::back_button;
 use crate::mailbox::list::{self};
 use crate::mailbox::listing;
+use crate::shell::local;
 use crate::shell::theme::SelectableText as _;
 use crate::{shell::chrome, web};
 
@@ -28,7 +29,7 @@ use super::{
 /// (`mailbox::panes` keeps it out of sight), and so does its web view.
 pub fn reader() -> View {
     let failed_ = computed(|| {
-        global::<Reading>().with(|r| match &r.state {
+        local::<Reading>().with(|r| match &r.state {
             State::Failed(error) => Some(error.clone()),
             _ => None,
         })
@@ -74,8 +75,8 @@ fn failed(error: String) -> impl IntoElement {
                 .bg(move || theme().secondary)
                 .on_press(|| {
                     // Opened again from the top.
-                    global::<Reading>().update(|r| r.id = None);
-                    global::<Retry>().update(|r| r.0 += 1);
+                    local::<Reading>().update(|r| r.id = None);
+                    local::<Retry>().update(|r| r.0 += 1);
                 })
                 .child(
                     text("Try again")
@@ -95,8 +96,8 @@ fn toolbar() -> impl IntoElement {
     let can_edit_labels =
         move || message.with(|m| m.as_ref().is_some_and(commands::can_edit_labels));
     let offered =
-        move || global::<Reading>().with(|r| r.remote.offered().filter(|_| r.state == State::Open));
-    let has_html = move || global::<Reading>().with(|r| r.html.is_some());
+        move || local::<Reading>().with(|r| r.remote.offered().filter(|_| r.state == State::Open));
+    let has_html = move || local::<Reading>().with(|r| r.html.is_some());
     chrome::toolbar()
         .gap(px(2.0))
         .child(back_button())
@@ -145,7 +146,7 @@ fn toolbar() -> impl IntoElement {
             || compose::reply(false),
         ))
         .child(when(
-            move || global::<Reading>().with(|r| r.can_reply_all),
+            move || local::<Reading>().with(|r| r.can_reply_all),
             || {
                 icon_button(
                     || Icon::ArrowUturnLeftDouble,
@@ -172,7 +173,7 @@ fn toolbar() -> impl IntoElement {
 
 /// The message: its title, sender, the body and the attachments, scrolling as one.
 fn message() -> impl IntoElement {
-    let reading = global::<Reading>();
+    let reading = local::<Reading>();
     let header = computed(move || reading.with(|r| r.header.clone()));
     let field = move |f: fn(&Header) -> String| move || header.with(f);
     let labels = computed(move || {
@@ -180,7 +181,7 @@ fn message() -> impl IntoElement {
             .map(|m| list::user_label_names(&m))
             .unwrap_or_default()
     });
-    let details = move || global::<ShowDetails>().with(|d| d.0);
+    let details = move || local::<ShowDetails>().with(|d| d.0);
     let muted = move || theme().muted_foreground;
     let title = view()
         .gap(px(8.0))
@@ -275,7 +276,7 @@ fn message() -> impl IntoElement {
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .on_press(move || global::<ShowDetails>().update(|d| d.0 = !d.0))
+                                .on_press(move || local::<ShowDetails>().update(|d| d.0 = !d.0))
                                 .child(
                                     text(
                                         move || {
@@ -351,7 +352,7 @@ fn message() -> impl IntoElement {
 }
 
 fn body(sideways: web::Sideways) -> impl IntoElement {
-    let reading = global::<Reading>();
+    let reading = local::<Reading>();
     // One web view for every message, made with the pane: a new page loads into it.
     let hidden = move || reading.with(|r| r.hidden);
     let loading = move || reading.with(|r| r.state == State::Loading);
@@ -391,29 +392,29 @@ fn loading_message() -> impl IntoElement {
 
 /// The page's background, which shows in the web view until the page paints.
 fn page_background() -> AdaptiveColor {
-    web::background(global::<Reading>().with(|r| r.page_dark))
+    web::background(local::<Reading>().with(|r| r.page_dark))
 }
 
 fn web_view(sideways: web::Sideways) -> impl IntoElement {
-    let reading = global::<Reading>();
+    let reading = local::<Reading>();
     // Its own memo: the page (a long message's is large) is copied for the web view only
     // when it changes, not on each change of what else the pane shows.
     let page = computed(move || reading.with(|r| r.page.clone()));
     web::web_view(
         move || page.get(),
-        |height| global::<BodyHeight>().set(BodyHeight(height)),
+        |height| local::<BodyHeight>().set(BodyHeight(height)),
         page_painted,
         sideways,
     )
     .bg(page_background)
-    .h(move || px(global::<BodyHeight>().with(|h| h.0).max(web::MIN_HEIGHT)))
+    .h(move || px(local::<BodyHeight>().with(|h| h.0).max(web::MIN_HEIGHT)))
 }
 
 /// Under the text, where reading it ends.
 fn attachments() -> impl IntoElement {
-    let attachments = move || global::<Reading>().with(|r| r.attachments.clone());
+    let attachments = move || local::<Reading>().with(|r| r.attachments.clone());
     when(
-        move || global::<Reading>().with(|r| !r.attachments.is_empty()),
+        move || local::<Reading>().with(|r| !r.attachments.is_empty()),
         move || {
             view()
                 .flex_row()

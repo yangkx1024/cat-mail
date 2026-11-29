@@ -8,8 +8,8 @@ use crate::system::update;
 #[test]
 fn the_sidebar_installs_an_update_then_restarts_into_it() {
     let mail = TestMail::start();
-    let (desktop, mut main) = mail.open();
-    let app = &mut main.app;
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
     app.wait_for("Weekend plans").unwrap();
     assert!(!app.screen().shows("Install update"));
 

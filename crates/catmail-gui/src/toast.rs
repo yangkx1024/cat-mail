@@ -11,6 +11,8 @@ use nsh_base::{
     toast, toast_stack,
 };
 use nsh_core::prelude::*;
+
+use crate::shell::local;
 use nsh_core::time::now;
 
 use crate::icons::{Icon, icon};
@@ -56,7 +58,7 @@ struct Shown(Vec<(u64, Note, ToastTransitionStatus)>);
 struct Expanded(Option<ToastStackState>);
 
 fn manager() -> Rc<RefCell<Manager>> {
-    global::<Toasts>().with_untracked(|t| t.0.clone())
+    local::<Toasts>().with_untracked(|t| t.0.clone())
 }
 
 pub fn notify(level: Level, text: impl Into<String>) {
@@ -84,7 +86,7 @@ fn sync() {
             .map(|(id, note, status)| (*id, note.clone(), status))
             .collect()
     });
-    global::<Shown>().set(Shown(shown.unwrap_or_default()));
+    local::<Shown>().set(Shown(shown.unwrap_or_default()));
 }
 
 /// Advances the toasts' lifecycle while there are any: no timer runs when there are
@@ -96,7 +98,7 @@ fn tick() {
     crate::shell::tasks::in_view(async {
         loop {
             timer(Duration::from_millis(50)).await;
-            let paused = global::<Expanded>()
+            let paused = local::<Expanded>()
                 .with_untracked(|e| e.0.is_some_and(|s| untracked(|| s.is_expanded())));
             let manager = manager();
             let (changed, empty) = {
@@ -128,7 +130,7 @@ fn dismiss(id: u64) {
 
 pub fn toasts() -> impl IntoElement {
     let state = ToastStackState::new();
-    global::<Expanded>().set(Expanded(Some(state)));
+    local::<Expanded>().set(Expanded(Some(state)));
     overlay().absolute().right(px(16.0)).bottom(px(16.0)).child(
         toast_stack()
             .placement(Anchor::BottomRight)
@@ -137,7 +139,7 @@ pub fn toasts() -> impl IntoElement {
             .state(state)
             .w(px(360.0))
             .child(each(
-                move || global::<Shown>().with(|s| s.0.clone()),
+                move || local::<Shown>().with(|s| s.0.clone()),
                 |(id, _, _)| *id,
                 |item, _| {
                     let level = move || item.with(|(_, (level, _), _)| *level);

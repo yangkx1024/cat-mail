@@ -13,6 +13,7 @@ use crate::buttons::{Size, icon_button};
 use crate::engine::client;
 use crate::form::{NameRequest, ask_name, confirm_then};
 use crate::icons::{Icon, icon};
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::report;
 use crate::windows::login;
@@ -23,7 +24,7 @@ use super::{close, help, section_title, toggle};
 use crate::shell::theme::SelectableText as _;
 
 pub fn accounts_section() -> impl IntoElement {
-    let accounts = move || global::<Accounts>().with(|a| a.0.clone().unwrap_or_default());
+    let accounts = move || local::<Accounts>().with(|a| a.0.clone().unwrap_or_default());
     view()
         .gap(px(16.0))
         .child(section_title("Accounts"))

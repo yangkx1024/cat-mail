@@ -57,6 +57,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSScrollView",
     "NSText",
     "NSTextField",
+    "NSVisualEffectView",
     "NSWindow",
     "NSWorkspace",
 ] }

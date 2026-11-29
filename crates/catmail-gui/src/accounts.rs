@@ -5,9 +5,9 @@
 
 use catmail_core::AccountId;
 use catmail_frontend::mailbox::AccountEntry;
-use nsh_core::prelude::*;
 
 use crate::engine::client;
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::report;
 
@@ -24,11 +24,11 @@ impl Accounts {
 
 /// Whether there is an account to write from or sync. Tracked.
 pub fn has_accounts() -> bool {
-    global::<Accounts>().with(|a| !a.list().is_empty())
+    local::<Accounts>().with(|a| !a.list().is_empty())
 }
 
 pub fn with_accounts<T>(f: impl FnOnce(&[AccountEntry]) -> T) -> T {
-    global::<Accounts>().with_untracked(|a| f(a.list()))
+    local::<Accounts>().with_untracked(|a| f(a.list()))
 }
 
 /// `f` with account `id` as the sidebar has it; `None` while it has no such account.
@@ -38,7 +38,7 @@ pub fn with_account<T>(id: AccountId, f: impl FnOnce(&AccountEntry) -> T) -> Opt
 
 /// Whether an account is syncing every folder, as the engine says.
 pub fn syncing() -> bool {
-    global::<Accounts>().with(|a| a.0.iter().flatten().any(|entry| entry.status.syncing))
+    local::<Accounts>().with(|a| a.0.iter().flatten().any(|entry| entry.status.syncing))
 }
 
 /// Syncs every account now. The engine's background sync does it: progress and failures

@@ -67,28 +67,28 @@ ignored there with a reason, never by loosening the check.
 | `catmail-core` | Engine, services, runtime bridge, secrets, the `MailClient` facade |
 | `catmail-cli` | The `catmail` binary |
 | `catmail-gui` | The `catmail-gui` desktop binary, on Native Shell (nsh): GTK 4 and WebKitGTK on Linux, AppKit and WKWebView on macOS, Win32 and WebView2 on Windows; message bodies in a web view |
-| `catmail-frontend` | The desktop logic no UI toolkit needs: the settings file, the themes, single instance, the sidebar's folders and model, which engine events read what again, the list's rows, the commands on messages, the composer's model, the outbox's choices, the login forms, display formats, the reader's header and HTML policy, the tray icon (its menu, badge, the Linux StatusNotifierItem, the macOS status item), what new-mail notifications say, what happens once the last window closes, opening at login, the MCP server the app hosts (its thread, following the settings) |
+| `catmail-frontend` | The desktop logic no UI toolkit needs: the settings file, the themes, single instance, the sidebar's folders and model, which engine events read what again, the list's rows, the commands on messages, the composer's model, the outbox's choices, the login forms, display formats, the reader's header and HTML policy, the tray icon (its menu, badge, the Linux StatusNotifierItem, the macOS status item), what new-mail notifications say, what happens once the last window closes and how the app quits, opening at login, the MCP server the app hosts (its thread, following the settings) |
 | `catmail-mcp` | The tools AI agents call over MCP, their tokens (a file in the config directory, not the database), and the Streamable HTTP server on a local address that runs them; hosted by whichever process holds the engine (`catmail serve`, the app). See [docs/architecture/mcp.md](docs/architecture/mcp.md) |
 | `catmail-testkit` | Fake IMAP and SMTP servers with fault injection; dev-dependency only |
 
 Frontends depend on `catmail-core` only; it re-exports the types they need. Desktop logic that
 no UI toolkit needs goes in `catmail-frontend`, not in `catmail-gui`: its tests build and
 run without GTK, WebKit or nsh, and the crate boundary keeps toolkit types out of the
-models. `catmail-gui` holds the views and the shell around them (windows, the toolkit's
-main loop, quitting); see [docs/architecture/gui.md](docs/architecture/gui.md) and its
-roadmap, `crates/catmail-gui/ROADMAP.md`, which marks the nsh workarounds with ⚠️.
+models. `catmail-gui` holds the views and the shell around them (nsh's `run_app` and its
+root: the windows, quitting; what runs on the toolkit's main thread); see
+[docs/architecture/gui.md](docs/architecture/gui.md) and its roadmap, `crates/catmail-gui/ROADMAP.md`, which marks the nsh workarounds with ⚠️.
 
 Before changing `catmail-gui`, read the vendored nsh skills in
 `crates/catmail-gui/.claude/skills/` (`nsh-design-guides` holds the Design Guides, `nsh`
 the Coding Guides; see their `README.md` for the upstream commit and what doesn't apply
-to an app with its own shell).
+to an app with a `main` of its own).
 
 Protocol behaviour is tested against `catmail-testkit`'s fake servers (every OS) and a real
 Dovecot (`testenv/dovecot/run.sh`, run by the Linux CI test job; IMAP, and SMTP submission relaying to a
 mailpit sink). New sync or protocol behaviour gets a
 fake-server test, with a fault injected if the change is about recovering from one.
-What the windows do is tested headless in `catmail-gui`'s `src/tests/` (nsh-testing, on
-the shell's headless toolkit, against the same fake servers): see
+What the windows do is tested headless in `catmail-gui`'s `src/tests/` (nsh-testing running
+the app's root and its windows, against the same fake servers): see
 [docs/architecture/testing.md](docs/architecture/testing.md#gui).
 
 ## Rules that are easy to break
@@ -136,6 +136,9 @@ the shell's headless toolkit, against the same fake servers): see
   retry checks Sent first.
 - **One engine per data directory**, enforced by the lock file. Don't add code paths that
   open the database without going through `MailClient`.
+- **A window's state** in `catmail-gui` is `shell::local::<T>()`, never nsh's `global`: every
+  window renders from the app's one nsh engine, so a global is shared by the main window and
+  every composer, and outlives the window.
 - **UI design**, avoid unnecessary secondary labels and descriptions. Let the layout do the
   explaining.
 
