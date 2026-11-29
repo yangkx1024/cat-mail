@@ -16,6 +16,9 @@ impl Item {
     pub async fn show(&self, icon: Option<Vec<Template>>, unread: u32) {
         self.0.show(icon.as_deref(), unread);
     }
+
+    /// The status item goes with the process.
+    pub fn remove(&self) {}
 }
 
 /// resvg's pixels are premultiplied, as AppKit's bitmaps hold them.
@@ -36,7 +39,7 @@ mod tests {
     /// macOS tints whatever isn't transparent.
     #[test]
     fn the_menu_bar_template_is_drawn() {
-        let drawn = super::super::pixmaps(MENU_BAR_ICON, &MENU_BAR_SIZES);
+        let drawn = crate::system::svg::pixmaps(MENU_BAR_ICON, &MENU_BAR_SIZES);
         assert_eq!(drawn.len(), MENU_BAR_SIZES.len());
         for pixmap in drawn {
             let size = pixmap.width();

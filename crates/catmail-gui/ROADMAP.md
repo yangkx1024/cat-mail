@@ -10,7 +10,7 @@ Win32 和 WebView2。它起初是
 **当前剩余未完成项**（完整上下文见下文各节）：
 - P4：正文的页内查找（需注入脚本实现）
 - P5：正文里直接拖入图片作为内嵌图
-- P10：内存、滚动帧率与冷启动时间基准；Windows 的托盘、通知、开机启动与打包
+- P10：内存、滚动帧率与冷启动时间基准；Windows 的打包
 
 **做法**
 
@@ -216,7 +216,12 @@ Win32 和 WebView2。它起初是
       子类化（关闭询问、写信窗口最小尺寸），Ctrl+W / Ctrl+Q，Ctrl+C（debug 的控制台），注销时先存写信窗口，
       系统唤醒（电源管理的回调）。⚠️ nsh 的 `AppView` 不让应用问关窗、定最小尺寸，也没有快捷键的入口，所以用子类化和
       消息循环补上；nsh 关掉最后一个窗口时 `PostQuitMessage`，外壳的循环不理它
-- [ ] **Windows 托盘**（frontend 的 `system::tray` 里加 Windows 的实现，#109）；现在 `system/tray/windows.rs` 没有托盘项
-- [ ] **Windows 新邮件通知**：nsh 的 toast 要经过视图的根，常驻时没有，同 macOS 要应用自己发（WinRT 的
-      `ToastNotificationManager`，需要 AUMID 和开始菜单快捷方式）；现在 `system/new_mail/windows.rs` 不通知
-- [ ] **Windows 开机启动**（frontend 的 `system::autostart`）与打包（安装包、exe 里的图标；现在任务栏显示默认图标）
+- [x] **Windows 托盘**（#109）：frontend 的 `system::tray::windows`，`Shell_NotifyIconW` 挂在自己的隐藏窗口上，带角标的
+      应用图标跟任务栏的亮暗，Win32 菜单。⚠️ nsh 的托盘挂在视图的窗口上，常驻时没有视图，所以不用它；菜单的亮暗
+      跟着 nsh 设给进程的菜单主题
+- [x] **Windows 新邮件通知**：⚠️ nsh 的 toast 要经过视图的根，常驻时没有，同 macOS 由应用自己发：WinRT 的
+      `ToastNotificationManager`，登记在 `HKCU\Software\Classes\AppUserModelId`，点击由自己的 COM 类收
+      （frontend 的 `system::notifications`），不需要开始菜单快捷方式
+- [x] **Windows 开机启动**：frontend 的 `system::autostart`，`HKCU\…\Run`，`--background`
+- [ ] 在真机上确认 Windows 的托盘（单击拿前台、Explorer 重启、缩放）、toast（显示、点击、退出后点击启动）和开机启动
+- [ ] Windows 打包（安装包、exe 里的图标；现在任务栏显示默认图标）

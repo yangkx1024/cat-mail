@@ -23,6 +23,9 @@ impl Item {
     pub async fn show(&self, icon: Option<Vec<Pixmap>>, unread: u32) {
         self.0.show(icon, unread).await;
     }
+
+    /// The item goes with the session bus connection, as the process ends.
+    pub fn remove(&self) {}
 }
 
 /// The item's straight alpha from resvg's premultiplied; off the main thread.
@@ -108,7 +111,7 @@ mod tests {
     #[test]
     fn the_icon_is_drawn_at_every_size_with_its_count() {
         let drawn = |svg: &str| -> Vec<Pixmap> {
-            let pixmaps = super::super::pixmaps(svg, &badged::SIZES).into_iter();
+            let pixmaps = crate::system::svg::pixmaps(svg, &badged::SIZES).into_iter();
             pixmaps.map(icon_from).collect()
         };
         for icon in [LIGHT_ICON, DARK_ICON] {
@@ -128,7 +131,8 @@ mod tests {
                 .flat_map(|y| (side / 2..side).map(move |x| y * side + x))
                 .filter(|&i| matches!(pixels[i], [255, r, g, b] if r > 240 && g > 240 && b > 240))
                 .count();
-            let sans_serif = super::super::FONTS.family_name(&usvg::fontdb::Family::SansSerif);
+            let sans_serif =
+                crate::system::svg::FONTS.family_name(&usvg::fontdb::Family::SansSerif);
             assert!(white > 20, "{white} white pixels, in {sans_serif}");
         }
     }

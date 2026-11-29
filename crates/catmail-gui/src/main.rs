@@ -85,7 +85,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
         // Before the app has finished launching: a notification clicked to launch it is
         // heard. Updates are watched with the engine open or not.
         launching: || {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             system::new_mail::install();
             #[cfg(target_os = "linux")]
             system::update::start();
@@ -96,6 +96,8 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             system::tray::start();
             system::wake::follow();
         },
+        // Windows shows a tray icon left behind until the pointer crosses it.
+        stopped: system::tray::stop,
     };
     let settings = config_dir.map(SettingsFile::new);
     let code = shell::run(builder, requests, settings, hidden, parts);

@@ -5,7 +5,7 @@
 `catmail-gui`，基于 longbridge 的 [Native Shell](https://github.com/longbridge/nsh)（nsh）：界面是各平台自己的
 控件，Linux 上 GTK 4 加 Pango，macOS 上 AppKit，Windows 上 Win32 加 Direct2D、DirectWrite；布局用 Taffy，状态是
 SolidJS 式的 signal。邮件正文放在 nsh 的 web view 里（WebKitGTK 6.0、WKWebView、WebView2）。Windows 版还没有
-托盘（#109）、新邮件通知、开机启动和安装包。
+安装包。
 
 与 UI 库无关的模型都在 `catmail-frontend`（侧栏、列表、命令、写信、发件箱、登录表单、主题、设置、托盘、通知
 的措辞……），这个 crate 只有视图和外壳。nsh 用 crates.io 上的版本（根 `Cargo.toml`）。逐项的进度、未做的事和 nsh 的变通（⚠️）见 [`crates/catmail-gui/ROADMAP.md`](../../crates/catmail-gui/ROADMAP.md)。

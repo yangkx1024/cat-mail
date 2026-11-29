@@ -334,6 +334,7 @@ impl Desktop {
                     main_window,
                     launching: || {},
                     engine_opened: || {},
+                    stopped: || {},
                 }));
                 run(move || crate::engine::opened_with(Ok(client)));
                 super::finish();

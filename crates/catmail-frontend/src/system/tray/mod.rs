@@ -2,7 +2,8 @@
 //! is counted and the icon drawn ([`TrayModel`]), the app's icon with the count drawn on
 //! it (as an SVG, for the frontend to draw), and the item itself: on Linux the
 //! StatusNotifierItem (`linux`), which is D-Bus and no toolkit's, on macOS the status
-//! item (`macos`), which is AppKit's. See docs/architecture/background.md.
+//! item (`macos`), which is AppKit's, on Windows the notification area's icon
+//! (`windows`), which is Win32's. See docs/architecture/background.md.
 
 pub mod badged;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -11,13 +12,16 @@ pub mod linux;
 #[allow(unsafe_code, reason = "AppKit's status item, menu and images")]
 pub mod macos;
 mod model;
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "Win32's notification area, menus and icons")]
+pub mod windows;
 
 use std::borrow::Cow;
 
 pub use model::{Drawing, TrayModel};
 
-/// The app's icon, light and dark (`assets/app-icon/`, 512 × 512): Linux's tray icon, in
-/// the desktop's appearance.
+/// The app's icon, light and dark (`assets/app-icon/`, 512 × 512): the tray icon on Linux
+/// and Windows, in the desktop's appearance (the taskbar's on Windows).
 pub const LIGHT_ICON: &str = include_str!("../../../assets/app-icon/catmail-light.svg");
 pub const DARK_ICON: &str = include_str!("../../../assets/app-icon/catmail-dark.svg");
 
@@ -29,11 +33,15 @@ pub const MENU_BAR_ICON: &str = include_str!("../../../assets/app-icon/catmail-m
 /// the app's icon in the desktop's appearance, with the count on it.
 pub fn icon(dark: bool, unread: u32) -> (Cow<'static, str>, &'static [u32]) {
     if cfg!(target_os = "macos") {
-        (Cow::Borrowed(MENU_BAR_ICON), &MENU_BAR_SIZES)
-    } else {
-        let icon = if dark { DARK_ICON } else { LIGHT_ICON };
-        (badged::svg(icon, unread), &badged::SIZES)
+        return (Cow::Borrowed(MENU_BAR_ICON), &MENU_BAR_SIZES);
     }
+    let icon = if dark { DARK_ICON } else { LIGHT_ICON };
+    let sizes: &[u32] = if cfg!(windows) {
+        &NOTIFICATION_AREA_SIZES
+    } else {
+        &badged::SIZES
+    };
+    (badged::svg(icon, unread), sizes)
 }
 
 /// What the tray asks the app for. Clicking the icon is `Open` where that doesn't open
@@ -78,6 +86,10 @@ impl Pixmap {
         Self { size, argb }
     }
 }
+
+/// The notification area's icon on Windows: the small icon's size at each scale, 100 % to
+/// 300 %; the item picks the one for the display's.
+pub const NOTIFICATION_AREA_SIZES: [u32; 7] = [16, 20, 24, 28, 32, 40, 48];
 
 /// The menu bar's icon on macOS, 18 points high as the menu bar's icons are, for 1x and
 /// 2x displays: a template, which the system tints, with the count as text beside it.
@@ -140,7 +152,11 @@ mod tests {
         } else {
             assert!(light.contains(LIGHT_ICON) && light.contains(">7</text>"));
             assert!(icon(true, 0).0 == DARK_ICON);
-            assert_eq!(sizes, badged::SIZES);
+            if cfg!(windows) {
+                assert_eq!(sizes, NOTIFICATION_AREA_SIZES);
+            } else {
+                assert_eq!(sizes, badged::SIZES);
+            }
         }
     }
 
