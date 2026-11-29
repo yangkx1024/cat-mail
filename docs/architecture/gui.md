@@ -648,4 +648,6 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   也打开，会话结束时先存写信窗口、关不了就拒绝（见[外壳](#外壳)）。
 - nsh 给 `run_app` 的应用文字大小（引擎里的 `set_font_scale` 或等价的）以后，接上设置里的文字大小。
 - Windows 的 Ctrl+Q：nsh 不用应用菜单也接它（或让应用绑）以后，去掉 `win32.rs` 的 `WH_GETMESSAGE` hook。
+- longbridge/nsh#3679（Linux 上 nsh 开窗口时也给它加上 `.nsh-dark`）修了以后，去掉 `gtk.rs` 的 `follow_scheme`：现在只在外观变化时才加，暗色下
+  新开窗口的右键菜单、下拉菜单是亮色。
 - Linux 的 SIGTERM 现在由 nsh 直接关窗口：nsh 让它也经过 `on_quit_request` 以后，写信窗口就能先存（见[后台运行 / 退出](background.md#退出)）。

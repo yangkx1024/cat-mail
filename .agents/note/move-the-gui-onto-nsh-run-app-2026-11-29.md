@@ -32,7 +32,8 @@ nsh 0.7 的 window model v2（longbridge/nsh#2307）让 `run_app` 的根成了�
 - `shell/app.rs`（新）：`run_app` 的根 `Catmail`、主窗口和写信窗口、`QuitMode::Explicit`、`on_quit_request`、
   `on_reopen`、`on_app_quit`、退出流程、常驻、后来的启动交来的请求、跟随设置设 `set_tokens` / `set_color_scheme`。
 - `shell/locals.rs`（新）：`local::<T>()`。`shell/mod.rs` 只剩进程级的设置、主题、MCP、对主窗口的请求和 `in_app` 队列。
-- `gtk.rs`、`appkit.rs`、`win32.rs` 只剩主线程的部分：Linux 占用 app id、SIGHUP / SIGINT、失焦手势、Wayland 激活令牌；
+- `gtk.rs`、`appkit.rs`、`win32.rs` 只剩主线程的部分：Linux 占用 app id、SIGHUP / SIGINT、失焦手势、Wayland 激活令牌、
+  给每个窗口补 `.nsh-dark`（nsh 只在外观变化时加，暗色下新开窗口的菜单是亮色，用户手动发现）；
   macOS 在 `run_app` 前装通知 delegate、Sparkle、失焦 monitor、登录启动的判断，菜单栏改用 `set_application_menu`，
   激活策略；Windows 的 message-only 窗口（建好之前交的事排队）和 Ctrl+Q hook。删掉了 AppKit 的 `TerminateLater` 流程、
   Win32 的子类化与会话处理。

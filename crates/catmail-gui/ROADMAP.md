@@ -44,7 +44,9 @@ Win32 和 WebView2。它起初是
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）
-- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）。⚠️ 文字大小见上
+- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）。⚠️ 文字大小见上。⚠️ Linux 上 nsh 只在
+      外观变化时给自己的窗口加 `.nsh-dark`，窗口打开时不加，菜单（右键菜单、下拉菜单）就是亮色：`gtk.rs` 按 GTK 的
+      `prefer-dark` 设置给每个窗口补上（longbridge/nsh#3679）
 - [x] 图标：Heroicons SVG，`include_str!` 后用 nsh 的 `svg` 画，`currentColor` 跟随文字色（`icons.rs`）
 
 ## P2 侧栏（gui.md「侧栏」）
