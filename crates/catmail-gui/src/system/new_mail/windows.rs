@@ -3,8 +3,7 @@
 //! a click brings the tag back.
 
 use catmail_frontend::new_mail::Notice;
-use catmail_frontend::system::notifications;
-use catmail_frontend::system::tray::LIGHT_ICON;
+use catmail_frontend::system::notifications::{self, APP_ICON};
 
 use crate::shell;
 
@@ -15,7 +14,7 @@ const ICON_SIZE: u32 = 96;
 /// clicks. On the main thread, before its loop runs: a click that launched the app comes
 /// then.
 pub fn install() {
-    let png = crate::system::svg::pixmaps(LIGHT_ICON, &[ICON_SIZE])
+    let png = crate::system::svg::pixmaps(APP_ICON, &[ICON_SIZE])
         .pop()
         .and_then(|drawn| {
             drawn

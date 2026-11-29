@@ -3,7 +3,7 @@
 [← 架构](../architecture.md)
 
 > 状态：常驻与单实例唤起、引擎自己发现睡眠、GUI 听系统唤醒、新邮件事件与系统通知（Linux / macOS / Windows）、
-> 托盘（Linux StatusNotifierItem / macOS 状态栏与 Dock 角标 / Windows 通知区域）、`--background`、开机启动
+> 托盘（nsh 的：Linux StatusNotifierItem / macOS 状态栏与 Dock 角标 / Windows 通知区域）、`--background`、开机启动
 > （macOS / Linux / Windows）均已实现。⚠️ Windows 的托盘、toast 和开机启动还没在真机上确认过。
 
 GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘、再次启动或通知回到窗口。
@@ -53,8 +53,8 @@ GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘�
 引擎一直运行到应用退出；视图用 `engine::opened` 等它打开。外壳（`shell/`）另外记着主窗口、写信窗口、托盘和通知
 对主窗口的请求（`Ask`），以及主窗口上次的位置。
 
-不依赖窗口的事件订阅在引擎打开时启动：新邮件通知（`system/new_mail/`，见[新邮件](#新邮件)）、托盘（`system/tray/`，见
-[托盘](#托盘)）。它们不存 `MailClient`：启动时订阅一次事件，之后每次用到都从 `engine::open` 取（引擎没打开或已在
+不依赖窗口的事件订阅在引擎打开时启动：新邮件通知（`system/new_mail/`，见[新邮件](#新邮件)，在主线程上）、托盘
+（`system/tray/`，见[托盘](#托盘)，在应用的根里）。它们不存 `MailClient`：启动时订阅一次事件，之后每次用到都从 `engine::open` 取（引擎没打开或已在
 退出时是 `None`），退出后也就不再发出注定得到 `Error::Closed` 的调用。引擎关闭时事件流结束，它们的循环随之停下。
 
 主窗口关闭时它的视图和视图线程随之结束：列表、读信区、图片都释放，WebKit 的渲染进程也退出。重新打开时新建
@@ -69,8 +69,8 @@ GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘�
 时退出；否则常驻。常驻 2 秒后（视图线程放掉
 它们持有的东西之后）在另一个线程上调一次 glibc 的 `malloc_trim(0)`（`catmail_frontend::system::memory::release_freed`，只在
 Linux glibc 上，其他平台什么也不做）：glibc 的堆只能从顶上缩，释放的内存夹在仍在用的块之间，留在进程里。
-`unsafe_code` 因此在 frontend 里是 `deny` 而不是 `forbid`，由 `memory` 模块单独放行（还有 macOS 的状态栏，见
-[托盘](#托盘)，以及 macOS 的登录项 `autostart/macos.rs`）。
+`unsafe_code` 因此在 frontend 里是 `deny` 而不是 `forbid`，由 `memory` 模块单独放行（还有 macOS 的登录项
+`autostart/macos.rs`）。
 
 实测（release，真实账户，Linux），单位 MB，RSS / PSS：
 
@@ -298,61 +298,54 @@ toast 的 `launch` 是 tag，点击原样带回，同 macOS 一样交给 `shell:
 
 ## 托盘
 
-GUI 的 `system/tray/` 在引擎打开时启动，有窗口时、常驻时都在。`tray/mod.rs` 数未读、在后台把图标画成像素；
-`linux.rs`、`macos.rs`、`windows.rs` 把画好的图标和未读数交给 frontend 里各平台的托盘项。不依赖 UI 库的部分在
-`catmail_frontend::system::tray`：菜单（`MENU`、`Command`）、提示文字、角标的文字和带角标的 SVG（`badged`）、按平台给出
-图标的样子和尺寸（`icon`，图标的 SVG 在 `crates/catmail-frontend/assets/app-icon/`）、什么时候数、什么时候画、
-画哪个（`TrayModel`）、Linux 的 StatusNotifierItem（`tray::linux`，ksni 本来就不依赖 UI 库）、macOS 的状态栏项
-（`tray::macos`，AppKit 本身）、Windows 的通知区域图标（`tray::windows`，Win32）。
+托盘是 nsh 的（`set_tray`），在应用的根里设置：GUI 的 `system/tray/` 在引擎打开时由根启动（`Parts::engine_opened_in_app`），
+挂在根那个看不见的宿主窗口上，有窗口时、常驻时都在，直到应用退出。不依赖 UI 库的部分在 `catmail_frontend::system::tray`：
+菜单（`MENU`、`Command`）和托盘在各平台的样子（`Panel::look`：图标的 SVG、旁边的文字、提示文字；`badged` 画角标，
+模板图在 `crates/catmail-frontend/assets/app-icon/catmail-menu-bar.svg`）。两种样子在每个平台上都有单测。
 
 - **未读数**：`MailClient::count_unread_in_inboxes` 把各账户 INBOX（Gmail：INBOX 标签）的 `unread_count` 加起来，
-  一次读。侧栏要重读的事件（`Refresh::after(..).sidebar`：消息、文件夹、账户的变化，漏掉事件）都重数；数没变
-  就不重画。托盘注册上了才开始数：没有托盘的桌面不读。
-- **图标**（Linux、Windows）：应用图标（`app-icon/` 的亮色或暗色版本）右上角叠一个红色角标写着未读数，超过 99 写
-  "99+"，没有未读就不画。拼成一个 SVG，用 resvg（nsh-core 已经带着，另开 `text` 画数字）在另一个线程上画成
-  22、32、64 像素，由托盘挑合适的。提示文字是"N unread messages"。亮暗跟随 portal 的 `color-scheme`，即桌面的
-  外观而不是应用的，常驻时也跟随。
-  - 画也一次一个：后台的两次绘制可能先后颠倒，旧的数字盖掉新的之后就一直错着；画的途中又有变化，画完按当时的
-    数字和外观再画一次。记着上次画的 SVG，同样的不再画，只更新数字。
-  - 数字用 `sans-serif`：fontdb 从 fontconfig 的别名里取，可能是没装的字体（Ubuntu 上就是），这时依次换成常见的
-    无衬线字体，再没有就用任意一个装了的。
-- **点击图标**打开主窗口（macOS 上打开菜单）；**菜单**："Open catmail"、"New message"、"Sync now"、"Quit"。都转成
-  `Command`，经 channel 回到主线程（`shell::chose`）：
-  - 打开：`shell::show_at`，与点击通知相同。
+  一次读。侧栏要重读的事件（`Refresh::after(..).sidebar`：消息、文件夹、账户的变化，漏掉事件）都重数，一次只数一次
+  （`Coalesce`），数的途中又要数就在数完后再数；数放在 signal 里，数没变就不重设托盘。第一次数完才显示托盘。nsh 不说桌面有没有托盘，所以总是数，
+  一次读的开销可以忽略。
+- **图标**：单色的模板图（信封和猫爪），nsh 按面板的颜色涂：macOS 由系统按菜单栏着色，Windows 按任务栏的亮暗
+  （设置 › 个性化 › 颜色的"Windows 模式"）涂白或黑、变了再涂，Linux 按 portal 的 `color-scheme` 涂白或黑。都跟桌面
+  的外观，不跟应用的。
+  - macOS：未读数是状态栏项的标题，写在图标右边；同一个数也作 Dock 图标的角标（nsh 的 `set_badge`，Mail.app 的做法；
+    写的是整数，不截成"99+"）。`set_badge` 在 Linux、Windows 上会设启动器和任务栏的角标，那里数字已经在托盘图标上，
+    不调。
+  - Linux、Windows：未读数挖空在图标右上角的圆角角标里（`badged`），超过 99 写"99+"，没有未读就是模板图本身。
+    Windows 的通知区域不显示图标旁的文字，Linux 上只有认 `XAyatanaLabel` 的面板（GNOME 的 AppIndicator 扩展、
+    Unity、MATE、Budgie）显示，KDE、Waybar 等只显示图标，所以数字放在图标上；不再另设标题，否则 GNOME 上会出现
+    两次。有角标时信封缩小到左下角，角标周围挖一圈空隙，16 像素下个位数还认得出。
+  - 数字是自己的路径（0–9 和"+"，笔画描边），不是 `<text>`：nsh 用系统字体画 SVG 里的文字，`sans-serif` 可能指向
+    没装的字体（Ubuntu 上就是），角标就是空的。
+  - ⚠️ Linux 上 nsh 只在设置托盘时按系统的亮暗涂模板，之后不跟（Windows 上它会重涂）：`tray/linux.rs` 在主线程上听
+    portal 的 `color-scheme` 变化，变了就转到根里重设托盘，涂成什么颜色仍由 nsh 读（longbridge/nsh#3685）。启动时也读
+    一次、回复到了重设一次：portal 回复之前 nsh 用 GTK 自己的设置，很多桌面上和 portal 不一致，登录自启动时 portal
+    回复晚，第一次设的托盘会一直是错的颜色。nsh 启动时先发请求，portal 按顺序回复，我们的回复到时 nsh 已经有值。
+- **提示文字**：macOS 是"N unread messages"；Linux、Windows 前面再加一行应用名，那里只有图标，看不出是哪个应用。
+- **点击图标**打开主窗口（macOS 上打开菜单，状态栏项都是这样）；**菜单**："Open catmail"、"New message"、"Sync now"、
+  "Quit"。都在根里直接执行（`shell::chose`），不再经主线程转一次：
+  - 打开：`app::show`，与点击通知、再次启动相同。Linux 上 nsh 收下面板给的 XDG 激活令牌，下一次激活窗口时用，主窗口
+    因此在 Wayland 上拿得到焦点。
   - 写邮件：主窗口开着就在它里面写（与 Ctrl N 相同，用当前账户）；关着就记下，打开主窗口，新的邮箱读完文件夹
     后再写。
   - 同步：`MailClient::sync_now`，不论主窗口开着与否，与 Sync 按钮相同（见[同步 / 后台同步](sync.md#后台同步与-idle)）。
-  - Quit：`shell::quit`，与 Ctrl Q 相同。
-- **Linux** 用 `ksni`（StatusNotifierItem，纯 D-Bus，不依赖 GTK 主循环），用 `async-io` 运行时，与依赖树里已有的
-  zbus 同一个，不引入 tokio。KDE、装了 AppIndicator 扩展的 GNOME、waybar 等都显示它；没有 StatusNotifierWatcher
-  （GNOME 没装扩展）就不显示，记一条日志，靠再次启动唤起。托盘给的 XDG 激活令牌（`ksni::current_xdg_activation_token`，
-  KDE 可能晚到一点，等 1 ms 再取一次）随命令传给外壳，主窗口用它获得焦点。测试里不注册（`cfg(test)`）。
-- **macOS** 直接用 AppKit（`objc2-app-kit`）：`NSStatusItem` 的按钮放图标，菜单是 `NSMenu`，菜单项的 target 是一个
-  只转发命令的小类（`define_class!`，tag 是在 `MENU` 里的位置），`Item` 留着它（菜单项不 retain target）。都在主
-  线程上。图标由前端画好交过来（`Template`：预乘 alpha 的 RGBA，AppKit 位图的格式）。
-  - 图标是单色的模板图（`app-icon/catmail-menu-bar.svg`：信封和猫爪），系统按菜单栏的亮暗、强调色着色，
-    不用跟外观重画，只画一次（18、36 像素，18 pt 的 1x、2x）。未读数是按钮的标题，写在图标右边，与 Linux 角标
-    同样的文字；提示文字相同。
-  - 同一个数也作 Dock 图标的角标（`NSDockTile::badgeLabel`，Mail.app 的做法）。
-  - 没有用 `tray-icon`：它在 macOS 上也是这些 AppKit 调用，外加 `muda` 的菜单和它自己的事件循环约定；直接写只有
-    一百多行，图标、标题、角标都由我们决定。
-  - `define_class!`、位图的缓冲区要 `unsafe`，由 `catmail_frontend::system::tray` 对 `macos` 模块单独放行。
+  - Quit：`app::quit`，与 Ctrl Q 相同，退出原因 `tray`。
+- **退出**：图标随根的宿主窗口一起拿掉，nsh 退出时先关这个窗口再结束循环。以前自己的 Windows 实现要在进程结束前
+  自己拿掉，否则图标要等鼠标划过才消失。
+- **Linux** 是 nsh 自己用 GIO 在会话总线上实现的 StatusNotifierItem 和 dbusmenu，面板晚启动或重启都会重新注册。
+  KDE、装了 AppIndicator 扩展的 GNOME、Waybar 等都显示它；没有 StatusNotifierWatcher（GNOME 没装扩展）就不显示，
+  靠再次启动唤起。Flatpak 里要占用一个确切的名字，见[打包](packaging.md#图形界面flatpak)。
+- **Windows** 是 nsh 的 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`），挂在根的宿主窗口上：单击、回车、空格打开
+  主窗口，右键、Shift+F10 弹出菜单；Explorer 重启后图标重新加上；缩放变了重画。⚠️ 以前自己的实现在单击的当下就
+  拿前台，nsh 等命令转到根里再拿，可能已经没有拿前台的权利；"Open catmail" 也不再是粗体。要在真机上确认。
 
-- **Windows** 直接用 Win32 的 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`），没有用 nsh 的托盘：它挂在某个视图的
-  窗口上，常驻时没有视图。都在主线程上，消息经主线程的消息循环来。
-  - 图标挂在托盘项自己的隐藏顶层窗口上：Explorer 重启后广播 `TaskbarCreated`（图标都忘了，再加一次），颜色变了
-    发 `WM_SETTINGCHANGE`（`ImmersiveColorSet`），只收消息的窗口都收不到。这两个和 `WM_DPICHANGED` 是 sent 的，
-    可能在托盘项调用通知区域的途中进来，所以转成自己队列里的消息再处理，不重入托盘项的状态。
-  - 图标是带角标的应用图标，按任务栏的亮暗（设置 › 个性化 › 颜色的"Windows 模式"，`SystemUsesLightTheme`）选亮色
-    或暗色版，不是应用的外观。小图标的尺寸随缩放（`SM_CXSMICON`，100 % 时 16 像素），所以画成 16 到 48 像素的
-    几种，托盘项挑不小于当前尺寸的最小那个，缩放变了再挑。通知区域可能一直用交给它的图标，旧的在新的换上之后
-    才销毁。
-  - 提示文字两行：应用名和"N unread messages"，通知区域只靠它说这是哪个应用。
-  - 单击（`NIN_SELECT`）和键盘的回车、空格打开主窗口；右键、Shift+F10 弹出 Win32 的菜单（`TrackPopupMenuEx`），
-    "Open catmail" 粗体，是单击做的事。弹出前把托盘项的窗口放到前面（否则点别处菜单不关），之后发一条
-    `WM_NULL`（KB135788）。单击时也先拿前台：点托盘图标让应用有权拿前台，等命令转到主线程再拿可能已经没了。
-    ⚠️ 菜单的亮暗跟着 nsh 最后一次给进程设的菜单主题（`SetPreferredAppMode`，未公开），不跟任务栏。
-  - 进程结束后留下的图标要等鼠标划过才消失，所以收尾时先拿掉它（`shell::Parts::stopped`，`tray::stop`），再关引擎。
+**为什么换成 nsh 的**：以前不用它，因为它挂在某个视图的窗口上，常驻时没有视图；`run_app` 下根一直在，这个理由
+没了。换过来以后三个平台各自的托盘实现（ksni、AppKit 的 `NSStatusItem`、Win32 的通知区域，一千多行，大半是
+`unsafe`）都删掉了，彩色的带角标图标换成单色的模板图（用户接受），菜单的命令直接在根里执行。考虑过三种显示未读数
+的办法：都学 macOS 只写在图标旁边（Windows、KDE、Waybar 上就看不到数字）、只在有未读时换成带点的图标（看不到
+几封），和现在的按平台分开：macOS 写在旁边，别处挖在图标上，每个面板上都看得到数字。
 
 ## 退出
 

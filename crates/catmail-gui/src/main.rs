@@ -96,14 +96,13 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             #[cfg(target_os = "linux")]
             system::update::start();
         },
-        // The tray and the notifications follow the engine, and it hears of wakes.
+        // The notifications follow the engine, and it hears of wakes.
         engine_opened: || {
             system::new_mail::start();
-            system::tray::start();
             system::wake::follow();
         },
-        // Windows shows a tray icon left behind until the pointer crosses it.
-        stopped: system::tray::stop,
+        // nsh's tray, from the app's root. It goes with the root's window as the app quits.
+        engine_opened_in_app: system::tray::start,
     };
     let settings = config_dir.map(SettingsFile::new);
     let code = shell::run(builder, requests, settings, hidden, parts);

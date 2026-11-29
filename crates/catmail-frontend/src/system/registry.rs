@@ -1,12 +1,12 @@
 //! The current user's registry on Windows (`HKEY_CURRENT_USER`): what opening at login,
-//! the toasts' registration and the tray's appearance read and write.
+//! the toasts' registration read and write.
 
 use std::io;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
-    RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -51,11 +51,6 @@ pub fn read_string(key: &str, name: &str) -> io::Result<Option<String>> {
 
 pub fn read_binary(key: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     read(key, name, RRF_RT_REG_BINARY)
-}
-
-pub fn read_dword(key: &str, name: &str) -> io::Result<Option<u32>> {
-    let bytes = read(key, name, RRF_RT_REG_DWORD)?;
-    Ok(bytes.and_then(|bytes| Some(u32::from_le_bytes(bytes.try_into().ok()?))))
 }
 
 /// Sets a string, making the key if it is missing; `None` names the key's default value.
@@ -165,7 +160,6 @@ mod tests {
         assert_eq!(read_string(&key, "").unwrap().as_deref(), Some("default"));
         test.write_binary("values", "mark", &[3, 0]);
         assert_eq!(read_binary(&key, "mark").unwrap(), Some(vec![3, 0]));
-        assert_eq!(read_dword(&key, "dword").unwrap(), None);
         delete_value(&key, "name").unwrap();
         delete_value(&key, "name").unwrap();
         assert_eq!(read_string(&key, "name").unwrap(), None);

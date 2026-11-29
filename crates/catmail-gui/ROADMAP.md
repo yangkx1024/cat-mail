@@ -139,9 +139,12 @@ Win32 和 WebView2。它起初是
 
 ## P9 常驻与系统集成（docs/architecture/background.md）
 
-- [x] 托盘：Linux 是 ksni（frontend 的 `system::tray::linux`），菜单 Open catmail、New message、Sync now、Quit。图标用 resvg
-      在另一个线程上画（nsh-core 已经带了 resvg，这里另外打开 `text` 画角标数字）。亮暗跟随 portal 的
-      `color-scheme`，即桌面的外观而不是应用的，常驻时也跟随
+- [x] 托盘：菜单 Open catmail、New message、Sync now、Quit。起初 Linux 是 ksni，图标用 resvg 画成带角标的应用图标；
+      迁到 `run_app` 后三个平台都换成 nsh 的托盘，见下面"托盘换成 nsh 的"
+- [x] **托盘换成 nsh 的**（`set_tray`，在应用的根里，#413 之后）：单色模板图，macOS 未读数写在旁边和 Dock 角标上，
+      Linux、Windows 挖空在图标的角标里（数字是自己的路径，不用系统字体）。⚠️ Linux 上 nsh 只在设置托盘时按系统的
+      亮暗涂一次，外壳听 portal 的 `color-scheme` 变化再设一次（`system/tray/linux.rs`，longbridge/nsh#3685）。⚠️ Flatpak 里要 `--own-name=org.kde.StatusNotifierItem-2-1`，
+      可能和别的 Flatpak 应用撞名（longbridge/nsh#3681）
 - [x] 关窗后常驻，重开时回到上次的位置（`shell::left_at`）。Quit（Ctrl+Q、托盘、SIGHUP / SIGINT / SIGTERM）先关写信
       窗口，第二个信号直接退出；日志记 `quitting reason=…`。⚠️ GTK 常驻时仍连着显示服务器
 - [x] 新邮件通知（Linux）：⚠️ nsh 的通知要经过视图的根，常驻时没有视图，改用 GLib 的 `GNotification`。点击走应用的 `open-mail` action，打开
@@ -213,8 +216,8 @@ Win32 和 WebView2。它起初是
       dispatch queue 上跑；输入框失焦自己用事件 monitor 做（同 Linux）。菜单栏、外观映射抄了 nsh `run_app` 的私有
       实现（停主循环原来也抄了，现在退出都经过 AppKit 的 `terminate:`，用不着了，#366），失焦两个后端各一份，宜由 nsh 提供（#248）。菜单栏有应用菜单（⌘Q 走退出流程）、Edit、Window（⌘W
       走窗口的关闭询问），点 Dock 图标唤回主窗口；信号用 `ctrlc`。快捷键提示用 nsh 的 `key_label`
-- [x] macOS 状态栏图标（frontend 的 `system::tray::macos`）：计数、绘制与 Linux 共用（`system/tray/mod.rs`），模板图用 resvg 画一次，
-      未读数写在图标旁和 Dock 角标上
+- [x] macOS 状态栏图标：计数与 Linux 共用（`system/tray/mod.rs`），模板图，未读数写在图标旁和 Dock 角标上。起初是
+      frontend 自己的 `NSStatusItem`，现在是 nsh 的托盘，Dock 角标是 nsh 的 `set_badge`
 - [x] macOS 窗口外框（`chrome.rs`，nsh 的 `TitleBarStyle::Hidden` 和 `window_drag`）：主窗口一体式，红绿灯在侧栏
       左上角、各栏顶部那一行里（52 pt，AppKit unified 工具栏给按钮的那一行高；主窗口通过 `controls_offset` 居中并
       与侧栏 12 pt 左边距对齐，写信窗口由 nsh 居中；高度从 `title_bar()` 读，longbridge/nsh#1068 已修），这一行按下
@@ -231,12 +234,12 @@ Win32 和 WebView2。它起初是
       系统唤醒（电源管理的回调）。⚠️ nsh 的 `AppView` 不让应用问关窗、定最小尺寸，也没有快捷键的入口，所以用子类化和
       消息循环补上；nsh 关掉最后一个窗口时 `PostQuitMessage`，外壳的循环不理它。迁到 `run_app` 后（#413）这些都
       没了，只剩 UI 线程上的 message-only 窗口和 Ctrl+Q 的 hook
-- [x] **Windows 托盘**（#109）：frontend 的 `system::tray::windows`，`Shell_NotifyIconW` 挂在自己的隐藏窗口上，带角标的
-      应用图标跟任务栏的亮暗，Win32 菜单。⚠️ nsh 的托盘挂在视图的窗口上，常驻时没有视图，所以不用它；菜单的亮暗
-      跟着 nsh 设给进程的菜单主题
+- [x] **Windows 托盘**（#109）：起初是 frontend 自己的 `Shell_NotifyIconW`，因为那时 nsh 的托盘挂在视图的窗口上、常驻时
+      没有视图；`run_app` 下根一直在，换成了 nsh 的（见上）
 - [x] **Windows 新邮件通知**：⚠️ nsh 的 toast 要经过视图的根，常驻时没有，同 macOS 由应用自己发：WinRT 的
       `ToastNotificationManager`，登记在 `HKCU\Software\Classes\AppUserModelId`，点击由自己的 COM 类收
       （frontend 的 `system::notifications`），不需要开始菜单快捷方式
 - [x] **Windows 开机启动**：frontend 的 `system::autostart`，`HKCU\…\Run`，`--background`
-- [ ] 在真机上确认 Windows 的托盘（单击拿前台、Explorer 重启、缩放）、toast（显示、点击、退出后点击启动）和开机启动
+- [ ] 在真机上确认 Windows 的托盘（nsh 的：单击后主窗口能拿到前台、Explorer 重启、缩放、退出时图标拿掉、角标在 16 像素
+      下的样子）、toast（显示、点击、退出后点击启动）和开机启动
 - [ ] Windows 打包（安装包、exe 里的图标；现在任务栏显示默认图标）

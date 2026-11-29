@@ -78,7 +78,7 @@
 关闭（`composer::Lifecycle`）、对邮件的命令作用于哪些邮件（`commands`）、发件箱的选择（`outbox`）、主题的推导与
 导入（`theme`）、读信区的正文页面（`html`：CSP 在正文之前、图片改写成读信区的 URL、纯文本转义、和注入脚本
 之间的消息协议、页面的图片请求什么时候应答）、设置文件、单实例、托盘的角标等。`catmail-gui` 自己只测不经窗口的几处：页面
-高度和深浅、主题到 nsh token 的映射、图标、托盘的绘制。
+高度和深浅、主题到 nsh token 的映射、图标。
 
 窗口本身由 `catmail-gui` 的 `src/tests/` 无头驱动（nsh-testing 的 `Headless`，真实的 nsh 引擎和布局，不画图），
 连 testkit 的假 IMAP / SMTP 服务器，像用户那样按、打字、右键选菜单、回答对话框，再看窗口里显示什么、服务器

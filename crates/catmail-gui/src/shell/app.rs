@@ -186,6 +186,7 @@ pub(super) fn Catmail() -> impl IntoElement {
             engine::opened_with(builder.open_async().await);
             match engine::open() {
                 Some(client) => {
+                    under_root(parts().engine_opened_in_app);
                     let _ = super::on_main(move || {
                         (parts().engine_opened)();
                         super::serve_agents(client);
@@ -224,10 +225,16 @@ pub(super) fn restyle() {
 }
 
 /// Runs `future` under the app's root: on until the app quits, whatever window started it.
-fn in_root(future: impl Future<Output = ()> + 'static) {
+pub(crate) fn in_root(future: impl Future<Output = ()> + 'static) {
+    under_root(|| drop(spawn(future)));
+}
+
+/// Runs `f` under the app's root: what it makes (tasks, signals, effects) lasts until the
+/// app quits.
+fn under_root(f: impl FnOnce()) {
     match ROOT.get() {
-        Some(root) => root.run(|| drop(spawn(future))),
-        None => drop(spawn(future)),
+        Some(root) => root.run(f),
+        None => f(),
     }
 }
 
@@ -596,7 +603,6 @@ async fn exit(reason: QuitReason, then: Option<fn()>) {
     if let Some(main) = MAIN.take() {
         main.close();
     }
-    let _ = super::on_main(parts().stopped).await;
     // Off this thread: the windows' last turns don't wait for the MCP server's requests
     // nor for the engine.
     let _ = super::tasks::off_thread(move || shut_down(reason, then)).await;
@@ -607,9 +613,6 @@ async fn exit(reason: QuitReason, then: Option<fn()>) {
 /// second signal cut it short. From the engine's thread as nsh stops the app, or the main
 /// thread once its run is over (whose quit state is empty: the platform's).
 fn finish() {
-    if !FINISHED.load(Ordering::SeqCst) {
-        toolkit::invoke(|| (parts().stopped)());
-    }
     shut_down(quitting().unwrap_or(QuitReason::Platform), None);
 }
 

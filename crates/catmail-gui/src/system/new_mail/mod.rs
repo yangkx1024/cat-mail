@@ -94,6 +94,6 @@ fn clicked(tag: &str) {
         "new mail's notification clicked"
     );
     if let Some(target) = target {
-        shell::show_at(target.destination(), None);
+        shell::show_at(target.destination());
     }
 }
