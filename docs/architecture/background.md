@@ -469,8 +469,8 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
     `RequestBackground`（`autostart`，`commandline` 是 `catmail-gui --background`），portal 写出
     `flatpak run --command=catmail-gui net.yangkx.catmail --background`。portal 不提供读的接口，沙箱也看不到
     那个文件，所以它最后一次的答复记在应用的配置目录里（空文件 `open-at-login`），当作状态读。配置目录是
-    设置文件所在的那个，外壳启动时告诉 `autostart`（`use_config_dir`），不由 `autostart` 自己再找一遍：
-    `CATMAIL_CONFIG_DIR` 因此对它同样有效。在应用之外
+    设置文件所在的那个，设置页每次调 `autostart` 时作为参数传进去（外壳的 `config_dir`），不由 `autostart`
+    自己再找一遍，也不存在 frontend 的全局变量里：`CATMAIL_CONFIG_DIR` 因此对它同样有效。在应用之外
     关掉的（桌面的自启动设置、应用的后台权限），开关仍显示开着，再按一次就问 portal；不允许后台运行时 portal
     答复没有 autostart，开关关上并报错；用户关掉 portal 的对话框则什么也不变。portal 在按调用者和
     `handle_token` 命名的请求对象上答复：先订阅它的 `Response` 再调用，否则答复可能先到。接下请求的

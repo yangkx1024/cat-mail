@@ -5,10 +5,11 @@
 //! it off in System Settings › General › Login Items, the desktop's autostart settings,
 //! or Settings › Apps › Startup, so it is read from there each time rather than kept in
 //! the settings file (where it can't be read, in the Flatpak, the portal's last answer is
-//! kept: [`use_config_dir`]). See docs/architecture/background.md.
+//! kept in the app's configuration folder, which the caller passes). See
+//! docs/architecture/background.md.
 
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use thiserror::Error;
 
@@ -39,17 +40,19 @@ mod platform;
     windows
 )))]
 mod platform {
+    use std::path::Path;
+
     use super::{Error, State};
 
-    pub fn available() -> bool {
+    pub fn available(_config: Option<&Path>) -> bool {
         false
     }
 
-    pub fn state() -> State {
+    pub fn state(_config: Option<&Path>) -> State {
         State::Off
     }
 
-    pub fn set(_on: bool) -> (State, Result<(), Error>) {
+    pub fn set(_config: Option<&Path>, _on: bool) -> (State, Result<(), Error>) {
         let why = Error("Opening at login isn't available here.".into());
         (State::Off, Err(why))
     }
@@ -73,37 +76,28 @@ pub enum State {
 #[error("{0}")]
 pub struct Error(String);
 
-/// The app's configuration folder (the settings file's), as the shell found it.
-static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-/// Where the app keeps its configuration, told once at launch, before [`state`] or
-/// [`set`]: what opening at login must remember itself goes there. Without it, the
-/// Flatpak can't open at login.
-pub fn use_config_dir(dir: PathBuf) {
-    if CONFIG_DIR.set(dir).is_err() {
-        tracing::warn!("the configuration folder was told twice; the first one stays");
-    }
-}
+// Each takes `config`, the app's configuration folder (the settings file's): what opening
+// at login must remember itself goes there. Only the Flatpak needs one.
 
 /// Whether the app can open at login here: on macOS 13 and later, from its bundle (a
 /// binary run on its own, as by `cargo run`, has no login item); on Linux with a
-/// configuration folder (in the Flatpak, the app's: [`use_config_dir`]); on Windows always.
-pub fn available() -> bool {
-    platform::available()
+/// configuration folder (in the Flatpak, `config`); on Windows always.
+pub fn available(config: Option<&Path>) -> bool {
+    platform::available(config)
 }
 
 /// Whether the app opens at login now; `Off` where it can't. Waits for a change under
 /// way.
-pub fn state() -> State {
-    one_at_a_time(platform::state)
+pub fn state(config: Option<&Path>) -> State {
+    one_at_a_time(|| platform::state(config))
 }
 
 /// Turns opening at login on or off: what it is afterwards, and whether the system
 /// did as asked. One that [`State::NeedsApproval`] opens the system's list of login
 /// items (startup apps on Windows), where it is allowed. A blocking call to the system, which may also tell the
 /// user it added a login item.
-pub fn set(on: bool) -> (State, Result<(), Error>) {
-    one_at_a_time(|| platform::set(on))
+pub fn set(config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
+    one_at_a_time(|| platform::set(config, on))
 }
 
 /// Runs `f` while no other change or reading of the login item runs. A change runs on a

@@ -15,23 +15,23 @@ use super::{Error, State, portal};
 /// The entry's `Name`, as the desktop's autostart settings list it.
 const NAME: &str = "catmail";
 
-pub fn available() -> bool {
+pub fn available(config: Option<&Path>) -> bool {
     if crate::in_flatpak() {
-        return portal::available();
+        return portal::available(config);
     }
     entry_path().is_some()
 }
 
-pub fn state() -> State {
+pub fn state(config: Option<&Path>) -> State {
     if crate::in_flatpak() {
-        return portal::state();
+        return portal::state(config);
     }
     entry_path().map_or(State::Off, |path| state_of(&path))
 }
 
-pub fn set(on: bool) -> (State, Result<(), Error>) {
+pub fn set(config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
     if crate::in_flatpak() {
-        return portal::set(on);
+        return portal::set(config, on);
     }
     let Some(path) = entry_path() else {
         let why = Error("There's no configuration folder to put the autostart entry in.".into());

@@ -36,24 +36,28 @@ const KEYS: Keys = Keys {
     approved: APPROVED,
 };
 
-pub fn available() -> bool {
+pub fn available(_config: Option<&Path>) -> bool {
     std::env::current_exe().is_ok()
 }
 
-pub fn state() -> State {
+pub fn state(_config: Option<&Path>) -> State {
+    now()
+}
+
+fn now() -> State {
     KEYS.state().unwrap_or_else(|e| {
         tracing::warn!(error = %e, "couldn't read whether the app opens at login");
         State::Off
     })
 }
 
-pub fn set(on: bool) -> (State, Result<(), Error>) {
+pub fn set(_config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
     let done = std::env::current_exe().and_then(|exe| KEYS.set(on, &exe));
     let done = done.map_err(|e| {
         tracing::warn!(on, error = %e, "couldn't change opening at login");
         Error(e.to_string())
     });
-    let state = state();
+    let state = now();
     if on && state == State::NeedsApproval {
         open_startup_apps();
     }

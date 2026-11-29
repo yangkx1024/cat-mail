@@ -1,5 +1,7 @@
 //! The app's login item (`SMAppService.mainApp`), and its launch's Apple Event.
 
+use std::path::Path;
+
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyClass;
@@ -22,14 +24,18 @@ const LAUNCHED_AS_LOGIN_ITEM: u32 = code(b"lgit");
 /// `keySenderPIDAttr`.
 const SENDER_PID: u32 = code(b"spid");
 
-pub fn available() -> bool {
+pub fn available(_config: Option<&Path>) -> bool {
+    has_login_item()
+}
+
+fn has_login_item() -> bool {
     // macOS 13's: the deployment target is 12, where looking the class up would panic.
     AnyClass::get(c"SMAppService").is_some() && NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
 fn service() -> Option<Retained<SMAppService>> {
-    // SAFETY: the class exists (`available`); the main bundle's service, made fresh.
-    available().then(|| unsafe { SMAppService::mainAppService() })
+    // SAFETY: the class exists (`has_login_item`); the main bundle's service, made fresh.
+    has_login_item().then(|| unsafe { SMAppService::mainAppService() })
 }
 
 fn state_of(service: &SMAppService) -> State {
@@ -41,11 +47,15 @@ fn state_of(service: &SMAppService) -> State {
     }
 }
 
-pub fn state() -> State {
+pub fn state(_config: Option<&Path>) -> State {
+    now()
+}
+
+fn now() -> State {
     service().map_or(State::Off, |service| state_of(&service))
 }
 
-pub fn set(on: bool) -> (State, Result<(), Error>) {
+pub fn set(_config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
     let Some(service) = service() else {
         return (State::Off, Err(Error("This app has no login item.".into())));
     };
@@ -82,7 +92,7 @@ pub fn set(on: bool) -> (State, Result<(), Error>) {
 /// login item is on, and another launch shows it.
 pub fn launched_at_login() -> bool {
     let opened = opened_as_login_item();
-    let at_login = opened.unwrap_or_else(|| state() == State::On);
+    let at_login = opened.unwrap_or_else(|| now() == State::On);
     // Said in the log, for telling a login's launch from the others on a real login.
     tracing::info!(?opened, at_login, "launched");
     at_login
