@@ -22,7 +22,10 @@
 - **Dock 角标**用 nsh 的 `set_badge`，只在 macOS 上调（Linux、Windows 上它设启动器、任务栏的角标，数字已经在托盘图标
   上）。它写整数，Dock 上不再截成"99+"。
 - **Linux 的亮暗**：nsh 只在设置托盘时按系统的亮暗涂一次，所以听 portal `color-scheme` 的变化，变了就重设托盘；
-  颜色仍由 nsh 读，外壳不读值，也不在启动时读一次。已提上游 longbridge/nsh#3685。
+  颜色仍由 nsh 读，外壳不读值。启动时也读一次，回复到了就重设：portal 回复之前 nsh 用 GTK 自己的设置当系统的亮暗，
+  很多桌面上它和 portal 不一致，登录自启动时 portal 刚被拉起、回复晚，第一次数完未读设的托盘就会一直是错的颜色
+  （codex 的审查指出；`/simplify` 时一度去掉了这次读取）。nsh 启动时先发请求，portal 按顺序回复，我们的回复到时
+  nsh 已经有值。已提上游 longbridge/nsh#3685。
 - **Flatpak**：nsh 占用 `org.kde.StatusNotifierItem-<pid>-<n>`，以前 ksni 在 Flatpak 里用连接的唯一名注册、不占名字。
   manifest 加了 `--own-name=org.kde.StatusNotifierItem-2-1`（沙箱里应用的进程是 2，实测）；和别的 Flatpak 应用撞名
   的问题提给了上游 longbridge/nsh#3681。
@@ -46,5 +49,7 @@
     执行，打开主窗口和写信窗口。frontend 的角标、两种样子、菜单有单测。
   - Linux 上以 `--background` 跑起来，从会话总线读到托盘项、菜单、提示文字和 16/24/32 像素的图标；把未读数临时设成 42，
     读到的图标里有角标和数字。
+  - 启动时的亮暗：在单独的会话总线上放一个晚 0.8 秒才回复"暗色"的假 portal（GTK 默认亮色）。去掉启动时那次读取，
+    图标停在黑色；加上后是白色；portal 立刻回复时两者都是白色。这个时序要真的 portal 和 nsh，没有写成自动测试。
   - Windows（mingw）和 macOS（只做类型检查）交叉跑了 clippy，Windows 的 frontend 测试在 wine 里过了。
   - ⚠️ 还没在 Windows、macOS 真机上看过，Flatpak 包没有重新打。

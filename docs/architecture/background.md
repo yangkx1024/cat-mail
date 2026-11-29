@@ -320,7 +320,9 @@ toast 的 `launch` 是 tag，点击原样带回，同 macOS 一样交给 `shell:
   - 数字是自己的路径（0–9 和"+"，笔画描边），不是 `<text>`：nsh 用系统字体画 SVG 里的文字，`sans-serif` 可能指向
     没装的字体（Ubuntu 上就是），角标就是空的。
   - ⚠️ Linux 上 nsh 只在设置托盘时按系统的亮暗涂模板，之后不跟（Windows 上它会重涂）：`tray/linux.rs` 在主线程上听
-    portal 的 `color-scheme` 变化，变了就转到根里重设托盘，涂成什么颜色仍由 nsh 读（longbridge/nsh#3685）。
+    portal 的 `color-scheme` 变化，变了就转到根里重设托盘，涂成什么颜色仍由 nsh 读（longbridge/nsh#3685）。启动时也读
+    一次、回复到了重设一次：portal 回复之前 nsh 用 GTK 自己的设置，很多桌面上和 portal 不一致，登录自启动时 portal
+    回复晚，第一次设的托盘会一直是错的颜色。nsh 启动时先发请求，portal 按顺序回复，我们的回复到时 nsh 已经有值。
 - **提示文字**：macOS 是"N unread messages"；Linux、Windows 前面再加一行应用名，那里只有图标，看不出是哪个应用。
 - **点击图标**打开主窗口（macOS 上打开菜单，状态栏项都是这样）；**菜单**："Open catmail"、"New message"、"Sync now"、
   "Quit"。都在根里直接执行（`shell::chose`），不再经主线程转一次：
