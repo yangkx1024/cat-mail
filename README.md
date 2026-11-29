@@ -5,7 +5,7 @@
 
 用 Rust 编写的跨平台邮件客户端，同时提供图形界面（`catmail-gui`）和命令行（`catmail`）。
 
-> 早期开发中：图形界面已发布 macOS 磁盘映像与 Linux Flatpak，Windows 目前仅提供命令行；接口与数据库结构仍可能变化。
+> 早期开发中：图形界面已发布 macOS 磁盘映像与 Linux Flatpak，Windows 目前只发布命令行（图形界面可从源码构建）；接口与数据库结构仍可能变化。
 
 ## 特点
 
@@ -49,7 +49,7 @@
   - 命令行：`catmail-<版本>-aarch64-macos.tar.gz`。
   - 密码保存在系统钥匙串中。
 - **Windows**
-  - 暂无安装包，目前仅提供命令行，可从源码构建。
+  - 暂无安装包，目前仅提供命令行；图形界面可从源码构建（`cargo build --release -p catmail-gui`，需要 WebView2 运行时，Windows 11 自带），还没有托盘和通知。
 
 ### 图形界面
 
@@ -172,7 +172,7 @@ cargo test -p catmail-core --test dovecot --test submission
 | M3 | 草稿、SMTP 发信与 outbox、保存到已发送 | ✅ |
 | M4 | 离线操作队列、IDLE 推送与后台同步、草稿同步到服务器 | ✅ |
 | M5 | 图形界面（起初基于 GPUI，后迁至 Native Shell） | ✅ |
-| M6 | 打包：macOS `.dmg` 与 CLI ✅；Linux Flatpak（自己的仓库，自动更新）与 CLI ✅；Windows 图形界面（接入 Native Shell Windows 后端）与打包 | 进行中 |
+| M6 | 打包：macOS `.dmg` 与 CLI ✅；Linux Flatpak（自己的仓库，自动更新）与 CLI ✅；Windows 图形界面（接入 Native Shell Windows 后端 ✅；托盘、通知、开机启动）与打包 | 进行中 |
 | M7 | MCP（[设计](docs/architecture/mcp.md)）：只读、整理、草稿与附件、令牌层级/账户范围/限额、经确认发信、`catmail serve` 与 GUI 托管 ✅；无界面服务器密码（systemd credentials）与 systemd / launchd 服务示例 | 进行中 |
 
 之后：前端通过 IPC 连接正在运行的引擎（让图形界面与命令行可同时访问同一数据目录）。

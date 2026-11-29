@@ -1,8 +1,9 @@
 //! The system says the computer woke: the engine starts over on new connections and syncs
 //! and sends what is due at once (`MailClient::resume`), rather than once it notices the
 //! sleep itself, up to half a minute later. Linux: logind's `PrepareForSleep(false)` on the
-//! system bus; macOS: `NSWorkspaceDidWakeNotification`. Followed from the engine's opening
-//! until the app ends. See docs/architecture/background.md.
+//! system bus; macOS: `NSWorkspaceDidWakeNotification`; Windows: the power manager's
+//! `PBT_APMRESUMEAUTOMATIC`. Followed from the engine's opening until the app ends. See
+//! docs/architecture/background.md.
 
 use crate::engine;
 
@@ -92,6 +93,54 @@ mod platform {
             )
         };
         OBSERVER.with_borrow_mut(|held| *held = Some(observer));
+    }
+}
+
+#[cfg(windows)]
+// Win32: subscribing to the power manager is `unsafe`.
+#[allow(unsafe_code)]
+mod platform {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Power::{
+        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC};
+
+    /// On the main thread, once. The subscription is kept for as long as the app runs.
+    pub fn follow() {
+        // Leaked: the power manager may read it for as long as the subscription is.
+        let parameters = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(power_changed),
+            Context: std::ptr::null_mut(),
+        }));
+        let mut subscription = std::ptr::null_mut();
+        // SAFETY: the parameters live as long as the process, and the callback only takes
+        // the engine's handle, which is `Sync`, on whichever thread it runs.
+        let result = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                HANDLE(std::ptr::from_mut(parameters).cast()),
+                &mut subscription,
+            )
+        };
+        if result.is_err() {
+            tracing::info!(error = ?result, "couldn't hear wakes");
+        }
+    }
+
+    /// Every resume sends `PBT_APMRESUMEAUTOMATIC`, a user's waking `PBT_APMRESUMESUSPEND`
+    /// after it too: only the first is a wake.
+    unsafe extern "system" fn power_changed(
+        _context: *const c_void,
+        kind: u32,
+        _setting: *const c_void,
+    ) -> u32 {
+        if kind == PBT_APMRESUMEAUTOMATIC {
+            super::woke();
+        }
+        0
     }
 }
 

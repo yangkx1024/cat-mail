@@ -2,8 +2,9 @@
 //! notifications ask for, running on with no window, quitting, the engine's opening
 //! and shutting down, and the MCP server for AI agents, which runs while the engine does. nsh's `run_app` runs one view in one window and ends with it; the
 //! app runs the toolkit's application itself instead (`gtk::Application` on Linux,
-//! `NSApplication` on macOS: [`toolkit`]), so that windows can come and go while the
-//! engine stays (composer windows, running without a window).
+//! `NSApplication` on macOS, a Win32 message loop on Windows: [`toolkit`]), so that
+//! windows can come and go while the engine stays (composer windows, running without a
+//! window).
 //!
 //! All of this runs on the main thread, the toolkit's. Each window's view runs on a
 //! thread of its own (nsh's engine thread), and reaches what is here with [`on_main`].
@@ -31,12 +32,17 @@ mod gtk;
 pub mod headless;
 pub(crate) mod tasks;
 pub(crate) mod theme;
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+mod win32;
 #[cfg(all(target_os = "macos", not(test)))]
 use self::appkit as toolkit;
 #[cfg(all(target_os = "linux", not(test)))]
 use self::gtk as toolkit;
 #[cfg(test)]
 use self::headless as toolkit;
+#[cfg(all(windows, not(test)))]
+use self::win32 as toolkit;
 
 /// The app's notifications on macOS: AppKit's side, whatever the windows' views run on.
 #[cfg(target_os = "macos")]
@@ -348,6 +354,17 @@ pub fn run(
     hidden: bool,
     parts: Parts,
 ) -> u8 {
+    toolkit::on_ui_thread(move || run_here(builder, requests, file, hidden, parts))
+}
+
+/// [`run`], on the main thread ([`toolkit::on_ui_thread`]).
+fn run_here(
+    builder: MailClientBuilder,
+    requests: Option<Requests>,
+    file: Option<SettingsFile>,
+    hidden: bool,
+    parts: Parts,
+) -> u8 {
     PARTS.set(Some(parts));
     HIDDEN.set(hidden);
     let file = FILE.get_or_init(|| file.map(Arc::new));
@@ -558,6 +575,7 @@ fn open_window(spec: &Spec, root: Root, hooks: Hooks) -> Window {
         title: spec.title.to_owned(),
         app_id: APP_ID.to_owned(),
         appearance: appearance(&settings),
+        size: spec.size,
         ..Default::default()
     });
     // Before it loads: the app starts with them.
@@ -755,13 +773,36 @@ fn signalled(signal: &str) {
         quit(QuitReason::Signal);
     } else {
         tracing::info!(signal, "quitting at once, on another signal");
-        quitting(QuitReason::Signal);
-        THEN.set(None);
-        // The views stop with their windows, while the thread's locals they use are there.
-        for window in toolkit::windows() {
-            window.destroy();
-        }
-        toolkit::end();
+        quit_at_once(QuitReason::Signal);
+    }
+}
+
+/// Quits now, for `reason`, without waiting for the composers: whatever they hold that
+/// isn't saved is lost.
+fn quit_at_once(reason: QuitReason) {
+    quitting(reason);
+    THEN.set(None);
+    // The views stop with their windows, while the thread's locals they use are there.
+    for window in toolkit::windows() {
+        window.destroy();
+    }
+    toolkit::end();
+}
+
+/// Whether the app is quitting, and the composers haven't called it off.
+#[cfg(windows)]
+fn is_quitting() -> bool {
+    QUITTING.get().is_some()
+}
+
+/// Ctrl+C and the like (`ctrlc`'s handler thread: SIGINT, SIGTERM and SIGHUP on macOS,
+/// Ctrl+C and Ctrl+Break in a console on Windows), on the main thread. On Linux GLib's
+/// loop hears the signals itself.
+#[cfg(any(target_os = "macos", windows))]
+fn quit_on_ctrlc(signals: &'static str) {
+    let handled = ctrlc::set_handler(move || toolkit::invoke(move || signalled(signals)));
+    if let Err(e) = handled {
+        tracing::warn!(error = %e, "{signals} end the app without saving");
     }
 }
 

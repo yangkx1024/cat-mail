@@ -2,7 +2,8 @@
 
 catmail is a cross-platform email client in Rust (Linux and macOS; Windows later).
 A UI-independent engine exposes a single `MailClient` facade; the `catmail` CLI and the
-`catmail-gui` desktop app (Native Shell: GTK 4 on Linux, AppKit on macOS) are peer
+`catmail-gui` desktop app (Native Shell: GTK 4 on Linux, AppKit on macOS, Win32 on
+Windows) are peer
 frontends on top of it.
 
 - Scope, roadmap and status: [README.md](README.md)
@@ -44,14 +45,11 @@ narrower interface could hide them. Don't add new findings to the list. When a f
 removes entries, write it again with `scripts/deslop.sh --update` (every OS's findings,
 merged), not `deslop-please --update-allow`, which would keep only the host's.
 
-CI (`.github/workflows/ci.yml`) runs clippy on Linux, macOS and Windows; pull requests
-run the tests on Linux and macOS, and `main` runs them on all three. A Windows failure
-can therefore first show up after merging: when a change touches paths, files or
-anything behind `cfg`, run the Windows tests before merging with
-`gh workflow run ci.yml --ref <branch>`. The desktop app runs on Linux and macOS only
-(it isn't brought up on nsh's Windows backend yet; on Windows `catmail-gui` builds, says
-so and exits), but all code must build and pass everywhere: put platform-specific code
-behind `cfg`, and don't assume Unix paths or file semantics in code or tests. `nix.yml`
+CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, macOS and Windows,
+for pull requests and `main`. The desktop app runs on Linux, macOS and
+Windows (no tray, notifications or packaging there yet), and all code must build and
+pass everywhere: put platform-specific code behind `cfg`, and don't assume Unix paths or
+file semantics in code or tests. `nix.yml`
 checks `flake.nix` formatting (`nix fmt`) and the dev shell. `audit.yml` runs
 `cargo deny` against `deny.toml` (advisories, license allowlist, banned TLS/crypto crates,
 crates.io and the git repositories listed one by one) on pull requests, `main` and weekly; an advisory that doesn't affect us is
@@ -69,7 +67,7 @@ ignored there with a reason, never by loosening the check.
 | `catmail-html` | Sanitizing message HTML and its style sheets, and the passes readers make over the result (images, dark recoloring, the text it shows). Pure functions, no IO |
 | `catmail-core` | Engine, services, runtime bridge, secrets, the `MailClient` facade |
 | `catmail-cli` | The `catmail` binary |
-| `catmail-gui` | The `catmail-gui` desktop binary, on Native Shell (nsh): GTK 4 and WebKitGTK on Linux, AppKit and WKWebView on macOS; message bodies in a web view |
+| `catmail-gui` | The `catmail-gui` desktop binary, on Native Shell (nsh): GTK 4 and WebKitGTK on Linux, AppKit and WKWebView on macOS, Win32 and WebView2 on Windows; message bodies in a web view |
 | `catmail-frontend` | The desktop logic no UI toolkit needs: the settings file, the themes, single instance, the sidebar's folders and model, which engine events read what again, the list's rows, the commands on messages, the composer's model, the outbox's choices, the login forms, display formats, the reader's header and HTML policy, the tray icon (its menu, badge, the Linux StatusNotifierItem, the macOS status item), what new-mail notifications say, what happens once the last window closes, opening at login, the MCP server the app hosts (its thread, following the settings) |
 | `catmail-mcp` | The tools AI agents call over MCP, their tokens (a file in the config directory, not the database), and the Streamable HTTP server on a local address that runs them; hosted by whichever process holds the engine (`catmail serve`, the app). See [docs/architecture/mcp.md](docs/architecture/mcp.md) |
 | `catmail-testkit` | Fake IMAP and SMTP servers with fault injection; dev-dependency only |

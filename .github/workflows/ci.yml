@@ -67,10 +67,8 @@ jobs:
       - name: deslop-please
         run: scripts/deslop.sh
 
-  # The core must stay platform-neutral, so lint and test on every target OS from the
-  # start, even though only Linux is shipped for now. Pull requests run the tests on Linux
-  # and macOS, where the desktop app runs: Windows still compiles them (clippy covers all
-  # targets) but runs them once merged, on main, where its minutes cost 2x.
+  # The core must stay platform-neutral, and the desktop app runs on all three: lint and
+  # test on every target OS, pull requests too.
   #
   # On Linux the tests also run against real servers: Dovecot for IMAP and SMTP
   # submission, relaying to mailpit (the fake servers cover faults on every OS). Only the
@@ -141,5 +139,4 @@ jobs:
           echo "CATMAIL_TESTENV_REQUIRED=1" >> "$GITHUB_ENV" # fail instead of skipping
 
       - name: Test
-        if: runner.os != 'Windows' || github.event_name != 'pull_request'
         run: cargo test --workspace --locked

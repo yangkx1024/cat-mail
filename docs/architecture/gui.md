@@ -3,10 +3,9 @@
 [← 架构](../architecture.md)
 
 `catmail-gui`，基于 longbridge 的 [Native Shell](https://github.com/longbridge/nsh)（nsh）：界面是各平台自己的
-控件，Linux 上 GTK 4 加 Pango，macOS 上 AppKit；布局用 Taffy，状态是 SolidJS 式的 signal。邮件正文放在
-nsh 的 web view 里（WebKitGTK 6.0、WKWebView）。nsh 也有 Windows 后端（`nsh-platform-windows`：Win32、
-Direct2D、DirectWrite、WebView2），`catmail-gui` 还没接上它：Windows 上照样编译，启动时说明不支持后退出，
-Windows 用户目前只有 CLI。
+控件，Linux 上 GTK 4 加 Pango，macOS 上 AppKit，Windows 上 Win32 加 Direct2D、DirectWrite；布局用 Taffy，状态是
+SolidJS 式的 signal。邮件正文放在 nsh 的 web view 里（WebKitGTK 6.0、WKWebView、WebView2）。Windows 版还没有
+托盘（#109）、新邮件通知、开机启动和安装包。
 
 与 UI 库无关的模型都在 `catmail-frontend`（侧栏、列表、命令、写信、发件箱、登录表单、主题、设置、托盘、通知
 的措辞……），这个 crate 只有视图和外壳。nsh 用 crates.io 上的版本（根 `Cargo.toml`）。逐项的进度、未做的事和 nsh 的变通（⚠️）见 [`crates/catmail-gui/ROADMAP.md`](../../crates/catmail-gui/ROADMAP.md)。
@@ -93,9 +92,9 @@ src/
 ## 外壳
 
 nsh 的 `run_app` 一个视图一个窗口，窗口关了应用就结束。我们要多个窗口（写信窗口）、关掉主窗口后常驻，所以
-自己运行工具包的应用（`shell/`）：Linux 上是 `gtk::Application`，macOS 上是 `NSApplication`。窗口、退出流程、
-常驻、设置和主题两边共用（`shell/mod.rs`），工具包的差别在 `gtk.rs`、`appkit.rs`；测试构建换成无头的
-`headless.rs`（见[测试](testing.md#gui)）。
+自己运行工具包的应用（`shell/`）：Linux 上是 `gtk::Application`，macOS 上是 `NSApplication`，Windows 上是自己的
+Win32 消息循环。窗口、退出流程、常驻、设置和主题三边共用（`shell/mod.rs`），工具包的差别在 `gtk.rs`、
+`appkit.rs`、`win32.rs`；测试构建换成无头的 `headless.rs`（见[测试](testing.md#gui)）。
 
 - **线程**：外壳在主线程（工具包的）上；每个窗口一个 `AppView`，它的视图跑在 nsh 自己的引擎线程上。视图经
   `shell::on_main` 请主线程做事（开窗、关窗、改设置），主线程经通道回话（写信窗口的关闭请求）。
@@ -108,6 +107,20 @@ nsh 的 `run_app` 一个视图一个窗口，窗口关了应用就结束。我�
   `TerminateLater`，等写信窗口存完再答可以退出（有一个关不了就取消退出）；每次退出都以 AppKit 的
   `terminate:` 结束，收尾在 `applicationWillTerminate:` 里统一做（见[后台运行 / 退出](background.md#退出)）。
   菜单栏与外观映射参考了 nsh `run_app` 的私有实现。
+- **Windows**：nsh 的 `AppView` 不嵌进别的窗口时自己就是一个顶层窗口，外壳直接用它，标题栏、深色外观、显示前先画好
+  （不闪白）都是 nsh 的。外壳另开一个不显示的顶层窗口：别的线程交给主线程的事（`invoke`）放进队列，再给它发一条
+  消息叫醒主线程（队列在消息之外：任何进程都能给它发消息，多出来的一条只会看到空队列）；定时器也挂在它上面。
+  nsh 少的几样用子类化（`SetWindowSubclass`，先于 nsh 处理窗口的消息）补上：`WM_CLOSE` 先问应用（写信窗口要先
+  保存），`WM_DESTROY` 后通知外壳窗口没了，`WM_GETMINMAXINFO` 给写信窗口最小尺寸。Ctrl+W、Ctrl+Q 在消息循环里、
+  分发之前认出来，焦点在窗口里哪里都一样，像菜单的快捷键。nsh 关掉最后一个窗口时会让线程的循环退出
+  （`PostQuitMessage`），外壳不理它，什么时候结束由外壳决定。
+  主线程是外壳自己开的线程，像 nsh 的 `run_app`：进程由第一个线程结束，主线程这时停着，它的线程局部变量（nsh 按线程
+  缓存的图形设备、字体）不析构。在线程退出时析构会在 loader lock 下等驱动自己的线程（NVIDIA 的），进程挂住；在
+  `ExitProcess` 里析构则以错误的退出码结束。
+  注销、关机、安装程序的 Restart Manager 不发 `WM_CLOSE`，只发 `WM_QUERYENDSESSION` 再发 `WM_ENDSESSION`，而 nsh 在
+  后者里停掉每个视图。所以外壳在前者里就像 Ctrl+Q 那样退出、等写信窗口存完再回答（最多 4 秒）；有写信窗口关不了时
+  答不可以，Windows 显示应用阻止注销，用户仍可强制，这时在 `WM_ENDSESSION` 里立即退出、关引擎。
+  release 构建是 GUI 子系统，不开控制台窗口；debug 构建保留控制台，看日志、按 Ctrl+C 退出。
 - **输入框失焦**：在输入框外按下时把焦点从输入框拿走，像浏览器那样，否则作用于邮件的单键（E、X、L）到不了
   视图。nsh 把焦点留在输入框里，两个后端各用一个事件 monitor 补上（应由 nsh 提供，#248）。
 - **对话框开着时停掉列表的键**：nsh 的窗口键表先于对话框拿到按键，对话框打开时也不把焦点留在里面，所以

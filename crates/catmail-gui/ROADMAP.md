@@ -1,6 +1,7 @@
 # catmail-gui roadmap
 
-`catmail-gui` 基于 Native Shell（nsh）：Linux 上 GTK 4 和 WebKitGTK，macOS 上 AppKit 和 WKWebView。它起初是
+`catmail-gui` 基于 Native Shell（nsh）：Linux 上 GTK 4 和 WebKitGTK，macOS 上 AppKit 和 WKWebView，Windows 上
+Win32 和 WebView2。它起初是
 `nsh-spike` 分支上的试验前端 `catmail-nsh`，逐项对齐到原来基于 GPUI 的 `catmail-gui`；对齐之后 GPUI 版删掉了，
 由它接替 `catmail-gui` 的名字（为什么换见 [docs/architecture/gui.md](../../docs/architecture/gui.md#选型)）。
 
@@ -9,7 +10,7 @@
 **当前剩余未完成项**（完整上下文见下文各节）：
 - P4：正文的页内查找（需注入脚本实现）
 - P5：正文里直接拖入图片作为内嵌图
-- P10：内存、滚动帧率与冷启动时间基准；Windows 后端与打包
+- P10：内存、滚动帧率与冷启动时间基准；Windows 的托盘、通知、开机启动与打包
 
 **做法**
 
@@ -210,6 +211,12 @@
       自己做 delegate（`new_mail/macos.rs`）。只在 bundle 里有，`cargo run` 起的没有
 - [x] macOS：注销时不取消。`applicationShouldTerminate` 答 `TerminateLater`，写信窗口存完再答可以退出，AppKit 自己
       结束进程，引擎在 `applicationWillTerminate:` 里关；有写信窗口关不了时答不退出，注销随之取消
-- [ ] **Windows**：接上 nsh 的 Windows 后端（`nsh-platform-windows`：Win32、Direct2D、DirectWrite、正文在 WebView2）。
-      要做的是外壳的第三个工具包（窗口与主循环、信号与退出）、托盘（frontend 的 `system::tray` 里加 Windows 的实现，#109）、
-      新邮件通知；单实例已在 `catmail_frontend::system::instance`，三个平台一套。再加 Windows 的打包。之前 Windows 上只有 CLI
+- [x] **Windows 外壳**：接上 nsh 的 Windows 后端（`nsh-platform-windows`：Win32、Direct2D、DirectWrite、正文在 WebView2），
+      外壳的第三个工具包 `shell/win32.rs`：自己的消息循环和隐藏窗口（主线程的任务、定时器、会话结束），nsh 的窗口
+      子类化（关闭询问、写信窗口最小尺寸），Ctrl+W / Ctrl+Q，Ctrl+C（debug 的控制台），注销时先存写信窗口，
+      系统唤醒（电源管理的回调）。⚠️ nsh 的 `AppView` 不让应用问关窗、定最小尺寸，也没有快捷键的入口，所以用子类化和
+      消息循环补上；nsh 关掉最后一个窗口时 `PostQuitMessage`，外壳的循环不理它
+- [ ] **Windows 托盘**（frontend 的 `system::tray` 里加 Windows 的实现，#109）；现在 `system/tray/windows.rs` 没有托盘项
+- [ ] **Windows 新邮件通知**：nsh 的 toast 要经过视图的根，常驻时没有，同 macOS 要应用自己发（WinRT 的
+      `ToastNotificationManager`，需要 AUMID 和开始菜单快捷方式）；现在 `system/new_mail/windows.rs` 不通知
+- [ ] **Windows 开机启动**（frontend 的 `system::autostart`）与打包（安装包、exe 里的图标；现在任务栏显示默认图标）

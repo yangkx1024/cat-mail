@@ -1,45 +1,54 @@
 //! `catmail-gui`: catmail's desktop app, on Native Shell (nsh): its GTK 4 backend on
-//! Linux, its AppKit one on macOS, message bodies in web views. `CATMAIL_DATA_DIR` opens
-//! another data directory, `CATMAIL_CONFIG_DIR` reads other settings; a second launch
-//! brings the running one's window up. `--background` opens no window, as at login.
+//! Linux, its AppKit one on macOS, its Win32 one on Windows, message bodies in web views.
+//! `CATMAIL_DATA_DIR` opens another data directory, `CATMAIL_CONFIG_DIR` reads other
+//! settings; a second launch brings the running one's window up. `--background` opens no
+//! window, as at login.
 
-#![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+// A release build opens no console window of its own on Windows; the logs are in the log
+// file. A debug build keeps it, for the logs and Ctrl+C.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as nsh_platform;
 #[cfg(target_os = "macos")]
 use nsh_platform_macos as nsh_platform;
+#[cfg(windows)]
+use nsh_platform_windows as nsh_platform;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod accounts;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod buttons;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod clock;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod engine;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod form;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod icons;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod mailbox;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod motion;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod shell;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod system;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod toast;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod web;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod windows;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() -> anyhow::Result<std::process::ExitCode> {
     use catmail_core::{Config, MailClient};
     use catmail_frontend::settings::SettingsFile;
@@ -93,8 +102,8 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     Ok(std::process::ExitCode::from(code))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() {
-    eprintln!("catmail-gui: runs on Linux and macOS only, as nsh does");
+    eprintln!("catmail-gui: runs on Linux, macOS and Windows only, as nsh does");
     std::process::exit(1);
 }

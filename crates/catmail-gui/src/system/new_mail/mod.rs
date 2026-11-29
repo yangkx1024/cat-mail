@@ -3,7 +3,7 @@
 //! main window on the message. There with or without a window. What they say and where a
 //! click goes are `catmail_frontend::new_mail`'s; showing them and hearing their clicks
 //! is the platform's: GLib's `GNotification` on Linux (`linux.rs`), UserNotifications on
-//! macOS (`macos.rs`).
+//! macOS (`macos.rs`); none on Windows yet (`windows.rs`).
 //!
 //! ⚠️ nsh's notifications go through a view's root, and the app runs on without one.
 
@@ -19,6 +19,9 @@ use crate::{engine, shell};
 mod platform;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
 mod platform;
 
 #[cfg(target_os = "macos")]
@@ -81,6 +84,7 @@ fn arrived(messages: Vec<MessageId>) {
 
 /// The notification tagged `tag` was clicked: the main window shows where it says. On the
 /// main thread.
+#[cfg_attr(windows, expect(dead_code, reason = "no notifications yet"))]
 fn clicked(tag: &str) {
     let target = Target::from_tag(tag);
     tracing::info!(
