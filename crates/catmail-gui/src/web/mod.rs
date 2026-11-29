@@ -3,8 +3,8 @@
 //! The pages are `catmail_frontend::html::BodyPages`'s (what may load, the reader's
 //! image URLs); here they are shown, and their images served as they come.
 //!
-//! Each view (the mailbox's, each composer's) runs on its own thread, with its own web
-//! view and pages: an nsh global of the view.
+//! Each window (the main window, each composer) has its own web view and pages: the
+//! window's own state (`shell::local`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,6 +19,8 @@ use futures_util::StreamExt as _;
 use nsh_base::theme;
 use nsh_core::element::WebView;
 use nsh_core::prelude::*;
+
+use crate::shell::local;
 use nsh_core::web_resource::{WebResource, WebResourceRequest};
 
 use crate::buttons::{Size, icon_button};
@@ -68,7 +70,7 @@ impl Default for Shared {
 }
 
 fn body() -> Rc<RefCell<Body>> {
-    global::<Shared>().with_untracked(|b| b.0.clone())
+    local::<Shared>().with_untracked(|b| b.0.clone())
 }
 
 /// The view's pages: to make the next, or ask what the one shown has.

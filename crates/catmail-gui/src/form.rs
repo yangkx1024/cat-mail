@@ -14,6 +14,7 @@ use nsh_core::prelude::*;
 
 use crate::buttons::spinner;
 use crate::icons::{Icon, icon};
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::shell::theme::SelectableText as _;
 
@@ -25,9 +26,14 @@ struct OpenDialogs(u32);
 
 /// Counts the dialog being built as open over the window until it is gone.
 pub fn count_as_open() {
-    let open = global::<OpenDialogs>();
+    let open = local::<OpenDialogs>();
     open.update(|o| o.0 += 1);
-    cleanup(move || open.update(|o| o.0 -= 1));
+    // Not once the window is gone, with the dialog open: its state went first.
+    cleanup(move || {
+        if let Some(OpenDialogs(n)) = open.try_get() {
+            open.try_set(OpenDialogs(n - 1));
+        }
+    });
 }
 
 /// Binds the keys `bind` binds while no dialog is open over the window. The window's
@@ -35,7 +41,7 @@ pub fn count_as_open() {
 /// list's would act on the messages behind a dialog, and Escape wouldn't reach it.
 pub fn keys_without_dialog(bind: impl Fn() + 'static) {
     effect(move || {
-        if global::<OpenDialogs>().with(|o| o.0 == 0) {
+        if local::<OpenDialogs>().with(|o| o.0 == 0) {
             untracked(&bind);
         }
     });
@@ -325,21 +331,21 @@ pub struct NameRequest {
 struct NameDialog(Option<NameRequest>);
 
 pub fn ask_name(request: NameRequest) {
-    global::<NameDialog>().set(NameDialog(Some(request)));
+    local::<NameDialog>().set(NameDialog(Some(request)));
 }
 
 pub fn asking_name() -> bool {
-    global::<NameDialog>().with_untracked(|n| n.0.is_some())
+    local::<NameDialog>().with_untracked(|n| n.0.is_some())
 }
 
 fn close_name_dialog() {
-    global::<NameDialog>().set(NameDialog(None));
+    local::<NameDialog>().set(NameDialog(None));
 }
 
 /// The name dialog, while one is asked for: it stays open until the engine has made the
 /// change (on the server, which it does at once), and says why if it couldn't.
 pub fn name_dialog() -> impl IntoElement {
-    dynamic(move || match global::<NameDialog>().get().0 {
+    dynamic(move || match local::<NameDialog>().get().0 {
         Some(request) => name_form(request).into_element(),
         None => view().into_element(),
     })
@@ -418,12 +424,23 @@ mod tests {
     fn keys_unbind_while_any_dialog_is_open() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
-        let (_window, ()) = create_root(|| keys_without_dialog(bind));
+        let (_window, in_window) = create_root(|| {
+            crate::shell::locals::provide();
+            keys_without_dialog(bind);
+            crate::shell::locals::sharing()
+        });
         assert!(bound());
 
-        let (settings, ()) = create_root(count_as_open);
+        let dialog = || {
+            let in_window = in_window.clone();
+            create_root(move || {
+                in_window();
+                count_as_open();
+            })
+        };
+        let (settings, ()) = dialog();
         assert!(!bound(), "bound behind the dialog");
-        let (picker, ()) = create_root(count_as_open);
+        let (picker, ()) = dialog();
         picker.dispose();
         assert!(!bound(), "bound again with a dialog still open");
 

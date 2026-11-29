@@ -1,6 +1,6 @@
 //! Starting a message from the mailbox: a new one, a reply, a forward, a draft opened
-//! again. These run in the mailbox's view; the window they open is `crate::windows::composer`,
-//! whose view is on a thread of its own.
+//! again. These run in the mailbox's view; the window they open is
+//! `crate::windows::composer`'s.
 
 use catmail_frontend::composer::{ComposeFrom, new_message_account};
 use nsh_core::element::desktop::{MenuItem, popup_menu};
@@ -9,8 +9,9 @@ use nsh_core::prelude::*;
 use crate::accounts::with_accounts;
 use crate::engine::client;
 use crate::mailbox::listing::{self, SelectedPlace};
+use crate::shell;
+use crate::shell::local;
 use crate::shell::tasks::in_view;
-use crate::shell::{self, on_main};
 use crate::toast::report;
 use crate::windows::composer;
 
@@ -18,20 +19,20 @@ use crate::windows::composer;
 /// first; failures are reported in the mailbox.
 pub fn open(from: ComposeFrom) {
     in_view(async move {
-        if on_main(move || shell::begin_opening(from)).await != Some(true) {
+        if !shell::begin_opening(from) {
             return;
         }
         let opened = from.start(&client()).await;
         if let Err(e) = &opened {
             report("Couldn't start the message", e);
         }
-        let _ = on_main(move || shell::opened(from, opened.ok(), composer::root)).await;
+        shell::opened(from, opened.ok(), composer::view);
     });
 }
 
 /// A new message, from the account of the place shown (or else the first).
 pub fn new_message() {
-    let place = global::<SelectedPlace>().with_untracked(|p| p.0);
+    let place = local::<SelectedPlace>().with_untracked(|p| p.0);
     let account = with_accounts(|accounts| new_message_account(place, accounts));
     if let Some(account) = account {
         open(ComposeFrom::New(account));

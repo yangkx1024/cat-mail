@@ -17,6 +17,7 @@ use crate::buttons::{Size, icon_button};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::mailbox::listing;
+use crate::shell::local;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picking {
@@ -36,16 +37,16 @@ pub struct Picker {
 struct OpenPicker(Option<Picker>);
 
 pub fn open_picker(picker: Picker) {
-    global::<OpenPicker>().set(OpenPicker(Some(picker)));
+    local::<OpenPicker>().set(OpenPicker(Some(picker)));
 }
 
 fn close_picker() {
-    global::<OpenPicker>().set(OpenPicker(None));
+    local::<OpenPicker>().set(OpenPicker(None));
 }
 
 /// The picker, while one is open: filtered as you type, Enter or a click picks.
 pub fn picker() -> impl IntoElement {
-    dynamic(move || match global::<OpenPicker>().with(|p| p.0.clone()) {
+    dynamic(move || match local::<OpenPicker>().with(|p| p.0.clone()) {
         Some(picker) => picker_dialog(picker).into_element(),
         None => view().into_element(),
     })

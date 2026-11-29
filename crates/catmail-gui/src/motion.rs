@@ -8,6 +8,7 @@ use nsh_core::element::{LayoutAnimation, LayoutCurve, LayoutTransition};
 use nsh_core::prelude::*;
 
 use crate::icons::{Icon, icon};
+use crate::shell::local;
 
 /// Moving into place: rows sliding, a chevron turning.
 const BASE_MS: f32 = 240.0;
@@ -45,7 +46,7 @@ struct RowsStill(bool);
 /// rows along with (`list::follow_selection`): the list was left scrolled past its start.
 /// The commits around it may glide as usual, the pane's too ([`glide_when`]).
 pub fn still_rows(still: bool) {
-    global::<RowsStill>().set(RowsStill(still));
+    local::<RowsStill>().set(RowsStill(still));
 }
 
 /// The rows of a list change in the next commit (messages arriving, going away): the
@@ -54,7 +55,7 @@ pub fn still_rows(still: bool) {
 /// place: nsh animates a commit with the last one. Nothing while [`still_rows`] holds
 /// them.
 pub fn glide_rows() {
-    if reduce_motion() || global::<RowsStill>().get_untracked().0 {
+    if reduce_motion() || local::<RowsStill>().get_untracked().0 {
         return;
     }
     animate_layout(LayoutAnimation {

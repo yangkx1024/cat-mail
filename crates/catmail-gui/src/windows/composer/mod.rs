@@ -3,10 +3,10 @@
 //! it saves, sends and closes is `catmail_frontend::composer`'s ([`Lifecycle`]); here is
 //! what the window does with it, `view.rs` how it looks.
 //!
-//! A composer's view runs on its window's own nsh thread; the window is the shell's
-//! (`shell::opened`, which the mailbox gives [`root`]), and closing it asks the view,
-//! which saves first and then closes it (`shell::composer_closed`). State is nsh globals, the view's own: what
-//! starts a message runs in the mailbox's view, and is `mailbox::compose`.
+//! The window is the shell's (`shell::opened`, which the mailbox gives [`view`]), and
+//! closing it asks the view, which saves first and then closes it
+//! (`shell::composer_closed`). State is the window's own (`shell::local`): what starts a
+//! message runs in the mailbox's view, and is `mailbox::compose`.
 
 mod quote;
 mod rich;
@@ -15,7 +15,6 @@ mod view;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use catmail_core::{
     DraftAttachment, DraftAttachmentId, DraftEditor, DraftId, Event, Identity, IdentityId, NewFile,
@@ -35,35 +34,14 @@ use nsh_core::prelude::*;
 
 use crate::engine::client;
 use crate::form::confirmed;
-use crate::nsh_platform::Root;
-use crate::shell::{self, on_main};
+use crate::shell;
+use crate::shell::local;
 use crate::toast::report;
 
-use view::Composer;
-
-struct Start {
-    opening: Opening,
-    /// The window's asks to close: its close button, Ctrl+W, quitting.
-    close_requests: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
-}
-
-thread_local! {
-    /// The start of the view on this thread: nsh's props are values JS has, so it comes
-    /// this way. Each view has a thread of its own.
-    static START: RefCell<Option<Arc<Start>>> = const { RefCell::new(None) };
-}
-
 /// The view of a composer window: on `opening`'s draft, asked to close through
-/// `close_requests`.
-pub fn root(opening: Opening, close_requests: mpsc::UnboundedReceiver<()>) -> Root {
-    let start = Arc::new(Start {
-        opening,
-        close_requests: Mutex::new(Some(close_requests)),
-    });
-    Root::new::<Composer>(move || {
-        START.set(Some(start.clone()));
-        Default::default()
-    })
+/// `close_requests` (its close button, Ctrl+W, quitting).
+pub fn view(opening: Opening, close_requests: mpsc::UnboundedReceiver<()>) -> AnyElement {
+    view::composer(opening, close_requests).into_element()
 }
 
 /// The draft and when it saves. Not reactive.
@@ -83,7 +61,7 @@ struct Composing {
 struct Shared(Option<Rc<RefCell<Composing>>>);
 
 fn composing() -> Rc<RefCell<Composing>> {
-    global::<Shared>()
+    local::<Shared>()
         .with_untracked(|s| s.0.clone())
         .expect("the view sets it first")
 }
@@ -157,13 +135,13 @@ impl Attachments {
 }
 
 fn ending() -> bool {
-    global::<Shown>().with(|s| s.ending.is_some())
+    local::<Shown>().with(|s| s.ending.is_some())
 }
 
 /// Shows what the lifecycle says of the saving and the ending.
 fn sync() {
     let (ending, status) = with_life(|l| (l.ending(), l.status()));
-    global::<Shown>().update(|s| {
+    local::<Shown>().update(|s| {
         s.ending = ending;
         s.status = status;
     });
@@ -172,8 +150,8 @@ fn sync() {
 /// The draft as typed. An address field that doesn't parse keeps its last saved value,
 /// and is reported.
 fn written() -> (Written, Option<FieldError>) {
-    let typed = global::<Typed>().with_untracked(Clone::clone);
-    let chosen = global::<From>().with_untracked(|f| f.chosen);
+    let typed = local::<Typed>().with_untracked(Clone::clone);
+    let chosen = local::<From>().with_untracked(|f| f.chosen);
     let composing = composing();
     let composing = composing.borrow();
     let saved = composing.life.saved();
@@ -202,7 +180,7 @@ fn text_changed() {
 
 /// The selection moved: the buttons show what is under it.
 fn formatting_moved() {
-    global::<Formatting>().update(|f| f.0 += 1);
+    local::<Formatting>().update(|f| f.0 += 1);
 }
 
 fn format(name: &'static str) {
@@ -212,7 +190,7 @@ fn format(name: &'static str) {
 /// Whether the selection has the mark, or is in the node, `name`; read again as it
 /// moves.
 fn formatted(name: &'static str) -> bool {
-    global::<Formatting>().with(|_| ());
+    local::<Formatting>().with(|_| ());
     rich().is_active(name)
 }
 
@@ -222,7 +200,7 @@ fn ask_link() {
         return;
     }
     let href = rich().link().unwrap_or_default();
-    global::<LinkDialog>().set(LinkDialog(Some(href)));
+    local::<LinkDialog>().set(LinkDialog(Some(href)));
 }
 
 /// The link dialog's address, as typed: links to it, or takes the link off with none.
@@ -236,7 +214,7 @@ fn link_to(typed: &str) -> bool {
 }
 
 fn close_link_dialog() {
-    global::<LinkDialog>().set(LinkDialog(None));
+    local::<LinkDialog>().set(LinkDialog(None));
     rich().focus();
 }
 
@@ -249,7 +227,7 @@ fn changed() {
     if !with_life(Lifecycle::changed) {
         return;
     }
-    global::<Shown>().update(|s| s.field_error = None);
+    local::<Shown>().update(|s| s.field_error = None);
     let save_later = in_window(async {
         timer(SAVE_DELAY).await;
         save();
@@ -318,7 +296,7 @@ fn finish(how: Finish) {
     if with_life(|l| l.ending().is_some()) {
         return;
     }
-    global::<Shown>().update(|s| s.error = None);
+    local::<Shown>().update(|s| s.error = None);
     if let Some(save_later) = composing().borrow_mut().debounce.take() {
         save_later.cancel();
     }
@@ -343,7 +321,7 @@ fn run_finish() {
             Ok(()) => close_window(),
             Err(e) => {
                 stop_closing_all();
-                global::<Shown>().update(|s| s.error = Some(e));
+                local::<Shown>().update(|s| s.error = Some(e));
             }
         }
         sync();
@@ -352,17 +330,17 @@ fn run_finish() {
 
 fn close_window() {
     let draft = composing().borrow().editor.draft();
-    drop(on_main(move || shell::composer_closed(draft)));
+    shell::composer_closed(draft);
 }
 
 /// The window stays open to be dealt with: quitting, which waits for every composer to
 /// close, doesn't.
 fn stop_closing_all() {
-    drop(on_main(shell::stop_closing_all));
+    shell::stop_closing_all();
 }
 
 fn show_field_error((field, message): FieldError) {
-    global::<Shown>().update(|s| {
+    local::<Shown>().update(|s| {
         if matches!(field, Field::Cc | Field::Bcc) {
             s.cc_bcc = true;
         }
@@ -461,7 +439,7 @@ fn add_files(files: Vec<NewFile>, to_text: bool) {
                 editor
                     .attach_file(file)
                     .await
-                    .map(|attachment| global::<Attachments>().update(|a| a.0.push(attachment)))
+                    .map(|attachment| local::<Attachments>().update(|a| a.0.push(attachment)))
             };
             if let Err(e) = result {
                 failed = true;
@@ -481,7 +459,7 @@ fn remove_attachment(attachment: DraftAttachmentId) {
         let result = editor.remove_attachment(attachment).await;
         let failed = result.is_err();
         match result {
-            Ok(draft) => global::<Attachments>().set(Attachments::of(&draft.attachments)),
+            Ok(draft) => local::<Attachments>().set(Attachments::of(&draft.attachments)),
             Err(e) => report("Couldn't remove the attachment", e),
         }
         attached(failed);
@@ -494,7 +472,7 @@ fn attached(failed: bool) {
         AfterAttachment::Finish => run_finish(),
         AfterAttachment::Stop(why) => {
             stop_closing_all();
-            global::<Shown>().update(|s| s.error = Some(why));
+            local::<Shown>().update(|s| s.error = Some(why));
         }
         AfterAttachment::Nothing => {}
     }
@@ -531,7 +509,7 @@ async fn follow_identities(draft: DraftId) {
 /// the stored draft, `stored`; what was typed stays.
 fn set_identities(identities: &[Identity], stored: IdentityId) {
     let saved = with_life(|l| l.saved().from);
-    global::<From>().update(|f| {
+    local::<From>().update(|f| {
         let current = f.chosen.unwrap_or(saved);
         f.chosen = Some(if identities.iter().any(|i| i.id == current) {
             current
@@ -543,7 +521,7 @@ fn set_identities(identities: &[Identity], stored: IdentityId) {
 }
 
 fn choose_sender() {
-    let (senders, chosen) = global::<From>().with_untracked(|f| (f.senders.clone(), f.chosen));
+    let (senders, chosen) = local::<From>().with_untracked(|f| (f.senders.clone(), f.chosen));
     let items = senders
         .into_iter()
         .map(|sender| {
@@ -551,7 +529,7 @@ fn choose_sender() {
             MenuItem::new(sender.title)
                 .checked(Some(identity) == chosen)
                 .on_select(move || {
-                    global::<From>().update(|f| f.chosen = Some(identity));
+                    local::<From>().update(|f| f.chosen = Some(identity));
                     if with_life(|l| l.saved().from != identity) {
                         changed();
                     }

@@ -31,6 +31,7 @@ use crate::mailbox::listing::{
 };
 use crate::motion;
 use crate::shell::chrome;
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 
 use rows::{ROW_MARGIN_Y, item};
@@ -58,19 +59,19 @@ pub(super) struct AnchorRef(pub(super) Option<ElementRef>);
 struct SearchRef(Option<ElementRef>);
 
 pub fn focus_search() {
-    if let Some(search) = global::<SearchRef>().with_untracked(|r| r.0) {
+    if let Some(search) = local::<SearchRef>().with_untracked(|r| r.0) {
         search.focus();
     }
 }
 
 /// Whether the list is laid out beside the right pane ([`ListOpen`]).
 pub fn list_open() -> bool {
-    global::<ListOpen>().get().0
+    local::<ListOpen>().get().0
 }
 
 /// Whether the right pane is in ([`PaneOpen`]).
 pub fn pane_open() -> bool {
-    global::<PaneOpen>().get().0
+    local::<PaneOpen>().get().0
 }
 
 /// The right pane's first button, which closes it: the selection goes.
@@ -80,13 +81,13 @@ pub fn back_button() -> View {
         || "Back".to_owned(),
         || true,
         Size::Bar,
-        || global::<Selected>().set(Selected(None)),
+        || local::<Selected>().set(Selected(None)),
     )
 }
 
 /// A draft opens in its window: on Enter, or a second click on its row.
 fn edit_selected_draft() {
-    if let Some(RowId::Draft(id)) = global::<Selected>().with_untracked(|s| s.0) {
+    if let Some(RowId::Draft(id)) = local::<Selected>().with_untracked(|s| s.0) {
         super::compose::open(ComposeFrom::Draft(id));
     }
 }
@@ -129,14 +130,14 @@ fn bind_command_keys() {
 
 /// X, as Gmail's: checks the selected message, or unchecks it.
 fn toggle_selected() {
-    if let Some(RowId::Message(id)) = global::<Selected>().with_untracked(|s| s.0) {
+    if let Some(RowId::Message(id)) = local::<Selected>().with_untracked(|s| s.0) {
         toggle_checked(id);
     }
 }
 
 pub fn list_column() -> impl IntoElement {
     let list = element_ref();
-    global::<ListRef>().set(ListRef(Some(list)));
+    local::<ListRef>().set(ListRef(Some(list)));
     form::keys_without_dialog(|| {
         on_key("x", move |_| toggle_selected());
         on_key("enter", move |_| edit_selected_draft());
@@ -145,9 +146,9 @@ pub fn list_column() -> impl IntoElement {
     follow_the_calendar();
     follow_selection(list);
     view().flex_1().min_w(px(0.0)).child(header()).child(
-        virtual_list(move || global::<Listing>().with(Listing::len), item)
+        virtual_list(move || local::<Listing>().with(Listing::len), item)
             .content_padding_x(px(12.0))
-            .keys(move || global::<Listing>().with(Listing::keys))
+            .keys(move || local::<Listing>().with(Listing::keys))
             .on_load_more(load_more)
             .empty(
                 view()
@@ -158,10 +159,10 @@ pub fn list_column() -> impl IntoElement {
                     .child(
                         text(move || {
                             // Nothing while the first page is on its way.
-                            if global::<Loading>().get().0 {
+                            if local::<Loading>().get().0 {
                                 String::new()
                             } else {
-                                global::<Listing>()
+                                local::<Listing>()
                                     .with(|l| list::empty_text(l.source(), l.filter()))
                                     .to_owned()
                             }
@@ -200,12 +201,12 @@ const ROOM_TO_GROW: f32 = 40.0;
 /// opened with no view (far down the list) comes to the middle of the viewport.
 fn follow_selection(list: ElementRef) {
     let anchor = element_ref();
-    global::<AnchorRef>().set(AnchorRef(Some(anchor)));
+    local::<AnchorRef>().set(AnchorRef(Some(anchor)));
     let last_selected = stored(None::<RowId>);
     // Which toggle is under way: one toggled back before it lands drops it.
     let toggles = stored(0_u64);
     effect(move || {
-        let selected = global::<Selected>().with(|s| s.0);
+        let selected = local::<Selected>().with(|s| s.0);
         let before = last_selected.replace(selected);
         let open = selected.is_some();
         if open == before.is_some() {
@@ -220,7 +221,7 @@ fn follow_selection(list: ElementRef) {
         let current = move || toggles.get() == toggle;
         // From the toggle until the commit that switches the list has gone.
         motion::still_rows(true);
-        global::<Anchored>().set(Anchored(Some(row)));
+        local::<Anchored>().set(Anchored(Some(row)));
         // The view's, not this effect's: the effect runs again at each selection (a second
         // click, Escape pressed twice), which would cancel the switch halfway, leaving the
         // pane out or the list narrow. A toggle back drops it instead (`current`).
@@ -231,7 +232,7 @@ fn follow_selection(list: ElementRef) {
                 next_frame().await;
             } else {
                 // The pane out first, the list keeping its shape beside it.
-                global::<PaneOpen>().set(PaneOpen(false));
+                local::<PaneOpen>().set(PaneOpen(false));
                 motion::glide_over().await;
             }
             // Both asked for at once: answered from the same commit's layout.
@@ -240,8 +241,8 @@ fn follow_selection(list: ElementRef) {
             if !current() {
                 return;
             }
-            let ix = global::<Listing>().with_untracked(|l| l.line_of(row));
-            global::<ListOpen>().set(ListOpen(open));
+            let ix = local::<Listing>().with_untracked(|l| l.line_of(row));
+            local::<ListOpen>().set(ListOpen(open));
             let place = ix.and_then(|ix| {
                 let (position, offset) = match (at, of) {
                     (Some(at), Some(of)) => {
@@ -287,7 +288,7 @@ fn follow_selection(list: ElementRef) {
             }
             if open {
                 // Then the pane in, beside the list in its new shape.
-                global::<PaneOpen>().set(PaneOpen(true));
+                local::<PaneOpen>().set(PaneOpen(true));
             }
         });
     });
@@ -345,8 +346,8 @@ async fn hold(list: ElementRef, place: Place) {
 fn follow_the_calendar() {
     effect(move || {
         let calendar = clock::calendar();
-        if !global::<Listing>().with_untracked(|l| l.grouped_by(&calendar)) {
-            global::<Listing>().update(|l| l.regroup(&calendar));
+        if !local::<Listing>().with_untracked(|l| l.grouped_by(&calendar)) {
+            local::<Listing>().update(|l| l.regroup(&calendar));
         }
     });
 }
@@ -373,9 +374,9 @@ fn sync_button() -> impl IntoElement {
 
 fn header() -> impl IntoElement {
     let title = computed(move || {
-        let source = global::<Listing>().with(|l| l.source().cloned());
-        let place = global::<SelectedPlace>().with(|p| p.0);
-        global::<Accounts>().with(|a| {
+        let source = local::<Listing>().with(|l| l.source().cloned());
+        let place = local::<SelectedPlace>().with(|p| p.0);
+        local::<Accounts>().with(|a| {
             let accounts = a.list();
             (
                 mailbox::list_title(source.as_ref(), place, accounts),
@@ -384,9 +385,9 @@ fn header() -> impl IntoElement {
         })
     });
     let lists_messages =
-        move || global::<Listing>().with(|l| l.source().is_some_and(Source::lists_messages));
+        move || local::<Listing>().with(|l| l.source().is_some_and(Source::lists_messages));
     let search = element_ref();
-    global::<SearchRef>().set(SearchRef(Some(search)));
+    local::<SearchRef>().set(SearchRef(Some(search)));
     view()
         .px(px(12.0))
         .pb(px(8.0))
@@ -450,7 +451,7 @@ fn search_field(search: ElementRef) -> impl IntoElement {
         .child(icon(|| Icon::MagnifyingGlass, 16.0).text_color(move || theme().muted_foreground))
         .child(
             input()
-                .value(move || global::<SearchText>().with(|t| t.0.clone()))
+                .value(move || local::<SearchText>().with(|t| t.0.clone()))
                 .label("Search")
                 .placeholder("Search".to_owned())
                 .on_change(move |text: &str| typed(text.to_owned()))
@@ -462,7 +463,7 @@ fn search_field(search: ElementRef) -> impl IntoElement {
         )
         // As AppKit's search field: only with something typed.
         .child(when(
-            move || global::<SearchText>().with(|t| !t.0.is_empty()),
+            move || local::<SearchText>().with(|t| !t.0.is_empty()),
             move || {
                 view()
                     .flex_shrink_0()
@@ -479,19 +480,19 @@ fn search_field(search: ElementRef) -> impl IntoElement {
 }
 
 fn has_checked() -> bool {
-    global::<Checked>().with(|c| !c.0.is_empty())
+    local::<Checked>().with(|c| !c.0.is_empty())
 }
 
 /// Checks every message listed, or none; beside it, the menu of the list's views: only
 /// those read, flagged and so on.
 fn check_all() -> impl IntoElement {
     let counts = computed(move || {
-        let listed = global::<Listing>().with(|l| l.messages().count());
-        let checked = global::<Checked>().with(|c| c.0.len());
+        let listed = local::<Listing>().with(|l| l.messages().count());
+        let checked = local::<Checked>().with(|c| c.0.len());
         (listed, checked)
     });
     let all = move || counts.with(|&(listed, checked)| checked > 0 && checked == listed);
-    let shown = computed(move || global::<Listing>().with(Listing::filter));
+    let shown = computed(move || local::<Listing>().with(Listing::filter));
     let filtered = move || shown.get() != FlagFilter::All;
     view()
         .flex_row()
@@ -523,12 +524,12 @@ fn check_all() -> impl IntoElement {
                 .label("Select all")
                 .on_press(move || {
                     if all() {
-                        global::<Checked>().set(Checked::default());
+                        local::<Checked>().set(Checked::default());
                     } else {
                         // Those the filter shows, of the pages read.
-                        let listed = global::<Listing>()
+                        let listed = local::<Listing>()
                             .with_untracked(|l| l.messages().map(|m| m.id).collect());
-                        global::<Checked>().set(Checked(listed));
+                        local::<Checked>().set(Checked(listed));
                     }
                 })
                 .child(when(all, || {

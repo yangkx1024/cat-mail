@@ -11,6 +11,7 @@ use crate::buttons::Size;
 use crate::clock::clock;
 use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
+use crate::shell::local;
 
 use super::{AnchorRef, Anchored, edit_selected_draft, list_open};
 use crate::mailbox::listing::{Checked, LabelNames, Selected, ShownIn, open, toggle_checked};
@@ -23,7 +24,7 @@ struct Hovered(Option<RowId>);
 /// What a cell shows: a day's heading or a row. A cell shows other items as the list
 /// scrolls, so which it is follows its position.
 pub fn item(at: Position) -> impl IntoElement {
-    let item = computed(move || global::<Listing>().with(|l| l.line(at.index())));
+    let item = computed(move || local::<Listing>().with(|l| l.line(at.index())));
     let kind = computed(move || {
         item.with(|item| match item {
             Some(Line::Day(_)) | None => 0,
@@ -70,16 +71,16 @@ fn row_box(item: Memo<Option<Line>>) -> View {
         let id = id();
         id.is_some() && other == id
     };
-    let selected = move || is(global::<Selected>().with(|s| s.0));
-    let hovered = move || is(global::<Hovered>().with(|h| h.0));
-    let anchored = move || is(global::<Anchored>().with(|a| a.0));
+    let selected = move || is(local::<Selected>().with(|s| s.0));
+    let hovered = move || is(local::<Hovered>().with(|h| h.0));
+    let anchored = move || is(local::<Anchored>().with(|a| a.0));
     // Apart from the next row, so a selected row's background and a hovered neighbour's
     // don't touch (the list puts no gap between rows).
     view()
         // Where the row opened or closed shows, for keeping it there (`follow_selection`).
         .child(when(anchored, || {
             let marker = view().absolute().inset_0();
-            match global::<AnchorRef>().with_untracked(|r| r.0) {
+            match local::<AnchorRef>().with_untracked(|r| r.0) {
                 Some(anchor) => marker.element_ref(&anchor),
                 None => marker,
             }
@@ -95,10 +96,10 @@ fn row_box(item: Memo<Option<Line>>) -> View {
                 AdaptiveColor::TRANSPARENT
             }
         })
-        .on_mouse_enter(move |_: &MouseEvent| global::<Hovered>().set(Hovered(id())))
+        .on_mouse_enter(move |_: &MouseEvent| local::<Hovered>().set(Hovered(id())))
         .on_mouse_leave(move |_: &MouseEvent| {
-            if global::<Hovered>().with_untracked(|h| h.0) == id() {
-                global::<Hovered>().set(Hovered(None));
+            if local::<Hovered>().with_untracked(|h| h.0) == id() {
+                local::<Hovered>().set(Hovered(None));
             }
         })
         .on_press(move |press: &PressEvent| {
@@ -133,7 +134,7 @@ fn message_row(item: Memo<Option<Line>>) -> impl IntoElement {
     };
     let hovered = move || {
         let id = id();
-        id.is_some() && global::<Hovered>().with(|h| h.0) == id.map(RowId::Message)
+        id.is_some() && local::<Hovered>().with(|h| h.0) == id.map(RowId::Message)
     };
     let who = move || {
         text(field(|m| format::sender(&m.from).to_owned()))
@@ -257,13 +258,13 @@ fn message_row(item: Memo<Option<Line>>) -> impl IntoElement {
 /// The names of the message's user labels a row shows: not the one it is looked at in
 /// ([`ShownIn`]), which every row has.
 fn label_names(message: &MessageSummary) -> Vec<String> {
-    let shown_in = global::<ShownIn>().with(|s| s.0.get(&message.account_id).copied());
-    global::<LabelNames>().with(|l| list::label_names(&l.0, message, shown_in))
+    let shown_in = local::<ShownIn>().with(|s| s.0.get(&message.account_id).copied());
+    local::<LabelNames>().with(|l| list::label_names(&l.0, message, shown_in))
 }
 
 /// The names of all the message's user labels, as the reading pane shows them.
 pub fn user_label_names(message: &MessageSummary) -> Vec<String> {
-    global::<LabelNames>().with(|l| list::label_names(&l.0, message, None))
+    local::<LabelNames>().with(|l| list::label_names(&l.0, message, None))
 }
 
 /// What follows the subject: the labels, the paper clip, the flag.
@@ -320,7 +321,7 @@ fn avatar(message: Memo<Option<MessageSummary>>) -> View {
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
     let checked = move || {
         let id = id();
-        id.is_some_and(|id| global::<Checked>().with(|c| c.0.contains(&id)))
+        id.is_some_and(|id| local::<Checked>().with(|c| c.0.contains(&id)))
     };
     let seed = move || {
         message.with(|m| {

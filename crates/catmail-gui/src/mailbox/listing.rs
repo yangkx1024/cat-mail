@@ -27,6 +27,7 @@ use crate::accounts::with_accounts;
 use crate::clock;
 use crate::engine::client;
 use crate::motion;
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::report;
 
@@ -67,13 +68,13 @@ struct ListState {
 struct State(Rc<RefCell<ListState>>);
 
 fn state<T>(f: impl FnOnce(&mut ListState) -> T) -> T {
-    let state = global::<State>().with_untracked(|s| s.0.clone());
+    let state = local::<State>().with_untracked(|s| s.0.clone());
     f(&mut state.borrow_mut())
 }
 
 /// `f` with the reads, and the listing they are of. Untracked.
 fn reads<T>(f: impl FnOnce(&mut ListModel, &Listing) -> T) -> T {
-    global::<Listing>().with_untracked(|listing| state(|s| f(&mut s.model, listing)))
+    local::<Listing>().with_untracked(|listing| state(|s| f(&mut s.model, listing)))
 }
 
 /// The list's element, which a new listing scrolls to its top. The list's view sets it.
@@ -97,11 +98,11 @@ fn shown(listing: Listing, fetch: Option<Fetch>) {
     if let Some(search) = state(|s| s.model.server_search(&listing)) {
         search_server(search);
     }
-    global::<Listing>().set(listing);
+    local::<Listing>().set(listing);
     set_shown_in();
-    global::<Selected>().set(Selected(None));
-    global::<Checked>().set(Checked::default());
-    if let Some(list) = global::<ListRef>().with_untracked(|r| r.0) {
+    local::<Selected>().set(Selected(None));
+    local::<Checked>().set(Checked::default());
+    if let Some(list) = local::<ListRef>().with_untracked(|r| r.0) {
         list.scroll_to_index(0, Percentage(0.0), px(0.0), false);
     }
     read(fetch);
@@ -153,8 +154,8 @@ fn read(fetch: Option<Fetch>) {
             Ok(rows) => (Some(rows), None),
             Err(e) => (None, Some(e)),
         };
-        let selected = global::<Selected>().with_untracked(|s| s.0);
-        let loaded = global::<Checked>().with_untracked(|checked| {
+        let selected = local::<Selected>().with_untracked(|s| s.0);
+        let loaded = local::<Checked>().with_untracked(|checked| {
             reads(|model, listing| model.loaded(&fetch, rows, listing, selected, &checked.0))
         });
         // Another source is shown.
@@ -171,14 +172,14 @@ fn read(fetch: Option<Fetch>) {
 
 fn show_loading() {
     let reading = Loading(state(|s| s.model.is_reading()));
-    if global::<Loading>().get_untracked() != reading {
-        global::<Loading>().set(reading);
+    if local::<Loading>().get_untracked() != reading {
+        local::<Loading>().set(reading);
     }
 }
 
 fn show_loaded(loaded: Loaded) {
     if let Some(checked) = loaded.checked {
-        global::<Checked>().set(Checked(checked));
+        local::<Checked>().set(Checked(checked));
     }
     let replaced = matches!(loaded.rows, Some(Rows::Replace(..)));
     if let Some(rows) = loaded.rows {
@@ -186,12 +187,12 @@ fn show_loaded(loaded: Loaded) {
             motion::glide_rows();
         }
         let calendar = untracked(clock::calendar);
-        global::<Listing>().update(|listing| rows.apply(listing, &calendar));
+        local::<Listing>().update(|listing| rows.apply(listing, &calendar));
     }
     match loaded.select {
         Select::Keep => {}
         Select::Open(row) => open(row),
-        Select::Clear => global::<Selected>().set(Selected(None)),
+        Select::Clear => local::<Selected>().set(Selected(None)),
     }
     if replaced {
         open_from_env();
@@ -205,7 +206,7 @@ fn show_loaded(loaded: Loaded) {
 /// mail, one moved or deleted), rather than a source's first rows. Not while the list
 /// switches its shape, either (`motion::still_rows`, from the list's `follow_selection`).
 fn glides(rows: &Rows) -> bool {
-    matches!(rows, Rows::Replace(..)) && !global::<Listing>().with_untracked(Listing::is_empty)
+    matches!(rows, Rows::Replace(..)) && !local::<Listing>().with_untracked(Listing::is_empty)
 }
 
 /// For looking at the reading pane without a mouse (screenshots): the row
@@ -217,9 +218,9 @@ fn open_from_env() {
     let row = std::env::var("CATMAIL_GUI_OPEN")
         .ok()
         .and_then(|ix| ix.parse::<usize>().ok())
-        .and_then(|ix| global::<Listing>().with_untracked(|l| l.rows().get(ix).map(Row::id)));
+        .and_then(|ix| local::<Listing>().with_untracked(|l| l.rows().get(ix).map(Row::id)));
     if row.is_some() {
-        global::<Selected>().set(Selected(row));
+        local::<Selected>().set(Selected(row));
     }
 }
 
@@ -245,7 +246,7 @@ pub fn reveal(id: MessageId) {
 pub fn open(row: RowId) {
     // The user's choice wins over a notification clicked before.
     state(|s| s.model.opened());
-    global::<Selected>().set(Selected(Some(row)));
+    local::<Selected>().set(Selected(Some(row)));
     let RowId::Message(id) = row else {
         return;
     };
@@ -258,12 +259,12 @@ pub fn open(row: RowId) {
 
 /// The message listed with `id`. Tracked.
 pub fn message(id: MessageId) -> Option<MessageSummary> {
-    global::<Listing>().with(|l| l.message(id).cloned())
+    local::<Listing>().with(|l| l.message(id).cloned())
 }
 
 /// The selected row's identity. Tracked.
 pub fn selected_id() -> Option<MessageId> {
-    match global::<Selected>().with(|s| s.0) {
+    match local::<Selected>().with(|s| s.0) {
         Some(RowId::Message(id)) => Some(id),
         _ => None,
     }
@@ -287,8 +288,8 @@ pub fn selected_outbox() -> Option<OutboxEntry> {
 
 /// The row selected, as `pick` takes it. Tracked.
 fn selected_row<T>(pick: impl FnOnce(&Row) -> Option<T>) -> Option<T> {
-    let id = global::<Selected>().with(|s| s.0)?;
-    global::<Listing>().with(|l| l.row(id).and_then(pick))
+    let id = local::<Selected>().with(|s| s.0)?;
+    local::<Listing>().with(|l| l.row(id).and_then(pick))
 }
 
 /// The selected message, as the list has it now. Tracked.
@@ -298,20 +299,20 @@ pub fn selected_message() -> Option<MessageSummary> {
 
 /// The messages checked, top to bottom. Tracked.
 pub fn checked_messages() -> Vec<MessageSummary> {
-    global::<Checked>().with(|c| global::<Listing>().with(|l| l.checked(&c.0)))
+    local::<Checked>().with(|c| local::<Listing>().with(|l| l.checked(&c.0)))
 }
 
 /// What a key acts on: the messages checked, or else the selected one.
 pub fn keyed() -> Vec<MessageSummary> {
-    let selected = global::<Selected>().with_untracked(|s| s.0);
-    global::<Checked>()
-        .with_untracked(|c| global::<Listing>().with_untracked(|l| l.keyed(&c.0, selected)))
+    let selected = local::<Selected>().with_untracked(|s| s.0);
+    local::<Checked>()
+        .with_untracked(|c| local::<Listing>().with_untracked(|l| l.keyed(&c.0, selected)))
 }
 
 /// Unchecks the messages moved or deleted: those still listed (on Gmail, one moved to a
 /// label from All Mail) have been dealt with.
 fn uncheck(ids: &[MessageId]) {
-    let checked = global::<Checked>();
+    let checked = local::<Checked>();
     if checked.with_untracked(|c| ids.iter().any(|id| c.0.contains(id))) {
         checked.update(|c| c.0.retain(|id| !ids.contains(id)));
     }
@@ -319,14 +320,14 @@ fn uncheck(ids: &[MessageId]) {
 
 /// What the list shows. Untracked.
 pub fn source() -> Option<Source> {
-    global::<Listing>().with_untracked(|l| l.source().cloned())
+    local::<Listing>().with_untracked(|l| l.source().cloned())
 }
 
 /// `ids` are about to be moved or deleted: if the selected message is among them, the
 /// next row is selected once it goes away. Returns the removal's number, for
 /// [`removal_settled`].
 fn expect_removal(ids: &[MessageId]) -> Option<u64> {
-    let selected = global::<Selected>().with_untracked(|s| s.0);
+    let selected = local::<Selected>().with_untracked(|s| s.0);
     state(|s| s.model.expect_removal(selected, ids))
 }
 
@@ -372,8 +373,8 @@ pub fn set_labels() {
             .flat_map(|entry| entry.folders.user_labels());
         labels.collect()
     });
-    if global::<LabelNames>().with_untracked(|l| l.0 != names) {
-        global::<LabelNames>().set(LabelNames(names));
+    if local::<LabelNames>().with_untracked(|l| l.0 != names) {
+        local::<LabelNames>().set(LabelNames(names));
     }
     set_shown_in();
 }
@@ -390,15 +391,15 @@ fn set_shown_in() {
         Some(source) => with_accounts(|a| source.shown_in_each(a)),
         None => HashMap::new(),
     };
-    if global::<ShownIn>().with_untracked(|s| s.0 != shown_in) {
-        global::<ShownIn>().set(ShownIn(shown_in));
+    if local::<ShownIn>().with_untracked(|s| s.0 != shown_in) {
+        local::<ShownIn>().set(ShownIn(shown_in));
     }
 }
 
 /// The search field changed: a pause in typing searches, or with nothing typed shows
 /// the place selected again (`ListModel::paused`).
 pub fn typed(text: String) {
-    global::<SearchText>().set(SearchText(text.clone()));
+    local::<SearchText>().set(SearchText(text.clone()));
     let typed = state(|s| s.model.typed());
     in_view(async move {
         timer(SEARCH_DELAY).await;
@@ -409,7 +410,7 @@ pub fn typed(text: String) {
 /// The search field holds `text` since `typed`: its results, or with nothing typed the
 /// place selected, unless shown already or another key came since.
 pub fn settle(typed: Typed, text: &str) {
-    let place = global::<SelectedPlace>().with_untracked(|p| p.0);
+    let place = local::<SelectedPlace>().with_untracked(|p| p.0);
     if let Some(source) = reads(|model, listing| model.paused(typed, text, place, listing)) {
         show(source);
     }
@@ -418,12 +419,12 @@ pub fn settle(typed: Typed, text: &str) {
 /// Leaving a search for a place: the place's rows, not the results.
 pub fn clear_search() -> Typed {
     let typed = state(|s| s.model.typed());
-    global::<SearchText>().set(SearchText::default());
+    local::<SearchText>().set(SearchText::default());
     typed
 }
 
 pub fn toggle_checked(id: MessageId) {
-    global::<Checked>().update(|c| {
+    local::<Checked>().update(|c| {
         if !c.0.remove(&id) {
             c.0.insert(id);
         }

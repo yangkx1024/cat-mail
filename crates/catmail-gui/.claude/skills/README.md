@@ -8,9 +8,9 @@ workspace `Cargo.toml` uses:
   color, component, interaction state or interface copy.
 - `nsh`: the Coding Guides, Rust components, reactivity and testing.
 
-catmail-gui is a Rust app that uses nsh as a library and brings its own shell
-(`src/shell/`): it has no `nsh.json` and isn't built with the `nsh` CLI, so the parts of
-`nsh` about TSX, `nsh init`, packaging and updates don't apply.
+catmail-gui is a Rust app that uses nsh as a library, with a `main` of its own that calls
+`run_app` (`src/shell/`): it has no `nsh.json` and isn't built with the `nsh` CLI, so the
+parts of `nsh` about TSX, `nsh init`, packaging and updates don't apply.
 
 Copyright 2026 Longbridge, licensed under the Apache License 2.0
 ([LICENSE-APACHE](LICENSE-APACHE)).

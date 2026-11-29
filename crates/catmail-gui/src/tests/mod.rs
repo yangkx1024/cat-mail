@@ -1,6 +1,7 @@
-//! The app's windows driven as a user would, headless (nsh-testing's `Headless`, on the
-//! shell's headless toolkit: `shell/headless.rs`), against the fake IMAP and SMTP
-//! servers: reading, writing, the settings and the folders.
+//! The app's windows driven as a user would, headless (nsh-testing's `Headless` running
+//! the app's root: `shell/headless.rs`), against the fake IMAP and SMTP servers: reading,
+//! writing, the settings and the folders. A window's selectors are scoped to it
+//! ([`TestWindow::at`]) where another window could match them too.
 //!
 //! Each test runs the whole app on a client of its own, one test at a time (the engine
 //! and the settings are the process's). The client syncs and sends in the background, as
@@ -22,7 +23,6 @@ use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, ServerState, SmtpState};
 use mail_parser::{Message, MessageParser};
 use nsh_testing::Headless;
 
-use crate::nsh_platform::Root;
 use crate::shell::headless::{Desktop, TestWindow, Turn, WAIT, poll_until};
 
 /// INBOX, oldest first: (subject, text), from Bob to the account.
@@ -168,19 +168,20 @@ impl TestMail {
 
     /// The app on this client, and its main window once it lists the INBOX.
     pub fn open(&self) -> (Desktop, TestWindow) {
-        let (desktop, mut main) = self.open_window();
+        let (mut desktop, main) = self.open_window();
         let last = INBOX.last().unwrap().0;
-        main.app
-            .wait_for_within(last, WAIT)
+        desktop
+            .app
+            .wait_for_within(&main.at(last), WAIT)
             .unwrap_or_else(|e| panic!("{e}"));
         (desktop, main)
     }
 
     /// The app on this client, and its main window as it opens.
     pub fn open_window(&self) -> (Desktop, TestWindow) {
-        let desktop = Desktop::start(
+        let mut desktop = Desktop::start(
             self.client.clone(),
-            Root::of::<crate::mailbox::App>,
+            || nsh_core::prelude::IntoElement::into_element(crate::mailbox::window()),
             &self.turn,
         );
         let main = desktop.window(crate::shell::APP_NAME);
@@ -228,9 +229,12 @@ pub fn open_message(app: &mut Headless, subject: &str) {
 }
 
 /// A new message's composer, opened from the main window.
-pub fn compose(desktop: &Desktop, main: &mut TestWindow) -> TestWindow {
-    main.app.press("Compose").unwrap();
-    let mut composer = desktop.window("New message");
-    composer.app.wait_for_within("label:To", WAIT).unwrap();
+pub fn compose(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
+    desktop.app.press(&main.at("Compose")).unwrap();
+    let composer = desktop.window("New message");
+    desktop
+        .app
+        .wait_for_within(&composer.at("label:To"), WAIT)
+        .unwrap();
     composer
 }

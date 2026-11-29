@@ -1,7 +1,8 @@
 //! The window: the sidebar, the list, and the message open in a web view.
 //!
-//! State is nsh globals (one signal per type, per surface). The client's futures are
-//! awaited in nsh tasks on the UI thread; the engine does the work on its own runtime.
+//! State is the window's own (`shell::local`: one signal per type, per window). The
+//! client's futures are awaited in nsh tasks on nsh's engine thread; the engine does the
+//! work on its own runtime.
 
 pub mod commands;
 pub mod compose;
@@ -29,6 +30,7 @@ use nsh_core::prelude::*;
 
 use crate::accounts::{self, Accounts};
 use crate::engine::client;
+use crate::shell::local;
 use crate::shell::tasks::{in_view, own_tasks};
 use crate::shell::theme::SelectableText as _;
 use crate::windows::login::{self, SignIn};
@@ -47,10 +49,9 @@ enum Opening {
     Failed(String),
 }
 
-/// The window: empty while the engine opens (usually a moment), then the mailbox, or why
-/// there is none.
-#[component]
-pub fn App() -> impl IntoElement {
+/// The main window's view: empty while the engine opens (usually a moment), then the
+/// mailbox, or why there is none.
+pub fn window() -> impl IntoElement {
     settings::follow();
     chrome::unified();
     let opening = signal(Opening::Waiting);
@@ -98,7 +99,7 @@ fn mailbox() -> impl IntoElement {
     commands::report_refused_changes();
     spawn(watch_events());
     effect(move || {
-        let place = global::<SelectedPlace>().with(|s| s.0);
+        let place = local::<SelectedPlace>().with(|s| s.0);
         // Leaving a search for a place: the place's rows, not the results.
         untracked(|| {
             listing::clear_search();
@@ -107,7 +108,7 @@ fn mailbox() -> impl IntoElement {
     });
     effect(reader::follow_selection);
     // The next main window opens where this one was.
-    effect(|| shell::left_at(global::<SelectedPlace>().with(|s| s.0)));
+    effect(|| shell::left_at(local::<SelectedPlace>().with(|s| s.0)));
     // The tray's and the notifications': before this mailbox opened, and from now on.
     let (asked, mut asks) = shell::follow_asks();
     asked.into_iter().for_each(on_ask);
@@ -118,8 +119,8 @@ fn mailbox() -> impl IntoElement {
     });
     // No account: the sign-in page, which can't be left.
     effect(|| {
-        let none = global::<Accounts>().with(|a| a.0.as_ref().is_some_and(Vec::is_empty));
-        if none && untracked(|| global::<SignIn>().get().0.is_none()) {
+        let none = local::<Accounts>().with(|a| a.0.as_ref().is_some_and(Vec::is_empty));
+        if none && untracked(|| local::<SignIn>().get().0.is_none()) {
             login::add_account(false);
         }
     });
@@ -134,11 +135,11 @@ fn mailbox() -> impl IntoElement {
     }
     // Escape closes what is open: a dialog first, which takes it then.
     form::keys_without_dialog(|| {
-        on_key("escape", |_| global::<Selected>().set(Selected(None)));
+        on_key("escape", |_| local::<Selected>().set(Selected(None)));
     });
     view()
         .flex_1()
-        .child(dynamic(move || match global::<SignIn>().get().0 {
+        .child(dynamic(move || match local::<SignIn>().get().0 {
             Some(cancellable) => chrome::page(login::sign_in_page(cancellable)).into_element(),
             None => panes::panes().into_element(),
         }))
@@ -174,7 +175,7 @@ fn on_event(event: Option<&Event>) {
         // Before reading the sidebar again, so the read isn't taken for an old one.
         sidebar::missed_events();
     }
-    let shown = global::<Listing>().with_untracked(|l| l.source().cloned());
+    let shown = local::<Listing>().with_untracked(|l| l.source().cloned());
     let refresh = Refresh::after(event, shown.as_ref(), &sidebar::shown_folders());
     let refresh = throttle().borrow_mut().ask(refresh);
     read_again(refresh);
@@ -188,7 +189,7 @@ fn on_event(event: Option<&Event>) {
 }
 
 fn throttle() -> Rc<RefCell<Throttle>> {
-    global::<Throttled>().with_untracked(|t| t.0.clone())
+    local::<Throttled>().with_untracked(|t| t.0.clone())
 }
 
 /// Reads the sidebar or the list again, as [`Throttle::ask`] or [`Throttle::elapsed`]

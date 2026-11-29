@@ -16,13 +16,14 @@ use crate::form::confirmed;
 use crate::icons::Icon;
 use crate::mailbox::listing;
 use crate::mailbox::picker::{Picker, Picking, open_picker};
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::{Level, notify};
 
 /// What the commands do to the messages, for their buttons. Tracked: the buttons follow
 /// the accounts' folders.
 pub fn applies(messages: &[MessageSummary]) -> Applies {
-    global::<Accounts>().with(|a| Applies::of(messages, a.list()))
+    local::<Accounts>().with(|a| Applies::of(messages, a.list()))
 }
 
 pub fn run(command: MessageCommand, messages: Vec<MessageSummary>) {
@@ -76,7 +77,7 @@ fn move_to_folder(messages: Vec<MessageSummary>) {
 
 /// The message's account, if it has labels to edit: on Gmail.
 pub fn can_edit_labels(message: &MessageSummary) -> bool {
-    global::<Accounts>().with(|a| {
+    local::<Accounts>().with(|a| {
         a.0.iter()
             .flatten()
             .any(|e| e.account.id == message.account_id && e.has_labels())
@@ -106,7 +107,7 @@ pub fn edit_labels() {
 /// The server refused changes, which the engine undid: says so, once per change, and
 /// forgets them. One check at a time, and one more if asked meanwhile.
 pub fn report_refused_changes() {
-    if !global::<RefusedCheck>().with_untracked(|c| c.0.borrow_mut().start()) {
+    if !local::<RefusedCheck>().with_untracked(|c| c.0.borrow_mut().start()) {
         return;
     }
     in_view(async {
@@ -114,7 +115,7 @@ pub fn report_refused_changes() {
         for op in &refused {
             notify(Level::Warning, commands::refused_change(op));
         }
-        if global::<RefusedCheck>().with_untracked(|c| c.0.borrow_mut().finish()) {
+        if local::<RefusedCheck>().with_untracked(|c| c.0.borrow_mut().finish()) {
             report_refused_changes();
         }
     });

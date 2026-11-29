@@ -81,11 +81,17 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     let builder = builder.resident();
     let hidden = std::env::args_os().skip(1).any(|arg| arg == "--background");
     let parts = shell::Parts {
-        main_window: nsh_platform::Root::of::<mailbox::App>,
+        main_window: || nsh_core::prelude::IntoElement::into_element(mailbox::window()),
         // Before the app has finished launching: a notification clicked to launch it is
-        // heard. Updates are watched with the engine open or not.
+        // heard.
         launching: || {
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(target_os = "macos")]
+            system::new_mail::install();
+        },
+        // On the UI thread, nsh's, as soon as it runs: a toast clicked to launch the app
+        // is heard. Updates are watched with the engine open or not.
+        started: || {
+            #[cfg(windows)]
             system::new_mail::install();
             #[cfg(target_os = "linux")]
             system::update::start();

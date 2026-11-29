@@ -48,11 +48,9 @@ pub fn install() {
 }
 
 /// Quits, and starts the version installed once the engine has closed: unless a composer
-/// stays open, which calls quitting off, as any quit. From a view's thread.
+/// stays open, which calls quitting off, as any quit. From a view.
 pub fn restart() {
-    drop(shell::on_main(|| {
-        shell::quit_then(QuitReason::Update, start_installed)
-    }));
+    shell::quit_then(QuitReason::Update, start_installed);
 }
 
 /// Starts the version installed, from the Flatpak portal: it outlives this process, finds

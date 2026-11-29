@@ -31,17 +31,17 @@ GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘�
 有窗口、常驻 ──Quit（Ctrl Q、托盘菜单、macOS 应用菜单）──▶ 退出
 ```
 
-- 何时退出由外壳决定，不是工具包：GTK 的应用整个运行期间 `hold()` 着，否则它随最后一个窗口结束；AppKit 的
-  `applicationShouldTerminateAfterLastWindowClosed` 答否。外壳在窗口没了时（`window_removed`）决定，要退出时
-  `toolkit::end`。
+- 何时退出由外壳决定，不是工具包：nsh 的 `run_app` 设成 `QuitMode::Explicit`，最后一个窗口关掉后应用的根还在。
+  外壳在窗口没了时（`window_removed`）决定，要退出时走退出流程（见[退出](#退出)）。
 - 设置"关闭窗口后保持运行"（`settings.json`）默认开。关闭时最后一个窗口关掉就退出。默认开，是因为没有托盘的
   桌面（GNOME 未装 AppIndicator 扩展）也能从启动器再点一次回到窗口（见[单实例与唤起](#单实例与唤起)），不会
   "找不回来"。
 - 写信窗口也算窗口：关掉主窗口时还有写信窗口开着，就等它们都关掉才进入常驻。
 - macOS 上常驻时切到 Accessory 的激活策略（`toolkit::resident`）：没有 Dock 图标，不在应用切换器里，只留状态栏
-  图标；显示窗口时（`Window::present`）切回 Regular 并激活应用。`--background` 启动一开始就是 Accessory，Dock 图标
-  不先闪一下；登录时的启动要到启动完成才知道，bundle 的 Dock 图标会短暂出现。常驻时从 Finder、启动台再打开仍经
-  `applicationShouldHandleReopen` 回到窗口；Dock 角标照旧设置，回到 Regular 时就在。
+  图标；显示窗口时（`toolkit::presented`）切回 Regular 并激活应用。`--background` 启动一开始就是 Accessory
+  （`AppOptions::activation_policy`），Dock 图标不先闪一下；登录时的启动要到启动完成才知道（外壳在 `run_app` 之前
+  观察 `NSApplicationDidFinishLaunchingNotification`，那时启动的 Apple Event 还是当前的），bundle 的 Dock 图标会短暂
+  出现。常驻时从 Finder、启动台再打开经 nsh 的 `on_reopen` 回到窗口；Dock 角标照旧设置，回到 Regular 时就在。
 - 已知限制：有窗口时（Regular）在别的应用的全屏 Space 里点状态栏图标，图标高亮但菜单不出来；常驻时（Accessory）
   正常。这是 AppKit 对 Regular 应用状态栏项的限制（Apple 开发者论坛 thread 85994，popover 同样如此），弹出时
   切换激活策略无效。DTS 的办法是把状态栏项放进单独的 `LSUIElement` 辅助应用，要多一个进程、经 IPC 拿未读数和
@@ -263,7 +263,7 @@ INBOX。这之前用户自己选了别的邮件，就以用户的为准。点击
 portal（xdg-desktop-portal-gtk）或 GNOME Shell 对总线名 `net.yangkx.catmail` 调用
 `org.freedesktop.Application.ActivateAction`（GLib 的 portal 后端不听 `ActionInvoked`）。应用是 `NON_UNIQUE`
 （单实例靠 socket），GApplication 照样在对象路径上导出这个接口和 action，只是不占名字；所以 `shell/gtk.rs` 在
-startup 时自己占用 app id（`DO_NOT_QUEUE`），不改变单实例的做法。另一个数据目录的实例先占了时，这个实例的
+nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改变单实例的做法。另一个数据目录的实例先占了时，这个实例的
 通知点击会到那一个，它找不到邮件、只打开自己的窗口。
 
 **macOS**：UserNotifications（`UNUserNotificationCenter`，`objc2-user-notifications`）。应用自己做通知中心的
@@ -353,37 +353,36 @@ GUI 的 `system/tray/` 在引擎打开时启动，有窗口时、常驻时都在
 
 ## 退出
 
-退出由外壳一处决定（`shell::quit`；Ctrl Q、托盘的 Quit、macOS 应用菜单和 Dock 的 Quit、Sparkle 安装更新、Flatpak
-更新后的重启、信号都调用它）：
+退出由外壳一处决定（`shell/app.rs` 的 `quit`；Ctrl Q、托盘的 Quit、macOS 应用菜单和 Dock 的 Quit、注销、Sparkle
+安装更新、Flatpak 更新后的重启、SIGINT 和 SIGHUP 都调用它）。外壳跑在 nsh 的 `run_app` 上，平台的退出请求经
+`on_quit_request` 交给应用：
 
-- 记下退出原因，让每个写信窗口走关闭流程、存下最后的输入（`OpenComposers::close_all`）。全部关掉了就关掉所有窗口，
-  应用随最后一个窗口结束（没有窗口时立即结束）；有一个关不了（地址要改、保存或附件失败）就取消退出，那个窗口
-  留下，记 `quit called off`。
-- 退出途中最后一个窗口关掉时，`after_last_window` 看到正在退出，不会进入常驻。
+- 记下退出原因，让每个写信窗口走关闭流程、存下最后的输入（`OpenComposers::close_all`）。全部关掉了就关掉主窗口、
+  停掉 MCP 服务、关引擎（见下），最后调 nsh 的 `quit()` 结束 `run_app`；有一个关不了（地址要改、保存或附件失败）
+  就取消退出，那个窗口留下，记 `quit called off`。macOS 上平台问的退出用 `cancel_quit_request` 答不退出，注销也就
+  取消了；外壳设了 `QuitRequestOptions::system`，注销、关机也先问应用（longbridge/nsh#2050）。
+- 退出途中最后一个窗口关掉时，`window_removed` 看到正在退出，不会进入常驻。
 - 写信窗口只回答"关不关得了"，不知道退出：起初退出状态放在写信窗口模块里，由最后一个关掉的写信窗口让应用退出，
   退出的决定分在两处，以后加入口（托盘）或退出前的确认都得改两边。
 - 收尾时记一行 `quitting reason=…`（`QuitReason`：`shortcut`、`tray`、`signal`、`last_window_closed`、
   `engine_failed`、`no_window`、`update`；没记原因的是平台自己的退出，记 `platform`），以前日志只是停住，分不清正常退出和
   进程被杀、崩溃。
-- macOS 上每次退出都以 AppKit 的 `terminate:` 结束：AppKit 发 `applicationWillTerminate:` 后自己结束进程，`run`
-  不返回，所以收尾都在那里（`shell::finish`），只有这一处。
-  - 应用菜单和 Dock 的 Quit、注销、Sparkle 安装更新（它发退出的 Apple Event）是 AppKit 先问 `applicationShouldTerminate`。它答 `TerminateLater`，走同样的流程，
-    AppKit 这期间照样跑主循环；写信窗口都存完时（`toolkit::end`）答可以退出。有一个关不了时答不退出，注销也就
-    取消了，那个窗口要用户处理。以前先答取消、存完再停主循环，注销时会被系统当成应用拒绝退出，过一会儿再问一次。
-  - 应用自己的退出（Ctrl Q、托盘、信号、最后一个窗口）由 `toolkit::end` 调 `terminate:`，AppKit 来问时直接答
-    `TerminateNow`。以前这些路径用 `stop:` 加一个假事件结束主循环（照抄 nsh `run_app`），`run` 返回后再收尾，
-    收尾分在两处、两种上下文里（#366）。
-  - 弹出菜单在跟踪、或有应用级模态面板时，主 dispatch queue 不跑，退出要等它们关掉才开始；`stop:` 也一样。
-    nsh 的 alert 和文件面板都是窗口上的 sheet，不挡退出。
-- SIGHUP、SIGINT、SIGTERM 走同一个 `shell::quit`，写信窗口先存好再退出：会话注销时系统发的是 SIGTERM，这样没保存
-  的草稿也能留下。第二个信号不再等写信窗口，直接销毁窗口、结束主循环。Linux 上用 GLib 的 unix 信号源，直接在
-  主循环上；macOS 上用 `ctrlc` 在它自己的线程上等，再回到主线程。主循环不是 tokio，用不了 `tokio::signal`。
-- 不能指望最后一个 `MailClient` 句柄被 drop（视图、全局、等结果的任务都可能拿着）。收尾时外壳从
-  `engine.rs` 取出引擎并调 `MailClient::shut_down`：不管谁还拿着句柄，引擎都关闭，记 `engine closed`；runtime 是
-  自建的，进行中的工作随之停下，它们的调用得到 `Error::Closed`。然后等 `MailClient::closed()`，这时主线程上已经
-  没有别的事。最多等 2 秒（`ENGINE_CLOSING`；平时不到 1 ms），到时间记 `the engine didn't close in time` 直接退出：
-  引擎里一次卡住的写入不能让进程退不出去，会话结束时系统等的就是它。数据库留下的样子同进程被杀一样，下次打开时
-  SQLite 自己恢复。GPUI 版同样有上限，是 GPUI 给退出回调的 `SHUTDOWN_TIMEOUT`。
+- 引擎在 `quit()` 之前关完：Windows 上 `run_app` 结束时直接结束进程，之后的代码不会跑。不能指望最后一个
+  `MailClient` 句柄被 drop（视图、全局、等结果的任务都可能拿着）。外壳从 `engine.rs` 取出引擎并调
+  `MailClient::shut_down`：不管谁还拿着句柄，引擎都关闭，记 `engine closed`；runtime 是自建的，进行中的工作随之
+  停下，它们的调用得到 `Error::Closed`。然后在引擎线程上等 `MailClient::closed()`，最多 2 秒（`ENGINE_CLOSING`；
+  平时不到 1 ms），到时间记 `the engine didn't close in time` 直接退出：引擎里一次卡住的写入不能让进程退不出去，
+  会话结束时系统等的就是它。数据库留下的样子同进程被杀一样，下次打开时 SQLite 自己恢复。GPUI 版同样有上限，是
+  GPUI 给退出回调的 `SHUTDOWN_TIMEOUT`。
+- 平台不问应用就结束它时（Linux 的 SIGTERM 和会话管理器的 `query-end`、Windows 的 `WM_QUERYENDSESSION` /
+  `WM_ENDSESSION`），nsh 直接关掉窗口、结束运行，应用只在 `on_app_quit` 里听到：外壳在那里同步关引擎、等它
+  （`finish`，同样最多 2 秒；`run_app` 返回后再兜一次，已经关了就什么也不做）。⚠️ 写信窗口这时来不及存最后的
+  输入，也不能拒绝注销：nsh 在 Windows 和 Linux 上不把会话结束当成退出请求交给应用（只等 500 ms，再给退出
+  监听 200 ms）。已向上游提 longbridge/nsh#3669；以前自己的外壳在 Windows 上最多等 4 秒、关不了就拒绝，Linux 上
+  SIGTERM 也走 `quit`。
+- SIGHUP、SIGINT 走 `quit`，写信窗口先存好再退出；第二个信号不再等写信窗口，直接调 nsh 的 `quit()`。Linux 上用 GLib
+  的 unix 信号源，在 nsh 的 GTK 应用跑起来后装在主循环上；SIGTERM 是 nsh 的（见上）。macOS 上用 `ctrlc` 在它自己的
+  线程上等（SIGINT、SIGTERM、SIGHUP），再交给应用。主循环不是 tokio，用不了 `tokio::signal`。
 
 ## 更新（Flatpak）
 
@@ -427,8 +426,8 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
 
 ## 开机启动
 
-启动时开不开窗口由外壳在工具包启动完时决定（`shell::launched`：GTK 的 `activate`，AppKit 的
-`applicationDidFinishLaunching:`），规则是纯函数 `catmail_frontend::system::resident::at_launch`：启动要求不开窗口
+启动时开不开窗口由外壳在应用的根启动、主线程的部分装好后决定（`shell/app.rs` 的 `launched`；macOS 上登录启动
+按 `applicationDidFinishLaunching` 时的 Apple Event 判断），规则是纯函数 `catmail_frontend::system::resident::at_launch`：启动要求不开窗口
 （`catmail-gui --background`，或者是登录时的启动），开着"关闭窗口后保持运行"，引擎也没打开失败，就不开窗口，
 直接常驻，同最后一个窗口关掉之后一样；否则照常开主窗口。关着"保持运行"时关窗就退出，从不开窗口的启动会什么也
 留不下，所以照常开窗口。引擎打开失败要有窗口说明原因：启动时已知就开窗口；失败时没有窗口（不开窗口的启动，或引擎打开期间
@@ -479,8 +478,8 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
     总线为这次调用启动它，well-known 名也会换主人，那不是离开。答复记不下来（配置目录写不了）时开关按 portal 的答复显示并报错，不按旧的记录。没有给父窗口：要从
     工具包拿开关所在窗口的句柄，不值得。
   - 没有用 `--filesystem=xdg-config/autostart:ro` 去读真实的文件：只为显示开关多要一项文件权限，不划算。
-  - 也没有用 nsh 新加的 `launch_at_login`（longbridge/nsh#1884）：只给 `run_app` 的独立应用视图，我们自带外壳拿不到；
-    Flatpak 里它不可用，`Exec` 也不能带参数。
+  - 也没有用 nsh 的 `launch_at_login`（longbridge/nsh#1884，现在跑在 `run_app` 上也拿得到）：Flatpak 里它不可用，
+    `Exec` 也不能带参数。
 - **Windows**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里以 app id 命名的值，
   `"catmail-gui.exe" --background`，登录时由系统启动，设置 › 应用 › 启动和任务管理器的"启动应用"都列着它。和 Linux
   一样，值就是设置：在就是开着，不管哪一份拷贝写的；打开时按当前的可执行文件重写（一样就不写），关掉时删掉。
@@ -488,7 +487,7 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
     第一个字节是奇数（格式没有文档：没有或认不出的算允许）。这只有用户能在那里打开，读作 `NeedsApproval`，
     同 macOS 在系统设置里关掉的登录项；这时打开开关会打开设置的启动应用页（`ms-settings:startupapps`），开关仍是关的。
   - 命令最长 260 个字符，路径不是合法 Unicode 时不写（写成文本会指向别的文件），都报错。
-  - 没有用 nsh 的 `login_item`：只给 `run_app` 的独立应用，命令也不能带 `--background`。
+  - 没有用 nsh 的 `login_item`：命令不能带 `--background`。
 
 `--background` 只管这一次启动：已经有实例在运行时，它照样把 `Activate` 交给那个实例，主窗口会出来。
 

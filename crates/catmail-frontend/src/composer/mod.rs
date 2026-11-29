@@ -664,6 +664,11 @@ impl<W: Clone> OpenComposers<W> {
         self.windows.insert(draft, window);
     }
 
+    /// Whether no window is open (some may be on their way).
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
     /// The draft's window closed; the last one tells [`Self::close_all`] they all did.
     pub fn remove(&mut self, draft: DraftId) {
         self.windows.remove(&draft);

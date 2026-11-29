@@ -7,6 +7,8 @@ use catmail_frontend::format::{self, Calendar, Clock, Hours};
 use nsh_core::element::Owner;
 use nsh_core::prelude::*;
 
+use crate::shell::local;
+
 /// The time zone and 12- or 24-hour time. Reading it subscribes, so the times shown follow
 /// the settings when the user changes them, or travels.
 pub fn clock() -> Clock {
@@ -35,7 +37,7 @@ struct Shared(Option<Clocks>);
 const DAY_CHECK: Duration = Duration::from_secs(10 * 60);
 
 fn clocks() -> Clocks {
-    if let Some(clocks) = global::<Shared>().with_untracked(|s| s.0) {
+    if let Some(clocks) = local::<Shared>().with_untracked(|s| s.0) {
         return clocks;
     }
     // As the surface's globals are: not the reader's that reads them first.
@@ -67,6 +69,6 @@ fn clocks() -> Clocks {
         });
         Clocks { clock, calendar }
     });
-    global::<Shared>().set(Shared(Some(clocks)));
+    local::<Shared>().set(Shared(Some(clocks)));
     clocks
 }

@@ -6,12 +6,12 @@ use std::rc::Rc;
 use catmail_core::{AccountId, FolderId};
 use catmail_frontend::mailbox::{AccountEntry, FolderMenuEntry, Place};
 use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::prelude::*;
 
 use crate::accounts::{Accounts, with_account};
 use crate::engine::client;
 use crate::form::{NameRequest, ask_name, asking_name, confirmed};
 use crate::mailbox::listing::SelectedPlace;
+use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::report;
 
@@ -48,7 +48,7 @@ fn run(account: AccountId, entry: FolderMenuEntry) {
 
 /// The account the folder (a level that holds no messages too) is in.
 fn with_entry<R>(folder: FolderId, f: impl FnOnce(&AccountEntry) -> Option<R>) -> Option<R> {
-    global::<Accounts>().with_untracked(|a| {
+    local::<Accounts>().with_untracked(|a| {
         let entry =
             a.0.as_ref()?
                 .iter()
@@ -103,7 +103,7 @@ pub fn rename_selected() {
     if asking_name() {
         return;
     }
-    if let Some(Place::Folder(id)) = global::<SelectedPlace>().with_untracked(|p| p.0) {
+    if let Some(Place::Folder(id)) = local::<SelectedPlace>().with_untracked(|p| p.0) {
         rename_folder(id);
     }
 }

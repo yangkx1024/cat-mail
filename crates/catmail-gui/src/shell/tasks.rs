@@ -4,6 +4,8 @@
 use nsh_core::element::Owner;
 use nsh_core::prelude::*;
 
+use crate::shell::local;
+
 /// The view's owner (the mailbox's, or a composer window's), which the work started from
 /// anywhere in it belongs to: a row's press, say, starts what outlives the row.
 #[derive(Clone, Default)]
@@ -12,12 +14,12 @@ struct ViewOwner(Option<Owner>);
 /// The work started anywhere in the view from now on belongs to `owner`: the
 /// mailbox's, or a composer window's (whose notifications time out with a task too).
 pub fn own_tasks(owner: Owner) {
-    global::<ViewOwner>().set(ViewOwner(Some(owner)));
+    local::<ViewOwner>().set(ViewOwner(Some(owner)));
 }
 
 /// Runs `future` for as long as the mailbox (or the composer, in its window) is shown.
 pub fn in_view(future: impl Future<Output = ()> + 'static) {
-    let owner = global::<ViewOwner>().with_untracked(|o| o.0);
+    let owner = local::<ViewOwner>().with_untracked(|o| o.0);
     match owner {
         Some(owner) => {
             owner.run(|| spawn(future));

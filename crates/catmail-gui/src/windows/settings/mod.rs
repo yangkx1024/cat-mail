@@ -23,6 +23,7 @@ use crate::buttons::{Size, icon_button, menu_item};
 use crate::form::{self, modal};
 use crate::icons::Icon;
 use crate::shell;
+use crate::shell::local;
 use crate::shell::tasks::off_thread;
 use crate::toast::report;
 
@@ -37,17 +38,17 @@ pub struct Prefs(pub Settings);
 pub fn follow() {
     // Read and followed at once: a change from another window meanwhile isn't missed.
     let (now, mut changes) = shell::follow_settings();
-    global::<Prefs>().set(Prefs(now));
+    local::<Prefs>().set(Prefs(now));
     spawn(async move {
         while let Some(settings) = changes.next().await {
             set_color_scheme(shell::appearance(&settings));
-            global::<Prefs>().set(Prefs(settings));
+            local::<Prefs>().set(Prefs(settings));
         }
     });
 }
 
 fn prefs<R>(f: impl FnOnce(&Settings) -> R) -> R {
-    global::<Prefs>().with(|p| f(&p.0))
+    local::<Prefs>().with(|p| f(&p.0))
 }
 
 /// Ctrl + and Ctrl − change the text size anywhere, Ctrl 0 puts it back;
@@ -73,11 +74,11 @@ fn step_text_size(step: isize) {
 struct SettingsOpen(bool);
 
 pub fn open() {
-    global::<SettingsOpen>().set(SettingsOpen(true));
+    local::<SettingsOpen>().set(SettingsOpen(true));
 }
 
 pub fn close() {
-    global::<SettingsOpen>().set(SettingsOpen(false));
+    local::<SettingsOpen>().set(SettingsOpen(false));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +101,7 @@ impl Section {
 }
 
 pub fn dialog() -> impl IntoElement {
-    when(move || global::<SettingsOpen>().get().0, settings_dialog)
+    when(move || local::<SettingsOpen>().get().0, settings_dialog)
 }
 
 fn settings_dialog() -> impl IntoElement {
