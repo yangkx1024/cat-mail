@@ -34,13 +34,15 @@ Win32 和 WebView2。它起初是
       （`engine.rs`），退出时先存写信窗口，再 `shut_down` 并等它关好，最后 `quit()`。到 2026-11 是自建的
       `gtk::Application` / `NSApplication` / Win32 消息循环，每个窗口一个 `AppView`。⚠️ 缺口：
       - Windows、Linux 的会话结束不问应用（longbridge/nsh#3669）：写信窗口来不及存，也不能拒绝注销；Linux 的
-        SIGTERM 也是 nsh 直接关窗口
+        SIGTERM 也是 nsh 直接关窗口。见下面的待办
       - 设置里的文字大小不生效：`set_font_scale` 只在嵌入的 `AppView` 上
       - Windows 的 Ctrl+Q：nsh 只在应用菜单（菜单栏）的 Quit 项上接，又不让应用绑，用 `WH_GETMESSAGE` hook 补
       - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
         message-only 窗口）：输入框失焦、GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
       - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、输入框失焦的 monitor 在 nsh 自己的
         窗口里是否找得到根视图）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 的点击）、Linux 的画面
+- [ ] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：等 longbridge/nsh#3669。外壳已经对所有平台设了
+      `QuitRequestOptions::system`，nsh 做到以后不用改代码，在两个平台上验证（见 gui.md 的"升级 nsh 时核对"）
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）

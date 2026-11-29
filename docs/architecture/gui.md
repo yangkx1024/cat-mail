@@ -644,8 +644,9 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 - longbridge/nsh#3235 修了以后，去掉 `list::hold` 里停在第一行时的纯偏移（见上一节）。
 - `list::hold` 里按同样的目标再滚：去掉它再试一次（先往上滚几行，打开视口底部那封），不跳了才删（见上一节）。
-- longbridge/nsh#3669（`QuitRequestOptions::system` 做到 Windows 和 Linux）有了以后，在 `shell/app.rs` 里对这两个平台
-  也打开，会话结束时先存写信窗口、关不了就拒绝（见[外壳](#外壳)）。
+- longbridge/nsh#3669（`QuitRequestOptions::system` 做到 Windows 和 Linux）有了以后：代码不用改，`shell/app.rs` 已经对
+  所有平台打开了这个选项。在 Windows、Linux 上各注销一次，看写信窗口先存好，有一个关不了时注销被拒绝；再去掉
+  这里、[外壳](#外壳)、[后台运行 / 退出](background.md#退出)和 ROADMAP 里对应的 ⚠️。
 - nsh 给 `run_app` 的应用文字大小（引擎里的 `set_font_scale` 或等价的）以后，接上设置里的文字大小。
 - Windows 的 Ctrl+Q：nsh 不用应用菜单也接它（或让应用绑）以后，去掉 `win32.rs` 的 `WH_GETMESSAGE` hook。
 - longbridge/nsh#3679（Linux 上 nsh 开窗口时也给它加上 `.nsh-dark`）修了以后，去掉 `gtk.rs` 的 `follow_scheme`：现在只在外观变化时才加，暗色下
