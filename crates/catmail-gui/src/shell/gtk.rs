@@ -11,6 +11,11 @@ use nsh_platform_linux::{AppOptions, AppView, Appearance};
 
 use super::{APP_ID, Hooks, Spec};
 
+/// Runs `app` on the main thread: this one.
+pub fn on_ui_thread(app: impl FnOnce() -> u8 + Send + 'static) -> u8 {
+    app()
+}
+
 /// Runs the application until it quits. `started` runs once, before its first window.
 pub fn run(started: impl FnOnce() + 'static) -> u8 {
     glib::set_prgname(Some(APP_ID));

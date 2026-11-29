@@ -43,6 +43,11 @@ fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("the shell runs on the main thread")
 }
 
+/// Runs `app` on the main thread: this one.
+pub fn on_ui_thread(app: impl FnOnce() -> u8 + Send + 'static) -> u8 {
+    app()
+}
+
 /// Runs the application until it quits. `started` runs once, before its first window.
 pub fn run(started: impl FnOnce() + 'static) -> u8 {
     let mtm = main_thread();
@@ -62,7 +67,7 @@ pub fn run(started: impl FnOnce() + 'static) -> u8 {
     // Before the menu, whose "Check for Updates…" it answers.
     let updater = updater::start(mtm);
     app.setMainMenu(Some(&main_menu(mtm, updater)));
-    quit_on_signals();
+    super::quit_on_ctrlc("SIGINT, SIGTERM or SIGHUP");
     let _monitor = blur_on_press_outside();
     started();
     // The main window opens once the app has launched (`did_finish_launching`).
@@ -201,14 +206,6 @@ pub fn end() {
         app.replyToApplicationShouldTerminate(true);
     } else {
         app.terminate(None);
-    }
-}
-
-/// SIGINT, SIGTERM and SIGHUP (`ctrlc`'s handler thread), on the main thread.
-fn quit_on_signals() {
-    let handled = ctrlc::set_handler(|| invoke(|| super::signalled("SIGINT, SIGTERM or SIGHUP")));
-    if let Err(e) = handled {
-        tracing::warn!(error = %e, "signals end the app without saving");
     }
 }
 

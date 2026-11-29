@@ -43,6 +43,11 @@ thread_local! {
     static ENDED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Runs `app` on the main thread: this one.
+pub fn on_ui_thread(app: impl FnOnce() -> u8 + Send + 'static) -> u8 {
+    app()
+}
+
 /// Runs the loop on this thread until [`end`]. `started` runs first, then the app is
 /// launched, as the toolkits do.
 pub fn run(started: impl FnOnce() + 'static) -> u8 {
@@ -173,6 +178,8 @@ impl View {
             // Not the default, a phone's.
             os: if cfg!(target_os = "macos") {
                 Os::MacOs
+            } else if cfg!(windows) {
+                Os::Windows
             } else {
                 Os::Linux
             },

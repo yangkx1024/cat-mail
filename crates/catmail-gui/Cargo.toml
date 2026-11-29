@@ -1,6 +1,6 @@
 [package]
 name = "catmail-gui"
-description = "The catmail desktop app, on Native Shell (nsh): GTK 4 on Linux and AppKit on macOS, bodies in a web view"
+description = "The catmail desktop app, on Native Shell (nsh): GTK 4 on Linux, AppKit on macOS and Win32 on Windows, bodies in a web view"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,9 @@ publish = false
 name = "catmail-gui"
 path = "src/main.rs"
 
-# nsh has backends for Linux and macOS; elsewhere the binary says so and exits, and
-# depends on nothing.
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# nsh has backends for Linux, macOS and Windows; elsewhere the binary says so and exits,
+# and depends on nothing.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 catmail-core.workspace = true
 catmail-frontend.workspace = true
 anyhow.workspace = true
@@ -27,7 +27,7 @@ nsh-core.workspace = true
 nsh-base = { workspace = true, features = ["rich-editor"] }
 resvg.workspace = true
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
 # The headless shell's main thread runs its futures as AppKit's does.
 async-task.workspace = true
 catmail-core = { workspace = true, features = ["test-support"] }
@@ -71,6 +71,12 @@ objc2-foundation = { workspace = true, features = [
     "NSUserDefaults",
 ] }
 objc2-user-notifications.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows.workspace = true
+async-task.workspace = true
+ctrlc.workspace = true
+windows.workspace = true
 
 [lints]
 workspace = true

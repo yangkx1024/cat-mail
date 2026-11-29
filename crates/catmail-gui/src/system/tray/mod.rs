@@ -1,9 +1,10 @@
 //! The tray icon: on Linux the app's icon with the number of unread messages in the
 //! INBOXes, a click to bring the main window back; on macOS a template in the menu bar with
-//! the number beside it, and on the Dock icon. Either has a menu to write a message, sync
-//! or quit, and is there with or without a window. The items, their menu, what they say,
-//! the icons and when to count and draw are `catmail_frontend::system::tray`'s; here the count is
-//! counted and the icon drawn (resvg, off the main thread), on the main thread. See
+//! the number beside it, and on the Dock icon; none on Windows yet (#109). Either has a
+//! menu to write a message, sync or quit, and is there with or without a window. The
+//! items, their menu, what they say, the icons and when to count and draw are
+//! `catmail_frontend::system::tray`'s; here the count is counted and the icon drawn
+//! (resvg, off the main thread), on the main thread. See
 //! docs/architecture/background.md.
 
 #[cfg(target_os = "linux")]
@@ -11,6 +12,9 @@
 mod platform;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
 mod platform;
 
 use std::cell::RefCell;
@@ -79,6 +83,7 @@ pub fn start() {
     target_os = "macos",
     expect(dead_code, reason = "a template follows by itself")
 )]
+#[cfg_attr(windows, expect(dead_code, reason = "no tray icon yet (#109)"))]
 fn appearance_changed(dark: bool) {
     if TRAY.with_borrow_mut(|tray| tray.model.appearance(dark)) {
         draw();

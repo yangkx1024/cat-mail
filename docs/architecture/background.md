@@ -4,7 +4,7 @@
 
 > 状态：常驻与单实例唤起、引擎自己发现睡眠、GUI 听系统唤醒、新邮件事件与系统通知（Linux / macOS）、
 > 托盘（Linux StatusNotifierItem / macOS 状态栏与 Dock 角标）、`--background`、开机启动（macOS / Linux）均已实现。
-> Windows 还没有 GUI（见 [GUI](gui.md)），其托盘、通知与开机启动随 Windows GUI 一起做。
+> Windows 的 GUI 已能常驻、单实例唤起、听系统唤醒，还没有托盘（#109）、通知与开机启动。
 
 GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘、再次启动或通知回到窗口。
 
@@ -127,6 +127,8 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
   打开某封邮件，也可以长成"其他前端经 IPC 连接正在运行的引擎"。
 - 收到 `Activate`：打开主窗口（没有时）并放到前面，用请求方的激活令牌，Wayland 上它才能获得焦点。常驻时 GTK
   仍连着原来的显示服务器，不按请求方的显示环境重连。
+- Windows 上没有激活令牌：只有用户启动的进程（请求方）能把窗口拿到前台，它连上 socket 后先
+  `AllowSetForegroundWindow`，把这个权利让给在跑的应用。
 - 监听在一个专门的线程上（阻塞的 accept），请求经 channel 交给主循环上的任务。
 
 ## 系统睡眠与唤醒
@@ -135,7 +137,8 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
 `wake_count()` 只记在 surface（视图）上，常驻时没有视图就听不到，所以 GUI 自己听（`catmail-gui` 的 `system/wake.rs`，引擎打开后开始，直到退出）：Linux 上是系统总线上 logind 的
 `PrepareForSleep(false)`（GIO 的 D-Bus，在 GTK 的主循环上；systemd 和 elogind 都有，Flatpak 里要
 `--system-talk-name=org.freedesktop.login1`），macOS 上是 `NSWorkspace` 通知中心的
-`NSWorkspaceDidWakeNotification`。两边都只是调 `resume`；听不到（没有系统总线、没有 logind）时还有引擎自己发现。
+`NSWorkspaceDidWakeNotification`，Windows 上是电源管理的 `PowerRegisterSuspendResumeNotification` 回调里的
+`PBT_APMRESUMEAUTOMATIC`（每次醒来都有；用户唤醒的之后还有 `PBT_APMRESUMESUSPEND`，不算）。都只是调 `resume`；听不到（没有系统总线、没有 logind）时还有引擎自己发现。
 `catmail watch` 只靠后者。常驻之后这是最容易出问题的一处：
 
 - Linux、macOS 上 `Instant` 和 tokio 的定时器不计睡眠时间，醒来后下一次完整同步最多还要再等 15 分钟；

@@ -4,7 +4,6 @@
 field-leak catmail_cli::cmd::compose::Fields::from
 field-leak catmail_core::engine::search_slot::Held::session
 field-leak catmail_frontend::composer::Lifecycle::saved
-field-leak catmail_frontend::format::Clock::hours
 field-leak catmail_frontend::html::pages::RemoteImages::blocked
 field-leak catmail_frontend::mailbox::asks::Asks::left_at
 field-leak catmail_frontend::mailbox::commands::Change::ids
@@ -20,7 +19,6 @@ field-leak catmail_html::css::Css::recolor
 field-leak catmail_html::css::Css::text
 field-leak catmail_html::css::Css::variables
 field-leak catmail_html::css::Declarations::out
-field-leak catmail_html::images::Image::bytes
 field-leak catmail_mcp::tools::Mail::asked
 field-leak catmail_mcp::tools::Mail::client
 field-leak catmail_mcp::tools::Mail::scope

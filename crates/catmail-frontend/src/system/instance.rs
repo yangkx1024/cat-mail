@@ -21,6 +21,19 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
+/// Lets the app take the focus when it shows its window for the request: Windows lets the
+/// process the user started (the launch handing it over) bring its windows to the front,
+/// and pass that on, as an activation token does on Wayland.
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "a Win32 call")]
+fn let_the_app_take_the_focus() {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: a plain call.
+    if let Err(e) = unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
+        tracing::debug!(error = %e, "can't let the app take the focus");
+    }
+}
+
 const SOCKET: &str = "gui.sock";
 /// `sun_path` holds 108 bytes on Linux and Windows and 104 on macOS, the final NUL
 /// included.
@@ -222,6 +235,8 @@ fn hand(socket: &Path, request: &Request) -> Result<Handing, HandError> {
     let Ok(stream) = UnixStream::connect(socket) else {
         return Ok(Handing::Nobody);
     };
+    #[cfg(windows)]
+    let_the_app_take_the_focus();
     let ask = || -> io::Result<Reply> {
         be_patient(&stream)?;
         write_line(
