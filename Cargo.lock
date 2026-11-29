@@ -647,6 +647,7 @@ dependencies = [
  "tracing",
  "uds_windows",
  "windows",
+ "windows-core",
  "zbus",
 ]
 

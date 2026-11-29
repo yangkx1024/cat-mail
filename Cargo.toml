@@ -189,19 +189,27 @@ unicode-width = "0.2.2"
 url = "2.5.9"
 uuid = { version = "1.28", features = ["v4"] }
 # catmail-gui's Win32 shell: its message loop and window, the windows' subclasses, the
-# session ending and the computer waking; and the single-instance handoff letting the app
-# take the focus. The version nsh's Windows platform uses.
+# session ending and the computer waking; catmail-frontend's single-instance handoff
+# letting the app take the focus, the tray icon, the toasts (WinRT) and their COM class,
+# and opening at login (the registry). The version nsh's Windows platform uses.
 windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_Power",
+    "Win32_System_Registry",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Notifications",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# What `windows`' `#[implement]` expands to: the toasts' COM class.
+windows-core = "0.62"
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
 # (the tray, notifications, the keyring), its blocking calls on async-io.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
@@ -223,7 +231,8 @@ strip = true
 [workspace.lints.rust]
 # Not forbid, which a crate couldn't loosen: catmail-frontend's `memory` module calls
 # malloc_trim, its macOS status item (`tray`) calls AppKit, its macOS login item
-# (`autostart`) ServiceManagement and its single-instance handoff (`instance`) Win32;
+# (`autostart`) ServiceManagement, its single-instance handoff (`instance`), Windows tray
+# icon, toasts (`notifications`) and login item Win32 and COM;
 # catmail-gui's AppKit shell, its wake observer (`wake`) and its new-mail notifications
 # (`new_mail/macos.rs`, UserNotifications) are Objective-C too, and its Win32 shell and
 # Windows wake observer call Win32. Every other crate forbids it at its root.

@@ -2,9 +2,9 @@
 
 [← 架构](../architecture.md)
 
-> 状态：常驻与单实例唤起、引擎自己发现睡眠、GUI 听系统唤醒、新邮件事件与系统通知（Linux / macOS）、
-> 托盘（Linux StatusNotifierItem / macOS 状态栏与 Dock 角标）、`--background`、开机启动（macOS / Linux）均已实现。
-> Windows 的 GUI 已能常驻、单实例唤起、听系统唤醒，还没有托盘（#109）、通知与开机启动。
+> 状态：常驻与单实例唤起、引擎自己发现睡眠、GUI 听系统唤醒、新邮件事件与系统通知（Linux / macOS / Windows）、
+> 托盘（Linux StatusNotifierItem / macOS 状态栏与 Dock 角标 / Windows 通知区域）、`--background`、开机启动
+> （macOS / Linux / Windows）均已实现。⚠️ Windows 的托盘、toast 和开机启动还没在真机上确认过。
 
 GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘、再次启动或通知回到窗口。
 
@@ -202,8 +202,8 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
   漂移和通常的校时；更短的睡眠发现不了，连接多半撑得过，定时器也只晚这么多。墙上时钟往回调不算。
 - 不用计入睡眠的时钟（`CLOCK_BOOTTIME`、`mach_continuous_time`）：有了 `resume` 的比较，过时的同步时间
   和连接都已处理，与时钟计不计睡眠无关；tokio 的定时器和卡在死连接上的 IDLE 也要靠外部信号打断。
-- Windows 上 `Instant` 可能计入睡眠，那样两边走得一样，发现不了；以后的 Windows GUI 要在收到系统唤醒时
-  `resume`。
+- Windows 上 `Instant` 可能计入睡眠，那样两边走得一样，发现不了；Windows 的 GUI 靠收到系统唤醒时
+  `resume`（见上）。
 - 不论前端开没开后台同步、发信都起这个任务：连接池里的连接同样会睡过期，`resume` 的作用在引擎，不在
   某个后台任务。代价只是每 30 秒一次定时器。
 
@@ -227,9 +227,9 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
 ### 系统通知
 
 GUI 的 `system/new_mail/` 在引擎打开时订阅事件，有窗口时、常驻时都在。攒、措辞、每条通知的 tag 和点击后的去处不依赖
-UI 库，在 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Target`）；攒、重读和点击后转过去两个平台共用
-（`new_mail/mod.rs`），发出通知、听点击各平台自己做（`linux.rs`、`macos.rs`）。⚠️ nsh 的通知要经过某个视图的根，
-而应用常驻时没有视图，所以两边都不用它：
+UI 库，在 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Target`）；攒、重读和点击后转过去各平台共用
+（`new_mail/mod.rs`），发出通知、听点击各平台自己做（`linux.rs`、`macos.rs`、`windows.rs`）。⚠️ nsh 的通知要经过
+某个视图的根，而应用常驻时没有视图，所以都不用它：
 
 - **先攒 1 秒再说**（`GATHER`）。一次同步按批提交、每批一个 `NewMail`，醒来后各账户又同时同步；不攒的话一阵
   新邮件会弹出好几条。同一个 tag 的通知替换前一条（`send_notification` 的 id）。
@@ -276,19 +276,36 @@ delegate（外壳的 `shell/appkit/notifications.rs`，新邮件和更新的提�
 更新器启动时用 `notifications::on_click` 认领常驻时更新的提醒（`update`，见[打包](packaging.md#macos磁盘映像)的
 "自动更新"），其余的交给 `install` 时新邮件给的处理函数。
 
+**Windows**：WinRT 的 toast（`ToastNotificationManager`），在 `catmail_frontend::system::notifications`：WinRT 和
+COM 的，不属于哪个 UI 库。应用没有打包，Windows 只按它为当前用户登记的东西认它，每次启动重写一遍（`install`，
+在 `launching` 里，可执行文件可能挪过）：
+
+- `HKCU\Software\Classes\AppUserModelId\net.yangkx.catmail`：toast 上显示的名字（`DisplayName`）、图标
+  （`IconUri`）和听点击的 COM 类（`CustomActivator`）。不需要开始菜单的快捷方式。图标是应用图标（亮色版）画成的
+  96 像素 PNG，写在设置文件旁边（`notification-icon.png`），内容没变就不重写。
+- 那个类的 `LocalServer32`：`"catmail-gui.exe" -ToastActivated`。应用退出后点 toast，Windows 用它启动应用，点击交给
+  新进程。这样的启动照常开主窗口，点击再转过去。
+- 类在主线程上、在它的 COM 单元里向 COM 注册（`CoRegisterClassObject`），点击经主线程的消息循环回来，应用在跑
+  时交给它自己，而不是再启动一个。类的 GUID 是固定的，所有拷贝共用，同 app id 一样。
+
+toast 的 `launch` 是 tag，点击原样带回，同 macOS 一样交给 `shell::show_at`；tag 和 group（`catmail`）相同的新 toast
+替换前一条。点击时在 `Activate` 里同步处理：Windows 在它回答之前让应用拿前台。用户在设置 › 系统 › 通知里关掉了
+就什么也不显示，不另外问。没有设进程的 AppUserModelID：没有带同一 id 的快捷方式时，固定到任务栏的图标和运行
+中的窗口会分成两个。
+
 ## 托盘
 
 GUI 的 `system/tray/` 在引擎打开时启动，有窗口时、常驻时都在。`tray/mod.rs` 数未读、在后台把图标画成像素；
-`linux.rs`、`macos.rs` 把画好的图标和未读数交给 frontend 里各平台的托盘项。不依赖 UI 库的部分在
+`linux.rs`、`macos.rs`、`windows.rs` 把画好的图标和未读数交给 frontend 里各平台的托盘项。不依赖 UI 库的部分在
 `catmail_frontend::system::tray`：菜单（`MENU`、`Command`）、提示文字、角标的文字和带角标的 SVG（`badged`）、按平台给出
 图标的样子和尺寸（`icon`，图标的 SVG 在 `crates/catmail-frontend/assets/app-icon/`）、什么时候数、什么时候画、
 画哪个（`TrayModel`）、Linux 的 StatusNotifierItem（`tray::linux`，ksni 本来就不依赖 UI 库）、macOS 的状态栏项
-（`tray::macos`，AppKit 本身）。
+（`tray::macos`，AppKit 本身）、Windows 的通知区域图标（`tray::windows`，Win32）。
 
 - **未读数**：`MailClient::count_unread_in_inboxes` 把各账户 INBOX（Gmail：INBOX 标签）的 `unread_count` 加起来，
   一次读。侧栏要重读的事件（`Refresh::after(..).sidebar`：消息、文件夹、账户的变化，漏掉事件）都重数；数没变
   就不重画。托盘注册上了才开始数：没有托盘的桌面不读。
-- **图标**（Linux）：应用图标（`app-icon/` 的亮色或暗色版本）右上角叠一个红色角标写着未读数，超过 99 写
+- **图标**（Linux、Windows）：应用图标（`app-icon/` 的亮色或暗色版本）右上角叠一个红色角标写着未读数，超过 99 写
   "99+"，没有未读就不画。拼成一个 SVG，用 resvg（nsh-core 已经带着，另开 `text` 画数字）在另一个线程上画成
   22、32、64 像素，由托盘挑合适的。提示文字是"N unread messages"。亮暗跟随 portal 的 `color-scheme`，即桌面的
   外观而不是应用的，常驻时也跟随。
@@ -317,6 +334,22 @@ GUI 的 `system/tray/` 在引擎打开时启动，有窗口时、常驻时都在
   - 没有用 `tray-icon`：它在 macOS 上也是这些 AppKit 调用，外加 `muda` 的菜单和它自己的事件循环约定；直接写只有
     一百多行，图标、标题、角标都由我们决定。
   - `define_class!`、位图的缓冲区要 `unsafe`，由 `catmail_frontend::system::tray` 对 `macos` 模块单独放行。
+
+- **Windows** 直接用 Win32 的 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`），没有用 nsh 的托盘：它挂在某个视图的
+  窗口上，常驻时没有视图。都在主线程上，消息经主线程的消息循环来。
+  - 图标挂在托盘项自己的隐藏顶层窗口上：Explorer 重启后广播 `TaskbarCreated`（图标都忘了，再加一次），颜色变了
+    发 `WM_SETTINGCHANGE`（`ImmersiveColorSet`），只收消息的窗口都收不到。这两个和 `WM_DPICHANGED` 是 sent 的，
+    可能在托盘项调用通知区域的途中进来，所以转成自己队列里的消息再处理，不重入托盘项的状态。
+  - 图标是带角标的应用图标，按任务栏的亮暗（设置 › 个性化 › 颜色的"Windows 模式"，`SystemUsesLightTheme`）选亮色
+    或暗色版，不是应用的外观。小图标的尺寸随缩放（`SM_CXSMICON`，100 % 时 16 像素），所以画成 16 到 48 像素的
+    几种，托盘项挑不小于当前尺寸的最小那个，缩放变了再挑。通知区域可能一直用交给它的图标，旧的在新的换上之后
+    才销毁。
+  - 提示文字两行：应用名和"N unread messages"，通知区域只靠它说这是哪个应用。
+  - 单击（`NIN_SELECT`）和键盘的回车、空格打开主窗口；右键、Shift+F10 弹出 Win32 的菜单（`TrackPopupMenuEx`），
+    "Open catmail" 粗体，是单击做的事。弹出前把托盘项的窗口放到前面（否则点别处菜单不关），之后发一条
+    `WM_NULL`（KB135788）。单击时也先拿前台：点托盘图标让应用有权拿前台，等命令转到主线程再拿可能已经没了。
+    ⚠️ 菜单的亮暗跟着 nsh 最后一次给进程设的菜单主题（`SetPreferredAppMode`，未公开），不跟任务栏。
+  - 进程结束后留下的图标要等鼠标划过才消失，所以收尾时先拿掉它（`shell::Parts::stopped`，`tray::stop`），再关引擎。
 
 ## 退出
 
@@ -448,7 +481,14 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
   - 没有用 `--filesystem=xdg-config/autostart:ro` 去读真实的文件：只为显示开关多要一项文件权限，不划算。
   - 也没有用 nsh 新加的 `launch_at_login`（longbridge/nsh#1884）：只给 `run_app` 的独立应用视图，我们自带外壳拿不到；
     Flatpak 里它不可用，`Exec` 也不能带参数。
-- **Windows**（随 Windows 的 GUI）：`HKCU\…\Run`。
+- **Windows**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里以 app id 命名的值，
+  `"catmail-gui.exe" --background`，登录时由系统启动，设置 › 应用 › 启动和任务管理器的"启动应用"都列着它。和 Linux
+  一样，值就是设置：在就是开着，不管哪一份拷贝写的；打开时按当前的可执行文件重写（一样就不写），关掉时删掉。
+  - 用户在设置或任务管理器里关掉时值还在，另在 `…\Explorer\StartupApproved\Run` 里记一个同名的二进制值，
+    第一个字节是奇数（格式没有文档：没有或认不出的算允许）。这只有用户能在那里打开，读作 `NeedsApproval`，
+    同 macOS 在系统设置里关掉的登录项；这时打开开关会打开设置的启动应用页（`ms-settings:startupapps`），开关仍是关的。
+  - 命令最长 260 个字符，路径不是合法 Unicode 时不写（写成文本会指向别的文件），都报错。
+  - 没有用 nsh 的 `login_item`：只给 `run_app` 的独立应用，命令也不能带 `--background`。
 
 `--background` 只管这一次启动：已经有实例在运行时，它照样把 `Activate` 交给那个实例，主窗口会出来。
 
@@ -462,8 +502,8 @@ GUI 常驻就一直持有数据目录锁，CLI 更常遇到 `AlreadyRunning`。C
 1. ✅ 引擎属于应用；"关闭窗口后保持运行"（Settings › General）；主窗口可以反复关闭、重开（#106）。
 2. ✅ 单实例与唤起：数据目录里的 socket、激活令牌（#106）。
 3. ✅ 引擎：`resume()`、自己发现睡眠、`Event::NewMail`，各有假服务器测试（#106）。
-4. 系统通知：✅ Linux（#82）；✅ macOS；Windows（随 Windows 的 GUI）。
-5. 各平台托盘：✅ Linux（#107）；✅ macOS（#108）；Windows（#109，随 Windows 的 GUI）。
-6. `--background` 与开机启动：✅ `--background`；✅ macOS；✅ Linux；Windows（随 Windows 的 GUI）。
+4. 系统通知：✅ Linux（#82）；✅ macOS；✅ Windows。
+5. 各平台托盘：✅ Linux（#107）；✅ macOS（#108）；✅ Windows（#109）。
+6. `--background` 与开机启动：✅ `--background`；✅ macOS；✅ Linux；✅ Windows。
 
 这几步最初在 GPUI 版上做完，换到 nsh 时外壳重写，frontend 里的部分没动。

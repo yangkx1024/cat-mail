@@ -86,6 +86,9 @@ pub struct Parts {
     pub launching: fn(),
     /// Once the engine is open: what follows it outside the windows.
     pub engine_opened: fn(),
+    /// Once the app has stopped, before the engine closes: what mustn't outlive the
+    /// process.
+    pub stopped: fn(),
 }
 
 pub use catmail_frontend::APP_ID;
@@ -139,6 +142,12 @@ pub fn update_settings(change: impl FnOnce(&mut Settings)) {
 /// the dialog that shows them).
 pub fn follow_settings() -> (Settings, mpsc::UnboundedReceiver<Settings>) {
     SETTINGS.follow()
+}
+
+/// The folder the settings are in, where the app keeps what is its own.
+#[cfg(windows)]
+pub fn config_dir() -> Option<PathBuf> {
+    FILE.get()?.as_ref().map(|file| file.dir().to_owned())
 }
 
 pub fn themes_dir() -> Option<PathBuf> {
@@ -407,6 +416,9 @@ fn finish() {
     stop_answering();
     let reason = QUITTING.get().unwrap_or(QuitReason::Platform);
     tracing::info!(%reason, "quitting");
+    if let Some(parts) = PARTS.get() {
+        (parts.stopped)();
+    }
     // Before the engine, for the requests being answered to end with an answer.
     let host = lock(&MCP).take();
     if let Some(host) = host {

@@ -1,9 +1,9 @@
-//! The tray icon where the count is drawn on it: the app's icon, in the desktop's
-//! appearance, with a red badge in the corner.
+//! The tray icon where the count is drawn on it (Linux, Windows): the app's icon, in the
+//! desktop's appearance, with a red badge in the corner.
 
 use std::borrow::Cow;
 
-/// The sizes it is drawn at; the host picks what fits its panel.
+/// The sizes it is drawn at on Linux; the host picks what fits its panel.
 pub const SIZES: [u32; 3] = [22, 32, 64];
 
 /// `icon` (the app's, a 512 × 512 SVG) with the badge for `unread` on top, as one SVG;

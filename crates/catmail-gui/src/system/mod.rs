@@ -4,6 +4,7 @@
 //! to the shell ([`crate::shell::Parts`]).
 
 pub(crate) mod new_mail;
+mod svg;
 pub(crate) mod tray;
 pub(crate) mod update;
 pub(crate) mod wake;
