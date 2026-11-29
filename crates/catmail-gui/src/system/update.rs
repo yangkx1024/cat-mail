@@ -82,7 +82,7 @@ mod platform {
             return;
         };
         let show = gio::SimpleAction::new(SHOW, None);
-        show.connect_activate(|_, _| shell::show_at(None, None));
+        show.connect_activate(|_, _| shell::show_at(None));
         app.add_action(&show);
         let (_, mut changes) = super::follow();
         shell::spawn(async move {

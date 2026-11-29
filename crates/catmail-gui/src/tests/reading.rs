@@ -63,7 +63,7 @@ fn a_notification_opening_a_message_far_down_the_list_scrolls_to_it() {
         message: Some(message),
     };
     // From the main thread, as a notification's click.
-    shell::show_at(Some(to), None);
+    shell::show_at(Some(to));
     let app = &mut desktop.app;
     app.wait_for_within(&format!("id:reader >> text:{oldest}"), WAIT)
         .unwrap();

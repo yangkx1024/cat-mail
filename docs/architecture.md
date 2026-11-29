@@ -12,7 +12,7 @@
 |---|---|---|
 | Frontends | `catmail-cli`、`catmail-gui` | 命令行（clap）；图形界面（Native Shell：Linux 上 GTK 4 与 WebKitGTK，macOS 上 AppKit 与 WKWebView） |
 | MCP | `catmail-mcp` | 给 AI agent 的工具、令牌与本机的 Streamable HTTP 服务（rmcp、hyper），由持有引擎的前端托管：`catmail serve` 和 GUI（见 [MCP](architecture/mcp.md)） |
-| Desktop 逻辑 | `catmail-frontend` | 桌面前端里与 UI 库无关的部分：设置文件、主题、单实例、侧栏的文件夹与模型、引擎事件的重读规则、列表的行、对邮件的命令、写信窗口的模型、发件箱的选择、登录表单、显示格式、读信区的头部与 HTML 策略、托盘（菜单、角标、Linux 的 StatusNotifierItem、macOS 的状态栏项）、新邮件通知的措辞、关窗常驻、开机启动、托管给 GUI 的 MCP 服务线程 |
+| Desktop 逻辑 | `catmail-frontend` | 桌面前端里与 UI 库无关的部分：设置文件、主题、单实例、侧栏的文件夹与模型、引擎事件的重读规则、列表的行、对邮件的命令、写信窗口的模型、发件箱的选择、登录表单、显示格式、读信区的头部与 HTML 策略、托盘（菜单、未读数的样子）、新邮件通知的措辞、关窗常驻、开机启动、托管给 GUI 的 MCP 服务线程 |
 | Facade | `catmail-core` | `MailClient`：async 方法 + 事件订阅，前端唯一依赖 |
 | Services / Engine | `catmail-core` | 同步、后台同步（IDLE）、操作队列回放、按需下载与后台预取正文、Outbox；每账户状态；运行时桥接；凭据 |
 | Storage | `catmail-store` | SQLite schema 与迁移、事务化 Repository、FTS5、内容寻址 `BlobStore`；全部同步 API |

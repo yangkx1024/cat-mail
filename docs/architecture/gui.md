@@ -74,8 +74,8 @@ src/
     settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs 各一节
     login.rs       登录页和发件身份的表单
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
-    tray/          托盘：mod.rs 计数、把图标画成像素（何时数、何时画由 frontend 的 TrayModel 定），linux.rs、
-                   macos.rs 交给 frontend 的 StatusNotifierItem、状态栏项
+    tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
+                   portal 的亮暗
     new_mail/      新邮件的系统通知：mod.rs 攒与重读；linux.rs GNotification，macos.rs UserNotifications
     wake.rs        系统唤醒：告诉引擎重新连接并立即同步（logind、NSWorkspace）
   web/             mod.rs 邮件 HTML 的 web view 与图片应答（读信区和写信引文共用）；sideways.rs 自定义横向滚动条
@@ -98,9 +98,10 @@ src/
 那时的 `run_app` 一个视图一个窗口、关窗就结束。评估与迁移见 #413。
 
 - **两个线程**：nsh 的引擎线程跑根和所有窗口：开关窗口、退出流程、常驻、设置与主题的应用、后来的启动交来的请求。
-  工具包的主线程（平台的 UI 线程，`run_app` 在上面跑主循环）跑窗口外的部分：托盘、通知、唤醒、Flatpak 的更新、
-  MCP 服务跟随设置。主线程经 `shell::in_app`（一个队列，根启动后由它的任务来取，之前交的排着）请应用做事
-  （`show_at`、`chose`、信号）；应用经 `toolkit::invoke` 或 nsh 的 `run_on_main_thread` 请主线程做事。
+  工具包的主线程（平台的 UI 线程，`run_app` 在上面跑主循环）跑窗口外的部分：通知、唤醒、Flatpak 的更新、
+  MCP 服务跟随设置。托盘是 nsh 的，在根里（`Parts::engine_opened_in_app`）。主线程经 `shell::in_app`（一个队列，根
+  启动后由它的任务来取，之前交的排着）请应用做事（`show_at`、信号、Linux 托盘的亮暗变化）；应用经 `toolkit::invoke` 或
+  nsh 的 `run_on_main_thread` 请主线程做事。
 - **窗口自己的状态**：所有窗口共用一个引擎，nsh 的 `global` 是整个应用一份。视图的状态用 `shell::local`：窗口内容的
   context 里一个类型一个 signal，随窗口的内容销毁。写信窗口之间、写信窗口和主窗口之间不串（字段、通知、开着的对话框
   的计数），主窗口关了再开也从头开始，和以前一个窗口一个引擎时一样。
@@ -120,8 +121,8 @@ src/
   才关：视图自己正在跑的任务先跑完）。最小尺寸是 nsh 的 `min_size`。
 - **工具包的部分**（`gtk.rs`、`appkit.rs`、`win32.rs`）只剩 nsh 没有的：
   - Linux：在会话总线上占用 app id（通知的点击，见[后台运行](background.md#单实例与唤起)）、SIGHUP 和 SIGINT、输入框
-    失焦（每个 `gtk::Window` 一个 capture 阶段的手势，`window-added` 时装上）、托盘或后来的启动带来的激活令牌（按标题
-    找到主窗口，`set_startup_id`）。⚠️ 都从 `gio::Application::default()` 拿 nsh 建的 GTK 对象。
+    失焦（每个 `gtk::Window` 一个 capture 阶段的手势，`window-added` 时装上）、后来的启动带来的激活令牌（按标题
+    找到主窗口，`set_startup_id`；托盘给的令牌 nsh 自己用）。⚠️ 都从 `gio::Application::default()` 拿 nsh 建的 GTK 对象。
   - macOS：`run_app` 之前装好通知的 delegate、启动 Sparkle、Ctrl+C 的处理、输入框失焦的事件 monitor，并观察
     `NSApplicationDidFinishLaunchingNotification`（这时启动的 Apple Event 还是当前的，判断是不是登录启动）；常驻时切到
     Accessory，窗口显示时切回 Regular（`resident`、`presented`），`--background` 由 `AppOptions::activation_policy` 一开始
@@ -602,7 +603,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 [Heroicons](https://heroicons.com)（MIT），只把用到的 SVG 放在 `crates/catmail-gui/assets/heroicons/`（附许可证），
 `include_str!` 编进程序，用 nsh 的 `svg` 画，`currentColor` 跟随所在处的文字色（`icons.rs`）。选中的行换成填充的
-那一版。应用图标在 `crates/catmail-frontend/assets/app-icon/`：托盘用它们，打包时由它生成 `.icns`。
+那一版。应用图标在 `crates/catmail-frontend/assets/app-icon/`：托盘用其中的模板图，打包时由它生成 `.icns`。
 
 ## 调试用的环境变量
 
@@ -617,7 +618,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 纯逻辑在 `catmail-frontend`，表驱动测试，不用编译 GTK 和 WebKit（见[测试](testing.md#gui)），读信区的正文页面
 也在那里测（`html`：CSP 在正文之前、图片改写成读信区的 URL、纯文本转义、消息协议的解析、页面编号、哪些请求
 什么时候应答）。
-这个 crate 自己测几处不经窗口的（页面高度够不够、主题映射、图标、托盘的绘制、编辑器的正文、系统唤醒的解析），
+这个 crate 自己测几处不经窗口的（页面高度够不够、主题映射、图标、编辑器的正文、系统唤醒的解析），
 窗口则由 `src/tests/` 用 nsh-testing 无头驱动：一个 `Headless` 跑应用的根和它开的每个窗口（`shell/headless.rs`），
 读信、写信、设置、文件夹对着假服务器走一遍（见[测试](testing.md#gui)）。
 
@@ -652,3 +653,8 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - longbridge/nsh#3679（Linux 上 nsh 开窗口时也给它加上 `.nsh-dark`）修了以后，去掉 `gtk.rs` 的 `follow_scheme`：现在只在外观变化时才加，暗色下
   新开窗口的右键菜单、下拉菜单是亮色。
 - Linux 的 SIGTERM 现在由 nsh 直接关窗口：nsh 让它也经过 `on_quit_request` 以后，写信窗口就能先存（见[后台运行 / 退出](background.md#退出)）。
+- longbridge/nsh#3681（托盘用连接的唯一名注册）修了以后，去掉 Flatpak manifest 的
+  `--own-name=org.kde.StatusNotifierItem-2-1` 和 [打包](packaging.md#图形界面flatpak) 里对应的说明。没修之前，nsh 改了
+  托盘项的取名（`org.kde.StatusNotifierItem-<pid>-<n>`）或第一次的序号，Flatpak 里的托盘就不显示。
+- longbridge/nsh#3685（Linux 托盘跟着系统的亮暗重涂模板）修了以后，去掉 `system/tray/linux.rs` 对 portal
+  `color-scheme` 的跟随。

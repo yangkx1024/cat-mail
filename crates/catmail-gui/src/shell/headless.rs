@@ -185,7 +185,7 @@ impl Desktop {
             launching: || {},
             started: || {},
             engine_opened: || {},
-            stopped: || {},
+            engine_opened_in_app: || {},
         });
         crate::engine::opened_with(Ok(client));
         let environment = Environment {

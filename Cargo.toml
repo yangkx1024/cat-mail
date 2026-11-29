@@ -59,9 +59,6 @@ http = "1.5.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
-# The Linux tray icon (StatusNotifierItem over D-Bus, no GTK). On async-io, the runtime
-# of the zbus already in the tree (notifications, the keyring), not tokio.
-ksni = { version = "0.3.7", default-features = false, features = ["async-io"] }
 # Parses IMAP responses only; catmail-proto encodes commands and drives the connection.
 imap-proto = "0.18.0"
 keyring = "4.2"
@@ -90,27 +87,15 @@ nsh-testing = { version = "0.7.2", default-features = false }
 async-task = "4.7.1"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
-# The macOS status item (menu bar icon, its menu, the Dock badge): AppKit straight, no
-# tray crate. The versions nsh's macOS platform uses.
+# AppKit for what nsh hasn't on macOS (the activation policy, the login item, the wake
+# observer, blurring fields). The versions nsh's macOS platform uses.
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "objc2-core-foundation",
     "NSApplication",
-    "NSBitmapImageRep",
-    "NSButton",
-    "NSCell",
     "NSControl",
-    "NSDockTile",
-    "NSGraphics",
-    "NSImage",
-    "NSImageRep",
-    "NSMenu",
-    "NSMenuItem",
     "NSResponder",
-    "NSStatusBar",
-    "NSStatusBarButton",
-    "NSStatusItem",
     "NSView",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -148,8 +133,8 @@ pollster = "1"
 # ring configuration (`use_preconfigured_tls`), no native-tls, no HTTP/2, no system proxy
 # lookup.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-# catmail-gui's tray icon pixels: nsh-core's resvg, with text for the badge's digits.
-resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts"] }
+# The pixels of the app's icon for Windows' toasts: nsh-core's resvg.
+resvg = { version = "0.48", default-features = false }
 # Reads iTerm2 color schemes (XML property lists).
 quick-xml = "0.42.0"
 rcgen = "0.14"
@@ -190,28 +175,24 @@ url = "2.5.9"
 uuid = { version = "1.28", features = ["v4"] }
 # catmail-gui's Win32 shell: its message loop and window, the windows' subclasses, the
 # session ending and the computer waking; catmail-frontend's single-instance handoff
-# letting the app take the focus, the tray icon, the toasts (WinRT) and their COM class,
+# letting the app take the focus, the toasts (WinRT) and their COM class,
 # and opening at login (the registry). The version nsh's Windows platform uses.
 windows = { version = "0.62", features = [
     "Data_Xml_Dom",
     "UI_Notifications",
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
-    "Win32_System_Ole",
     "Win32_System_Power",
     "Win32_System_Registry",
-    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Notifications",
-    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # What `windows`' `#[implement]` expands to: the toasts' COM class.
 windows-core = "0.62"
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
-# (the tray, notifications, the keyring), its blocking calls on async-io.
+# (notifications, the keyring), its blocking calls on async-io.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Dependencies a little optimized in dev builds and tests (our crates stay at 0, for
@@ -230,9 +211,8 @@ strip = true
 
 [workspace.lints.rust]
 # Not forbid, which a crate couldn't loosen: catmail-frontend's `memory` module calls
-# malloc_trim, its macOS status item (`tray`) calls AppKit, its macOS login item
-# (`autostart`) ServiceManagement, its single-instance handoff (`instance`), Windows tray
-# icon, toasts (`notifications`) and login item Win32 and COM;
+# malloc_trim, its macOS login item (`autostart`) ServiceManagement, its single-instance
+# handoff (`instance`), Windows toasts (`notifications`) and login item Win32 and COM;
 # catmail-gui's AppKit shell, its wake observer (`wake`) and its new-mail notifications
 # (`new_mail/macos.rs`, UserNotifications) are Objective-C too, and its Win32 shell and
 # Windows wake observer call Win32. Every other crate forbids it at its root.

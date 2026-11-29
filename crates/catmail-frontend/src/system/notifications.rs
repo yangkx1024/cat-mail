@@ -37,6 +37,9 @@ use crate::system::registry::write_string;
 const CLASS: GUID = GUID::from_u128(0xF208E8D1_C69C_4853_8592_DB71E229554B);
 /// What the system passes the app it starts for a click, before COM's `-Embedding`.
 pub const ACTIVATED: &str = "-ToastActivated";
+/// The app's icon, in its light version (`assets/app-icon/`, 512 × 512), which the toasts
+/// show drawn into a PNG.
+pub const APP_ICON: &str = include_str!("../../assets/app-icon/catmail-light.svg");
 /// The file the toasts' icon is kept in, in the folder [`install`] is given.
 const ICON_FILE: &str = "notification-icon.png";
 /// Every toast's group: a toast is replaced by its tag and group.

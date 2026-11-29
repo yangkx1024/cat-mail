@@ -1,6 +1,7 @@
 //! The settings, the sign-in page, and running on without a window.
 
 use catmail_frontend::settings::{Appearance, DEFAULT_TEXT_SIZE};
+use catmail_frontend::system::tray::Command;
 
 use super::{TestMail, WAIT, wait_until};
 use crate::shell;
@@ -43,7 +44,7 @@ fn runs_on_without_a_window_until_told_not_to() {
     desktop.close(&main);
     desktop.wait_closed(&main);
     // Running on: the tray, say, opens the window again.
-    shell::show_at(None, None);
+    shell::show_at(None);
     let main = desktop.window(shell::APP_NAME);
     let app = &mut desktop.app;
     app.wait_for_within(&main.at("Weekend plans"), WAIT)
@@ -55,6 +56,20 @@ fn runs_on_without_a_window_until_told_not_to() {
     wait_until("keeping running is off", || !shell::settings().keep_running);
     desktop.close(&main);
     desktop.wait_quit();
+}
+
+/// The tray's menu runs in the app's root, window or not.
+#[test]
+fn the_trays_new_message_brings_the_main_window_back_with_a_composer() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    desktop.close(&main);
+    desktop.wait_closed(&main);
+    shell::in_app(|| shell::chose(Command::Compose));
+    let main = desktop.window(shell::APP_NAME);
+    let composer = desktop.window("New message");
+    assert!(desktop.is_open(&main));
+    assert!(desktop.is_open(&composer));
 }
 
 #[test]

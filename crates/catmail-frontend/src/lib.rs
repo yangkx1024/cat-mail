@@ -11,10 +11,10 @@
 //! or nsh, and holds no type of theirs.
 //!
 //! `unsafe_code` is denied (the workspace's lint), not forbidden: [`system::memory`] calls
-//! glibc's `malloc_trim`, the macOS status item ([`system::tray`]) and login item
-//! ([`system::autostart`]) call AppKit and ServiceManagement, and on Windows a later
-//! launch lets the app take the focus ([`system::instance`]), and the tray icon, the
-//! toasts (`system::notifications`) and opening at login call Win32 and COM.
+//! glibc's `malloc_trim`, the macOS login item ([`system::autostart`]) calls
+//! ServiceManagement, and on Windows a later launch lets the app take the focus
+//! ([`system::instance`]), and the toasts (`system::notifications`) and opening at login
+//! call Win32 and COM.
 
 pub mod coalesce;
 pub mod composer;

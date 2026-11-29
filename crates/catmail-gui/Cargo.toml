@@ -25,7 +25,6 @@ tracing.workspace = true
 url.workspace = true
 nsh-core.workspace = true
 nsh-base = { workspace = true, features = ["rich-editor"] }
-resvg.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
 # The headless shell's main thread runs its futures as AppKit's does.
@@ -74,6 +73,7 @@ objc2-foundation = { workspace = true, features = [
 objc2-user-notifications.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+resvg.workspace = true
 nsh-platform-windows.workspace = true
 async-task.workspace = true
 ctrlc.workspace = true

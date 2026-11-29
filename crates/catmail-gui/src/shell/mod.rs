@@ -4,12 +4,12 @@
 //! runs while the engine does. Every window renders from that one nsh engine, on its
 //! thread; what a window keeps for itself is [`local`] to it.
 //!
-//! The parts outside the windows (the tray, the notifications, wakes, updates) run on
-//! the toolkit's main thread, the platform's UI thread, whose loop runs `run_app`: what
-//! they start runs there ([`spawn`]), and what they ask of the app goes to the engine's
-//! ([`show_at`], [`chose`]). What only the toolkit has and nsh hasn't is the toolkit's
-//! (`gtk.rs`, `appkit.rs`, `win32.rs`); in tests the main thread is a thread of the
-//! test's (`headless.rs`).
+//! The parts outside the windows run on the toolkit's main thread, the platform's UI
+//! thread, whose loop runs `run_app` (the notifications, wakes, updates): what they start
+//! runs there ([`spawn`]), and what they ask of the app goes to the engine's
+//! ([`show_at`]). The tray is nsh's, and runs in the app's root ([`chose`]). What only
+//! the toolkit has and nsh hasn't is the toolkit's (`gtk.rs`, `appkit.rs`, `win32.rs`); in
+//! tests the main thread is a thread of the test's (`headless.rs`).
 //!
 //! The shell runs what the app's windows show without knowing it: the main window's view
 //! and the parts outside the windows come from `main.rs` ([`Parts`]); a composer window's
@@ -46,6 +46,7 @@ use self::headless as toolkit;
 #[cfg(all(windows, not(test)))]
 use self::win32 as toolkit;
 
+pub(crate) use self::app::in_root;
 #[cfg(target_os = "linux")]
 pub use self::app::main_window_open;
 pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
@@ -86,14 +87,14 @@ pub struct Parts {
     pub started: fn(),
     /// On the main thread, once the engine is open: what follows it outside the windows.
     pub engine_opened: fn(),
-    /// On the main thread, as the app quits, before the engine closes: what mustn't
-    /// outlive the process.
-    pub stopped: fn(),
+    /// In the app's root, once the engine is open: what follows it there, until the app
+    /// quits (the tray, which is nsh's).
+    pub engine_opened_in_app: fn(),
 }
 
 pub use catmail_frontend::APP_ID;
 
-/// The app's name: the main window's title, the tray item's.
+/// The app's name: the main window's title, the tray's tool tip's.
 pub const APP_NAME: &str = "catmail";
 
 //
@@ -282,37 +283,34 @@ pub fn left_at(place: Option<Place>) {
 }
 
 /// Shows the main window (opened if there is none), taken to `to`, from any thread.
-/// `activation_token` is what the tray clicked gave, if anything, to take the focus on
-/// Wayland.
-pub fn show_at(to: Option<Destination>, activation_token: Option<&str>) {
+pub fn show_at(to: Option<Destination>) {
     if let Some(to) = to {
         ask(Ask::GoTo(to));
     }
-    let token = activation_token.map(str::to_owned);
-    in_app(move || app::show(token));
+    in_app(|| app::show(None));
 }
 
-/// What the tray's menu or its icon chose, on the main thread.
-pub fn chose(command: Command, activation_token: Option<String>) {
-    let token = activation_token.as_deref();
+/// What the tray's menu or its icon chose, in the app's root. On Wayland the window takes
+/// the focus with the token the tray gave nsh.
+pub fn chose(command: Command) {
     match command {
-        Command::Open => show_at(None, token),
+        Command::Open => app::show(None),
         Command::Compose => {
             ask(Ask::Compose);
-            show_at(None, token);
+            app::show(None);
         }
         // The engine's background sync does it, window or not: progress and failures show
         // as the accounts' status.
         Command::Sync => {
             if let Some(client) = engine::open() {
-                spawn(async move {
+                in_root(async move {
                     if let Err(e) = client.sync_now().await {
                         tracing::warn!(error = %e, "couldn't sync");
                     }
                 });
             }
         }
-        Command::Quit => in_app(|| app::quit(QuitReason::Tray)),
+        Command::Quit => app::quit(QuitReason::Tray),
     }
 }
 
@@ -366,7 +364,7 @@ fn with_jobs<R>(f: impl FnOnce(&mut Jobs) -> R) -> R {
 
 /// Runs `f` on the engine's thread, in the app, from any thread. Once the app has
 /// stopped, never.
-fn in_app(f: impl FnOnce() + Send + 'static) {
+pub(crate) fn in_app(f: impl FnOnce() + Send + 'static) {
     with_jobs(|jobs| {
         let _ = jobs.ask.unbounded_send(Box::new(f));
     });
