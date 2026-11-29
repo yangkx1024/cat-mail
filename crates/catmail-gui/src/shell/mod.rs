@@ -144,8 +144,8 @@ pub fn follow_settings() -> (Settings, mpsc::UnboundedReceiver<Settings>) {
     SETTINGS.follow()
 }
 
-/// The folder the settings are in, where the app keeps what is its own.
-#[cfg(windows)]
+/// The folder the settings are in, where the app keeps what is its own: what a part of
+/// the app must keep there is given this folder, as [`tokens`] and [`themes_dir`] are.
 pub fn config_dir() -> Option<PathBuf> {
     FILE.get()?.as_ref().map(|file| file.dir().to_owned())
 }
@@ -377,9 +377,6 @@ fn run_here(
     PARTS.set(Some(parts));
     HIDDEN.set(hidden);
     let file = FILE.get_or_init(|| file.map(Arc::new));
-    if let Some(file) = file {
-        catmail_frontend::system::autostart::use_config_dir(file.dir().to_owned());
-    }
     load_settings(file.as_deref());
     let code = toolkit::run(move || {
         (parts.launching)();

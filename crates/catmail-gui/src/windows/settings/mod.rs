@@ -209,7 +209,7 @@ fn toggle(
 /// Whether the app opens at login, keeps running once its windows are closed, and tells
 /// about new mail.
 fn general() -> impl IntoElement {
-    let at_login = autostart::available();
+    let at_login = autostart::available(shell::config_dir().as_deref());
     view()
         .gap(px(16.0))
         .child(section_title("General"))
@@ -231,10 +231,12 @@ fn general() -> impl IntoElement {
 /// can't be foretold (it may need approval), and two presses could finish in either
 /// order.
 fn open_at_login() -> impl IntoElement {
+    let config = shell::config_dir();
     let on = signal(false);
     let busy = signal(true);
+    let read = config.clone();
     spawn(async move {
-        if let Some(now) = off_thread(autostart::state).await {
+        if let Some(now) = off_thread(move || autostart::state(read.as_deref())).await {
             on.set(now == State::On);
         }
         busy.set(false);
@@ -245,8 +247,10 @@ fn open_at_login() -> impl IntoElement {
         move |want| {
             on.set(want);
             busy.set(true);
+            let config = config.clone();
             spawn(async move {
-                if let Some((now, done)) = off_thread(move || autostart::set(want)).await {
+                let change = move || autostart::set(config.as_deref(), want);
+                if let Some((now, done)) = off_thread(change).await {
                     on.set(now == State::On);
                     if let Err(e) = done {
                         report("Couldn't change opening at login", e);

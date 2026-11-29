@@ -4,7 +4,7 @@
 //!
 //! The portal tells nobody whether the entry is there, and the sandbox can't see it. What
 //! it answered last is kept here instead, as an empty file in the app's configuration
-//! folder ([`super::use_config_dir`]), and read as the state. Turned off outside the app (the
+//! folder (the `config` its callers pass), and read as the state. Turned off outside the app (the
 //! desktop's autostart settings, its background permission), the switch shows it on
 //! until pressed again, which asks the portal: it answers no entry where the app may not
 //! run in the background.
@@ -17,7 +17,7 @@ use futures_util::future::{Either, select};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::{CONFIG_DIR, Error, State};
+use super::{Error, State};
 use crate::system::portal_bus;
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
@@ -31,17 +31,17 @@ const DISMISSED: u32 = 1;
 /// Why the app asks, which the portal may show the user.
 const REASON: &str = "Open catmail at login to sync mail in the background";
 
-/// Once told where to keep the answer.
-pub(super) fn available() -> bool {
-    record().is_some()
+/// With a folder to keep the answer in.
+pub(super) fn available(config: Option<&Path>) -> bool {
+    config.is_some()
 }
 
-pub(super) fn state() -> State {
-    record().map_or(State::Off, |record| recorded(&record))
+pub(super) fn state(config: Option<&Path>) -> State {
+    config.map_or(State::Off, |config| recorded(&record(config)))
 }
 
-pub(super) fn set(on: bool) -> (State, Result<(), Error>) {
-    let Some(record) = record() else {
+pub(super) fn set(config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
+    let Some(record) = config.map(record) else {
         let why = Error("There's no configuration folder to keep the setting in.".into());
         return (State::Off, Err(why));
     };
@@ -49,8 +49,8 @@ pub(super) fn set(on: bool) -> (State, Result<(), Error>) {
     settle(&record, on, answer)
 }
 
-fn record() -> Option<PathBuf> {
-    CONFIG_DIR.get().map(|dir| dir.join("open-at-login"))
+fn record(config: &Path) -> PathBuf {
+    config.join("open-at-login")
 }
 
 fn recorded(record: &Path) -> State {
@@ -388,6 +388,25 @@ mod tests {
         let (state, done) = ask_started("portal_leaving", &record);
         assert!(done.is_err());
         assert_eq!(state, State::Off);
+    }
+
+    #[test]
+    fn the_answer_is_kept_in_the_folder_it_is_given() {
+        // Without one there is nothing to read, and the portal isn't asked.
+        assert!(!available(None));
+        assert_eq!(state(None), State::Off);
+        let (now, done) = set(None, true);
+        assert_eq!(now, State::Off);
+        assert!(done.is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = Some(dir.path());
+        assert!(available(config));
+        assert_eq!(state(config), State::Off);
+        let (now, done, _) = ask(Says::Entry(true), &record(dir.path()), true);
+        done.unwrap();
+        assert_eq!(now, State::On);
+        assert_eq!(state(config), State::On);
     }
 
     #[test]
