@@ -27,7 +27,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{ClassType as _, MainThreadMarker, Message as _};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDidFinishLaunchingNotification,
-    NSEvent, NSEventMask, NSText, NSTextField, NSView,
+    NSEvent, NSEventMask, NSText, NSTextField, NSView, NSVisualEffectView,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 
@@ -183,10 +183,15 @@ pub fn presented(_activation_token: Option<&str>) {
     }
 }
 
-/// The nsh surface's root view in an `AppView`'s view: its first subview (later ones are
-/// development overlays), which handles the keys while no field has the focus.
+/// The app's root view in a window nsh opened, which handles the keys while no field has
+/// the focus: in the window's content view, the container nsh puts it in, the first
+/// subview that isn't a backdrop (a material nsh puts under the root, first; later ones
+/// are development overlays).
 fn root_of(content: &NSView) -> Option<Retained<NSView>> {
-    content.subviews().firstObject()
+    content
+        .subviews()
+        .iter()
+        .find(|view| !view.isKindOfClass(NSVisualEffectView::class()))
 }
 
 /// A press outside the text field that has the focus takes the focus off it, as in a
