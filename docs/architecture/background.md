@@ -32,7 +32,7 @@ GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘�
 ```
 
 - 何时退出由外壳决定，不是工具包：nsh 的 `run_app` 设成 `QuitMode::Explicit`，最后一个窗口关掉后应用的根还在。
-  外壳在窗口没了时（`window_removed`）决定，要退出时走退出流程（见[退出](#退出)）。
+  外壳在窗口没了时（`window_removed`）问退出的状态机，要退出时走退出流程（见[退出](#退出)）。
 - 设置"关闭窗口后保持运行"（`settings.json`）默认开。关闭时最后一个窗口关掉就退出。默认开，是因为没有托盘的
   桌面（GNOME 未装 AppIndicator 扩展）也能从启动器再点一次回到窗口（见[单实例与唤起](#单实例与唤起)），不会
   "找不回来"。
@@ -62,8 +62,11 @@ GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘�
 （去某处、写信）记着，新的邮箱打开时接过去（`follow_asks`）；记着什么、交给谁是
 `catmail_frontend::mailbox::Asks` 的，外壳只持有它。
 
-最后一个窗口关闭时怎么做是一个纯函数（`catmail_frontend::system::resident::after_last_window`，退出原因 `QuitReason` 也在
-那里）：正在退出、没开"保持运行"、引擎打开失败（没有东西可运行）时退出；否则常驻。常驻 2 秒后（视图线程放掉
+退出走到哪一步由 `catmail_frontend::system::resident::Quit` 记着，它是个不碰工具包的状态机，退出原因 `QuitReason`
+也在那里：要求退出、写信窗口关没关好、信号、最后一个窗口没了、主窗口开不了，都由它说下一步做什么（`Step`），外壳
+照着做（`shell/app.rs` 的 `step`）。以前这些判断散在外壳的几个函数和几个静态变量里，只有"最后一个窗口关了"
+那一条是纯函数、有测试。最后一个窗口没了时：正在退出就交给退出；没开"保持运行"、引擎打开失败（没有东西可运行）
+时退出；否则常驻。常驻 2 秒后（视图线程放掉
 它们持有的东西之后）在另一个线程上调一次 glibc 的 `malloc_trim(0)`（`catmail_frontend::system::memory::release_freed`，只在
 Linux glibc 上，其他平台什么也不做）：glibc 的堆只能从顶上缩，释放的内存夹在仍在用的块之间，留在进程里。
 `unsafe_code` 因此在 frontend 里是 `deny` 而不是 `forbid`，由 `memory` 模块单独放行（还有 macOS 的状态栏，见
@@ -361,7 +364,9 @@ GUI 的 `system/tray/` 在引擎打开时启动，有窗口时、常驻时都在
   停掉 MCP 服务、关引擎（见下），最后调 nsh 的 `quit()` 结束 `run_app`；有一个关不了（地址要改、保存或附件失败）
   就取消退出，那个窗口留下，记 `quit called off`。macOS 上平台问的退出用 `cancel_quit_request` 答不退出，注销也就
   取消了；外壳设了 `QuitRequestOptions::system`，注销、关机也先问应用（longbridge/nsh#2050）。
-- 退出途中最后一个窗口关掉时，`window_removed` 看到正在退出，不会进入常驻。
+- 退出途中最后一个窗口关掉时，`Quit::last_window_gone` 看到正在退出，不会进入常驻。
+- 主窗口开不了，又没有别的窗口时，以 `no_window` 退出，不常驻：nsh 只在不是桌面平台、或者应用没有开窗口的权限时
+  开不了窗口，两样都不会变，常驻也没有窗口可以再打开。
 - 写信窗口只回答"关不关得了"，不知道退出：起初退出状态放在写信窗口模块里，由最后一个关掉的写信窗口让应用退出，
   退出的决定分在两处，以后加入口（托盘）或退出前的确认都得改两边。
 - 收尾时记一行 `quitting reason=…`（`QuitReason`：`shortcut`、`tray`、`signal`、`last_window_closed`、
@@ -370,17 +375,19 @@ GUI 的 `system/tray/` 在引擎打开时启动，有窗口时、常驻时都在
 - 引擎在 `quit()` 之前关完：Windows 上 `run_app` 结束时直接结束进程，之后的代码不会跑。不能指望最后一个
   `MailClient` 句柄被 drop（视图、全局、等结果的任务都可能拿着）。外壳从 `engine.rs` 取出引擎并调
   `MailClient::shut_down`：不管谁还拿着句柄，引擎都关闭，记 `engine closed`；runtime 是自建的，进行中的工作随之
-  停下，它们的调用得到 `Error::Closed`。然后在引擎线程上等 `MailClient::closed()`，最多 2 秒（`ENGINE_CLOSING`；
+  停下，它们的调用得到 `Error::Closed`。然后等 `MailClient::closed()`，最多 2 秒（`ENGINE_CLOSING`；
   平时不到 1 ms），到时间记 `the engine didn't close in time` 直接退出：引擎里一次卡住的写入不能让进程退不出去，
   会话结束时系统等的就是它。数据库留下的样子同进程被杀一样，下次打开时 SQLite 自己恢复。GPUI 版同样有上限，是
-  GPUI 给退出回调的 `SHUTDOWN_TIMEOUT`。
+  GPUI 给退出回调的 `SHUTDOWN_TIMEOUT`。停 MCP 服务（可能要等进行中的请求）和等引擎都放在单独的线程上
+  （`shell::shut_down`），不占引擎线程，窗口最后几轮照常处理。
 - 平台不问应用就结束它时（Linux 的 SIGTERM 和会话管理器的 `query-end`、Windows 的 `WM_QUERYENDSESSION` /
   `WM_ENDSESSION`），nsh 直接关掉窗口、结束运行，应用只在 `on_app_quit` 里听到：外壳在那里同步关引擎、等它
-  （`finish`，同样最多 2 秒；`run_app` 返回后再兜一次，已经关了就什么也不做）。⚠️ 写信窗口这时来不及存最后的
+  （`finish`，和正常退出共用 `shut_down`，同样最多 2 秒；`run_app` 返回后再兜一次，已经关了就什么也不做）。⚠️ 写信窗口这时来不及存最后的
   输入，也不能拒绝注销：nsh 在 Windows 和 Linux 上不把会话结束当成退出请求交给应用（只等 500 ms，再给退出
   监听 200 ms）。已向上游提 longbridge/nsh#3669；以前自己的外壳在 Windows 上最多等 4 秒、关不了就拒绝，Linux 上
   SIGTERM 也走 `quit`。
-- SIGHUP、SIGINT 走 `quit`，写信窗口先存好再退出；第二个信号不再等写信窗口，直接调 nsh 的 `quit()`。Linux 上用 GLib
+- SIGHUP、SIGINT 走 `quit`，写信窗口先存好再退出；第二个信号不再等写信窗口，直接调 nsh 的 `quit()`，`quit_then`
+  给的那一步也不跑。Linux 上用 GLib
   的 unix 信号源，在 nsh 的 GTK 应用跑起来后装在主循环上；SIGTERM 是 nsh 的（见上）。macOS 上用 `ctrlc` 在它自己的
   线程上等（SIGINT、SIGTERM、SIGHUP），再交给应用。主循环不是 tokio，用不了 `tokio::signal`。
 
@@ -417,8 +424,8 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
     窗口。开始安装、失败或没有更新时撤掉。
   - 通知和按钮都不写版本号：portal 只给提交，沙箱里读不到 AppStream 数据。
 - **重启**：按"Restart to update"走正常的退出路径（`shell::quit_then`，原因 `update`）：写信窗口先存好，有一个关不了
-  就和别的退出一样取消，更新留着，按钮还在。能退出时，应用停止应答后来的启动，等引擎关闭之后（`shell::finish` 最后
-  跑 `quit_then` 给的那一步；退出取消或第二个信号时丢掉它）才调 portal 的 `Spawn`，带 `FLATPAK_SPAWN_FLAGS_LATEST_VERSION`，起 `catmail-gui`，带上应用读的环境变量（`CATMAIL_*`、
+  就和别的退出一样取消，更新留着，按钮还在。能退出时，应用停止应答后来的启动，等引擎关闭之后（`shell::shut_down` 最后
+  跑 `quit_then` 给的那一步；退出取消、第二个信号或平台直接结束应用时丢掉它）才调 portal 的 `Spawn`，带 `FLATPAK_SPAWN_FLAGS_LATEST_VERSION`，起 `catmail-gui`，带上应用读的环境变量（`CATMAIL_*`、
   `RUST_LOG`），这样数据目录、设置和日志都和原来一样。新进程是 portal 的子进程，不随旧的结束；它连上实例套接字时
   旧进程答"正在退出"，就等旧进程放开数据目录再接手（[单实例与唤起](#单实例与唤起)）。`Spawn` 失败时应用照样退出，
   记一行 error：这时已经停止应答，没法再回到运行状态。
@@ -431,7 +438,7 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
 （`catmail-gui --background`，或者是登录时的启动），开着"关闭窗口后保持运行"，引擎也没打开失败，就不开窗口，
 直接常驻，同最后一个窗口关掉之后一样；否则照常开主窗口。关着"保持运行"时关窗就退出，从不开窗口的启动会什么也
 留不下，所以照常开窗口。引擎打开失败要有窗口说明原因：启动时已知就开窗口；失败时没有窗口（不开窗口的启动，或引擎打开期间
-窗口被关掉了）就开一个，关掉它应用就退出（`after_last_window`，记 `engine_failed`）。
+窗口被关掉了）就开一个，关掉它应用就退出（`Quit::last_window_gone`，记 `engine_failed`）。
 
 "开机时启动"（Settings › General 的 "Open at login"）在系统那里，不进 `settings.json`：用户也能在系统设置里改，
 所以每次打开设置时读系统的状态（`catmail_frontend::system::autostart`；Flatpak 里读不到，见下）。只在能用的地方显示这个开关（`available`）。

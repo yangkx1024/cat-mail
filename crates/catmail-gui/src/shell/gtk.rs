@@ -73,10 +73,10 @@ pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
 /// ⚠️ GTK stays connected to the display meanwhile.
 pub fn resident() {}
 
-/// The window titled `title` was shown: with the activation token the tray or a later
-/// launch gave, it takes the focus on Wayland (nsh's focusing has no token to give).
-/// ⚠️ Found by its title: nsh hands out no window's widget.
-pub fn presented(title: &str, activation_token: Option<&str>) {
+/// The main window was shown: with the activation token the tray or a later launch gave,
+/// it takes the focus on Wayland (nsh's focusing has no token to give). ⚠️ Found by its
+/// title: nsh hands out no window's widget.
+pub fn presented(activation_token: Option<&str>) {
     let Some(token) = activation_token else {
         return;
     };
@@ -86,7 +86,7 @@ pub fn presented(title: &str, activation_token: Option<&str>) {
     let window = app
         .windows()
         .into_iter()
-        .find(|window| window.title().is_some_and(|t| t == title));
+        .find(|window| window.title().is_some_and(|t| t == super::APP_NAME));
     if let Some(window) = window {
         window.set_startup_id(token);
         window.present();

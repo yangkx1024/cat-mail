@@ -18,12 +18,9 @@ use catmail_core::{DraftId, EditMark, MailClientBuilder};
 use catmail_frontend::composer::{ComposeFrom, OpenComposers, Opening, window_title};
 use catmail_frontend::settings::SettingsFile;
 use catmail_frontend::system::instance::{Request, Requests};
-use catmail_frontend::system::resident::{
-    AfterLastWindow, AtLaunch, QuitReason, after_last_window, at_launch,
-};
+use catmail_frontend::system::resident::{AtLaunch, Quit, QuitReason, Step, at_launch};
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt as _;
-use futures_util::future::{Either, select};
 use nsh_core::desktop::{QuitMode, WindowAttributes};
 use nsh_core::element::desktop::{
     OpenChange, WindowRef, cancel_quit_request, on_app_quit, on_quit_request, on_reopen,
@@ -33,8 +30,8 @@ use nsh_core::element::{Owner, Tokens};
 use nsh_core::prelude::*;
 
 use super::{
-    APP_ID, APP_NAME, FILE, MAIN_OPEN, Parts, appearance, load_settings, lock, settings,
-    stop_serving_agents, theme_file, toolkit,
+    APP_ID, APP_NAME, FILE, Parts, appearance, load_settings, lock, settings, stop_serving_agents,
+    theme_file, toolkit,
 };
 use crate::engine;
 use crate::nsh_platform::{AppOptions, AppSource, Root};
@@ -58,15 +55,8 @@ fn parts() -> Parts {
     lock(&PARTS).expect("the app runs (`run`)")
 }
 
-/// Why the app is quitting, once it is sure to: from any thread, for [`finish`].
-static QUIT_REASON: Mutex<Option<QuitReason>> = Mutex::new(None);
-
-/// The engine has shut down (or was given up on), however the app ended.
+/// The engine is shutting down (or has, or was given up on), however the app ends.
 static FINISHED: AtomicBool = AtomicBool::new(false);
-
-/// What runs once the engine has closed, if the quit that asked for it goes through
-/// ([`quit_then`]).
-static THEN: Mutex<Option<fn()>> = Mutex::new(None);
 
 /// A composer's window, how to ask its view to close it, and the mark that keeps others
 /// (an agent) from changing its draft: dropped once the window is gone from
@@ -76,14 +66,12 @@ type ComposerWindow = (WindowRef, mpsc::UnboundedSender<()>, Rc<EditMark>);
 thread_local! {
     /// The root's owner: the app's own work runs under it, not a window's that closes.
     static ROOT: Cell<Option<Owner>> = const { Cell::new(None) };
-    /// The main window, while it is open.
+    /// The main window, while it is open ([`set_main`]).
     static MAIN: RefCell<Option<WindowRef>> = const { RefCell::new(None) };
     static COMPOSERS: RefCell<OpenComposers<ComposerWindow>> = RefCell::default();
-    /// Quit was asked for, and why: the composers are closing, or the app is quitting.
-    static QUITTING: Cell<Option<QuitReason>> = const { Cell::new(None) };
-    /// The launch asked for no window (`--background`).
-    static HIDDEN: Cell<bool> = const { Cell::new(false) };
-    /// What later launches ask for, until the app is sure to quit ([`stop_answering`]).
+    /// How far the app is in quitting.
+    static QUIT: RefCell<Quit<fn()>> = RefCell::default();
+    /// What later launches ask for, until the app is sure to quit ([`exit`]).
     static REQUESTS: RefCell<Option<Requests>> = RefCell::default();
 }
 
@@ -148,17 +136,14 @@ pub(super) fn Catmail() -> impl IntoElement {
         requests,
         hidden,
     } = lock(&LAUNCH).take().expect("a launch for the app's root");
-    HIDDEN.set(hidden);
     // The app decides, once its last window is gone, and before quitting: the composers
     // save what they hold first.
     set_quit_mode(QuitMode::Explicit);
-    // A logout waits for them too, and a composer that can't close calls it off.
-    #[cfg(target_os = "macos")]
-    {
-        let mut options = nsh_core::desktop::QuitRequestOptions::default();
-        options.system = true;
-        nsh_core::element::desktop::set_quit_request_options(options);
-    }
+    // A logout waits for them too, and a composer that can't close calls it off. ⚠️ On
+    // macOS only: nsh asks only there (longbridge/nsh#3669).
+    nsh_core::element::desktop::set_quit_request_options(
+        nsh_core::desktop::QuitRequestOptions::default().system(true),
+    );
     on_quit_request(|| quit(QuitReason::Platform));
     // The Dock's icon, Finder; on Linux and Windows nothing launches the app again but
     // the desktop, as a notification's click does: later launches hand over themselves.
@@ -194,7 +179,7 @@ pub(super) fn Catmail() -> impl IntoElement {
             toolkit::launched_at_login()
         });
         let at_login = started.await.unwrap_or(false);
-        launched(at_login);
+        launched(hidden, at_login);
     });
     if let Some(builder) = builder {
         spawn(async move {
@@ -267,10 +252,13 @@ async fn answer() {
 }
 
 /// The app has launched: the main window opens, unless the launch asked for none
-/// (`--background`, or `at_login`) and the app may run without one. Once, at launch.
-fn launched(at_login: bool) {
-    let hidden = HIDDEN.get() || at_login;
-    match at_launch(hidden, settings().keep_running, engine::usable()) {
+/// (`hidden`, or `at_login`) and the app may run without one. Once, at launch.
+fn launched(hidden: bool, at_login: bool) {
+    match at_launch(
+        hidden || at_login,
+        settings().keep_running,
+        engine::usable(),
+    ) {
         AtLaunch::Window => show(None),
         AtLaunch::NoWindow => {
             tracing::info!(at_login, "launched without a window; running on");
@@ -290,18 +278,41 @@ pub(super) fn show(activation_token: Option<String>) {
     let open = MAIN.with_borrow(Clone::clone);
     match open {
         Some(main) => main.focus(),
-        None => {
-            if let Some(main) = main_window() {
-                MAIN.set(Some(main));
-                MAIN_OPEN.store(true, Ordering::SeqCst);
+        None => match main_window() {
+            Some(main) => {
+                set_main(Some(main));
                 tracing::info!("main window opened");
             }
-        }
+            // nsh opens none off the desktops or without the capability: neither changes,
+            // so nothing would ever bring a window back.
+            None => {
+                tracing::error!("the main window couldn't be opened");
+                if !windows_open() {
+                    step(Quit::no_window);
+                }
+                return;
+            }
+        },
     }
     // Once it is up: after this turn's commit.
     drop(run_on_main_thread(move || {
-        toolkit::presented(APP_NAME, activation_token.as_deref());
+        toolkit::presented(activation_token.as_deref());
     }));
+}
+
+/// Whether the main window is open, for the main thread too ([`main_window_open`]).
+static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
+
+fn set_main(main: Option<WindowRef>) {
+    MAIN_OPEN.store(main.is_some(), Ordering::SeqCst);
+    MAIN.set(main);
+}
+
+/// Whether the main window is open (shown or not), whose sidebar shows what the app has
+/// to say. From any thread.
+#[cfg(target_os = "linux")]
+pub fn main_window_open() -> bool {
+    MAIN_OPEN.load(Ordering::SeqCst)
 }
 
 /// Whether a window is open: the main window or a composer.
@@ -323,8 +334,7 @@ fn main_window() -> Option<WindowRef> {
             return;
         }
         tracing::info!("main window closed");
-        MAIN.take();
-        MAIN_OPEN.store(false, Ordering::SeqCst);
+        set_main(None);
         lock(&super::ASKS).closed();
         window_removed();
     };
@@ -335,24 +345,28 @@ fn main_window() -> Option<WindowRef> {
             .default_size(size(px(1280.0), px(800.0)))
             .on_open_change(closed)
             .content(|| {
-                super::locals::provide();
-                // GTK's Ctrl+W is nsh's, AppKit's Command-W the menu's.
-                #[cfg(windows)]
-                on_key("mod+w", |_| {
-                    nsh_core::element::desktop::current_window().close()
-                });
-                content(MAIN_WINDOW, (parts().main_window)())
+                content(
+                    MAIN_WINDOW,
+                    || nsh_core::element::desktop::current_window().close(),
+                    || (parts().main_window)(),
+                )
             }),
     )
     .inspect(|_| opened_for_test(MAIN_WINDOW, APP_NAME))
 }
 
-/// A window's content, under its id: what a test finds it by.
-fn content(id: &str, view: AnyElement) -> AnyElement {
+/// A window's content: `view`, with the window's own state ([`super::local`]), under the
+/// window's id (what a test finds it by). Ctrl+W `close`s it on Windows; GTK's is nsh's,
+/// AppKit's Command-W the menu's.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn content(id: &str, close: impl Fn() + 'static, view: impl FnOnce() -> AnyElement) -> AnyElement {
+    super::locals::provide();
+    #[cfg(windows)]
+    on_key("mod+w", move |_| close());
     nsh_core::element::view()
         .flex_1()
         .test_id(id)
-        .child(view)
+        .child(view())
         .into_element()
 }
 
@@ -414,12 +428,11 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
         }
     };
     let window_id = composer_window_id(id);
-    opened_for_test(&window_id, &title);
     let content_id = window_id.clone();
     let window = open_window(
         window()
             .id(window_id)
-            .title(title)
+            .title(title.clone())
             .default_size(size(px(760.0), px(680.0)))
             .attributes(composer_attributes())
             .on_close_press({
@@ -428,22 +441,20 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
             })
             .on_open_change(gone)
             .content(move || {
-                super::locals::provide();
-                // As the close button: GTK's Ctrl+W is nsh's, AppKit's Command-W the
-                // menu's.
-                #[cfg(windows)]
-                {
-                    let ask = ask.clone();
-                    on_key("mod+w", move |_| ask_to_close(&ask, id));
-                }
-                let view = match start.borrow_mut().take() {
-                    Some((opening, close_requests)) => view(opening, close_requests),
-                    None => nsh_core::element::view().into_element(),
-                };
-                content(&content_id, view)
+                // As the close button.
+                let ask = ask.clone();
+                content(
+                    &content_id,
+                    move || ask_to_close(&ask, id),
+                    || match start.borrow_mut().take() {
+                        Some((opening, close_requests)) => view(opening, close_requests),
+                        None => nsh_core::element::view().into_element(),
+                    },
+                )
             }),
     );
     if let Some(window) = window {
+        opened_for_test(&composer_window_id(id), &title);
         COMPOSERS.with_borrow_mut(|open| open.insert(id, (window, asks, Rc::new(mark))));
     }
 }
@@ -478,7 +489,8 @@ pub fn composer_closed(draft: DraftId) {
     }
 }
 
-/// A composer stays open, to be dealt with: closing them all failed.
+/// A composer stays open, to be dealt with: quitting, which waits for every composer to
+/// close, doesn't.
 pub fn stop_closing_all() {
     COMPOSERS.with_borrow_mut(|open| open.stop_closing_all());
 }
@@ -496,32 +508,10 @@ fn close_all() -> oneshot::Receiver<bool> {
 /// A window is gone. The last: the app quits, or with "Keep running after the window is
 /// closed" on, runs on until the tray, a notification or another launch shows the window
 /// again (on macOS, with no Dock icon meanwhile: opening it from Finder or Launchpad).
-/// While quitting, the quit sees to it.
 fn window_removed() {
-    if windows_open() || QUITTING.get().is_some() {
-        return;
-    }
-    match after_last_window(settings().keep_running, engine::usable(), false) {
-        AfterLastWindow::Quit => {
-            let reason = if engine::usable() {
-                QuitReason::LastWindowClosed
-            } else {
-                QuitReason::EngineFailed
-            };
-            QUITTING.set(Some(reason));
-            in_root(exit(reason));
-        }
-        AfterLastWindow::KeepRunning => {
-            tracing::info!("no window open; running on");
-            resident();
-            // Once the windows have let go of what they held.
-            in_root(async {
-                timer(Duration::from_secs(2)).await;
-                if !windows_open() && QUITTING.get().is_none() {
-                    std::thread::spawn(catmail_frontend::system::memory::release_freed);
-                }
-            });
-        }
+    if !windows_open() {
+        let keep_running = settings().keep_running;
+        step(|quit| quit.last_window_gone(keep_running, engine::usable()));
     }
 }
 
@@ -529,59 +519,63 @@ fn window_removed() {
 /// (an address to correct, a save that failed) stays open, and so does the app (a quit
 /// the platform asked for is cancelled: on macOS, a logout too).
 pub fn quit(reason: QuitReason) {
-    if QUITTING.get().is_some() {
-        return;
-    }
-    QUITTING.set(Some(reason));
-    let closed = close_all();
-    in_root(async move {
-        if closed.await == Ok(true) {
-            exit(reason).await;
-        } else {
-            tracing::info!(%reason, "quit called off: a composer stayed open");
-            QUITTING.set(None);
-            lock(&THEN).take();
-            cancel_quit_request();
-        }
-    });
+    step(|quit| quit.ask(reason));
 }
 
-/// [`quit`]s, and once the engine has closed, `then`: unless the quit is called off, or
-/// another signal cuts it short. Nothing if the app is quitting already.
+/// [`quit`]s, and once the engine has closed, `then`: unless the quit is called off or
+/// cut short. Nothing if the app is quitting already.
 pub fn quit_then(reason: QuitReason, then: fn()) {
-    if QUITTING.get().is_none() {
-        *lock(&THEN) = Some(then);
-        quit(reason);
-    }
+    step(|quit| quit.ask_then(reason, Some(then)));
 }
 
-/// SIGHUP, SIGINT or SIGTERM: quits as Ctrl+Q does, so that the composers save first and
-/// the engine shuts down rather than being cut off. A second signal doesn't wait for the
+/// SIGHUP, SIGINT or SIGTERM: quits as Ctrl+Q does; a second doesn't wait for the
 /// composers.
 pub(super) fn signalled(signal: &str) {
-    if QUITTING.get().is_none() {
-        tracing::info!(signal, "quitting on a signal");
-        quit(QuitReason::Signal);
-    } else {
-        tracing::info!(signal, "quitting at once, on another signal");
-        lock(&THEN).take();
-        nsh_core::element::desktop::quit();
-    }
+    tracing::info!(signal, "quitting on a signal");
+    step(Quit::signal);
 }
 
-/// The app is sure to quit, for `reason`: later launches are told so.
-fn quitting(reason: QuitReason) {
-    QUITTING.set(Some(reason));
-    *lock(&QUIT_REASON) = Some(reason);
-    stop_answering();
+/// Why the app is quitting, if it is.
+fn quitting() -> Option<QuitReason> {
+    QUIT.with_borrow(Quit::reason)
 }
 
-/// Later launches are told the app is quitting, and wait to be the app themselves, rather
-/// than handing their request to one that won't answer it, or opening a window that
-/// keeps it from quitting.
-fn stop_answering() {
-    if REQUESTS.with_borrow_mut(Option::take).is_some() {
-        tracing::info!("no longer answering later launches");
+/// Does what quitting says next, as `next` has it ([`Quit`]).
+fn step(next: impl FnOnce(&mut Quit<fn()>) -> Step<fn()>) {
+    take(QUIT.with_borrow_mut(next));
+}
+
+/// Takes the `step` quitting says: out of [`QUIT`]'s borrow, which what it does reads.
+fn take(step: Step<fn()>) {
+    match step {
+        Step::Nothing => {}
+        Step::CloseComposers => {
+            let closed = close_all();
+            in_root(async move {
+                let all = closed.await == Ok(true);
+                take(QUIT.with_borrow_mut(|quit| quit.composers_closed(all)));
+            });
+        }
+        Step::Exit { reason, then } => in_root(exit(reason, then)),
+        Step::CallOff(reason) => {
+            tracing::info!(%reason, "quit called off: a composer stayed open");
+            cancel_quit_request();
+        }
+        Step::EndNow => {
+            tracing::info!("quitting at once");
+            nsh_core::element::desktop::quit();
+        }
+        Step::RunOn => {
+            tracing::info!("no window open; running on");
+            resident();
+            // Once the windows have let go of what they held.
+            in_root(async {
+                timer(Duration::from_secs(2)).await;
+                if !windows_open() && quitting().is_none() {
+                    std::thread::spawn(catmail_frontend::system::memory::release_freed);
+                }
+            });
+        }
     }
 }
 
@@ -593,50 +587,49 @@ const ENGINE_CLOSING: Duration = Duration::from_secs(2);
 /// Quits now, for `reason`: the windows close, the engine shuts down, and nsh's run ends.
 /// On Windows the process ends with it, so the engine is shut down first, whatever the
 /// platform.
-async fn exit(reason: QuitReason) {
-    quitting(reason);
-    tracing::info!(%reason, "quitting");
+async fn exit(reason: QuitReason, then: Option<fn()>) {
+    // Later launches wait to be the app themselves, rather than handing their request to
+    // one that won't answer it, or opening a window that keeps it from quitting.
+    if REQUESTS.with_borrow_mut(Option::take).is_some() {
+        tracing::info!("no longer answering later launches");
+    }
     if let Some(main) = MAIN.take() {
         main.close();
     }
     let _ = super::on_main(parts().stopped).await;
+    // Off this thread: the windows' last turns don't wait for the MCP server's requests
+    // nor for the engine.
+    let _ = super::tasks::off_thread(move || shut_down(reason, then)).await;
+    nsh_core::element::desktop::quit();
+}
+
+/// The app has stopped without [`exit`]: the platform ended it (a session ending), or a
+/// second signal cut it short. From the engine's thread as nsh stops the app, or the main
+/// thread once its run is over (whose quit state is empty: the platform's).
+fn finish() {
+    if !FINISHED.load(Ordering::SeqCst) {
+        toolkit::invoke(|| (parts().stopped)());
+    }
+    shut_down(quitting().unwrap_or(QuitReason::Platform), None);
+}
+
+/// The engine shuts down, and is waited for up to [`ENGINE_CLOSING`]; then `then`, what
+/// the quit was for ([`quit_then`]). Once, however the app ends.
+fn shut_down(reason: QuitReason, then: Option<fn()>) {
+    if FINISHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tracing::info!(%reason, "quitting");
     stop_serving_agents();
     if let Some(client) = engine::take() {
         client.shut_down();
-        let closed = select(Box::pin(client.closed()), Box::pin(timer(ENGINE_CLOSING))).await;
-        if let Either::Right(_) = closed {
+        if !closes_within(client.closed(), ENGINE_CLOSING) {
             // The process ends anyway: the database is left as a crash would leave it,
             // which it recovers from on opening.
             tracing::warn!(waited = ?ENGINE_CLOSING, "the engine didn't close in time, quitting without it");
         }
     }
-    FINISHED.store(true, Ordering::SeqCst);
-    // Nothing is left to save, and later launches are told the app is quitting.
-    if let Some(then) = lock(&THEN).take() {
-        then();
-    }
-    nsh_core::element::desktop::quit();
-}
-
-/// The app has stopped without [`exit`]: the platform ended it (a session ending), or a
-/// second signal cut it short. The engine shuts down, and the process waits for it to
-/// close, up to [`ENGINE_CLOSING`]. From the engine's thread as nsh stops the app, or the
-/// main thread once its run is over; once.
-fn finish() {
-    if FINISHED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let reason = lock(&QUIT_REASON).unwrap_or(QuitReason::Platform);
-    tracing::info!(%reason, "quitting");
-    toolkit::invoke(|| (parts().stopped)());
-    stop_serving_agents();
-    if let Some(client) = engine::take() {
-        client.shut_down();
-        if !closes_within(client.closed(), ENGINE_CLOSING) {
-            tracing::warn!(waited = ?ENGINE_CLOSING, "the engine didn't close in time, quitting without it");
-        }
-    }
-    if let Some(then) = lock(&THEN).take() {
+    if let Some(then) = then {
         then();
     }
 }
@@ -667,9 +660,8 @@ pub(super) fn launch_for_test(parts: Parts) {
         requests: None,
         hidden: false,
     });
-    *lock(&QUIT_REASON) = None;
-    *lock(&THEN) = None;
     FINISHED.store(false, Ordering::SeqCst);
+    MAIN_OPEN.store(false, Ordering::SeqCst);
 }
 
 /// The app's root, for a test to run.

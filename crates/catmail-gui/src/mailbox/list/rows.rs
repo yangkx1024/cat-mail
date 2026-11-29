@@ -1,7 +1,7 @@
 //! The list's cells: a day's heading, or a row for a message, a draft or an outbox entry,
 //! with its sender's avatar, its marks and its labels.
 
-use catmail_core::{Flags, MessageSummary};
+use catmail_core::{Flags, MessageId, MessageSummary};
 use catmail_frontend::format;
 use catmail_frontend::mailbox::list::{self, Line, Listing, ROW_LABELS, Row, RowId, Severity};
 use nsh_base::theme;
@@ -16,15 +16,91 @@ use crate::shell::local;
 use super::{AnchorRef, Anchored, edit_selected_draft, list_open};
 use crate::mailbox::listing::{Checked, LabelNames, Selected, ShownIn, open, toggle_checked};
 
-/// The row the pointer is on. One for the list rather than one per row: a cell that
-/// scrolls to another row doesn't take the pointer with it.
-#[derive(Clone, Default, PartialEq)]
-struct Hovered(Option<RowId>);
+/// What every row reads: the window's state, looked up once for the list rather than each
+/// time a row's binding runs again, and the row the pointer is on.
+#[derive(Clone, Copy)]
+pub struct Rows {
+    listing: Signal<Listing>,
+    selected: Signal<Selected>,
+    checked: Signal<Checked>,
+    anchored: Signal<Anchored>,
+    anchor: Signal<AnchorRef>,
+    shown_in: Signal<ShownIn>,
+    label_names: Signal<LabelNames>,
+    /// The list's, not a row's: a cell that scrolls to another row doesn't take the
+    /// pointer with it.
+    hovered: Signal<Option<RowId>>,
+}
+
+impl Rows {
+    /// The list's: in its component.
+    pub fn new() -> Self {
+        Self {
+            listing: local(),
+            selected: local(),
+            checked: local(),
+            anchored: local(),
+            anchor: local(),
+            shown_in: local(),
+            label_names: local(),
+            hovered: signal(None),
+        }
+    }
+
+    /// The list's line at `index`: a day's heading or a row.
+    fn line(self, index: usize) -> Option<Line> {
+        self.listing.with(|l| l.line(index))
+    }
+
+    fn selected(self) -> Option<RowId> {
+        self.selected.with(|s| s.0)
+    }
+
+    /// The row last opened or closed ([`Anchored`]).
+    fn anchored(self) -> Option<RowId> {
+        self.anchored.with(|a| a.0)
+    }
+
+    /// The view in the anchored row that `follow_selection` measures.
+    fn anchor(self) -> Option<ElementRef> {
+        self.anchor.with_untracked(|r| r.0)
+    }
+
+    fn hovered(self) -> Option<RowId> {
+        self.hovered.get()
+    }
+
+    /// The pointer came onto row `id`.
+    fn enter(self, id: Option<RowId>) {
+        self.hovered.set(id);
+    }
+
+    /// The pointer left row `id`: unless it is on another already.
+    fn leave(self, id: Option<RowId>) {
+        if self.hovered.get_untracked() == id {
+            self.hovered.set(None);
+        }
+    }
+
+    fn checked(self, id: MessageId) -> bool {
+        self.checked.with(|c| c.0.contains(&id))
+    }
+
+    /// The names of the message's user labels a row shows: not the one it is looked at in
+    /// ([`ShownIn`]), which every row has.
+    fn label_names(self, message: &MessageSummary) -> Vec<String> {
+        let shown_in = self
+            .shown_in
+            .with(|s| s.0.get(&message.account_id).copied());
+        self.label_names
+            .with(|l| list::label_names(&l.0, message, shown_in))
+    }
+}
 
 /// What a cell shows: a day's heading or a row. A cell shows other items as the list
 /// scrolls, so which it is follows its position.
-pub fn item(at: Position) -> impl IntoElement {
-    let item = computed(move || local::<Listing>().with(|l| l.line(at.index())));
+pub fn item(rows: Rows, at: Position) -> impl IntoElement {
+    let item = computed(move || rows.line(at.index()));
     let kind = computed(move || {
         item.with(|item| match item {
             Some(Line::Day(_)) | None => 0,
@@ -34,9 +110,9 @@ pub fn item(at: Position) -> impl IntoElement {
         })
     });
     dynamic(move || match kind.get() {
-        1 => message_row(item).into_element(),
-        2 => draft_row(item).into_element(),
-        3 => outbox_row(item).into_element(),
+        1 => message_row(rows, item).into_element(),
+        2 => draft_row(rows, item).into_element(),
+        3 => outbox_row(rows, item).into_element(),
         _ => text(move || match item.get() {
             Some(Line::Day(label)) => label,
             _ => String::new(),
@@ -57,7 +133,7 @@ pub(super) const ROW_MARGIN_Y: f32 = 2.0;
 
 /// A row's box: selected or under the pointer, it has the list's colors behind it; pressed,
 /// it opens.
-fn row_box(item: Memo<Option<Line>>) -> View {
+fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
     // Its id only, not the row: the pointer crossing rows doesn't copy their messages.
     let id = computed(move || {
         item.with(|item| match item {
@@ -71,16 +147,16 @@ fn row_box(item: Memo<Option<Line>>) -> View {
         let id = id();
         id.is_some() && other == id
     };
-    let selected = move || is(local::<Selected>().with(|s| s.0));
-    let hovered = move || is(local::<Hovered>().with(|h| h.0));
-    let anchored = move || is(local::<Anchored>().with(|a| a.0));
+    let selected = move || is(rows.selected());
+    let hovered = move || is(rows.hovered());
+    let anchored = move || is(rows.anchored());
     // Apart from the next row, so a selected row's background and a hovered neighbour's
     // don't touch (the list puts no gap between rows).
     view()
         // Where the row opened or closed shows, for keeping it there (`follow_selection`).
-        .child(when(anchored, || {
+        .child(when(anchored, move || {
             let marker = view().absolute().inset_0();
-            match local::<AnchorRef>().with_untracked(|r| r.0) {
+            match rows.anchor() {
                 Some(anchor) => marker.element_ref(&anchor),
                 None => marker,
             }
@@ -96,12 +172,8 @@ fn row_box(item: Memo<Option<Line>>) -> View {
                 AdaptiveColor::TRANSPARENT
             }
         })
-        .on_mouse_enter(move |_: &MouseEvent| local::<Hovered>().set(Hovered(id())))
-        .on_mouse_leave(move |_: &MouseEvent| {
-            if local::<Hovered>().with_untracked(|h| h.0) == id() {
-                local::<Hovered>().set(Hovered(None));
-            }
-        })
+        .on_mouse_enter(move |_: &MouseEvent| rows.enter(id()))
+        .on_mouse_leave(move |_: &MouseEvent| rows.leave(id()))
         .on_press(move |press: &PressEvent| {
             if let Some(id) = id() {
                 open(id);
@@ -112,7 +184,7 @@ fn row_box(item: Memo<Option<Line>>) -> View {
         })
 }
 
-fn message_row(item: Memo<Option<Line>>) -> impl IntoElement {
+fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     // Only a change of the list's shape makes the row again, not each selection.
     let list_open = computed(list_open);
     let message = computed(move || match item.get() {
@@ -134,7 +206,7 @@ fn message_row(item: Memo<Option<Line>>) -> impl IntoElement {
     };
     let hovered = move || {
         let id = id();
-        id.is_some() && local::<Hovered>().with(|h| h.0) == id.map(RowId::Message)
+        id.is_some() && rows.hovered() == id.map(RowId::Message)
     };
     let who = move || {
         text(field(|m| format::sender(&m.from).to_owned()))
@@ -152,13 +224,13 @@ fn message_row(item: Memo<Option<Line>>) -> impl IntoElement {
             .flex_shrink_0()
             .text_color(move || theme().muted_foreground)
     };
-    let avatar = move || avatar(message);
-    let marks = move || marks(message);
-    row_box(item)
+    let avatar = move || avatar(rows, message);
+    let marks = move || marks(rows, message);
+    row_box(rows, item)
         .label(move || {
             SharedString::from(message.with(|m| {
                 m.as_ref()
-                    .map(|m| list::message_label(m, &label_names(m), &clock()))
+                    .map(|m| list::message_label(m, &rows.label_names(m), &clock()))
                     .unwrap_or_default()
             }))
         })
@@ -255,22 +327,16 @@ fn message_row(item: Memo<Option<Line>>) -> impl IntoElement {
         }))
 }
 
-/// The names of the message's user labels a row shows: not the one it is looked at in
-/// ([`ShownIn`]), which every row has.
-fn label_names(message: &MessageSummary) -> Vec<String> {
-    let shown_in = local::<ShownIn>().with(|s| s.0.get(&message.account_id).copied());
-    local::<LabelNames>().with(|l| list::label_names(&l.0, message, shown_in))
-}
-
 /// The names of all the message's user labels, as the reading pane shows them.
 pub fn user_label_names(message: &MessageSummary) -> Vec<String> {
     local::<LabelNames>().with(|l| list::label_names(&l.0, message, None))
 }
 
 /// What follows the subject: the labels, the paper clip, the flag.
-fn marks(message: Memo<Option<MessageSummary>>) -> View {
-    let labels =
-        computed(move || message.with(|m| m.as_ref().map(label_names).unwrap_or_default()));
+fn marks(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
+    let labels = computed(move || {
+        message.with(|m| m.as_ref().map(|m| rows.label_names(m)).unwrap_or_default())
+    });
     let has = move |flag: fn(&MessageSummary) -> bool| {
         move || message.with(|m| m.as_ref().is_some_and(flag))
     };
@@ -317,11 +383,11 @@ pub fn avatar_color(seed: &str) -> AdaptiveColor {
 
 /// The sender's initial on their hue, or a check while the message is checked; pressing
 /// it checks or unchecks the message, not opening it as well.
-fn avatar(message: Memo<Option<MessageSummary>>) -> View {
+fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
     let checked = move || {
         let id = id();
-        id.is_some_and(|id| local::<Checked>().with(|c| c.0.contains(&id)))
+        id.is_some_and(|id| rows.checked(id))
     };
     let seed = move || {
         message.with(|m| {
@@ -372,7 +438,7 @@ fn avatar(message: Memo<Option<MessageSummary>>) -> View {
         }))
 }
 
-fn draft_row(item: Memo<Option<Line>>) -> impl IntoElement {
+fn draft_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     // Only a change of the list's shape makes the row again, not each selection.
     let list_open = computed(list_open);
     let draft = computed(move || match item.get() {
@@ -404,7 +470,7 @@ fn draft_row(item: Memo<Option<Line>>) -> impl IntoElement {
             || icon(|| Icon::PaperClip, 12.0).text_color(move || theme().muted_foreground),
         )
     };
-    row_box(item).child(dynamic(move || {
+    row_box(rows, item).child(dynamic(move || {
         if list_open.get() {
             view()
                 .px(px(8.0))
@@ -451,7 +517,7 @@ fn draft_row(item: Memo<Option<Line>>) -> impl IntoElement {
     }))
 }
 
-fn outbox_row(item: Memo<Option<Line>>) -> impl IntoElement {
+fn outbox_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     let entry = computed(move || match item.get() {
         Some(Line::Row(Row::Outbox(e))) => Some(e),
         _ => None,
@@ -460,7 +526,7 @@ fn outbox_row(item: Memo<Option<Line>>) -> impl IntoElement {
         move || entry.with(|e| e.as_ref().map(f).unwrap_or_default())
     };
     let severity = move || entry.with(|e| e.as_ref().and_then(|e| list::outbox_status(e).1));
-    row_box(item)
+    row_box(rows, item)
         .px(px(8.0))
         .py(px(8.0))
         .gap(px(2.0))

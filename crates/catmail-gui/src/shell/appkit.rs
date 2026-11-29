@@ -168,7 +168,7 @@ pub fn resident() {
 /// A window was shown: the app comes in front with it, a regular app again if it was
 /// running without a window ([`resident`]): the status item's menu leaves it behind the
 /// others, and so does becoming regular. Activation tokens are Wayland's.
-pub fn presented(_title: &str, _activation_token: Option<&str>) {
+pub fn presented(_activation_token: Option<&str>) {
     let app = NSApplication::sharedApplication(main_thread());
     let came_back = app.activationPolicy() != NSApplicationActivationPolicy::Regular;
     if came_back {

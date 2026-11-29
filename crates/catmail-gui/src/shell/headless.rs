@@ -47,7 +47,7 @@ pub fn launched_at_login() -> bool {
 
 pub fn resident() {}
 
-pub fn presented(_title: &str, _activation_token: Option<&str>) {}
+pub fn presented(_activation_token: Option<&str>) {}
 
 /// Runs the main thread's loop on this thread until the queue is dropped.
 fn run_main_loop(jobs: mpsc::Receiver<Job>) {
@@ -219,21 +219,24 @@ impl Desktop {
     /// The next window titled `title` the app opens, once it has.
     pub fn window(&mut self, title: &str) -> TestWindow {
         let taken = self.taken;
-        let mut found = None;
-        let opened = poll_until(WAIT, || {
-            self.app.catch_up();
-            found = lock(&super::app::OPENED)
+        let next = || {
+            lock(&super::app::OPENED)
                 .iter()
                 .enumerate()
                 .skip(taken)
                 .find(|(_, (_, t))| t == title)
-                .map(|(n, (id, _))| (n, id.clone()));
-            found.is_some()
-        });
-        let Some((n, id)) = found.filter(|_| opened) else {
-            let opened: Vec<_> = lock(&super::app::OPENED).clone();
-            panic!("no window {title:?} opened; opened: {opened:?}");
+                .map(|(n, (id, _))| (n, id.clone()))
         };
+        if let Err(e) = self
+            .app
+            .wait_until(&format!("a window {title:?} opening"), WAIT, |_| {
+                next().is_some()
+            })
+        {
+            let opened: Vec<_> = lock(&super::app::OPENED).clone();
+            panic!("{e}; opened: {opened:?}");
+        }
+        let (n, id) = next().expect("the window it waited for");
         self.taken = n + 1;
         let window = TestWindow { id };
         // Its content is there.
@@ -251,10 +254,12 @@ impl Desktop {
             .contains(&window.id)
     }
 
-    /// Waits for the app to close `window`.
+    /// Waits for the app to close `window`: its content goes with it.
     pub fn wait_closed(&mut self, window: &TestWindow) {
-        let closed = poll_until(WAIT, || !self.is_open(window));
-        assert!(closed, "{:?} is still open", window.id);
+        self.app
+            .wait_for_gone(&format!("id:{}", window.id), WAIT)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!self.is_open(window), "{:?} is still open", window.id);
     }
 
     /// Closes `window` as the user would, with its close button.
@@ -269,12 +274,16 @@ impl Desktop {
         self.app.quit_request().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// Waits for the app to have quit, and its engine to have shut down.
+    /// Waits for the app to have quit, its engine shut down first.
     pub fn wait_quit(&mut self) {
-        let quit = poll_until(WAIT, || self.app.quit());
-        assert!(quit, "the app didn't quit");
-        let closed = poll_until(WAIT, || crate::engine::open().is_none());
-        assert!(closed, "the engine is still open");
+        let until = Instant::now() + WAIT;
+        while !self.app.quit() {
+            assert!(Instant::now() < until, "the app didn't quit");
+            self.app
+                .next_change(Duration::from_millis(50))
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert!(crate::engine::open().is_none(), "the engine is still open");
     }
 }
 

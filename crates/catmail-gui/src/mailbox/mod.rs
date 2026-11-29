@@ -25,13 +25,12 @@ use catmail_frontend::mailbox::refresh::{Refresh, Throttle};
 use catmail_frontend::mailbox::{Ask, Place, REFRESH_INTERVAL};
 use futures_util::StreamExt as _;
 use nsh_base::theme;
-use nsh_core::element::Owner;
 use nsh_core::prelude::*;
 
 use crate::accounts::{self, Accounts};
 use crate::engine::client;
 use crate::shell::local;
-use crate::shell::tasks::{in_view, own_tasks};
+use crate::shell::tasks::in_view;
 use crate::shell::theme::SelectableText as _;
 use crate::windows::login::{self, SignIn};
 use crate::{form, shell, shell::chrome, toast, windows::settings};
@@ -93,7 +92,6 @@ fn failed(reason: String) -> impl IntoElement {
 }
 
 fn mailbox() -> impl IntoElement {
-    own_tasks(Owner::current());
     sidebar::load();
     // Those refused while no window was open.
     commands::report_refused_changes();

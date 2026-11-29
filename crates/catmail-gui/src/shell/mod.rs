@@ -46,15 +46,16 @@ use self::headless as toolkit;
 #[cfg(all(windows, not(test)))]
 use self::win32 as toolkit;
 
+#[cfg(target_os = "linux")]
+pub use self::app::main_window_open;
 pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
 #[cfg(target_os = "macos")]
 pub(crate) use self::appkit::notifications;
-pub use self::locals::local;
+pub use self::locals::{in_window, local};
 /// Runs a future on the main thread's loop, from the main thread.
 pub use self::toolkit::spawn;
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -179,7 +180,7 @@ fn load_settings(file: Option<&SettingsFile>) {
 
 /// The settings' appearance; `CATMAIL_GUI_APPEARANCE` (`dark`, `light`) overrides it, for
 /// screenshots that leave the settings alone.
-pub fn appearance(settings: &Settings) -> Appearance {
+pub(super) fn appearance(settings: &Settings) -> Appearance {
     match std::env::var("CATMAIL_GUI_APPEARANCE").as_deref() {
         Ok("dark") => return Appearance::Dark,
         Ok("light") => return Appearance::Light,
@@ -278,16 +279,6 @@ pub fn follow_asks() -> (Vec<Ask>, mpsc::UnboundedReceiver<Ask>) {
 /// The main window's mailbox shows `place`: the next opens there.
 pub fn left_at(place: Option<Place>) {
     lock(&ASKS).left_at(place);
-}
-
-/// Whether the main window is open (shown or not), from any thread: the app's to say.
-static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
-
-/// Whether the main window is open (shown or not), whose sidebar shows what the app
-/// has to say.
-#[cfg(target_os = "linux")]
-pub fn main_window_open() -> bool {
-    MAIN_OPEN.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Shows the main window (opened if there is none), taken to `to`, from any thread.
@@ -413,5 +404,4 @@ fn reset() {
     *lock(&ASKS) = Asks::new();
     *lock(&JOBS) = None;
     MCP_STATUS.set(mcp::Status::Off);
-    MAIN_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
 }

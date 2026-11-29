@@ -16,7 +16,6 @@ use catmail_frontend::settings::{DEFAULT_TEXT_SIZE, Settings};
 use catmail_frontend::system::autostart::{self, State};
 use futures_util::StreamExt as _;
 use nsh_base::{SwitchElement, switch, theme};
-use nsh_core::element::set_color_scheme;
 use nsh_core::prelude::*;
 
 use crate::buttons::{Size, icon_button, menu_item};
@@ -33,15 +32,14 @@ use accounts::accounts_section;
 #[derive(Clone, Default, PartialEq)]
 pub struct Prefs(pub Settings);
 
-/// Follows the settings in this view: its appearance, and what shows them. For every
-/// window's root.
+/// Follows the settings in this window, for what shows them (the app's root sets the
+/// appearance). For every window's root.
 pub fn follow() {
     // Read and followed at once: a change from another window meanwhile isn't missed.
     let (now, mut changes) = shell::follow_settings();
     local::<Prefs>().set(Prefs(now));
     spawn(async move {
         while let Some(settings) = changes.next().await {
-            set_color_scheme(shell::appearance(&settings));
             local::<Prefs>().set(Prefs(settings));
         }
     });

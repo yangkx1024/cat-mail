@@ -28,7 +28,7 @@ use catmail_frontend::composer::{
 use futures_channel::mpsc;
 use nsh_base::rich_editor::view::RichEditorPastedFiles;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::element::{ElementRef, FileDropEvent, Owner, Spawned, pick_paths};
+use nsh_core::element::{ElementRef, FileDropEvent, Spawned, pick_paths};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 
@@ -50,8 +50,6 @@ struct Composing {
     life: Lifecycle,
     /// The save after typing pauses.
     debounce: Option<Spawned<()>>,
-    /// The view's, which the work it starts belongs to.
-    owner: Owner,
     /// The address fields, to put the focus in one to fix.
     inputs: [Option<ElementRef>; 3],
     rich: Rc<rich::Rich>,
@@ -76,8 +74,7 @@ fn editor() -> DraftEditor {
 
 /// Runs `future` for as long as the window is open.
 fn in_window(future: impl Future<Output = ()> + 'static) -> Spawned<()> {
-    let owner = composing().borrow().owner;
-    owner.run(|| spawn(future))
+    shell::in_window(|| spawn(future))
 }
 
 /// The fields as typed: what a save takes. The inputs keep their own text, and the
@@ -277,7 +274,7 @@ fn close_requested() {
             if let Some(problem) = problem {
                 show_field_error(problem);
             }
-            stop_closing_all();
+            shell::stop_closing_all();
         }
         Closing::Finish => finish(Finish::Close),
     }
@@ -320,7 +317,7 @@ fn run_finish() {
         match with_life(|l| l.finish_ended(result.map_err(|e| e.to_string()))) {
             Ok(()) => close_window(),
             Err(e) => {
-                stop_closing_all();
+                shell::stop_closing_all();
                 local::<Shown>().update(|s| s.error = Some(e));
             }
         }
@@ -331,12 +328,6 @@ fn run_finish() {
 fn close_window() {
     let draft = composing().borrow().editor.draft();
     shell::composer_closed(draft);
-}
-
-/// The window stays open to be dealt with: quitting, which waits for every composer to
-/// close, doesn't.
-fn stop_closing_all() {
-    shell::stop_closing_all();
 }
 
 fn show_field_error((field, message): FieldError) {
@@ -471,7 +462,7 @@ fn attached(failed: bool) {
     match with_life(|l| l.attachment_ended(failed)) {
         AfterAttachment::Finish => run_finish(),
         AfterAttachment::Stop(why) => {
-            stop_closing_all();
+            shell::stop_closing_all();
             local::<Shown>().update(|s| s.error = Some(why));
         }
         AfterAttachment::Nothing => {}

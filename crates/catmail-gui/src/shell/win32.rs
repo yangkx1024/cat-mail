@@ -131,7 +131,7 @@ pub fn launched_at_login() -> bool {
 pub fn resident() {}
 
 /// nsh's focusing brings the window in front; activation tokens are Wayland's.
-pub fn presented(_title: &str, _activation_token: Option<&str>) {}
+pub fn presented(_activation_token: Option<&str>) {}
 
 /// A message-only window, never shown: what wakes the main thread, and holds its timers.
 fn open_shell_window() -> windows::core::Result<()> {

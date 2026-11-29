@@ -10,7 +10,7 @@ use catmail_frontend::format;
 use futures_util::StreamExt as _;
 use nsh_base::rich_editor::view::rich_editor;
 use nsh_base::theme;
-use nsh_core::element::{Owner, input};
+use nsh_core::element::input;
 use nsh_core::prelude::*;
 
 use crate::buttons::{Size, icon_button, primary_button, separator};
@@ -42,14 +42,12 @@ pub fn composer(
     } = &opening;
     let focus_body = *focus_body;
     let content = &draft.content;
-    crate::shell::tasks::own_tasks(Owner::current());
     crate::windows::settings::follow();
     crate::windows::settings::bind_keys(false);
     local::<Shared>().set(Shared(Some(Rc::new(RefCell::new(Composing {
         editor: opening.editor.clone(),
         life: Lifecycle::new(&opening),
         debounce: None,
-        owner: Owner::current(),
         inputs: [None; 3],
         rich: Rc::new(rich::Rich::new(&content.body, images.clone())),
     })))));

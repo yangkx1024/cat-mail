@@ -34,7 +34,7 @@ use crate::shell::chrome;
 use crate::shell::local;
 use crate::shell::tasks::in_view;
 
-use rows::{ROW_MARGIN_Y, item};
+use rows::{ROW_MARGIN_Y, Rows, item};
 pub use rows::{avatar_color, user_label_names};
 
 /// Whether the list is laid out beside the right pane: narrowed to its column, its rows
@@ -146,35 +146,38 @@ pub fn list_column() -> impl IntoElement {
     follow_the_calendar();
     follow_selection(list);
     view().flex_1().min_w(px(0.0)).child(header()).child(
-        virtual_list(move || local::<Listing>().with(Listing::len), item)
-            .content_padding_x(px(12.0))
-            .keys(move || local::<Listing>().with(Listing::keys))
-            .on_load_more(load_more)
-            .empty(
-                view()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .p(px(24.0))
-                    .child(
-                        text(move || {
-                            // Nothing while the first page is on its way.
-                            if local::<Loading>().get().0 {
-                                String::new()
-                            } else {
-                                local::<Listing>()
-                                    .with(|l| list::empty_text(l.source(), l.filter()))
-                                    .to_owned()
-                            }
-                        })
-                        .text_sm()
-                        .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            .estimated_item_size(px(48.0))
-            .element_ref(&list)
-            .test_id("list")
-            .flex_1(),
+        virtual_list(move || local::<Listing>().with(Listing::len), {
+            let rows = Rows::new();
+            move |at| item(rows, at)
+        })
+        .content_padding_x(px(12.0))
+        .keys(move || local::<Listing>().with(Listing::keys))
+        .on_load_more(load_more)
+        .empty(
+            view()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .child(
+                    text(move || {
+                        // Nothing while the first page is on its way.
+                        if local::<Loading>().get().0 {
+                            String::new()
+                        } else {
+                            local::<Listing>()
+                                .with(|l| list::empty_text(l.source(), l.filter()))
+                                .to_owned()
+                        }
+                    })
+                    .text_sm()
+                    .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .estimated_item_size(px(48.0))
+        .element_ref(&list)
+        .test_id("list")
+        .flex_1(),
     )
 }
 

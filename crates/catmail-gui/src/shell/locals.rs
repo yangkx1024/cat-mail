@@ -53,6 +53,18 @@ pub fn local<T: Default + 'static>() -> Signal<T> {
     signal
 }
 
+/// Runs `f` under the window's owner: what it makes goes with the window, not with the
+/// component that happened to ask first.
+///
+/// # Panics
+///
+/// Outside a window's content, as [`local`].
+#[track_caller]
+pub fn in_window<R>(f: impl FnOnce() -> R) -> R {
+    let locals = use_context::<Locals>().expect("a window's own state, read in the window");
+    locals.owner.run(f)
+}
+
 /// What gives the current window's own state to another root: a test's stand-in for a
 /// dialog in the window.
 #[cfg(test)]
