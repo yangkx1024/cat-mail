@@ -1,6 +1,6 @@
 # catmail — Agent Guide
 
-catmail is a cross-platform email client in Rust (Linux and macOS; Windows later).
+catmail is a cross-platform email client in Rust (Linux, macOS and Windows).
 A UI-independent engine exposes a single `MailClient` facade; the `catmail` CLI and the
 `catmail-gui` desktop app (Native Shell: GTK 4 on Linux, AppKit on macOS, Win32 on
 Windows) are peer
@@ -45,11 +45,10 @@ narrower interface could hide them. Don't add new findings to the list. When a f
 removes entries, write it again with `scripts/deslop.sh --update` (every OS's findings,
 merged), not `deslop-please --update-allow`, which would keep only the host's.
 
-CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, macOS and Windows,
-for pull requests and `main`. The desktop app runs on Linux, macOS and
-Windows (no tray, notifications or packaging there yet), and all code must build and
-pass everywhere: put platform-specific code behind `cfg`, and don't assume Unix paths or
-file semantics in code or tests. `nix.yml`
+CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, macOS and Windows
+for every pull request and for `main`. All code, the desktop app's included, must build
+and pass on all three: put platform-specific code behind `cfg`, and don't assume Unix
+paths or file semantics in code or tests. `nix.yml`
 checks `flake.nix` formatting (`nix fmt`) and the dev shell. `audit.yml` runs
 `cargo deny` against `deny.toml` (advisories, license allowlist, banned TLS/crypto crates,
 crates.io and the git repositories listed one by one) on pull requests, `main` and weekly; an advisory that doesn't affect us is
