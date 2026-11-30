@@ -371,7 +371,11 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   "引擎根本没有网络"（Blitz）降成了"靠 CSP 拦"；用探针页（`<img>`、`srcset`、`@import`、`@font-face`、CSS 背景、
   `<link>`、iframe、`meta refresh`……）指向本机 HTTP 服务器验证过：开着 CSP 时零请求。
 - **脚本**：页面自己的 JS 关掉（`java_script_enabled(false)`）。注入的脚本（`html::BRIDGE`）WebKit 照样运行，
-  经 `window.nsh.postMessage` 回报：页面高度（`h`）、按 web view 的高度画好了（`p`）、body 的横向滚动
+  WebView2 不行：它关的是 `IsScriptEnabled`，注入的脚本只执行同步的那一遍，挂上的事件、定时器、
+  `ResizeObserver`、`requestAnimationFrame` 回调一个都不调，页面报不出高度、拦不住链接。所以 Windows 上不关 JS
+  （`web::SCRIPTS`）：邮件自己的脚本照样跑不了，CSP 没有 `script-src`、回落到 `default-src 'none'`，`<script>`、
+  事件属性和 `javascript:` 链接都被拦，清洗也先去掉了它们。⚠️ nsh 的 Windows 后端和 WebKit 的语义一致后改回去。
+  注入的脚本经 `window.nsh.postMessage` 回报：页面高度（`h`）、按 web view 的高度画好了（`p`）、body 的横向滚动
   （`x:<页号>:<偏移>:<clientWidth>:<scrollWidth>`，滚动、尺寸变化、图片到了时有变化才报；偏移从左边算起，从右往左排的
   body 的 `scrollLeft` 在右端是 0、往左是负数，换算过来）、点击的链接（`o`）。限流时
   （Linux）另一段 `html::WATCH_IMAGES` 在页面内容之前注入，回报读信区的每张图片到了或失败了（`l:<URL>`，URL 里
@@ -379,7 +383,7 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   注入一句设 `document.body.scrollLeft` 的脚本（`html::scroll_sideways`，同样按方向换算；页面 JS 关着也照样执行：
   macOS 关的是 `allowsContentJavaScript`，Linux 关的是 `enable-javascript-markup`，都只拦页面自己的脚本）。
 - **网站数据**：web view 设成 `incognito`，页面留下的网站数据（cookie、存储、缓存）只在内存里，随 web view
-  一起没了，不写进数据目录：正文是别人写的 HTML，页面的 JS 虽然关了，也不该和应用共用一份持久的网站数据。
+  一起没了，不写进数据目录：正文是别人写的 HTML，邮件自己的 JS 虽然跑不了，也不该和应用共用一份持久的网站数据。
   Linux 上是这个 web view 自己的临时 `NetworkSession`（不再建 `$XDG_DATA_HOME/<app id>/webkit`），macOS 上是
   不持久的 `WKWebsiteDataStore`。它随 web view 结束，不影响关窗后网络进程退出（longbridge/nsh#1051）。
 - **页面带编号**（`<meta name="catmail-page">`），消息都附上它，读信区只认最后建的那个：空白页、上一封邮件的
@@ -403,14 +407,22 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   写在 `<html>`、`<body>` 的 `style` 属性里：`style` 属性里的 `!important` 比任何样式表里的都优先，邮件盖不
   掉。邮件里的元素用 `100vh` 定高时 vh 就是 web view 的高度，还会撑住，暂不处理。
 - **链接**：只把 `http` / `https` / `mailto` 交给系统打开（`is_openable_link`），不在页面里导航。
-- **不离开页面**：nsh 给 Rust 应用的策略放行 web view 的所有顶层导航，应用也改不了，所以 web view 不能去别处
-  要我们自己拦。点链接由 `BRIDGE` 的 `click` 交给系统；链接上的右键菜单不显示（WebKit 的「打开链接」会在
+- **不离开页面**：web view 设了 `allow_navigation([])`，nsh 在请求发出之前就拒掉一切 `http` / `https` 的顶层
+  导航（三个平台都是），远程页面载不进来。别的 scheme 它不管（拖进来的 `file:`），nsh 给 Rust 应用的策略又放行
+  它们，所以其余的要我们自己拦。点链接由 `BRIDGE` 的 `click` 交给系统；链接上的右键菜单不显示（WebKit 的「打开链接」会在
   web view 里载入远程页面，没有我们的 CSP，「下载链接文件」会存下来），别处的菜单（复制）照旧；页面上
   `dragover` / `drop` 一律不收（拖到 web view 上的链接会在里面载入；从页面往外拖链接照旧）。页面看不到的兜底：
-  `on_load_start` / `on_load` 报的 URL 不是 `about:blank` 就把当前页面再载一遍（`StaysOnPage`；同样的 HTML
+  `on_load_start` / `on_load` 报的 URL 不是我们给的页面（WebKit 报 `about:blank`，WebView2 的 `NavigateToString`
+  报装着页面的 `data:` URL，页面自己导航不到 `data:`）就把当前页面再载一遍（`StaysOnPage`；同样的 HTML
   不会重载，所以在后面交替加一个换行），它会取代开始的或已经载入的远程页面，页号不变；重载期间不再触发，
   免得来回重载，直到这一页的 `BRIDGE` 报了高度或画好（不等载完：用户没要的远程图片的请求一直不应答，页面
-  永远载不完）。⚠️ 上游有导航策略的钩子后改用它，在导航开始前就拒掉。
+  永远载不完）。
+- **Windows 的遮挡判断**：Chromium 判断窗口有没有被别的窗口挡住，挡住就不再出帧。在一些虚拟机和远程会话里它
+  会误判，WebView2 于是一帧也不画，`requestAnimationFrame` 也不跑：正文一片空白，`p` 永远不来，打开 DevTools
+  才画出来。启动时（`main` 最前面，还没有别的线程）经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 给它
+  `--disable-features=CalculateNativeWinOcclusion`（`web::set_up_webview2`）；用户自己设了这个变量就不动它，加在后面
+  可能顶掉用户的 `--disable-features`。代价是窗口
+  被挡住时页面照样画。⚠️ nsh 没有给 WebView2 传参数的接口，只能借环境变量。
 - **一个 web view 一直用**：WebKit 每个新 web view 起一个渲染进程（约 100 MB PSS，还要建一次 bwrap 沙箱），
   最后一个没了就结束它。所以读信区和它的 web view 随主窗口一直存在，换邮件只往里载入新页面；没选中邮件时
   读信区放在列表下面、web view 里放一个空白页（`html::blank_page`），开窗时渲染进程就先起好。开窗后点开第一封，
@@ -425,7 +437,9 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
 ### 图片
 
 页面里的图片由读信区经 nsh 的 URL scheme handler（`url_scheme`，macOS 上是 `WKURLSchemeHandler`，Linux 上是
-`webkit_web_context_register_uri_scheme`）应答，WebKit 自己读字节，不再编成 `data:` URL 写进脚本。
+`webkit_web_context_register_uri_scheme`）应答，WebKit 自己读字节，不再编成 `data:` URL 写进脚本。⚠️ nsh 的
+Windows 后端还没有 `url_scheme`：WebView2 不认 `catmail-image:`（`ERR_UNKNOWN_URL_SCHEME`），Windows 上正文的图片
+都不显示。
 
 - **URL**：建页时 `catmail_html::serve_images` 把 `cid:` 图片和前 `MAX_REMOTE_IMAGES` 张远程图片改写成
   `catmail-image:<页号>/cid/<Content-ID>` 和 `catmail-image:<页号>/remote/<URL>`（URL 按 `remote_image_url` 的写法），

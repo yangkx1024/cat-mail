@@ -27,6 +27,26 @@ type Job = Box<dyn FnOnce() + Send>;
 /// The queue of the main thread running, or of the last one.
 static QUEUE: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
+/// What panicked on the nsh engine's thread since the app started: nsh catches a panic in
+/// a task or a handler and runs on, so the test would pass through it unseen.
+static ENGINE_PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Notes the engine thread's panics in [`ENGINE_PANICS`], besides printing them as the
+/// hook before did. Once for the process: only the app's tests, one at a time, run an
+/// engine.
+fn watch_engine_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let printed = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some("nsh-engine") {
+                lock(&ENGINE_PANICS).push(info.to_string());
+            }
+            printed(info);
+        }));
+    });
+}
+
 pub fn launching() {}
 
 pub fn started() {}
@@ -132,6 +152,8 @@ pub struct Desktop {
 impl Desktop {
     /// Starts the app made of `parts`, on the test's turn.
     pub fn start(client: MailClient, parts: Parts, _turn: &Turn) -> Self {
+        watch_engine_panics();
+        lock(&ENGINE_PANICS).clear();
         super::reset();
         lock(&super::app::OPENED).clear();
         let (queue, jobs) = mpsc::channel();
@@ -243,6 +265,8 @@ impl Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        // The test's: not those of the windows still rendering as the engine goes below.
+        let panics = std::mem::take(&mut *lock(&ENGINE_PANICS));
         // The main thread's loop ends with its queue.
         lock(&QUEUE).take();
         if let Some(client) = crate::engine::take() {
@@ -253,6 +277,9 @@ impl Drop for Desktop {
             if main.is_finished() && main.join().is_err() && !std::thread::panicking() {
                 panic!("the main thread panicked");
             }
+        }
+        if !panics.is_empty() && !std::thread::panicking() {
+            panic!("the engine's thread panicked: {panics:#?}");
         }
     }
 }

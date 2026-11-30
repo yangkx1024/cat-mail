@@ -64,7 +64,16 @@ impl TestMail {
     /// [`start`](Self::start), with `older` more messages in the INBOX ([`older_subject`]),
     /// a day before the others: a list longer than the window.
     pub fn start_with_older(older: usize) -> Self {
-        let mut mail = Self::without_account_with_older(older);
+        Self::start_with(older, &[])
+    }
+
+    /// [`start`](Self::start), with these messages in the INBOX too, after the others.
+    pub fn start_with_messages(raw: &[&str]) -> Self {
+        Self::start_with(0, raw)
+    }
+
+    fn start_with(older: usize, raw: &[&str]) -> Self {
+        let mut mail = Self::without_account_with(older, raw);
         let mut new = local_account("alice", mail.imap.port(), mail.smtp.port());
         new.display_name = Some("Alice".into());
         let account = pollster::block_on(add_synced_account(&mail.client, new, "pw"));
@@ -74,10 +83,10 @@ impl TestMail {
 
     /// The servers of [`start`](Self::start), and a client with no account yet.
     pub fn without_account() -> Self {
-        Self::without_account_with_older(0)
+        Self::without_account_with(0, &[])
     }
 
-    fn without_account_with_older(older: usize) -> Self {
+    fn without_account_with(older: usize, raw: &[&str]) -> Self {
         let turn = Turn::take();
         let mut state = ServerState::new("alice", "pw");
         for n in 0..older {
@@ -99,16 +108,15 @@ impl TestMail {
             );
             state.inbox().append(raw.as_bytes(), &[]);
         }
+        for raw in raw {
+            state.inbox().append(raw.as_bytes(), &[]);
+        }
         for (name, attribute) in FOLDERS {
             state
                 .mailboxes
                 .push(FakeMailbox::new(name).with_attribute(attribute));
         }
-        let servers = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let servers = servers_runtime();
         let imap = servers.block_on(FakeImap::start(state));
         let smtp = servers.block_on(FakeSmtp::start(SmtpState::new("alice", "pw")));
         let dir = tempfile::tempdir().unwrap();
@@ -203,6 +211,15 @@ impl TestMail {
 }
 
 /// The subject of the `n`th of [`TestMail::start_with_older`]'s messages.
+/// A runtime for fake servers: the client runs its own, as in the app.
+pub fn servers_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
 pub fn older_subject(n: usize) -> String {
     format!("Older note {n}")
 }

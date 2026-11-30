@@ -39,11 +39,12 @@ pub fn is_openable_link(url: &str) -> bool {
     })
 }
 
-/// Keeps a web view on the pages it is given (loaded as HTML, at `about:blank`). nsh lets
-/// a Rust app's web view go anywhere, and [`BRIDGE`] only stops what the page sees: the
-/// rest (whatever WebKit's own menus and drops do) still mustn't show a remote page in
-/// the reader, without its CSP. Told where the view is going, it says when to load the
-/// page again, which puts it back (or stops what started).
+/// Keeps a web view on the pages it is given (loaded as HTML: at `about:blank` in WebKit,
+/// at a `data:` URL holding the page in WebView2, which pages themselves can't navigate
+/// to). nsh lets a Rust app's web view go anywhere, and [`BRIDGE`] only stops what the
+/// page sees: the rest (whatever WebKit's own menus and drops do) still mustn't show a
+/// remote page in the reader, without its CSP. Told where the view is going, it says when
+/// to load the page again, which puts it back (or stops what started).
 #[derive(Debug, Default)]
 pub struct StaysOnPage {
     /// The page is loading again: until it is back, where the view says it is may be
@@ -56,7 +57,7 @@ impl StaysOnPage {
     /// again.
     pub fn navigated(&mut self, url: &str) -> bool {
         // Empty before anything has loaded.
-        if url.is_empty() || url == "about:blank" {
+        if url.is_empty() || url == "about:blank" || url.starts_with("data:") {
             return false;
         }
         !std::mem::replace(&mut self.returning, true)
@@ -101,6 +102,8 @@ mod tests {
         let mut stays = StaysOnPage::default();
         assert!(!stays.navigated(""));
         assert!(!stays.navigated("about:blank"));
+        // The page as WebView2 says it loaded it.
+        assert!(!stays.navigated("data:text/html;charset=utf-8;base64,PCFET0NUWVBFIGh0bWw+"));
 
         // "Open Link" from WebKit's menu: the page loads again.
         assert!(stays.navigated("https://example.com/"));

@@ -153,9 +153,8 @@ fn load_images() {
 
 /// Fetches the remote images of the message quoted, because the user asked (`web`).
 fn show_remote_images() {
-    if let Some(fetch) = web::show_remote_images(Quoted) {
-        in_window(fetch);
-    }
+    // Runs on until the window closes.
+    let _ = web::show_remote_images(Quoted);
 }
 
 /// The remote images of the message quoted, while the draft has the quote.

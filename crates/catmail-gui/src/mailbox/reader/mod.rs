@@ -271,8 +271,7 @@ fn show_remote_images() {
     let Some(fetch) = web::show_remote_images(Open(id)) else {
         return;
     };
-    // Under the mailbox: not the button's, which goes when the images are all shown.
-    if let Some(old) = page_state().borrow_mut().fetch.replace(spawn(fetch)) {
+    if let Some(old) = page_state().borrow_mut().fetch.replace(fetch) {
         old.cancel();
     }
 }

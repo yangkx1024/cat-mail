@@ -17,10 +17,10 @@ use catmail_frontend::html::{
 };
 use futures_util::StreamExt as _;
 use nsh_base::theme;
-use nsh_core::element::WebView;
+use nsh_core::element::{Spawned, WebView};
 use nsh_core::prelude::*;
 
-use crate::shell::local;
+use crate::shell::{in_window, local};
 use nsh_core::web_resource::{WebResource, WebResourceRequest};
 
 use crate::buttons::{Size, icon_button};
@@ -47,6 +47,34 @@ const IMAGES_IN_FLIGHT: Option<usize> = None;
 
 /// How long images may be held back with none coming before the rest go anyway.
 const UNSTICK_AFTER: Duration = Duration::from_secs(3);
+
+/// Whether the web view runs scripts. Only ours run there either way ([`html::BRIDGE`]
+/// and the handlers it sets): the page's CSP lets none of the message's run, and the
+/// sanitizer has taken them out. WebKit runs ours with the page's off; WebView2 runs only
+/// their first pass then (`IsScriptEnabled`) and none of their handlers, so the page would
+/// never say how tall it is, nor stop a link from loading in the view.
+const SCRIPTS: bool = cfg!(windows);
+
+/// Chromium's own argument WebView2 is started with: its tracking of what covers the
+/// window takes it for covered in some virtual machines and remote sessions, and stops
+/// painting the page (shown once DevTools open).
+#[cfg(windows)]
+const NOT_OCCLUDED: &str = "--disable-features=CalculateNativeWinOcclusion";
+
+/// Gives WebView2 [`NOT_OCCLUDED`] through the environment it reads its arguments from as
+/// it starts, unless the user gives it arguments of their own: added to theirs, it could
+/// take the place of a `--disable-features` of theirs. Called first, before any thread:
+/// changing the environment is only sound then.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn set_up_webview2() {
+    const VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    if std::env::var_os(VAR).is_none() {
+        // SAFETY: `main` calls it first, before any other thread reads or writes the
+        // environment.
+        unsafe { std::env::set_var(VAR, NOT_OCCLUDED) };
+    }
+}
 
 /// The view's pages and their images. Not reactive.
 struct Body {
@@ -140,7 +168,10 @@ pub fn web_view(
         // Someone else's HTML: whatever website data it leaves goes with the web view,
         // and none of it is written to the data directory.
         .incognito(true)
-        .java_script_enabled(false)
+        .java_script_enabled(SCRIPTS)
+        // No web page, however the view is led there: links open in the system's
+        // browser.
+        .allow_navigation::<&str>([])
         .scrollable(false)
         .injected_java_script(html::BRIDGE.to_owned())
         // Dropped unanswered if the view has gone, which fails it.
@@ -252,17 +283,21 @@ pub trait RemoteImagesAt: Copy + 'static {
 }
 
 /// Fetches the page's blocked remote images, because the user asked, showing each as it
-/// comes: the work, for the view to run while the page is shown; none if there is nothing
-/// to fetch. If none could be had, it says why and leaves them blocked, to try again.
-pub fn show_remote_images(at: impl RemoteImagesAt) -> Option<impl Future<Output = ()>> {
+/// comes: the task, which the window runs until it closes or the view cancels it; none if
+/// there is nothing to fetch. If none could be had, it says why and leaves them blocked, to
+/// try again. Not the pressed button's ([`remote_images_button`]): it goes as the last of
+/// the images comes, while the task still has them to show.
+pub fn show_remote_images(at: impl RemoteImagesAt) -> Option<Spawned<()>> {
     let urls = at.update(RemoteImages::start).flatten()?;
-    Some(async move {
-        if fetch_remote_images(urls, |fetched| add_remote_images(at, fetched)).await
-            && let Some(result) = at.update(RemoteImages::ended)
-        {
-            fetch_ended(result);
-        }
-    })
+    Some(in_window(|| {
+        spawn(async move {
+            if fetch_remote_images(urls, |fetched| add_remote_images(at, fetched)).await
+                && let Some(result) = at.update(RemoteImages::ended)
+            {
+                fetch_ended(result);
+            }
+        })
+    }))
 }
 
 /// Shows remote images that came (fetched, or from the cache); false once the page isn't.
