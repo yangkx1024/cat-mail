@@ -1,11 +1,12 @@
 //! Reading: opening a message from the list, and the commands on it.
 
 use catmail_frontend::new_mail::Target;
+use catmail_testkit::{FakeHttp, Reply, response};
 use nsh_core::notifications::NotificationEvent;
 use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
 use nsh_testing::DialogAnswer;
 
-use super::{TestMail, WAIT, older_subject, open_message, wait_until};
+use super::{TestMail, WAIT, older_subject, open_message, servers_runtime, wait_until};
 
 #[test]
 fn opens_a_message_from_the_list_and_marks_it_read() {
@@ -172,4 +173,29 @@ fn the_move_to_picker_closes_from_its_button() {
     app.wait_for_gone("text:Move to", WAIT).unwrap();
     // Nothing moved.
     assert!(app.screen().matches("Lunch on Friday").unwrap());
+}
+
+#[test]
+fn shows_the_remote_images_asked_for() {
+    let web = servers_runtime();
+    let images = web.block_on(FakeHttp::start(|path| match path {
+        "/logo.png" => Reply::Send(response("200 OK", &[], b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")),
+        _ => Reply::Send(response("404 Not Found", &[], b"")),
+    }));
+    let raw = format!(
+        "From: Bob <bob@example.com>\r\nTo: alice@example.com\r\nSubject: Newsletter\r\n\
+         Date: Sat, 17 Oct 2026 10:00:00 +0800\r\nMessage-ID: <news@example.com>\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>This week</p><img src=\"{}\">\r\n",
+        images.url("/logo.png"),
+    );
+    let mail = TestMail::start_with_messages(&[&raw]);
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+
+    open_message(app, "Newsletter");
+    app.press("label:Show remote images").unwrap();
+    // All of them came: none left to offer. The button goes with the last, which is
+    // still shown.
+    app.wait_for_gone("label:Show remote images", WAIT).unwrap();
 }

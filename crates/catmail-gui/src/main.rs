@@ -54,6 +54,9 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     use catmail_frontend::settings::SettingsFile;
     use catmail_frontend::system::instance::{self, Claim, Request};
 
+    // Before any thread starts, the logger's included.
+    #[cfg(windows)]
+    web::set_up_webview2();
     catmail_core::logging::init(&format!(
         "catmail_gui=info,catmail_frontend=info,velopack=info,{}",
         catmail_frontend::settings::mcp::LOG_FILTER
