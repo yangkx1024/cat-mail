@@ -20,10 +20,12 @@ all-features = true
 # unsound only covers direct dependencies by default; unmaintained already covers all.
 unsound = "all"
 ignore = [
-    # Unmaintained, no known vulnerability: nsh-core and nsh-macros read fonts with it
-    # (resvg moved to read-fonts and HarfRust in 0.48, and took rustybuzz with it). It
-    # goes when nsh drops it.
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, via nsh-core" },
+    # Wrong results from curve25519-dalek's AVX-512 backend, fixed only in 5.1. 4.1.3
+    # comes through ed25519-dalek 2, which checks nsh-updater's signatures: only
+    # nsh-testing (catmail-gui's window tests) turns on nsh-core's updater, so the app
+    # doesn't link it; and 4.x builds that backend only on nightly, we build on stable.
+    # It goes when nsh moves to ed25519-dalek 3.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512, via nsh-updater in tests; stable only" },
     # zbus_names, zvariant and zvariant_derive were merged into zbus 6; we use zbus 5
     # (the portals) as keyring's Secret Service store does, until it moves to zbus 6.
     { id = "RUSTSEC-2026-0370", reason = "zvariant, via zbus" },
@@ -100,4 +102,7 @@ allow-git = [
     # The unreleased 0.18.0, pinned to a commit in the root Cargo.toml's
     # `[patch.crates-io]`; remove with it once 0.18.0 is on crates.io (#130).
     "https://github.com/djc/imap-proto",
+    # Native Shell, pinned to a commit on main in the root Cargo.toml for fixes past
+    # 0.7.2; remove once a release has them.
+    "https://github.com/longbridge/nsh",
 ]

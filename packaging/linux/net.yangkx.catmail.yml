@@ -19,12 +19,9 @@ finish-args:
   - --device=dri
   # Account passwords: the keyring crate speaks Secret Service over D-Bus.
   - --talk-name=org.freedesktop.secrets
-  # The tray icon (StatusNotifierItem): nsh registers it under the name
-  # `org.kde.StatusNotifierItem-<pid>-<n>`, the app's process being 2 in the sandbox and
-  # its first tray 1. Another sandboxed app's tray may take the same name
-  # (longbridge/nsh#3681).
+  # The tray icon (StatusNotifierItem): in a sandbox nsh registers it with the watcher by
+  # its own connection's unique name, which needs no name of its own.
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --own-name=org.kde.StatusNotifierItem-2-1
   # The system's time zone as timedated keeps it: the times shown follow a change of it.
   - --system-talk-name=org.freedesktop.timedate1
   # Syncing as soon as the computer wakes: logind's `PrepareForSleep`.

@@ -35,14 +35,12 @@ x86_64、aarch64 两个架构。用 `flatpak install --user https://catmail.yang
 另外 GTK 4.14 和 WebKitGTK 6.0 要 Ubuntu 24.04 起，基线升到 glibc 2.39，包也会超过 150 MB。Flatpak 里
 WebKit 的沙箱照常工作：网页进程由 `flatpak-spawn --sandbox` 起在子沙箱里。
 
-**权限**（`net.yangkx.catmail.yml` 的 `finish-args`）：网络、Wayland（X11 兜底）、`/dev/dri`，会话总线上多两个名字可以说、一个可以占，系统总线上两个：
+**权限**（`net.yangkx.catmail.yml` 的 `finish-args`）：网络、Wayland（X11 兜底）、`/dev/dri`，会话总线上多两个名字可以说，系统总线上两个：
 
 - `org.freedesktop.secrets`：`keyring` 直接说 Secret Service（zbus），不走 portal。
-- `org.kde.StatusNotifierWatcher` 和占用 `org.kde.StatusNotifierItem-2-1`：托盘。nsh 的托盘项占用
-  `org.kde.StatusNotifierItem-<pid>-<n>` 再向 watcher 注册；沙箱里应用的进程是 2，第一次设置托盘是 1。Flatpak 的
-  `--own-name` 只接受确切的名字或以 `.*` 结尾的通配，所以写死这一个。⚠️ 沙箱里的 pid 在每个应用里都是同一个小数字，
-  别的 Flatpak 应用的托盘若也这样取名，先占的那个才显示（longbridge/nsh#3681，提议改用连接的唯一名注册，不占
-  名字；以前自己的 ksni 托盘在 Flatpak 里就是这样做的）。
+- `org.kde.StatusNotifierWatcher`：托盘。沙箱里 nsh 另开一条会话总线连接，用它的唯一名向 watcher 注册托盘项，不占
+  `org.kde.StatusNotifierItem-<pid>-<n>`（沙箱里每个应用的 pid 都是同一个小数字，会撞名；longbridge/nsh#3681），
+  所以不要 `--own-name`。
 - `org.freedesktop.timedate1`（系统总线）：nsh 从 timedated 读系统的时区，并跟着它的改动变。没有它，沙箱里只能
   读启动时的 `/etc/localtime`，换了时区要重开应用才显示新的时间。
 - `org.freedesktop.login1`（系统总线）：听 logind 的 `PrepareForSleep`，醒来就同步（见

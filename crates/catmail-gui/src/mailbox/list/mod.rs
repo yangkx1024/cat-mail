@@ -323,23 +323,9 @@ impl Place {
 /// later: a row opened near the bottom, the list scrolled a little first, showed 124 to
 /// 180 points higher, the list reporting the scroll position it was sent to. Each scroll
 /// sends the offset again, from the sizes known then. Nothing moves when it is there.
-///
-/// ⚠️ At the list's start, the start again as a plain offset. A scroll to a row that comes
-/// to rest there (clamped, closing near the top) leaves nsh following it a frame on from a
-/// stale offset: the core sends a `ScrollBy` (-144 points, measured) that the platform,
-/// already at the start, applies past it (macOS doesn't clamp a `ScrollBy`), then puts
-/// itself back at the start without telling the platform, which stays scrolled before the
-/// first row: a blank band above it. The plain offset ends the core's following. Until
-/// longbridge/nsh#3235 is fixed.
 async fn hold(list: ElementRef, place: Place) {
     for _ in 0..2 {
         place.scroll(list);
-        // Answered from the commit the scroll lands in.
-        if let Some(at) = list.measure_scroll_position().await
-            && at.index == 0
-        {
-            list.scroll_to_offset(px(at.offset.0.max(0.0)), false);
-        }
         next_frame().await;
     }
 }
