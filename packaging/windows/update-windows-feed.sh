@@ -34,6 +34,9 @@ url=https://catmail.yangkx.net/windows/
 # The versions a channel keeps, the newest one included: the three before it update by
 # deltas, older ones by the full package.
 keep=4
+# Who "Installed apps" says publishes it: the developer the AppStream metadata names
+# (tests/packaging.rs checks they agree).
+authors="Kexuan Yang"
 
 die() {
   echo "error: $*" >&2
@@ -52,9 +55,19 @@ verify() {
     die "$(basename "$1").sig isn't a signature of it by $(basename "$2")"
 }
 
+# versions: the versions of the packages named on stdin, oldest first, once each.
+versions() {
+  sed 's/^catmail-\([^-]*\)-.*\.nupkg$/\1/' | sort -uV
+}
+
 # file_names <feed file>: the packages it lists.
 file_names() {
   grep -o '"FileName":"[^"]*"' "$1" | sed 's/^"FileName":"//; s/"$//'
+}
+
+# has <version> <full|delta>: whether the channel's package is in the feed's directory.
+has() {
+  [[ -e $feed/catmail-$1-$channel-$2.nupkg ]]
 }
 
 if [[ ${1:-} == --check ]]; then
@@ -117,10 +130,6 @@ case $(uname -s) in
   MINGW* | MSYS*) ;;
   *) directive=('[win]') ;;
 esac
-# Who "Installed apps" says publishes it: the AppStream metadata's developer.
-authors=$(sed -n '/<developer /,/<\/developer>/s/.*<name>\(.*\)<\/name>.*/\1/p' \
-  "$repo/packaging/linux/net.yangkx.catmail.appdata.xml")
-[[ -n $authors ]] || die "the AppStream metadata names no developer"
 
 notes=()
 [[ -z ${CATMAIL_RELEASE_NOTES:-} ]] || notes=(--releaseNotes "$CATMAIL_RELEASE_NOTES")
@@ -146,17 +155,32 @@ for build in "$@"; do
   [[ -z ${channels[$channel]:-} ]] || die "two builds for $channel"
   channels[$channel]=1
 
-  # This version again (a run again) is packed afresh. The others there, oldest first:
-  # none newer than this one, and the newest of them kept for the deltas.
-  rm -f "$feed/catmail-$version-$channel-"{full,delta}.nupkg
-  mapfile -t older < <(for package in "$feed"/catmail-*-"$channel"-full.nupkg; do
-    [[ -e $package ]] || continue
-    package=$(basename "$package" "-$channel-full.nupkg")
-    echo "${package#catmail-}"
-  done | sort -V)
+  # The others there, oldest first: none newer than this one. This version again (a run
+  # again) is packed afresh.
+  mapfile -t older < <(find "$feed" -maxdepth 1 -name "catmail-*-$channel-*.nupkg" -printf '%f\n' |
+    versions | grep -vxF "$version")
   [[ ${#older[@]} -eq 0 ]] || printf '%s\n' "${older[-1]}" "$version" | sort -VC ||
     die "$channel has ${older[-1]}, newer than $version"
-  for there in "${older[@]:0:$((${#older[@]} >= keep ? ${#older[@]} - keep + 1 : 0))}"; do
+  rm -f "$feed/catmail-$version-$channel-"{full,delta}.nupkg
+  # Kept, down from the newest: an unbroken chain, so that an installation of any version
+  # the feed has updates by deltas alone (Velopack takes every delta newer than its own
+  # package, wherever the first starts from). The newest needs its full package, which
+  # vpk makes the new delta from; each one above the oldest its delta, from the one below.
+  # An upload that stopped halfway can leave either out: the versions it cuts off are
+  # dropped, and take the full package.
+  kept=()
+  for ((i = ${#older[@]} - 1; i >= 0; i--)); do
+    there=${older[i]}
+    if [[ ${#kept[@]} -eq 0 ]]; then
+      link=("$there" full)
+    else
+      link=("${kept[-1]}" delta)
+    fi
+    if [[ ${#kept[@]} -lt $((keep - 1)) ]] && has "${link[@]}"; then
+      kept+=("$there")
+      continue
+    fi
+    [[ ${#kept[@]} -eq $((keep - 1)) ]] || echo "warning: $channel's $there is cut off the deltas" >&2
     rm -f "$feed/catmail-$there-$channel-"{full,delta}.nupkg
   done
 
@@ -178,8 +202,11 @@ for build in "$@"; do
   mapfile -t listed < <(file_names "$releases")
   [[ ${listed[0]:-} == "catmail-$version-$channel-full.nupkg" ]] ||
     die "$(basename "$releases") doesn't offer $version first"
-  [[ ${#older[@]} -eq 0 ]] || printf '%s\n' "${listed[@]}" |
-    grep -qx "catmail-$version-$channel-delta.nupkg" || die "no delta to $version"
+  mapfile -t chain < <(printf '%s\n' "${listed[@]}" | versions)
+  for there in "${chain[@]:1}"; do
+    printf '%s\n' "${listed[@]}" | grep -qx "catmail-$there-$channel-delta.nupkg" ||
+      die "$(basename "$releases") has no delta to $there"
+  done
   cmp -s <(printf '%s\n' "${listed[@]}" | sort) \
     <(find "$feed" -maxdepth 1 -name "catmail-*-$channel-*.nupkg" -printf '%f\n' | sort) ||
     die "$(basename "$releases") doesn't list the packages there"

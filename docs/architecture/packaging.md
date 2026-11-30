@@ -146,7 +146,7 @@ catmail.app/Contents/
   （`UNUserNotificationCenter`）在 bundle 外会让进程崩溃，nsh 在那里不碰它，新邮件通知因此只在 bundle 里有；
   LaunchServices 也按 bundle 把再次打开交给已在运行的那个（见[后台运行](background.md#单实例与唤起)）。bundle id 是 `net.yangkx.catmail`，与 `APP_ID`
   和数据目录的限定名相同。
-- **图标**由 `catmail-light.svg` 渲染（resvg，从 crates.io 装固定版本；CI 按版本缓存装好的 `resvg`，PR 写的
+- **图标**由 `catmail-light.svg` 渲染（resvg，从 crates.io 装 `packaging/resvg.sh` 固定的版本，和 Windows 共用；CI 按版本缓存装好的 `resvg`，PR 写的
   缓存只有它自己的分支读得到，发布用的只会是 main 上的运行装的）。源文件的底板占 512 中的 480，
   直接用会比系统的图标大一圈：脚本改它的 `viewBox`，让底板落在 Apple 图标网格的 824/1024 上，四周留出
   系统图标都有的边距，再用 `iconutil` 生成 16 到 1024 的 `.icns`。
@@ -269,7 +269,7 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   Visual C++ 运行库。Velopack 能在安装前装它（`--framework vcredist…`），但那要管理员权限。WebView2 的 loader 是
   webview2-com 静态链进去的，不用带 `WebView2Loader.dll`；WebView2 运行时本身由 `Setup.exe` 补装（见下）。脚本用
   rustup 的 `llvm-objdump`（`llvm-tools` 组件）检查两个 exe 的架构，以及它们只加载 Windows 自带的 DLL。
-- **图标**：resvg（固定版本，读 `build-dmg.sh` 里的，两个平台一致）把 `catmail-light.svg` 画成 16–256 像素的 PNG，脚本拼成
+- **图标**：resvg（`packaging/resvg.sh` 固定的版本和安装，和 macOS 共用）把 `catmail-light.svg` 画成 16–256 像素的 PNG，脚本拼成
   `catmail.ico`（Vista 起 Windows 认 PNG 格式的图标图像）。Windows 的图标铺满方块，不像 macOS 留边。
 - **exe 的资源**：`catmail-gui` 的 `build.rs` 用 winresource（MSVC 用 rc.exe，MinGW 用 windres）编进版本信息，
   `ProductName` 和 `FileDescription` 是 `catmail`（任务管理器、"打开方式"显示的名字）；`CATMAIL_WINDOWS_ICON`
@@ -291,7 +291,7 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 
 - `vpk pack` 的参数：`--packId catmail`、`--aumid`（见上），`--mainExe catmail-gui.exe`，`--icon`（`Setup.exe` 和
   "已安装的应用"里的图标），`--channel` 和 `--runtime` 是 `win-x64` 或 `win-arm64`，`--packAuthors` 和 AppStream
-  元数据的开发者一样。`--framework webview2`：少数没有 WebView2 运行时的 Windows 10 上，安装前先装它。
+  元数据的开发者一样（脚本里自己写一份，`tests/packaging.rs` 核对两者一致）。`--framework webview2`：少数没有 WebView2 运行时的 Windows 10 上，安装前先装它。
   `--shortcuts StartMenuRoot`：只在开始菜单建快捷方式，不放桌面。`--noPortable`：不出便携版，开机启动和 toast
   都把 exe 的路径写进注册表，目录一搬就失效。`CATMAIL_RELEASE_NOTES` 是这个版本的说明（Markdown），写进包和
   更新源。
@@ -301,16 +301,20 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   （给它自己的上传命令和 Squirrel 的旧客户端）删掉。
 - **保留几个版本**：vpk 不合并原来的更新源，而是按目录里有的包重写它，所以本地副本要有所有要保留的包（CI 把 R2
   上整个 `windows/` 拉下来）。每个通道留最新的四个版本，更早的包打包前删掉，和 Sparkle、Flatpak 一样：前三个版本
-  用增量包更新，更旧的下载完整包。同一个版本重跑时先删掉它的包重打；更新源里已经有更新的版本就失败。
+  用增量包更新，更旧的下载完整包。同一个版本重跑时先删掉它的包重打；更新源里已经有更新的版本就失败（什么都不删）。
 - **增量链**：Velopack 拿安装目录 `packages\` 里最新的完整包（已装的版本，或下载好还没装的更新）打补丁，套用所有
   比它新的增量包，不核对第一个是不是从它算的。落后超过三个版本，或者下载好的版本后来从更新源撤掉了，就会把增量包
   套在不对的文件上。所以应用读更新源时，这个完整包的版本不在里面就去掉增量包，下载完整包（`windows.rs` 的
-  `deltas_from`）。脚本这边保证除了第一个版本，每个版本都有增量包，这样那个版本只要还在更新源里，往后的增量链就是
-  连着的。版本号只能是 `X.Y.Z`：脚本用 `sort -V` 排，和 Velopack 的 semver 只在没有预发布后缀时一致。
+  `deltas_from`）。脚本这边保证更新源里的版本是一条连着的链：最老的那个以外，每个版本都有从前一个算的增量包，这样
+  那个版本只要还在更新源里，往后的增量包一个不缺。打包前从最新的版本往下数：最新的要有完整包（新的增量包从它算），
+  往下每一个要有上面那个的增量包。上传中途失败会缺这两样，断开处以下的版本就删掉（打印警告），它们的安装下载完整包。
+  打包后再核对一遍每一环。版本号只能是 `X.Y.Z`：脚本用 `sort -V` 排，和 Velopack 的 semver 只在没有预发布后缀时一致。
 - **签名**：私钥是 `CATMAIL_FEED_KEY` 指的文件，脚本先核对它的公钥就是 `packaging/windows/catmail-feed.pem`（应用
   编进去的那把，`feed.rs` 的测试核对两者一致），签完再验一遍。`--test-key` 用这次运行临时生成的密钥，只能用在新的
   更新源上，装好的应用不认它。
-- 脚本还核对更新源列的正好是目录里的包，这个版本排在最前，有旧版本时有它的增量包。
+- 脚本还核对更新源列的正好是目录里的包，这个版本排在最前。
+- 仓库的 `.gitattributes` 让 `*.sh` 检出时总是 LF：Git for Windows 默认把文本检出成 CRLF，bash 会把行尾的 CR 当成
+  命令的一部分，CI 从 `resvg.sh` 里读出的版本也会带上它。
 - `--check <feed>`：经 CDN 读回每个通道的更新源和签名，要和本地的一样、用正式的公钥验得过，最新版本的包都在、
   长度对。
 - 本地试：vpk 要 .NET SDK（`dotnet tool install` 装进 `target/windows/tools`），签名要 openssl。
@@ -369,8 +373,11 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 - 先打标签再构建，包是从发布的那个提交构建的，日志里的 commit 就是它，不带 `-dirty`。代价是构建失败时
   标签已经在了而没有 release：偶发的失败重跑失败的 job（版本 job 的输出会保留），代码的问题就发下一个版本。
 - 推到 main 依赖 main 没有禁止 Actions 推送的保护规则；以后开启分支保护时要允许 `github-actions[bot]`。
-- 改动 `packaging/` 或这个 workflow 的 PR 也构建（用当前版本，不打标签），只作为 artifact 上传，用来在
-  合并前检查打包。PR 拿不到签名的 secrets，macOS 的包是 ad hoc 签名、没有公证的，两个更新源用临时密钥签。
+- 改动 `packaging/`、`crates/catmail-gui/build.rs` 或这个 workflow 的 PR 也构建（用当前版本，不打标签），只作为
+  artifact 上传，用来在合并前检查打包。只构建改到的平台（`version` job 的 Platforms 一步按 PR 的文件列表定）：
+  `packaging/linux/` 是 Linux 的 CLI、Flatpak 和仓库，`packaging/macos/` 是 macOS；`packaging/windows/` 和
+  `build.rs` 是 Windows 的构建和更新源，两个平台共用的 `packaging/resvg.sh` 是 macOS 和 Windows。改了这个 workflow 就全都构建。`flatpak-repo`、`windows-feed` 照样排在所有构建之后，没跑的平台
+  算跳过，不算失败；任何一个失败它们都不跑。手动运行（发布、`build_only`）总是全部构建。PR 拿不到签名的 secrets，macOS 的包是 ad hoc 签名、没有公证的，两个更新源用临时密钥签。
 - 手动运行时勾上 `build_only`（`gh workflow run release.yml --ref <分支> -f build_only=true`）只构建：
   任何分支都行，用当前版本，不改版本、不打标签、不发布，包作为 artifact 上传。和 PR 走同一条路径；
   同时填了 `version` 会报错。它有自己的 concurrency 组，不会排在发布后面，也不会顶掉排队中的发布。

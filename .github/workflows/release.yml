@@ -10,7 +10,9 @@ name: Release
 # with the Developer ID and notarized, and the feeds signed, with the secrets of the
 # `release` environment; pull requests can't have those and sign ad hoc or with keys
 # made for the run. Run with `build_only` (on any branch), and pull requests that change
-# the packaging, build them at the current version, uploaded as workflow artifacts only.
+# the packaging, build them at the current version, uploaded as workflow artifacts only:
+# a pull request the platforms it changes the packaging of (`version` says which), each
+# one all of them when it changes this workflow.
 #
 # One run does it all: a tag pushed with GITHUB_TOKEN starts no other workflow.
 on:
@@ -27,6 +29,7 @@ on:
   pull_request:
     paths:
       - "packaging/**"
+      - "crates/catmail-gui/build.rs"
       - ".github/workflows/release.yml"
 
 permissions:
@@ -49,12 +52,41 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The pull request's files, for the platforms it builds.
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       ref: ${{ steps.version.outputs.ref }}
       notes: ${{ steps.notes.outputs.notes }}
+      linux: ${{ steps.platforms.outputs.linux }}
+      macos: ${{ steps.platforms.outputs.macos }}
+      windows: ${{ steps.platforms.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
+
+      # What to build, "true" or "false" for each: everything but for a pull request, which
+      # builds the platforms whose packaging it changes: resvg.sh is macOS's and Windows',
+      # and catmail-gui's build script Windows'.
+      - name: Platforms
+        id: platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            printf '%s=true\n' linux macos windows >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+          # changes <platform> <regex>: whether a file the pull request changes matches.
+          changes() {
+            local changed=false
+            ! grep -qE "^(\.github/workflows/release\.yml|$2)$" <<< "$files" || changed=true
+            echo "$1=$changed" | tee -a "$GITHUB_OUTPUT"
+          }
+          changes linux 'packaging/linux/.*'
+          changes macos 'packaging/macos/.*|packaging/resvg\.sh'
+          changes windows 'packaging/windows/.*|packaging/resvg\.sh|crates/catmail-gui/build\.rs'
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
@@ -146,6 +178,7 @@ jobs:
             os: ubuntu-22.04-arm
     # The oldest glibc the CLI runs on is the one it was built against: Ubuntu 22.04's 2.35.
     needs: version
+    if: needs.version.outputs.linux == 'true'
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -189,6 +222,7 @@ jobs:
           - arch: aarch64
             os: ubuntu-24.04-arm
     needs: version
+    if: needs.version.outputs.linux == 'true'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -227,6 +261,9 @@ jobs:
   flatpak-repo:
     name: Linux Flatpak repository
     needs: [version, linux, flatpak, macos, windows]
+    # After the other platforms' builds, failing with any of them; a pull request may
+    # build none of those (skipped, not failed).
+    if: ${{ !cancelled() && !failure() && needs.version.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.version.outputs.ref != '' && 'release' || '' }}
     env:
@@ -318,6 +355,7 @@ jobs:
   macos:
     name: macOS (aarch64)
     needs: version
+    if: needs.version.outputs.macos == 'true'
     # AppKit draws a window in the current system's style (Liquid Glass window buttons and
     # toolbars) only for an app linked against the macOS 26 SDK or later; macos-15's
     # default Xcode links against 15.5, which gets the old style on new systems.
@@ -335,14 +373,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      # build-dmg.sh installs resvg from source when it has none of the version it pins;
+      # build-dmg.sh installs resvg from source when it has none of the version resvg.sh pins;
       # keyed by that version. Caches written by a pull request are kept to its own ref,
       # so a release only runs a resvg that a run on main built.
       - name: resvg version
         id: resvg
         run: |
-          version=$(sed -n 's/^resvg_version=//p' packaging/macos/build-dmg.sh)
-          [[ -n $version ]] || { echo "error: no resvg_version in build-dmg.sh" >&2; exit 1; }
+          version=$(sed -n 's/^resvg_version=//p' packaging/resvg.sh)
+          [[ -n $version ]] || { echo "error: no resvg_version in resvg.sh" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
@@ -491,6 +529,7 @@ jobs:
           - arch: aarch64
             os: windows-11-arm
     needs: version
+    if: needs.version.outputs.windows == 'true'
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -505,12 +544,12 @@ jobs:
         with:
           components: llvm-tools
 
-      # As on macOS: build-windows.sh installs the resvg build-dmg.sh pins when it has none.
+      # As on macOS: build-windows.sh installs the resvg resvg.sh pins when it has none.
       - name: resvg version
         id: resvg
         run: |
-          version=$(sed -n 's/^resvg_version=//p' packaging/macos/build-dmg.sh)
-          [[ -n $version ]] || { echo "error: no resvg_version in build-dmg.sh" >&2; exit 1; }
+          version=$(sed -n 's/^resvg_version=//p' packaging/resvg.sh)
+          [[ -n $version ]] || { echo "error: no resvg_version in resvg.sh" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
@@ -543,6 +582,8 @@ jobs:
   windows-feed:
     name: Windows update feed
     needs: [version, linux, flatpak, macos, windows]
+    # As flatpak-repo's.
+    if: ${{ !cancelled() && !failure() && needs.version.outputs.windows == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}
     env:

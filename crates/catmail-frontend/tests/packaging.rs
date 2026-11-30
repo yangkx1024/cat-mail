@@ -100,6 +100,19 @@ fn the_windows_shortcut_is_the_app_by_its_id() {
     );
 }
 
+/// The publisher Windows' "Installed apps" shows is the developer software centers show.
+#[test]
+fn the_windows_publisher_is_the_appstream_developer() {
+    let metadata = text(&format!("packaging/linux/{APP_ID}.appdata.xml"));
+    let developer = metadata.split_once("<developer ").unwrap().1;
+    let name = developer.split_once("<name>").unwrap().1;
+    let (name, _) = name.split_once("</name>").unwrap();
+    says(
+        "packaging/windows/update-windows-feed.sh",
+        &[format!("\nauthors=\"{name}\"\n")],
+    );
+}
+
 /// The files that add catmail's Flatpak repository (`.flatpakrepo`) or install the app
 /// from it (`.flatpakref`), and the bundles, which update from it: one address, one key
 /// (the one update-flatpak-repo.sh signs with), the manifest's branch.

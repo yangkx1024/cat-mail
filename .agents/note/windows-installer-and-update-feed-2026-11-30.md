@@ -23,13 +23,20 @@
 - **增量链的保护放在应用里**（`deltas_from`）：Velopack 拿 `packages\` 里最新的完整包打补丁，套用所有比它新的增量包，
   不核对第一个是从它算的；增量包里没变的文件只是空的 `.diff`、`.shasum`，沿用本地的旧文件。那个完整包的版本不在 feed
   里（落后太多，或下载好的版本被撤掉了），就去掉增量包、下完整包。比的是这个包，不是已装的版本：两者在下载好还没装时
-  不同。脚本保证除了第一个版本每个版本都有增量包，所以版本还在 feed 里，往后的链就是连着的。版本只能是 `X.Y.Z`，
+  不同。脚本保证 feed 是一条连着的链，所以版本还在 feed 里，往后的增量包一个不缺：review 指出上传中途失败会留下没有
+  增量包（或没有完整包）的版本，再打下一个版本时链就断了，留在断开处下面的版本会把后面的增量包套错（review 复现了：
+  补丁成功，留着旧文件）。打包前从最新往下数，最新的要有完整包，往下每个要有上面那个的增量包，断开处以下的删掉；打包后
+  再核对每一环。也考虑过只让应用回退，但应用不知道增量包从哪个版本算，判断不了链断没断。版本只能是 `X.Y.Z`，
   `sort -V` 和 semver 才一致。
+- **`*.sh` 检出总是 LF**（`.gitattributes`，review 指出）：Git for Windows 默认检出 CRLF，bash 读到行尾的 CR 会出错，
+  CI 从 `resvg.sh` 读出的版本也会带上它。
 - **`--target` 构建**：`RUSTFLAGS` 只加在目标上，构建脚本和过程宏不带它，产物在 `target/<目标>/`，和平常的 release
   构建互不顶掉。图标字节没变就不重写，不触发 exe 重编。
 - **C 运行库静态链接**：不用 vcredist（Velopack 能装，但要管理员权限）。WebView2 的 loader 本来就是静态的（交叉编译的
   exe 不导入 `WebView2Loader.dll`）。脚本用 rustup 的 llvm-objdump 检查导入的 DLL 都是 Windows 自带的。
-- **图标**：resvg 画 PNG（版本读 `build-dmg.sh` 的），bash 拼 `.ico`（十个尺寸，16–256），不另外引入 ImageMagick 或
+- **图标**：resvg 画 PNG，版本和安装放在 macOS 和 Windows 共用的 `packaging/resvg.sh`（起初 Windows 直接读
+  `build-dmg.sh` 里的版本，一个平台读另一个平台的脚本，拆了出来；发布者同理，Windows 的脚本自己写一份，测试核对它和
+  AppStream 的开发者一致），bash 拼 `.ico`（十个尺寸，16–256），不另外引入 ImageMagick 或
   Python。考虑过复用 `app_icon` 的 Rust 代码（frontend 的 example，或 build.rs 自己画）：example 要把 dev-dependencies
   都编一遍，build.rs 的 build-dependency 不能只限 Windows，Linux、macOS 的构建也要编 resvg。exe 的资源用
   `winresource`（不开 toml）：依赖只有 version_check，MSVC 和 MinGW 都行，会找 arm64 主机上的 rc.exe，还从 Cargo

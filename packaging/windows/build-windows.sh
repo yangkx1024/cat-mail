@@ -25,9 +25,6 @@ target_dir=${CARGO_TARGET_DIR:-$repo/target}
 export CARGO_TARGET_DIR=$target_dir
 out=$target_dir/windows
 tools=$out/tools
-# Renders the icon. From crates.io, pinned: the version build-dmg.sh renders macOS's with.
-resvg_version=$(sed -n 's/^resvg_version=//p' "$repo/packaging/macos/build-dmg.sh")
-[[ -n $resvg_version ]] || die "no resvg_version in build-dmg.sh"
 # The icon's images: the small and large icons at 100% to 300% scaling, and Explorer's
 # views up to its largest (Windows reads PNG images in an icon since Vista).
 icon_sizes=(16 20 24 32 40 48 64 96 128 256)
@@ -95,11 +92,10 @@ write_ico() {
   } > "$ico"
 }
 
-resvg=$tools/bin/resvg.exe
-if [[ ! -x $resvg || $("$resvg" --version) != "$resvg_version" ]]; then
-  CARGO_TARGET_DIR=$tools/build cargo install --locked --quiet --root "$tools" \
-    --version "$resvg_version" resvg
-fi
+# Renders the icon.
+# shellcheck source=packaging/resvg.sh
+. "$repo/packaging/resvg.sh"
+install_resvg "$tools"
 
 pkgid=$(cargo pkgid -p catmail-gui --manifest-path "$repo/Cargo.toml")
 version=${pkgid##*[#@]}
