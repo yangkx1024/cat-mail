@@ -3,7 +3,7 @@
 [← 架构](../architecture.md)
 
 > 状态：macOS 的磁盘映像（Apple 芯片）、Linux 的 Flatpak（自己的仓库，能自动更新，应用里提示更新）和 Linux、macOS
-> 的 CLI tar.gz 已实现；Windows 的打包是 M6 余下的部分。
+> 的 CLI tar.gz 已实现；Windows 的打包是 M6 余下的部分（#422：应用内更新和更新源的签名已实现，安装包和发布还没有）。
 
 ## Linux
 
@@ -227,6 +227,37 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 （`CATMAIL_SIGN_IDENTITY`、`CATMAIL_TEAM_ID`、`CATMAIL_NOTARY_KEY`、`CATMAIL_NOTARY_KEY_ID`、
 `CATMAIL_NOTARY_ISSUER`）。本地签名、公证也是设这几个变量。Sparkle 的私钥同样写进临时文件，交给
 `CATMAIL_UPDATE_KEY`。
+
+## Windows
+
+> 进行中（#422）：下面是已经定下、应用里已经实现的部分；安装包（`packaging/windows/`）和发布流程随后补上。
+
+图形界面用 [Velopack](https://velopack.io) 打包：`Setup.exe` 按用户装到 `%LocalAppData%\catmail`，不要管理员权限；
+之后从 catmail 自己的更新源更新，支持增量包。应用这边怎么发现、下载、安装和卸载见
+[后台运行](background.md#更新windows)。
+
+- **id**：packId 是 `catmail`，决定安装目录。不用 `net.yangkx.catmail`：nsh 的 WebView2 数据就在
+  `%LOCALAPPDATA%\net.yangkx.catmail`，安装目录会把它包进去。AUMID 是 `APP_ID`（`vpk pack --aumid`，
+  应用启动时 `VelopackApp` 也设它）：Velopack 默认的 `velopack.catmail` 和 nsh 为 toast 登记的、任务栏分组用的
+  对不上。
+- **更新源**：`https://catmail.yangkx.net/windows/`（R2 的 `catmail` bucket 的 `windows/` 下），每个架构一个通道
+  （`win-x64`、`win-arm64`），Velopack 的 `releases.<通道>.json` 和包放在一起。和 appcast、Flatpak 仓库一样，装好的
+  app 里只写死这个地址（`system/update/feed.rs` 的 `URL`），包的名字从更新源读。不像 appcast 那样转发到 GitHub 的
+  `releases/latest/download/`：更新源列着之前版本的增量包，一条增量链横跨好几个 release，`latest` 只有最新那个
+  release 的文件。Cloudflare 对 `/windows/` 一律不缓存（同一个版本重跑，包的字节就不同，和 Flatpak 的 `deltas/`
+  一样）。`CATMAIL_UPDATE_FEED` 换一个更新源（比如本地的 HTTP 服务器），用来试更新，那里的更新源也要用同一把
+  密钥签。
+- **签名**：Velopack 只核对包的 SHA-256 和更新源里写的一样，更新源本身不签；包也没有 Authenticode 签名。所以
+  发布时用一把只给它用的 Ed25519 密钥签 `releases.<通道>.json`，签名（64 字节，`openssl pkeyutl -sign -rawin`
+  的输出）放在旁边的 `releases.<通道>.json.sig`。应用用自己的 Velopack 更新源（`UpdateSource`）读：签名对得上
+  才交给 Velopack，Velopack 再拿它核对包，从签名到安装每一步都有校验。私钥在 `release` environment 的
+  `WINDOWS_FEED_PRIVATE_KEY`（PKCS#8 PEM），另有离线备份；公钥（base64
+  `wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=`）编在应用里，换密钥要先发一个两把都认的版本。不设密码、不过期，
+  理由和 Flatpak 的密钥一样。不复用 Sparkle 的密钥：两把的寿命分开管。
+- 同一个更新源也替 Velopack 下载包，用系统的证书库（和收发信一样，`rustls-platform-verifier`）：Velopack 自己的
+  下载只认 webpki-roots，装了自己根证书的公司代理下会失败。也不带 Velopack 加在请求上的版本号和 id。
+- Velopack 用 1.3 的预发布版：最新正式版 1.2 带着有公告的 zip 8 和没人维护的 derivative，`cargo deny` 过不了。
+  crate 和打包用的 `vpk` 要同一个版本，一起升级。
 
 ## 发布
 

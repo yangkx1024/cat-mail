@@ -4,8 +4,8 @@
 
 > 状态：常驻与单实例唤起、引擎自己发现睡眠、GUI 听系统唤醒、新邮件事件与系统通知（Linux / macOS / Windows）、
 > 托盘（nsh 的：Linux StatusNotifierItem / macOS 状态栏与 Dock 角标 / Windows 通知区域）、`--background`、开机启动
-> （macOS / Linux / Windows）均已实现。⚠️ Windows 的托盘、toast 和开机启动还没在真机上确认过；macOS 换成 nsh 的
-> 通知后也还没在真机上看过。
+> （macOS / Linux / Windows）、应用内更新（Flatpak / Windows）均已实现。⚠️ Windows 的托盘、toast、开机启动和更新
+> 还没在真机上确认过；macOS 换成 nsh 的通知后也还没在真机上看过。
 
 GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘、再次启动或通知回到窗口。
 
@@ -403,7 +403,7 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
     D-Bus 错误名）。
   - 系统级安装也不用输密码：flatpak 的 polkit 规则 `org.freedesktop.Flatpak.app-update` 对当前活动会话直接放行
     （提交签了名）。
-  - 状态是 `Update`：有新版本、更新中（百分比）、已装好、失败（软件中心才行、不被允许、其他）。`Tracker` 把 portal
+  - 状态是 `Update`：有新版本、更新中（百分比）、可以重启（`Ready`：已装好）、失败（软件中心才行、不被允许、其他）。`Tracker` 把 portal
     的信号变成它；有没有按钮、按钮上写什么（`Update::button`）、通知说什么（`Update::notice`）也在 frontend。这些
     和平台无关，单测覆盖；portal 的那一层用测试自己的总线上的假 portal 测（发现、安装、失败、portal
     重启后重建监视器、`Spawn` 的参数）。
@@ -421,6 +421,51 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
   旧进程答"正在退出"，就等旧进程放开数据目录再接手（[单实例与唤起](#单实例与唤起)）。`Spawn` 失败时应用照样退出，
   记一行 error：这时已经停止应答，没法再回到运行状态。
   - 重启总是从主窗口按的，所以新实例打开窗口，不带 `--background`。
+
+## 更新（Windows）
+
+Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`：`Update.exe` 在根目录，跑的版本在
+`current\`，下载的包在 `packages\`。应用经 Velopack 的 crate（frontend 的 `system::update`，`windows.rs`）发现和
+下载更新，`Update.exe` 在应用退出后替换 `current\` 再把它起来。更新源怎么签名见[打包](packaging.md#windows)。
+不是这样装的（`cargo run`、直接跑解压出来的 exe）就没有更新，什么都不做。
+
+- **启动时**（`main` 最前面，`launching`）：`Update.exe` 安装、更新、卸载时都用一个参数起应用，Velopack 的
+  `VelopackApp` 在这里做完那一步就结束进程。它默认还会在这时安装已经下载好的更新并重启，这里关掉了：
+  这一步在单实例之前，而 `Update.exe` 安装前会结束安装目录里所有在跑的进程，另一个开着写信窗口的实例也
+  一样。改成在确认是唯一的实例之后、引擎打开之前再装（`install_downloaded`）：有下载好的就交给 `Update.exe`，带上
+  这次启动的参数（登录时的 `--background`），这次启动到此结束。`Update.exe` 起来的那次（`on_restarted`）不再
+  试，装失败了不会一直重来。
+- **别的实例**：单实例是按数据目录的，另一个数据目录（`CATMAIL_DATA_DIR`）的应用也从同一个安装目录跑，
+  `Update.exe` 会不问就结束它，写信窗口来不及存。所以安装前先看有没有别的进程跑着 `current\` 里的程序（Tool Help
+  列进程，问每个的可执行文件；问不了的不是这个用户的）：有的话启动时不装，"Restart to update"也不退出，弹一个
+  toast 让用户先退出另一个；交给 `Update.exe` 之前再看一次（退出期间可能又起了一个）。列不出进程时也当作有。
+  - 留下的空档：最后一次检查之后，`Update.exe` 还要解压新版本、跑旧版本的 `--veloapp-obsolete` 钩子，才结束
+    进程（几秒，最多十几秒）。这期间刚启动的另一个数据目录的应用仍会被结束。它才起来几秒，没有写了一半的信；
+    同步按批提交、游标最后写，发件箱在 DATA 的最后一个点之前就记下 `unknown`，被结束不丢东西、不重发。同一个
+    数据目录的再次启动这时在等旧实例放开数据目录，什么都没打开。开第二个数据目录本来就要自己设
+    `CATMAIL_DATA_DIR`（快捷方式、开机启动、toast 起的都是默认的），所以不为这几秒加安装级的锁：Velopack 下载时
+    也拿它的锁，借来用会让下载期间打不开应用；自己的标记会在 `Update.exe` 失败时残留，新的启动也只能放弃。
+- **检查**：一个线程（Velopack 的调用都是阻塞的），启动一分钟后读一次更新源，之后每六小时一次。读不到只记
+  日志，下次再试，不是用户要处理的事。没有"检查更新"的入口，和 Flatpak 一样。找到过、还没下载的版本，下次检查
+  时更新源里没有了（撤回了），按钮也去掉；已经下载的照旧"可以重启"。
+- **状态**还是 `Update`：更新源里有新版本是"有新版本"；按"Install update"后下载，进度（增量包时由 Velopack
+  折算）是"更新中"；下载完是"可以重启"（`Ready`，通知写"Update ready"），下次启动或"Restart to update"时安装。
+  启动时 `packages\` 里已经有更新的完整包（上次下载了没装），直接是"可以重启"。下载或校验失败是"失败"，可以再点。
+  同一个状态可能说好几遍（每次检查、每读一块），`Watched` 只把变了的交给界面。
+- **提示**和 Flatpak 的一样：侧栏底部的按钮；主窗口没开时一条 toast（nsh 的，和新邮件的一样，从应用的根发），
+  点了打开主窗口。提醒从订阅时已有的状态开始：监视线程先起，可能已经说过"可以重启"，之后不会再说一遍。
+- **重启**：同样走 `shell::quit_then`（原因 `update`），写信窗口都存好、引擎关闭之后，才让 `Update.exe` 等这个
+  进程退出、安装、再起新版本（`wait_exit_then_apply_updates`，不带 `--background`）。新进程连上实例套接字时
+  旧进程已经不应答，等它放开数据目录再接手。
+- **卸载**（Velopack 的卸载钩子，有 30 秒）：删掉开机启动的 `Run` 值和 `StartupApproved` 里它的标记（应用里关掉
+  开机启动时标记留着：用户在设置里关的，只能用户在那里打开）、nsh 给 toast 登记的 AUMID 和它指向的
+  COM 类（只删格式对的类 id：空的或别的值会指到整个 `CLSID` 或别的键；⚠️ 这是照着 nsh 写注册表的方式删的，nsh
+  没有对应的接口，longbridge/nsh#3712，见 `crates/catmail-gui/ROADMAP.md`）、nsh 在 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2`
+  下的数据（网页视图的配置，一份缓存；上面那层目录 nsh 当作应用的数据，它自己的卸载程序也留着）。邮件、设置和密码留着，和 macOS 拖进废纸篓、`flatpak uninstall` 一样：
+  再装一次账户都在。安装目录和开始菜单的快捷方式由 Velopack 删。
+- 测试：更新源的签名、下载和进度在所有平台上对着本地 HTTP 服务器测（`feed.rs`）；Velopack 那一层在 Windows
+  上对着测试自己目录里的假安装测（检查、下载、校验失败、下次启动认出下载好的）。`Update.exe` 真正安装和
+  重启要在 Windows 上实测。
 
 ## 开机启动
 

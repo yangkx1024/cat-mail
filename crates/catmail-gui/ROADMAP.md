@@ -239,4 +239,8 @@ Win32 和 WebView2。它起初是
 - [x] **Windows 开机启动**：frontend 的 `system::autostart`，`HKCU\…\Run`，`--background`
 - [ ] 在真机上确认 Windows 的托盘（nsh 的：单击后主窗口能拿到前台、Explorer 重启、缩放、退出时图标拿掉、角标在 16 像素
       下的样子）、toast（显示、点击、退出后点击启动）和开机启动
-- [ ] Windows 打包（安装包、exe 里的图标；窗口的图标现在由外壳在启动时给）
+- [ ] Windows 打包（安装包、exe 里的图标；窗口的图标现在由外壳在启动时给）：Velopack，#422
+- [x] Windows 的应用内更新（#422）：frontend 的 `system::update`（`windows.rs`、签名的更新源 `feed.rs`），提示和重启
+      同 Flatpak。⚠️ 卸载时照着 nsh 写的东西删：toast 的 `AppUserModelId\<id>` 和它 `CustomActivator` 指向的
+      `CLSID`，WebView2 的 `%LOCALAPPDATA%\<id>\WebView2`（上面那层 nsh 当作应用的数据留着）。nsh 没有"注销这个应用"的接口（longbridge/nsh#3712），它改了键名、类 id 的算法或目录，
+      这里就删不干净；nsh 有了接口就换成它。⚠️ 还没在真机上装过、更新过、卸载过

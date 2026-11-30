@@ -48,7 +48,7 @@ use self::headless as toolkit;
 use self::win32 as toolkit;
 
 pub(crate) use self::app::in_root;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use self::app::main_window_open;
 pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
 pub use self::locals::{in_window, local};

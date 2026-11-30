@@ -64,6 +64,10 @@ pub fn set(_config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
     (state, done)
 }
 
+pub fn forget() -> Result<(), Error> {
+    KEYS.forget().map_err(|e| Error(e.to_string()))
+}
+
 /// The login's launch says `--background`.
 pub fn launched_at_login() -> bool {
     false
@@ -84,6 +88,12 @@ impl Keys<'_> {
         let command = read_string(self.run, crate::APP_ID)?;
         let mark = read_binary(self.approved, crate::APP_ID)?;
         Ok(state_of(command.as_deref(), mark.as_deref()))
+    }
+
+    /// The value and its mark, both gone.
+    fn forget(&self) -> io::Result<()> {
+        delete_value(self.run, crate::APP_ID)?;
+        delete_value(self.approved, crate::APP_ID)
     }
 
     fn set(&self, on: bool, exe: &Path) -> io::Result<()> {
@@ -188,6 +198,24 @@ mod tests {
         assert_eq!(keys.state().unwrap(), State::NeedsApproval);
         test.mark(0x02);
         assert_eq!(keys.state().unwrap(), State::On);
+    }
+
+    #[test]
+    fn forgetting_takes_the_mark_too_turning_off_keeps_it() {
+        let test = TestKeys::new("forget");
+        let keys = test.keys();
+        let exe = Path::new(r"C:\catmail-gui.exe");
+        keys.set(true, exe).unwrap();
+        test.mark(0x03);
+        // Turned off and on again here, it's still the user's to approve in Settings.
+        keys.set(false, exe).unwrap();
+        keys.set(true, exe).unwrap();
+        assert_eq!(keys.state().unwrap(), State::NeedsApproval);
+        keys.forget().unwrap();
+        assert_eq!(read_binary(&test.approved, crate::APP_ID).unwrap(), None);
+        assert_eq!(keys.state().unwrap(), State::Off);
+        // Nothing left to forget is done.
+        keys.forget().unwrap();
     }
 
     #[test]

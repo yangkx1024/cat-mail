@@ -227,8 +227,8 @@ src/
 - **右键菜单**新建、重命名、删除文件夹和标签，F2 重命名选中的（见[文件夹与标签的管理](folders.md#界面)）。
   菜单是原生的 `popup_menu`，删除确认是原生的 `alert_dialog`。
 - 顶部是 Compose（Ctrl+N），底部是 Settings 和一行连接问题（登录被拒、超出下载限额、连不上、发不出去；
-  发不出去时列出每个发不出的地址），截断时悬停显示全文；Flatpak 有更新时，这一行最后是更新的按钮（见
-  [后台运行](background.md#更新flatpak)）。
+  发不出去时列出每个发不出的地址），截断时悬停显示全文；Flatpak 或 Windows 版有更新时，这一行最后是更新的按钮
+  （见[后台运行](background.md#更新flatpak)、[Windows](background.md#更新windows)）。
 - 选中只改颜色、图标换成填充的，不改字重；设置对话框的导航用同一种行。
 
 ## 邮件列表

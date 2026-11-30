@@ -43,11 +43,25 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 image.workspace = true
 resvg.workspace = true
+ring.workspace = true
 uds_windows.workspace = true
+ureq.workspace = true
+velopack.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+# The update feed's tests, on every OS (system/update/feed.rs): its server, and a runtime
+# for it.
+catmail-testkit.workspace = true
+ring.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time"] }
+ureq.workspace = true
+
+# Packages and feeds for Velopack, in the Windows updates' tests.
+[target.'cfg(windows)'.dev-dependencies]
+hex.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true
