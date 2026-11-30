@@ -319,10 +319,8 @@ nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改�
     两次。有角标时信封缩小到左下角，角标周围挖一圈空隙，16 像素下个位数还认得出。
   - 数字是自己的路径（0–9 和"+"，笔画描边），不是 `<text>`：nsh 用系统字体画 SVG 里的文字，`sans-serif` 可能指向
     没装的字体（Ubuntu 上就是），角标就是空的。
-  - ⚠️ Linux 上 nsh 只在设置托盘时按系统的亮暗涂模板，之后不跟（Windows 上它会重涂）：`tray/linux.rs` 在主线程上听
-    portal 的 `color-scheme` 变化，变了就转到根里重设托盘，涂成什么颜色仍由 nsh 读（longbridge/nsh#3685）。启动时也读
-    一次、回复到了重设一次：portal 回复之前 nsh 用 GTK 自己的设置，很多桌面上和 portal 不一致，登录自启动时 portal
-    回复晚，第一次设的托盘会一直是错的颜色。nsh 启动时先发请求，portal 按顺序回复，我们的回复到时 nsh 已经有值。
+  - Linux 上 portal 的 `color-scheme` 变了，或启动时它的回复晚于第一次设托盘（登录自启动时常见），nsh 自己按新的
+    亮暗重涂模板（longbridge/nsh#3685），外壳不用再设一次。
 - **提示文字**：macOS 是"N unread messages"；Linux、Windows 前面再加一行应用名，那里只有图标，看不出是哪个应用。
 - **点击图标**打开主窗口（macOS 上打开菜单，状态栏项都是这样）；**菜单**："Open catmail"、"New message"、"Sync now"、
   "Quit"。都在根里直接执行（`shell::chose`），不再经主线程转一次：
@@ -336,7 +334,7 @@ nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改�
   自己拿掉，否则图标要等鼠标划过才消失。
 - **Linux** 是 nsh 自己用 GIO 在会话总线上实现的 StatusNotifierItem 和 dbusmenu，面板晚启动或重启都会重新注册。
   KDE、装了 AppIndicator 扩展的 GNOME、Waybar 等都显示它；没有 StatusNotifierWatcher（GNOME 没装扩展）就不显示，
-  靠再次启动唤起。Flatpak 里要占用一个确切的名字，见[打包](packaging.md#图形界面flatpak)。
+  靠再次启动唤起。Flatpak 里用连接的唯一名注册，见[打包](packaging.md#图形界面flatpak)。
 - **Windows** 是 nsh 的 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`），挂在根的宿主窗口上：单击、回车、空格打开
   主窗口，右键、Shift+F10 弹出菜单；Explorer 重启后图标重新加上；缩放变了重画。⚠️ 以前自己的实现在单击的当下就
   拿前台，nsh 等命令转到根里再拿，可能已经没有拿前台的权利；"Open catmail" 也不再是粗体。要在真机上确认。

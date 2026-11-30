@@ -10,8 +10,7 @@ pub fn launching() {}
 
 /// nsh's `run_app` runs its `gtk::Application`, on this thread: the app id is owned on
 /// the session bus, the signals quit as Ctrl+Q does, and every window of the app's takes
-/// the focus off a text field on a press outside it, and has its menus in the app's
-/// appearance. Once, from the app's root.
+/// the focus off a text field on a press outside it. Once, from the app's root.
 pub fn started() {
     let Some(app) = application() else {
         tracing::warn!("no GTK application: nsh's `run_app` runs none");
@@ -21,32 +20,8 @@ pub fn started() {
     quit_on_signals();
     for window in app.windows() {
         blur_on_press_outside(&window);
-        follow_scheme(&window);
     }
-    app.connect_window_added(|_, window| {
-        blur_on_press_outside(window);
-        follow_scheme(window);
-    });
-    if let Some(settings) = gtk::Settings::default() {
-        settings.connect_gtk_application_prefer_dark_theme_notify(move |_| {
-            for window in app.windows() {
-                follow_scheme(&window);
-            }
-        });
-    }
-}
-
-/// Gives `window` the app's appearance, for its menus: nsh draws them dark inside
-/// `.nsh-dark`, which it puts on a window of the app's own only as the appearance
-/// changes, not as the window opens (longbridge/nsh#3679). ⚠️ Read from GTK's
-/// `prefer-dark` setting, which nsh keeps to the app's appearance.
-fn follow_scheme(window: &gtk::Window) {
-    let dark = gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme());
-    if dark {
-        window.add_css_class("nsh-dark");
-    } else {
-        window.remove_css_class("nsh-dark");
-    }
+    app.connect_window_added(|_, window| blur_on_press_outside(window));
 }
 
 /// Only macOS knows whether the launch was the login's.

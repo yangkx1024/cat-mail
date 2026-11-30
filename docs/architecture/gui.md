@@ -288,15 +288,9 @@ src/
   不滑（`motion::still_rows`，`glide_rows` 自己查）：同步正好在这时重读，滑动会把列表变形的那次提交也带上动画，和放回原处的滚动
   叠在一起，列表停在了开头之前（顶上空一大块）。加动画之前列表变形和滚到中间都在选中的那次提交里一次到位，
   行的重读也不滑，所以没有这个问题。
-  ⚠️ 放回原处的滚动在列表开头被截住（靠近顶上的那封关上时）：nsh 0.7 下一帧还按一个过时的位置跟着它，给平台发
-  一个 `ScrollBy`（实测 -144 点），平台已经在开头，macOS 的 `ScrollBy` 不截，就滚到了第一行之前；核心随后把自己
-  放回开头，却不告诉平台（macOS 报的偏移截在 0 到最大值之间，滚到 -144 也报 0），顶上就一直空一块（日志：核心
-  0、-144、0，平台报 172、0）。已报给 nsh（longbridge/nsh#3235），修了以后去掉这个绕开。所以变完之后
-  两帧里，列表停在第一行的话，再用纯偏移（`scroll_to_offset`，不跟随）把这个位置发一遍（`list::hold`），两边
-  一致时什么也不动。
   ⚠️ 放回原处的滚动落地之后，那封在 macOS 上还会再偏：先往上滚几行，再点视口底部那封，下一帧它往上跳了
   124 到 180 点，列表报的滚动位置却没变（无头测试复现不了）。nsh 把滚到某行换算成一个偏移，用的是那次提交
-  知道的行高，之后就不再跟着它。原因没查实：可能是平台和核心的偏移对不上（同 #3235 一类），也可能是行在 nsh
+  知道的行高，之后就不再跟着它。原因没查实：可能是平台和核心的偏移对不上（同 longbridge/nsh#3235 一类，已修），也可能是行在 nsh
   不再跟着之后又量了一次。所以变完之后的两帧里，每帧按同样的目标再滚一次（`list::hold`），用当时的行高重算；
   已经在位置上的话什么也不动。
   ⚠️ 别让行一边滑一边滚：nsh 只让行随它自己做的滚动留在原处（`list_motion.rs` 里的 `ScrollBy`），不管滚动命令；
@@ -634,9 +628,6 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **拖动分隔条**：三栏的宽度由应用自己记，用 nsh-base 的 `resize_handle`。⚠️ 它的 `h_resizable` 快速来回拖时会丢掉
   拖动结束，之后分隔线错位；所以每次拖动从开始时的宽度算起，丢了结束也不会累积。
 - 输入框失焦（#248），见上文[外壳](#外壳)。
-- **滚到列表开头被截住时顶上空一块**（macOS，longbridge/nsh#3235）：右栏开关后把那封放回原处的滚动在列表开头
-  被截住，核心下一帧按过时的位置发 `ScrollBy`，平台滚到第一行之前。⚠️ 变完之后两帧里再用纯偏移发一遍
-  （`list::hold`），见上文右栏的打开、关上。
 - **放回原处的那封下一帧又偏了**（macOS，原因没查实，未报 nsh）：滚过几行后打开视口底部那封，它往上跳一段，
   列表报的滚动位置不变。⚠️ 变完之后两帧里按同样的目标再滚（`list::hold`），见上文右栏的打开、关上。
 - **WebKitGTK 按 8 KB 一块读 scheme 的应答**（[WebKit bug 330624](https://bugs.webkit.org/show_bug.cgi?id=330624)）：
@@ -647,20 +638,12 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 应用里有些值抄自 nsh 的内部实现，nsh 改了不会报错，只会悄悄对不上。升级 nsh 时逐条看一遍：
 
-- longbridge/nsh#3235 修了以后，去掉 `list::hold` 里停在第一行时的纯偏移（见上一节）。
 - `list::hold` 里按同样的目标再滚：去掉它再试一次（先往上滚几行，打开视口底部那封），不跳了才删（见上一节）。
 - longbridge/nsh#3669（`QuitRequestOptions::system` 做到 Windows 和 Linux）有了以后：代码不用改，`shell/app.rs` 已经对
   所有平台打开了这个选项。在 Windows、Linux 上各注销一次，看写信窗口先存好，有一个关不了时注销被拒绝；再去掉
   这里、[外壳](#外壳)、[后台运行 / 退出](background.md#退出)和 ROADMAP 里对应的 ⚠️。
 - nsh 给 `run_app` 的应用文字大小（引擎里的 `set_font_scale` 或等价的）以后，接上设置里的文字大小。
 - Windows 的 Ctrl+Q：nsh 不用应用菜单也接它（或让应用绑）以后，去掉 `win32.rs` 的 `WH_GETMESSAGE` hook。
-- longbridge/nsh#3679（Linux 上 nsh 开窗口时也给它加上 `.nsh-dark`）修了以后，去掉 `gtk.rs` 的 `follow_scheme`：现在只在外观变化时才加，暗色下
-  新开窗口的右键菜单、下拉菜单是亮色。
 - Linux 的 SIGTERM 现在由 nsh 直接关窗口：nsh 让它也经过 `on_quit_request` 以后，写信窗口就能先存（见[后台运行 / 退出](background.md#退出)）。
-- longbridge/nsh#3681（托盘用连接的唯一名注册）修了以后，去掉 Flatpak manifest 的
-  `--own-name=org.kde.StatusNotifierItem-2-1` 和 [打包](packaging.md#图形界面flatpak) 里对应的说明。没修之前，nsh 改了
-  托盘项的取名（`org.kde.StatusNotifierItem-<pid>-<n>`）或第一次的序号，Flatpak 里的托盘就不显示。
-- longbridge/nsh#3685（Linux 托盘跟着系统的亮暗重涂模板）修了以后，去掉 `system/tray/linux.rs` 对 portal
-  `color-scheme` 的跟随。
 - nsh 的 Linux 通知在沙箱里走 portal、GNOME Shell 和 portal 的点击（`ActivateAction`）也回到应用以后，Linux 也换成
   nsh 的：去掉 `system/new_mail/linux.rs` 和 `gtk.rs` 的 `own_app_id`（见[后台运行 / 系统通知](background.md#系统通知)）。

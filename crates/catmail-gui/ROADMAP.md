@@ -46,9 +46,7 @@ Win32 和 WebView2。它起初是
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）
-- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）。⚠️ 文字大小见上。⚠️ Linux 上 nsh 只在
-      外观变化时给自己的窗口加 `.nsh-dark`，窗口打开时不加，菜单（右键菜单、下拉菜单）就是亮色：`gtk.rs` 按 GTK 的
-      `prefer-dark` 设置给每个窗口补上（longbridge/nsh#3679）
+- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）。⚠️ 文字大小见上
 - [x] 图标：Heroicons SVG，`include_str!` 后用 nsh 的 `svg` 画，`currentColor` 跟随文字色（`icons.rs`）
 
 ## P2 侧栏（gui.md「侧栏」）
@@ -142,9 +140,8 @@ Win32 和 WebView2。它起初是
 - [x] 托盘：菜单 Open catmail、New message、Sync now、Quit。起初 Linux 是 ksni，图标用 resvg 画成带角标的应用图标；
       迁到 `run_app` 后三个平台都换成 nsh 的托盘，见下面"托盘换成 nsh 的"
 - [x] **托盘换成 nsh 的**（`set_tray`，在应用的根里，#413 之后）：单色模板图，macOS 未读数写在旁边和 Dock 角标上，
-      Linux、Windows 挖空在图标的角标里（数字是自己的路径，不用系统字体）。⚠️ Linux 上 nsh 只在设置托盘时按系统的
-      亮暗涂一次，外壳听 portal 的 `color-scheme` 变化再设一次（`system/tray/linux.rs`，longbridge/nsh#3685）。⚠️ Flatpak 里要 `--own-name=org.kde.StatusNotifierItem-2-1`，
-      可能和别的 Flatpak 应用撞名（longbridge/nsh#3681）
+      Linux、Windows 挖空在图标的角标里（数字是自己的路径，不用系统字体）。系统亮暗变了由 nsh 重涂（longbridge/nsh#3685）；
+      Flatpak 里 nsh 用连接的唯一名注册，不占名字（longbridge/nsh#3681）
 - [x] 关窗后常驻，重开时回到上次的位置（`shell::left_at`）。Quit（Ctrl+Q、托盘、SIGHUP / SIGINT / SIGTERM）先关写信
       窗口，第二个信号直接退出；日志记 `quitting reason=…`。⚠️ GTK 常驻时仍连着显示服务器
 - [x] 新邮件通知（Linux）：⚠️ nsh 的通知要经过视图的根，常驻时没有视图，改用 GLib 的 `GNotification`。点击走应用的 `open-mail` action，打开

@@ -5,9 +5,6 @@
 //! message, syncs or quits. What it looks like is `catmail_frontend::system::tray`'s; here
 //! the count is counted and the tray set. See docs/architecture/background.md.
 
-#[cfg(target_os = "linux")]
-mod linux;
-
 use std::cell::RefCell;
 
 use catmail_core::RecvError;
@@ -31,11 +28,7 @@ thread_local! {
 pub fn start() {
     // Nothing shows before the first count. Setting the same count again does nothing.
     let unread = signal(None);
-    #[cfg(target_os = "linux")]
-    let appearance = linux::appearance_changes();
     effect(move || {
-        #[cfg(target_os = "linux")]
-        appearance.get();
         if let Some(unread) = unread.get() {
             show(unread);
         }
