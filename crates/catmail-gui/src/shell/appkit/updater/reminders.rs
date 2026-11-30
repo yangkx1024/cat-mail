@@ -14,7 +14,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use objc2_foundation::{NSObject, NSString};
+use objc2_foundation::NSObject;
 
 use crate::shell;
 
@@ -89,8 +89,7 @@ pub fn came_back() {
 /// refuses it when the app may not notify (turned off, or never asked: the engine asks
 /// once it opens), and the update shows then as Sparkle would have shown it.
 fn remind(update: &AnyObject) {
-    // SAFETY: SUAppcastItem's version for people, never nil.
-    let version: Retained<NSString> = unsafe { msg_send![update, displayVersionString] };
+    let version = super::version(update);
     WAITING.set(true);
     let body = format!("catmail {version} is out. Click to see what's new and install it.");
     shell::in_app(move || {

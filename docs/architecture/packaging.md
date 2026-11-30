@@ -181,7 +181,9 @@ catmail.app/Contents/
   - 安装时 Sparkle 用 `NSRunningApplication terminate` 让应用退出，和 Dock 的 Quit 一样走
     `applicationShouldTerminate:`（[退出](background.md#退出)）：写信窗口先存好；有一个关不了时退出取消，
     Sparkle 的安装程序继续等，应用之后退出时再装。
-  - `CATMAIL_UPDATE_FEED` 换一个更新源（Sparkle 的 `feedURLStringForUpdater:`），用来在发布前试升级。
+  - updater delegate（`updater/delegate.rs`）总是装上：设了 `CATMAIL_UPDATE_FEED` 时换一个更新源（Sparkle 的
+    `feedURLStringForUpdater:`，没设时返回 nil，读 `SUFeedURL`），用来在发布前试升级；其余回调把检查、下载、
+    安装记进应用的日志（见[日志](logging.md#更新)）。
   - 脚本从 Sparkle 的 GitHub release 下载固定版本，校验 sha256（Sparkle 不发布校验和，用的是固定版本时
     下载到的那份），解压在 `target/macos/tools/` 下，下次直接用。
   - 放进 bundle 时删掉 XPC 服务（只有进沙盒的 app 用），用 `ditto --arch arm64` 拷，可执行文件只留 arm64，和 app 一样。
