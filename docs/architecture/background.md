@@ -434,7 +434,8 @@ Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`
   这一步在单实例之前，而 `Update.exe` 安装前会结束安装目录里所有在跑的进程，另一个开着写信窗口的实例也
   一样。改成在确认是唯一的实例之后、引擎打开之前再装（`install_downloaded`）：有下载好的就交给 `Update.exe`，带上
   这次启动的参数（登录时的 `--background`），这次启动到此结束。`Update.exe` 起来的那次（`on_restarted`）不再
-  试，装失败了不会一直重来。
+  试，装失败了不会一直重来。钩子进程在打开日志文件之前就结束，所以带 `--veloapp-` 参数时先打开文件
+  （见[日志](logging.md#更新)）。
 - **别的实例**：单实例是按数据目录的，另一个数据目录（`CATMAIL_DATA_DIR`）的应用也从同一个安装目录跑，
   `Update.exe` 会不问就结束它，写信窗口来不及存。所以安装前先看有没有别的进程跑着 `current\` 里的程序（Tool Help
   列进程，问每个的可执行文件；问不了的不是这个用户的）：有的话启动时不装，"Restart to update"也不退出，弹一个

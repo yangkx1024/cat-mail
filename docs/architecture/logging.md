@@ -85,10 +85,54 @@ INFO catmail_core::logging: running on os="NixOS 26.11 (Zokor)" kernel="7.2.11-z
   就是进程被杀或崩溃了。
 - GUI：打不开邮件、附件、图片缓存时的错误（warn）；主窗口开关、进入常驻、trim 前后的 RSS
   （见[后台运行](background.md#引擎属于应用不属于窗口)）。
+- 自更新：检查、下载、安装各步，见下面的[更新](#更新)。
 - panic 连同 backtrace 直接写进文件，不经过 `tracing`，以免 `tracing` 自己 panic 时又回到这里。
 
 不记密码和邮件内容。错误信息会引用服务器的原话，账户相关的问题里可能出现邮箱地址，所以文件和目录与
 数据目录里的其他文件一样只有本用户可读（0600 / 0700）。
+
+## 更新
+
+用户报告更新的问题（检查不到、下载失败、装不上、下了完整包而不是增量包）时，靠这个文件看出走到了哪一步，
+不用再让用户另外导日志。文件头有版本，升级以后的那次启动是不是新版本一看就知道。
+
+- **Linux**（Flatpak portal，`system/update/linux.rs`）：开始监听、portal 离开和重新监听、portal 找到的更新
+  （commit）、开始安装、安装结束（`Progress`，失败时带错误）、重启到新版本（pid）和失败。
+- **Windows**（Velopack，`system/update/windows.rs`；`velopack=info` 也进文件）：
+  - 检查失败（包括验签失败）；找到的更新：版本、是否已经下载、增量包的基准版本（`base`）和个数（`deltas`，
+    没有 `base`、`deltas=0` 就是完整包）。已有的完整包版本不在更新源里、只能下完整包时另记一行。撤回。
+  - 下载成功或失败，带耗时（`took`）；增量包打不上、退回完整包是 Velopack 自己记的（`Falling back to full update`）。
+  - 启动时安装已下载的；`Update.exe` 装完起来的那次记 `Update.exe installed this version and started it`。
+    Velopack 的 `on_restarted` 在文件打开之前，所以这一行等文件打开以后（`install_downloaded`）再记。
+  - `Update.exe` 为安装、更新、卸载起的钩子进程（第一个参数是 Velopack 的四个 `--veloapp-…` 之一）在
+    `launching` 里就结束了，比平常打开文件早。这种进程先打开文件再交给 Velopack：这时一般没有别的进程拿着锁。
+    只有旧版本的 `--veloapp-obsolete` 是在 `Update.exe` 结束应用之前跑的，应用还拿着锁，它的记录照旧只到
+    stderr。文件里是文件头，接着是 Velopack 的 `Running with args`、`Fast callback hook triggered` 和卸载时
+    清理的警告。这种进程没有 `quitting`，不是崩溃。
+  - 平常的启动里 Velopack 在 `launching` 里记的几行（启动参数、AUMID、删掉旧的完整包）在文件打开之前，只到
+    stderr。
+- **macOS**（Sparkle，`shell/appkit/updater/delegate.rs`）：Sparkle 自己只写系统日志，所以 updater delegate 在
+  回调里各记一行：读到更新源（条目数）；找到的更新（版本，`delta` 是不是增量包）；没有更新和原因（已是最新、
+  系统太旧等，以及更新源里最新的版本）；用户的选择（install、later、skip）；开始下载（也带 `delta`：增量包下载
+  失败或打不上时 Sparkle 自己退回完整包，会再记一行 `delta=false`）；完整包下载失败；开始安装；重启；中止
+  （NSError 的 domain、code、描述；"没有更新"前面记过，不再记）；一轮结束（检查的种类，出错时的 code）。
+  - 增量还是完整，看的是 Sparkle 选中的那一项（`SUAppcastItem.isDeltaUpdate`）：更新源里有从当前版本出发的
+    增量包、本机又能用（Sparkle.framework 的权限和大小没被改过）时，找到和下载的都是增量那一项。
+
+### 在这个文件之外的
+
+下面两处是别的进程写的，不搬进来，排查时让用户一起发：
+
+- macOS：应用退出以后才运行的安装程序（Sparkle 的 `Autoupdate`）的过程和失败只在系统日志里，几天后就没了。
+  导出：
+
+  ```sh
+  log show --predicate 'subsystem == "org.sparkle-project.Sparkle"' --last 1d
+  ```
+
+- Windows：`Update.exe` 替换 `current\`、失败回滚、启动新版本的记录在它自己的文件里，
+  `%LOCALAPPDATA%\velopack\velopack_catmail.log`（Velopack 的 `default_logfile_path`，文件名里是包 id `catmail`）。
+  ⚠️ 这是按 Velopack 的源码写的，还没在装好的 Windows 上看过。
 
 ## 文件
 

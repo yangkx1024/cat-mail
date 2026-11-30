@@ -9,17 +9,20 @@
 //! quit called off leaves the update to be installed once the app quits.
 //! `CATMAIL_UPDATE_FEED` names another feed, for trying an update out. While the app runs
 //! without a window, an update a scheduled check finds is a notification first
-//! ([`reminders`]). See docs/architecture/packaging.md.
+//! ([`reminders`]). What Sparkle does goes in the app's log ([`delegate`]). See
+//! docs/architecture/packaging.md.
 
+mod delegate;
 mod reminders;
 
 use std::cell::Cell;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSBundle, NSObject, NSString, ns_string};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{MainThreadMarker, msg_send};
+use objc2_foundation::{NSBundle, NSString, ns_string};
 
+use self::delegate::Delegate;
 pub use self::reminders::came_back;
 use self::reminders::{REMINDER, Reminders};
 
@@ -37,7 +40,7 @@ pub struct Updater {
     /// An `SPUStandardUpdaterController`.
     controller: Retained<AnyObject>,
     /// Kept here, as the one below: Sparkle holds its delegates weakly.
-    _delegate: Option<Retained<FeedOverride>>,
+    _delegate: Retained<Delegate>,
     _reminders: Retained<Reminders>,
 }
 
@@ -66,6 +69,12 @@ pub fn pressed(id: &str) -> bool {
         super::invoke(show);
     }
     reminder
+}
+
+/// An `SUAppcastItem`'s version for people.
+fn version(item: &AnyObject) -> Retained<NSString> {
+    // SAFETY: SUAppcastItem's, never nil.
+    unsafe { msg_send![item, displayVersionString] }
 }
 
 /// Starts Sparkle's updater, if the app is bundled with Sparkle and a feed: else there is
@@ -101,17 +110,16 @@ pub fn start(mtm: MainThreadMarker) -> Option<&'static Updater> {
         );
         return None;
     };
-    let delegate = feed.as_deref().map(|feed| FeedOverride::new(mtm, feed));
-    let delegate_object: Option<&AnyObject> = delegate.as_deref().map(AsRef::as_ref);
+    let delegate = Delegate::new(mtm, feed.as_deref());
     let reminders = Reminders::new(mtm);
     // SAFETY: Sparkle's initializer, with the types it declares (a BOOL, the updater's
-    // delegate, nil or not, and the user driver's), on the main thread. The delegates
-    // live as long as the controller: all are kept in `Updater`, which is leaked.
+    // delegate and the user driver's), on the main thread. The delegates live as long as
+    // the controller: both are kept in `Updater`, which is leaked.
     let controller: Option<Retained<AnyObject>> = unsafe {
         msg_send![
             msg_send![class, alloc],
             initWithStartingUpdater: true,
-            updaterDelegate: delegate_object,
+            updaterDelegate: &*delegate,
             userDriverDelegate: &*reminders,
         ]
     };
@@ -131,32 +139,4 @@ pub fn start(mtm: MainThreadMarker) -> Option<&'static Updater> {
     }));
     STARTED.set(Some(updater));
     Some(updater)
-}
-
-define_class!(
-    /// Sparkle's updater delegate while `CATMAIL_UPDATE_FEED` names a feed: the feed it
-    /// reads instead of the bundle's.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "CatmailUpdateFeed"]
-    #[ivars = Retained<NSString>]
-    struct FeedOverride;
-
-    unsafe impl NSObjectProtocol for FeedOverride {}
-
-    impl FeedOverride {
-        /// `SPUUpdaterDelegate`'s: Sparkle asks for it before each check.
-        #[unsafe(method_id(feedURLStringForUpdater:))]
-        fn feed(&self, _updater: &AnyObject) -> Option<Retained<NSString>> {
-            Some(self.ivars().clone())
-        }
-    }
-);
-
-impl FeedOverride {
-    fn new(mtm: MainThreadMarker, feed: &str) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(NSString::from_str(feed));
-        // SAFETY: NSObject's `init`, on a subclass whose ivars are set.
-        unsafe { msg_send![super(this), init] }
-    }
 }

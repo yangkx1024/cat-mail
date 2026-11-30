@@ -58,14 +58,21 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
         "catmail_gui=info,catmail_frontend=info,velopack=info,{}",
         catmail_frontend::settings::mcp::LOG_FILTER
     ));
-    // What Velopack's Update.exe asks of the Windows app it installed: done here, and the
-    // process ends, when it asks for anything.
-    #[cfg(windows)]
-    catmail_frontend::system::update::launching();
+    // Not `?` yet: Update.exe's hooks run without a data directory too.
     let config = match std::env::var_os("CATMAIL_DATA_DIR") {
-        Some(dir) => Config::with_data_dir(dir),
-        None => Config::platform_default()?,
+        Some(dir) => Ok(Config::with_data_dir(dir)),
+        None => Config::platform_default(),
     };
+    // What Velopack's Update.exe asks of the Windows app it installed: done here, and the
+    // process ends, when it asks for anything. It opens the log file first, if it can:
+    // such a process ends before the app's launch would.
+    #[cfg(windows)]
+    catmail_frontend::system::update::launching(|| {
+        if let Ok(config) = &config {
+            catmail_core::logging::write_file(config, "gui");
+        }
+    });
+    let config = config?;
     let config_dir = std::env::var_os("CATMAIL_CONFIG_DIR")
         .map(Into::into)
         .or_else(Config::platform_config_dir);

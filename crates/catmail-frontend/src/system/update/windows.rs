@@ -14,6 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use velopack::bundle::Manifest;
+use velopack::constants::{
+    HOOK_CLI_INSTALL, HOOK_CLI_OBSOLETE, HOOK_CLI_UNINSTALL, HOOK_CLI_UPDATED,
+};
 use velopack::locator::{LocationContext, auto_locate_app_manifest, find_latest_full_package};
 use velopack::sources::UpdateSource;
 use velopack::{
@@ -37,13 +40,23 @@ static RESTARTED: AtomicBool = AtomicBool::new(false);
 /// argument of its own to tell it it was installed, updated or is being uninstalled (then
 /// this does what that asks and ends the process). Nothing outside an installation.
 ///
+/// Such a process ends here, before the app would open its log file: `open_log` opens it
+/// first, so that what it does (taking away what the app wrote, at uninstalling) and what
+/// Velopack says are in the file. Nothing holds the log then, but at the old version's
+/// `--veloapp-obsolete`, which runs before `Update.exe` stops the app: its events go to
+/// stderr only, as those of any launch that can't have the file.
+///
 /// Velopack would also install an update downloaded earlier right here, and start it
 /// again: not before the app knows it's the only one running. `Update.exe` stops every
 /// process run from the installation first, an app with a composer open in another
 /// launch included. [`install_downloaded`] does it once the launch knows.
-pub fn launching() {
+pub fn launching(open_log: impl FnOnce()) {
     if manager().is_none() {
         return;
+    }
+    // Velopack logs the arguments; the process ends with no `quitting` line.
+    if is_hook() {
+        open_log();
     }
     VelopackApp::build()
         .set_auto_apply_on_startup(false)
@@ -55,12 +68,35 @@ pub fn launching() {
         .run();
 }
 
+/// Whether `Update.exe` started this process for one of its hooks (installed, updated,
+/// being replaced or uninstalled): what Velopack's `run` matches, the first argument
+/// lowercased, with the version after it.
+fn is_hook() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    let Some(first) = args.next().and_then(|arg| arg.into_string().ok()) else {
+        return false;
+    };
+    let first = first.to_ascii_lowercase();
+    [
+        HOOK_CLI_INSTALL,
+        HOOK_CLI_UPDATED,
+        HOOK_CLI_OBSOLETE,
+        HOOK_CLI_UNINSTALL,
+    ]
+    .contains(&&*first)
+        && args.next().is_some()
+}
+
 /// Installs the update downloaded earlier and not installed yet (the app quit some other
 /// way than restarting into it), once this process has exited, and starts it with this
 /// launch's arguments (`--background` at login): whether it will, and the launch should
-/// end here. From the app's only instance, before the engine opens.
+/// end here. From the app's only instance, before the engine opens, once the log file is
+/// open: it says, too, if `Update.exe` started this launch, having installed the update.
 pub fn install_downloaded() -> bool {
     if RESTARTED.load(Ordering::SeqCst) {
+        // Not from Velopack's hook, which runs before the log file opens. The file's
+        // header has the version.
+        tracing::info!("Update.exe installed this version and started it");
         return false;
     }
     match install_on_exit(std::env::args_os().skip(1).collect()) {
@@ -240,7 +276,11 @@ impl Watcher {
             .manager
             .get_update_pending_restart()
             .is_some_and(|pending| pending.Version == version);
-        tracing::info!(version, downloaded, "an update is out");
+        // Velopack downloads the deltas from `base`, the newest full package the
+        // installation has, if there are any; else the full package.
+        let base = info.BaseRelease.as_ref().map(|base| base.Version.as_str());
+        let deltas = info.DeltasToTarget.len();
+        tracing::info!(version, downloaded, base, deltas, "an update is out");
         self.found = (!downloaded).then_some(info);
         self.say(Some(if downloaded {
             Update::Ready
@@ -257,6 +297,7 @@ impl Watcher {
         self.say(Some(Update::Installing(None)));
         let manager = self.manager.clone();
         let (progress, heard) = mpsc::channel::<i16>();
+        let began = Instant::now();
         let done = thread::scope(|scope| {
             let info = &info;
             let manager = &manager;
@@ -268,17 +309,19 @@ impl Watcher {
             }
             downloading.join()
         });
+        let took = began.elapsed();
         match done {
             Ok(Ok(())) => {
                 tracing::info!(
                     version = info.TargetFullRelease.Version,
+                    ?took,
                     "update downloaded"
                 );
                 self.found = None;
                 self.say(Some(Update::Ready));
             }
             Ok(Err(e)) => {
-                tracing::warn!(error = %e, "couldn't download the update");
+                tracing::warn!(error = %e, ?took, "couldn't download the update");
                 self.say(Some(Update::Failed(Failure::Other(e.to_string()))));
             }
             Err(_) => {
@@ -341,9 +384,17 @@ impl UpdateSource for Signed {
 /// versions kept, or withdrawn from the feed, would be patched with the wrong deltas. It
 /// downloads the full package instead.
 fn deltas_from(base: &str, feed: &mut VelopackAssetFeed) {
-    if !feed.Assets.iter().any(|asset| asset.Version == base) {
-        feed.Assets
-            .retain(|asset| !asset.Type.eq_ignore_ascii_case("Delta"));
+    if feed.Assets.iter().any(|asset| asset.Version == base) {
+        return;
+    }
+    let listed = feed.Assets.len();
+    feed.Assets
+        .retain(|asset| !asset.Type.eq_ignore_ascii_case("Delta"));
+    if feed.Assets.len() < listed {
+        tracing::info!(
+            base,
+            "the feed hasn't the full package's version; downloading the full package"
+        );
     }
 }
 
