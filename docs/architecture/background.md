@@ -446,7 +446,8 @@ Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`
 - **重启**：同样走 `shell::quit_then`（原因 `update`），写信窗口都存好、引擎关闭之后，才让 `Update.exe` 等这个
   进程退出、安装、再起新版本（`wait_exit_then_apply_updates`，不带 `--background`）。新进程连上实例套接字时
   旧进程已经不应答，等它放开数据目录再接手。
-- **卸载**（Velopack 的卸载钩子，有 30 秒）：删掉开机启动的 `Run` 值、nsh 给 toast 登记的 AUMID 和它指向的
+- **卸载**（Velopack 的卸载钩子，有 30 秒）：删掉开机启动的 `Run` 值和 `StartupApproved` 里它的标记（应用里关掉
+  开机启动时标记留着：用户在设置里关的，只能用户在那里打开）、nsh 给 toast 登记的 AUMID 和它指向的
   COM 类（只删格式对的类 id：空的或别的值会指到整个 `CLSID` 或别的键；⚠️ 这是照着 nsh 写注册表的方式删的，nsh
   没有对应的接口，longbridge/nsh#3712，见 `crates/catmail-gui/ROADMAP.md`）、nsh 在 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2`
   下的数据（网页视图的配置，一份缓存；上面那层目录 nsh 当作应用的数据，它自己的卸载程序也留着）。邮件、设置和密码留着，和 macOS 拖进废纸篓、`flatpak uninstall` 一样：

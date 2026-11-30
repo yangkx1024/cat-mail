@@ -32,7 +32,8 @@ Windows 版要有安装包，装好后能自己更新，体验和 macOS（Sparkl
   平台只给"发"和"撤"（Linux 是 GLib 的通知，Windows 是 nsh 的 toast，从应用的根发）。通知被点后按 id 分给更新或
   新邮件，放在 `system::notification_pressed`，不在 `main.rs`；更新的那一支只在 Windows 编：Linux 的点击是 GLib
   的 action，macOS 的是 Sparkle 的提醒。
-- **卸载钩子**删开机启动的 `Run` 值、nsh 给 toast 登记的 AUMID 和它的 `CustomActivator` 指向的 COM 类（只认格式对的
+- **卸载钩子**删开机启动的 `Run` 值和 `StartupApproved` 里的标记（`autostart::forget`；应用里关掉开机启动时标记
+  照旧留着，用户在设置里关的只能用户打开）、nsh 给 toast 登记的 AUMID 和它的 `CustomActivator` 指向的 COM 类（只认格式对的
   类 id，否则可能删掉整个 `CLSID`）、WebView2 的缓存 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2`：只删这一层，上面的目录 nsh 当作应用的数据，它自己的
   卸载程序也留着。邮件、设置、
   密码留着。复制 nsh 算类 id 的哈希会和 nsh 的实现绑死，所以从登记里读它；整件事仍是照着 nsh 的写法删，

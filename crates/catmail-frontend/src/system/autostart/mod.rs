@@ -100,6 +100,14 @@ pub fn set(config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
     one_at_a_time(|| platform::set(config, on))
 }
 
+/// Takes the login item away with what the system keeps of it, as the Windows app is
+/// uninstalled: the `Run` value and the mark Settings or Task Manager left beside it.
+/// Turning it off ([`set`]) keeps that mark, so that the user's "off" there stays theirs.
+#[cfg(windows)]
+pub(crate) fn forget() -> Result<(), Error> {
+    one_at_a_time(platform::forget)
+}
+
 /// Runs `f` while no other change or reading of the login item runs. A change runs on a
 /// thread of its own, which outlives the page that asked for it: one asked for from the
 /// page opened again could otherwise run at the same time and finish first, an

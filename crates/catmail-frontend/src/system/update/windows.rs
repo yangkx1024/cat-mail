@@ -298,8 +298,7 @@ fn other(e: super::feed::FeedError) -> velopack::Error {
 /// seconds Velopack gives, the process ends then.
 fn uninstalling() {
     tracing::info!("uninstalling");
-    let (_, opens_at_login) = crate::system::autostart::set(None, false);
-    if let Err(e) = opens_at_login {
+    if let Err(e) = crate::system::autostart::forget() {
         tracing::warn!(error = %e, "couldn't stop opening at login");
     }
     if let Err(e) = forget_toasts() {
