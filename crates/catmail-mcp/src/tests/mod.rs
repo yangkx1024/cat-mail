@@ -236,6 +236,18 @@ async fn send_bytes(
     body: Vec<u8>,
 ) -> Result<(StatusCode, String), hyper::Error> {
     let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    send_on(stream, addr, method, path, headers, body).await
+}
+
+/// [`send_bytes`] on `stream`, connected to `addr`.
+async fn send_on(
+    stream: tokio::net::TcpStream,
+    addr: SocketAddr,
+    method: http::Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Result<(StatusCode, String), hyper::Error> {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
@@ -296,6 +308,28 @@ fn initialize() -> Value {
             "clientInfo": {"name": "test", "version": "1"},
         },
     })
+}
+
+/// Whether the server at `addr` takes `secret`. That something answers there doesn't say:
+/// a stopped server's port is free for any listener, another test's server among them,
+/// and a connection to a port nothing listens on can meet itself.
+async fn answers(addr: SocketAddr, secret: &str) -> bool {
+    let Ok(stream) = tokio::net::TcpStream::connect(addr).await else {
+        return false;
+    };
+    let auth = format!("Bearer {secret}");
+    let headers = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+        ("accept", "application/json, text/event-stream"),
+    ];
+    let body = initialize().to_string().into_bytes();
+    let sent = send_on(stream, addr, http::Method::POST, "/mcp", &headers, body);
+    // A listener that never accepts holds the request.
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), sent).await,
+        Ok(Ok((StatusCode::OK, _)))
+    )
 }
 
 /// Returns once nothing listens on `addr` any more: the server began to stop.
