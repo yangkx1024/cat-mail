@@ -19,10 +19,11 @@
 #   target/macos/updates/catmail<version>-<older version>.delta
 #   target/macos/updates/appcast.xml
 #
-# CATMAIL_UPDATE_URL is where the release serves these files from (a URL ending in /).
-# CATMAIL_DELTA_FROM, if set, is a directory of older versions' published
-# catmail-<version>-aarch64.app.zip, a delta from each where it saves enough;
-# CATMAIL_RELEASE_NOTES, a Markdown file the feed shows as this version's notes.
+# update-macos-feed.sh adds them to the feed, which serves them next to appcast.xml: the
+# directory of the Info.plist's SUFeedURL. CATMAIL_DELTA_FROM, if set, is a directory of
+# the feed's catmail-<version>-aarch64.app.zip, as it serves them: a delta from each
+# version older than this one where it saves enough. CATMAIL_RELEASE_NOTES, a Markdown
+# file the feed shows as this version's notes.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -47,7 +48,6 @@ identity=${CATMAIL_SIGN_IDENTITY:-}
 team=${CATMAIL_TEAM_ID:-}
 notary_key=${CATMAIL_NOTARY_KEY:-}
 update_key=${CATMAIL_UPDATE_KEY:-}
-update_url=${CATMAIL_UPDATE_URL:-}
 delta_from=${CATMAIL_DELTA_FROM:-}
 release_notes=${CATMAIL_RELEASE_NOTES:-}
 
@@ -66,8 +66,8 @@ fi
 if [[ -n $update_key ]]; then
   # Sparkle installs an update without Gatekeeper's check: only a notarized app goes out.
   [[ -n $notary_key ]] || die "only a notarized build can be an update"
-  [[ $update_url == https://*/ ]] ||
-    die "CATMAIL_UPDATE_KEY needs CATMAIL_UPDATE_URL, an https URL ending in /"
+  feed_url=$(plutil -extract SUFeedURL raw "$here/Info.plist")
+  [[ $feed_url == https://*/appcast.xml ]] || die "SUFeedURL isn't an https URL of an appcast.xml"
 fi
 
 # check_binary <file>: built for this architecture and macOS, and linked only against
@@ -253,8 +253,9 @@ fi
 # from the older versions. Each is worked out from the published, stapled app of both
 # versions, so the app a delta makes is the full update's, byte for byte, and opens
 # offline. generate_appcast signs the archives and takes the minimum macOS and the
-# architecture from the app; only this version's entry is kept (older ones would point
-# at this release's URL).
+# architecture from the app; only this version's entry is kept: Sparkle offers the newest
+# one, and the older zips are only here for the deltas (generate_appcast would list each
+# again, without its notes).
 if [[ -n $update_key ]]; then
   updates=$out/updates
   rm -rf "$updates"
@@ -264,7 +265,13 @@ if [[ -n $update_key ]]; then
   older=()
   if [[ -n $delta_from ]]; then
     for zip in "$delta_from"/catmail-*-"$arch".app.zip; do
-      [[ -e $zip && $(basename "$zip") != "$update.zip" ]] || continue
+      [[ -e $zip ]] || continue
+      from=$(basename "$zip" "-$arch.app.zip")
+      from=${from#catmail-}
+      # Older only: a build of a version out already, or from an older branch, finds its
+      # own or newer ones there.
+      [[ $from != "$version" &&
+        $(printf '%s\n' "$from" "$version" | sort -V | head -n 1) == "$from" ]] || continue
       cp -c "$zip" "$updates/"
       older+=("$updates/$(basename "$zip")")
     done
@@ -273,7 +280,7 @@ if [[ -n $update_key ]]; then
     cp "$release_notes" "$updates/$update.md"
   fi
   "$sparkle/bin/generate_appcast" --ed-key-file "$update_key" \
-    --download-url-prefix "$update_url" --embed-release-notes --maximum-versions 1 --maximum-deltas "${#older[@]}" \
+    --download-url-prefix "${feed_url%/*}/" --embed-release-notes --maximum-versions 1 --maximum-deltas "${#older[@]}" \
     --disable-signing-warning "$updates"
   appcast=$updates/appcast.xml
   # It only warns, and leaves the signatures out, when the key isn't the app's
@@ -291,10 +298,10 @@ if [[ -n $update_key ]]; then
     [[ $(count "sparkle:deltaFrom=\"${from//./\\.}\"" "$appcast") -eq 1 ]] ||
       echo "warning: no delta from $from, which takes the full update" >&2
   done
-  # One entry, this version's: a newer zip among the older ones would have taken its place.
+  # One entry, this version's.
   [[ $(count '<item>' "$appcast") -eq 1 &&
     $(count "<sparkle:version>${version//./\\.}</sparkle:version>" "$appcast") -eq 1 ]] ||
-    die "the appcast doesn't offer $version alone: is a newer zip in CATMAIL_DELTA_FROM?"
+    die "the appcast doesn't offer $version alone"
   rm -rf ${older[@]+"${older[@]}"} "$updates/$update.md" "$updates/old_updates"
 fi
 
