@@ -238,9 +238,9 @@ Win32 和 WebView2。它起初是
 - [x] **Windows 新邮件通知**：起初同 macOS 由应用自己发（WinRT 的 toast、自己的 COM 类）；`run_app` 下换成了 nsh 的
       （#413）。toast 和窗口的图标是外壳在启动时画成的 `.ico`（`AppOptions::icon`）。⚠️ 还没在真机上看过
 - [x] **Windows 开机启动**：frontend 的 `system::autostart`，`HKCU\…\Run`，`--background`
-- [x] Windows 的正文（WebView2）：开 JS，因为它关 JS 时注入脚本的回调都不调，页面报不出高度；关掉 Chromium 的
-      遮挡判断，虚拟机里它误判窗口被挡住、不出帧。⚠️ 两处都等 nsh：Windows 关 JS 和 WebKit 一样只关页面自己的，
-      能给 WebView2 传参数（或自己关掉遮挡判断）
+- [x] Windows 的正文（WebView2）：开 JS，页面自己的脚本靠 CSP 挡，因为 Chromium 关 JS 时注入脚本的回调都不调，
+      页面报不出高度；经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 关掉 Chromium 的遮挡判断，虚拟机里它误判窗口被
+      挡住、不出帧。两处都是 Chromium 本身的行为，由应用处理
 - [ ] Windows 正文的图片：nsh 的 Windows 后端没有 `url_scheme`，`catmail-image:` 的图片（内嵌、远程）都不显示
 - [ ] 在真机上确认 Windows 的托盘（nsh 的：单击后主窗口能拿到前台、Explorer 重启、缩放、退出时图标拿掉、角标在 16 像素
       下的样子）、toast（显示、点击、退出后点击启动）和开机启动

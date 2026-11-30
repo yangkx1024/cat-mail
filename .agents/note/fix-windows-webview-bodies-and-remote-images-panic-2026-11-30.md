@@ -22,12 +22,15 @@
 - **WebView2 关 JS 的语义和 WebKit 不同**：nsh 把 `java_script_enabled(false)` 映射成 `IsScriptEnabled=false`，注入的
   脚本只执行同步的一遍，挂上的回调（事件、定时器、`ResizeObserver`、`rAF`）都不调。Windows 上改为不关 JS：邮件的
   脚本照样跑不了（CSP `default-src 'none'`、清洗）。考虑过只在注入脚本里同步报一次高度，但链接拦截、横向滚动、
-  `painted` 都靠回调，不可行。
+  `painted` 都靠回调，不可行。这是 Chromium 的原生行为，不是 nsh 的问题：Blink 关了脚本就不调主世界里的回调
+  （`IsCallbackFunctionRunnable`、`ScheduledAction`），只有隔离世界例外，而 WebView2 没有让注入脚本跑在隔离世界
+  的接口。所以只关页面自己的脚本只能靠 CSP，一直这样。
 - **所有平台加 `allow_navigation([])`**：nsh 在三个平台上都在请求之前拒掉 http/https 顶层导航。Windows 开了 JS 以后
   这层更要紧：远程网页根本载不进来，它的 JS 也就没机会跑。`StaysOnPage` 留着兜别的 scheme（拖进来的 `file:`）。
-- **遮挡判断由应用先绕开**：nsh 没有给 WebView2 传参数的接口，只能在 `main` 最前面（还没有别的线程）设环境变量。
+- **遮挡判断由应用关掉**：WebView2 的 loader 从环境变量读附加参数，在 `main` 最前面（还没有别的线程）设。要不要
+  遮挡判断是应用的取舍，不是 nsh 的问题。
   用户自己设了这个变量就不动：Chromium 的同名开关只认最后一个，加在后面会顶掉用户的 `--disable-features`。
-  代价是窗口被挡住时页面照样画。只提给上游、不绕的话，虚拟机和远程桌面里正文都是空白。
+  代价是窗口被挡住时页面照样画；不关的话，虚拟机和远程桌面里正文都是空白。
 - **`StaysOnPage` 认 `data:`**：WebView2 的 `NavigateToString` 报的 URL 是装着页面的 `data:`，页面自己导航不到那里。
 - **panic**：读信区的"Show remote images"在按钮的 press 里直接 `spawn`，任务归按钮所在的 `when` 分支。最后一批
   图片一到，按钮消失、分支被销毁，任务还在同一次 poll 里往下走，读窗口状态就找不到 context。迁到窗口自己的

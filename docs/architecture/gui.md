@@ -371,10 +371,12 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   "引擎根本没有网络"（Blitz）降成了"靠 CSP 拦"；用探针页（`<img>`、`srcset`、`@import`、`@font-face`、CSS 背景、
   `<link>`、iframe、`meta refresh`……）指向本机 HTTP 服务器验证过：开着 CSP 时零请求。
 - **脚本**：页面自己的 JS 关掉（`java_script_enabled(false)`）。注入的脚本（`html::BRIDGE`）WebKit 照样运行，
-  WebView2 不行：它关的是 `IsScriptEnabled`，注入的脚本只执行同步的那一遍，挂上的事件、定时器、
-  `ResizeObserver`、`requestAnimationFrame` 回调一个都不调，页面报不出高度、拦不住链接。所以 Windows 上不关 JS
-  （`web::SCRIPTS`）：邮件自己的脚本照样跑不了，CSP 没有 `script-src`、回落到 `default-src 'none'`，`<script>`、
-  事件属性和 `javascript:` 链接都被拦，清洗也先去掉了它们。⚠️ nsh 的 Windows 后端和 WebKit 的语义一致后改回去。
+  WebView2 不行：它关的是 `IsScriptEnabled`，而 Chromium 关了脚本就不调主世界里的回调（Blink 的
+  `IsCallbackFunctionRunnable`、定时器的 `ScheduledAction`），注入的脚本只执行顶层那一遍，挂上的事件、定时器、
+  `ResizeObserver`、`requestAnimationFrame` 回调一个都不调，页面报不出高度、拦不住链接。只有隔离世界不受影响，
+  WebView2 又没有让注入的脚本跑在隔离世界的接口。所以 Windows 上不关 JS（`web::SCRIPTS`），只关页面自己的脚本
+  靠 CSP：没有 `script-src`、回落到 `default-src 'none'`，`<script>`、事件属性和 `javascript:` 链接都被拦，清洗也
+  先去掉了它们。
   注入的脚本经 `window.nsh.postMessage` 回报：页面高度（`h`）、按 web view 的高度画好了（`p`）、body 的横向滚动
   （`x:<页号>:<偏移>:<clientWidth>:<scrollWidth>`，滚动、尺寸变化、图片到了时有变化才报；偏移从左边算起，从右往左排的
   body 的 `scrollLeft` 在右端是 0、往左是负数，换算过来）、点击的链接（`o`）。限流时
@@ -421,8 +423,8 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   会误判，WebView2 于是一帧也不画，`requestAnimationFrame` 也不跑：正文一片空白，`p` 永远不来，打开 DevTools
   才画出来。启动时（`main` 最前面，还没有别的线程）经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 给它
   `--disable-features=CalculateNativeWinOcclusion`（`web::set_up_webview2`）；用户自己设了这个变量就不动它，加在后面
-  可能顶掉用户的 `--disable-features`。代价是窗口
-  被挡住时页面照样画。⚠️ nsh 没有给 WebView2 传参数的接口，只能借环境变量。
+  可能顶掉用户的 `--disable-features`。WebView2 的 loader 本来就从这个变量读附加参数；要不要遮挡判断是应用的
+  取舍，不归 nsh 管。代价是窗口被挡住时页面照样画。
 - **一个 web view 一直用**：WebKit 每个新 web view 起一个渲染进程（约 100 MB PSS，还要建一次 bwrap 沙箱），
   最后一个没了就结束它。所以读信区和它的 web view 随主窗口一直存在，换邮件只往里载入新页面；没选中邮件时
   读信区放在列表下面、web view 里放一个空白页（`html::blank_page`），开窗时渲染进程就先起好。开窗后点开第一封，
