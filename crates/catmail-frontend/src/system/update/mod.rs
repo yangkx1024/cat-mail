@@ -21,6 +21,10 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "Tool Help and the processes' queries")]
+mod running;
+
 // The Windows app's feed. Built everywhere for its tests, which need no Windows.
 #[cfg(any(windows, test))]
 #[cfg_attr(
@@ -64,7 +68,7 @@ mod tracker;
 
 pub use self::platform::{Updates, restart, watch};
 #[cfg(windows)]
-pub use self::platform::{install_downloaded, launching};
+pub use self::platform::{can_restart, install_downloaded, launching};
 
 /// A newer version of the app than the one running.
 #[derive(Clone, Debug, PartialEq, Eq)]

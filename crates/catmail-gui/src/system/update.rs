@@ -8,10 +8,10 @@ use std::sync::OnceLock;
 
 use catmail_frontend::settings::watched::Watched;
 use catmail_frontend::system::resident::QuitReason;
-use catmail_frontend::system::update::{Update, Updates};
+use catmail_frontend::system::update::{Error, Update, Updates};
 use futures_channel::mpsc;
-#[cfg(any(target_os = "linux", windows))]
-use futures_util::StreamExt as _;
+#[cfg(any(target_os = "linux", windows, test))]
+use futures_util::{Stream, StreamExt as _};
 
 use crate::shell;
 
@@ -41,11 +41,13 @@ pub fn start() {
 /// notification back once there's nothing to tell (being made ready, or gone).
 #[cfg(any(target_os = "linux", windows))]
 fn remind(notifier: platform::Notifier) {
-    let (_, mut changes) = follow();
+    // From what there is already: the watching started first, and may have said so (an
+    // update downloaded at an earlier launch), which it doesn't say again.
+    let mut updates = Box::pin(from_now(&UPDATE));
     shell::spawn(async move {
         // A notification is out.
         let mut told = false;
-        while let Some(update) = changes.next().await {
+        while let Some(update) = updates.next().await {
             let Some((title, body)) = update.as_ref().and_then(Update::notice) else {
                 if std::mem::take(&mut told) {
                     notifier.withdraw();
@@ -60,6 +62,13 @@ fn remind(notifier: platform::Notifier) {
             tracing::info!(title, "told of the update");
         }
     });
+}
+
+/// What `watched` holds now, then each time that changes.
+#[cfg(any(target_os = "linux", windows, test))]
+fn from_now<T: Clone + PartialEq>(watched: &Watched<T>) -> impl Stream<Item = T> + use<T> {
+    let (now, changes) = watched.follow();
+    futures_util::stream::once(std::future::ready(now)).chain(changes)
 }
 
 /// The monitor says `update`, as a test would have it.
@@ -81,9 +90,14 @@ pub fn install() {
 }
 
 /// Quits, and starts the new version once the engine has closed: unless a composer stays
-/// open, which calls quitting off, as any quit. From a view.
-pub fn restart() {
+/// open, which calls quitting off, as any quit. Not at all while another copy of the
+/// Windows app runs from the installation, which installing would stop: what to tell the
+/// user then. From a view.
+pub fn restart() -> Result<(), Error> {
+    #[cfg(windows)]
+    catmail_frontend::system::update::can_restart()?;
     shell::quit_then(QuitReason::Update, start_new_version);
+    Ok(())
 }
 
 /// Whether the notification called `id` is the update's toast: if so, its press shows the
@@ -174,5 +188,25 @@ mod platform {
         pub fn withdraw(&self) {
             shell::in_app(|| close_notification(ID));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+
+    use super::*;
+
+    #[test]
+    fn what_there_is_already_comes_first() {
+        let watched = Watched::new(Some(Update::Ready));
+        let mut updates = Box::pin(from_now(&watched));
+        assert_eq!(
+            updates.next().now_or_never(),
+            Some(Some(Some(Update::Ready)))
+        );
+        watched.set(Some(Update::Available));
+        let next = updates.next().now_or_never();
+        assert_eq!(next, Some(Some(Some(Update::Available))));
     }
 }

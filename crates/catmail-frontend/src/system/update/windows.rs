@@ -69,11 +69,40 @@ pub fn install_downloaded() -> bool {
             true
         }
         Ok(None) => false,
+        // Left for a later launch, or the restart: the app stays ready to restart.
         Err(e) => {
-            tracing::warn!(error = %e, "couldn't install the update downloaded");
+            tracing::info!(error = %e, "not installing the update downloaded now");
             false
         }
     }
+}
+
+/// Whether restarting can install the update now: not while another process runs from
+/// the installation (another data directory's app), which `Update.exe` would stop
+/// without its composers saving. What to tell the user, if not. Before quitting.
+pub fn can_restart() -> Result<(), Error> {
+    if others_running() {
+        return Err(Error(OTHERS_RUNNING.into()));
+    }
+    Ok(())
+}
+
+const OTHERS_RUNNING: &str = "Another copy of catmail is open. Quit it first: installing the update would close it \
+     without saving.";
+
+/// Whether another process runs from this installation's `current\`.
+fn others_running() -> bool {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return false;
+    };
+    super::running::others_in(&dir).unwrap_or_else(|e| {
+        // Not known: installing could stop one, so it waits.
+        tracing::warn!(error = %e, "couldn't list the processes");
+        true
+    })
 }
 
 /// Asks the watching thread to download the update it found.
@@ -120,6 +149,10 @@ fn install_on_exit(args: Vec<OsString>) -> Result<Option<String>, Error> {
     let Some(update) = manager.get_update_pending_restart() else {
         return Ok(None);
     };
+    // Again at the restart, since it was asked before quitting: one may have started.
+    if others_running() {
+        return Err(Error(OTHERS_RUNNING.into()));
+    }
     manager
         .wait_exit_then_apply_updates(&update, false, true, args)
         .map_err(|e| Error(e.to_string()))?;
@@ -192,6 +225,13 @@ impl Watcher {
         let info = match self.manager.check_for_updates() {
             Ok(UpdateCheck::UpdateAvailable(info)) => *info,
             Ok(UpdateCheck::NoUpdateAvailable | UpdateCheck::RemoteIsEmpty) => {
+                // An update offered, not downloaded, and gone from the feed: withdrawn. One
+                // downloaded stays ready, and is installed as the app starts again.
+                if self.found.take().is_some() {
+                    tracing::info!("the update offered was withdrawn");
+                    let ready = self.manager.get_update_pending_restart().is_some();
+                    self.say(ready.then_some(Update::Ready));
+                }
                 return tracing::debug!("no update");
             }
             // Tried again at the next check: not the user's to act on.
@@ -345,7 +385,7 @@ fn is_class_id(text: &str) -> bool {
 mod tests {
     use velopack::locator::VelopackLocatorConfig;
 
-    use super::super::feed::testing::{key_pair, public, serve, signed};
+    use super::super::feed::testing::{key_pair, public, serve, serving, signed};
     use super::*;
 
     #[test]
@@ -454,6 +494,11 @@ mod tests {
     ) -> (Watcher, Heard) {
         let feed = signed("win-x64", &feed_of(listed), signer);
         let base = serve(feed.into_iter().chain([(PACKAGE.to_owned(), served)]));
+        watcher_of(installation, base, key)
+    }
+
+    /// A watcher of `installation`, reading the feed at `base` with `key`.
+    fn watcher_of(installation: &Installation, base: String, key: [u8; 32]) -> (Watcher, Heard) {
         let source = Signed(Feed::at(base, key));
         let manager = UpdateManager::new(source, None, Some(installation.locator.clone())).unwrap();
         let heard = Heard::default();
@@ -490,6 +535,24 @@ mod tests {
         assert_eq!(heard.lock().unwrap().as_slice(), [Some(Update::Ready)]);
         let pending = next.manager.get_update_pending_restart().unwrap();
         assert_eq!(pending.Version, "0.2.0");
+    }
+
+    #[test]
+    fn an_update_withdrawn_before_it_is_downloaded_goes() {
+        let installation = Installation::new();
+        let (pair, package) = (key_pair(), package("0.2.0"));
+        let feed = signed("win-x64", &feed_of(&package), &pair);
+        let server = serving(feed.into_iter().chain([(PACKAGE.to_owned(), package)]));
+        let (mut watcher, heard) = watcher_of(&installation, server.base.clone(), public(&pair));
+        watcher.check();
+        assert_eq!(heard.lock().unwrap().as_slice(), [Some(Update::Available)]);
+
+        server.put(signed("win-x64", br#"{"Assets":[]}"#, &pair));
+        watcher.check();
+        assert_eq!(heard.lock().unwrap().last(), Some(&None));
+        // Nothing left to download.
+        watcher.install();
+        assert_eq!(heard.lock().unwrap().len(), 2);
     }
 
     #[test]

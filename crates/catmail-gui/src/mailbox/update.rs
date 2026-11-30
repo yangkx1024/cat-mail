@@ -41,7 +41,9 @@ pub fn update_button() -> impl IntoElement {
                 move || installing.get(),
                 move || {
                     if restart.get_untracked() {
-                        update::restart();
+                        if let Err(why) = update::restart() {
+                            notify(Level::Error, why.to_string());
+                        }
                     } else {
                         update::install();
                     }

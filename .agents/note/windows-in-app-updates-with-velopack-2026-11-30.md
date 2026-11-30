@@ -25,11 +25,17 @@ Windows 版要有安装包，装好后能自己更新，体验和 macOS（Sparkl
 - **关掉 Velopack 启动时自动安装**（`set_auto_apply_on_startup(false)`）：它在单实例之前，而 `Update.exe` 安装前会
   结束安装目录里所有在跑的进程，另一个开着写信窗口的实例也会被结束。改为确认是唯一的实例之后、引擎打开之前
   再装（`install_downloaded`），带上这次启动的参数；`Update.exe` 重启起来的那次不再试，装失败不会循环。
-- **检查**：启动一分钟后一次，之后每六小时；失败只记日志。没有"检查更新"的入口，和 Flatpak 一样。
+- **检查**：启动一分钟后一次，之后每六小时；失败只记日志。没有"检查更新"的入口，和 Flatpak 一样。找到过、还没
+  下载的版本从更新源里撤回了，按钮也去掉。
+- **别的数据目录的实例**（review 发现）：单实例按数据目录，`Update.exe` 却结束整个安装目录的进程。安装前用 Tool
+  Help 看有没有别的进程跑着 `current\` 里的程序：有就启动时不装、"Restart to update"不退出并弹 toast（在退出之前
+  问：退出走了一半再拒绝就晚了），交给 `Update.exe` 前再看一次。考虑过等另一个退出再装，没选：按钮按下去没反应，
+  用户不知道在等什么。
 - **状态沿用 `Update`**：下载对应"更新中"，下载完对应"可以重启"（下次启动或按 Restart 时由 `Update.exe` 装）。
   原来的 `Installed` 改名 `Ready`、通知写"Update ready"：Windows 上那时还没装，按界面要做的事命名，两个后端都对。
   按钮、通知、`quit_then` 的重启都复用 Flatpak 那套。提醒的规则（主窗口开着不发、没什么可说时撤回）只写一遍，
-  平台只给"发"和"撤"（Linux 是 GLib 的通知，Windows 是 nsh 的 toast，从应用的根发）。通知被点后按 id 分给更新或
+  平台只给"发"和"撤"（Linux 是 GLib 的通知，Windows 是 nsh 的 toast，从应用的根发）。提醒从订阅时已有的状态开始
+  （review 发现：监视线程先说了"可以重启"，提醒的循环后订阅、丢了它，`Watched` 又不会再说一遍）。通知被点后按 id 分给更新或
   新邮件，放在 `system::notification_pressed`，不在 `main.rs`；更新的那一支只在 Windows 编：Linux 的点击是 GLib
   的 action，macOS 的是 Sparkle 的提醒。
 - **卸载钩子**删开机启动的 `Run` 值和 `StartupApproved` 里的标记（`autostart::forget`；应用里关掉开机启动时标记

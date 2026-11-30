@@ -166,6 +166,7 @@ fn verify(feed: &[u8], signature: &[u8], key: &[u8; 32]) -> Result<(), FeedError
 #[cfg(test)]
 pub(super) mod testing {
     use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
     use catmail_testkit::{FakeHttp, Reply, response};
     use ring::rand::SystemRandom;
@@ -188,10 +189,26 @@ pub(super) mod testing {
         [(format!("{name}.sig"), signature), (name, feed.to_vec())]
     }
 
+    type Files = HashMap<String, Vec<u8>>;
+
+    /// A server of files by their names, which the test can change.
+    pub struct Server {
+        pub base: String,
+        files: Arc<Mutex<Files>>,
+    }
+
+    impl Server {
+        /// Serves `files` from now on, in place of the ones before.
+        pub fn put(&self, files: impl IntoIterator<Item = (String, Vec<u8>)>) {
+            *self.files.lock().unwrap() = files.into_iter().collect();
+        }
+    }
+
     /// Serves `files` by their names (testkit's server, on a runtime of its own) until the
-    /// test ends; anything else is a 404. Returns the base URL.
-    pub fn serve(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> String {
-        let files: HashMap<String, Vec<u8>> = files.into_iter().collect();
+    /// test ends; anything else is a 404.
+    pub fn serving(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Server {
+        let files = Arc::new(Mutex::new(files.into_iter().collect::<Files>()));
+        let served = files.clone();
         let (sent, base) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -200,6 +217,7 @@ pub(super) mod testing {
                 .unwrap();
             runtime.block_on(async move {
                 let server = FakeHttp::start(move |path| {
+                    let files = served.lock().unwrap();
                     Reply::Send(match files.get(path.trim_start_matches('/')) {
                         Some(body) => response("200 OK", &[], body),
                         None => response("404 Not Found", &[], b""),
@@ -210,7 +228,15 @@ pub(super) mod testing {
                 std::future::pending::<()>().await;
             });
         });
-        base.recv().unwrap()
+        Server {
+            base: base.recv().unwrap(),
+            files,
+        }
+    }
+
+    /// The base URL of a server of `files`, which stay as they are.
+    pub fn serve(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> String {
+        serving(files).base
     }
 }
 
