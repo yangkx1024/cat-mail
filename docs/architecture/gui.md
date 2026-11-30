@@ -133,6 +133,7 @@ src/
   - Windows：nsh 的 UI 线程上一个 message-only 窗口，别的线程交给主线程的事挂在它上面（`invoke`）；
     它建好之前交来的事排着队，建好后一起跑。Ctrl+C（debug 构建的控制台）。release 构建是 GUI 子系统，不开控制台窗口。
     `run_app` 之前把应用图标的 `.ico`（`catmail_frontend::system::app_icon`）交给 `AppOptions::icon`（窗口和 toast 的，见[后台运行](background.md#系统通知)）。
+    打出来的包里 exe 自己带着图标（`build.rs`，见[打包](packaging.md#构建build-windowssh)），nsh 的窗口就用它，toast 仍用那个文件。
 - ⚠️ **文字大小**的设置现在不生效：nsh 只在嵌入的 `AppView` 上有 `set_font_scale`，`run_app` 不把视图交给应用。
 - **输入框失焦**：在输入框外按下时把焦点从输入框拿走，像浏览器那样，否则作用于邮件的单键（E、X、L）到不了
   视图。nsh 把焦点留在输入框里，Linux 和 macOS 各用一个事件 monitor 补上（应由 nsh 提供，#248）。

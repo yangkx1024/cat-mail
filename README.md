@@ -48,8 +48,10 @@
   - 图形界面：`catmail-<版本>-aarch64.dmg`，将 `catmail.app` 拖进“应用程序”（开机启动需 macOS 13 及以上）。
   - 命令行：`catmail-<版本>-aarch64-macos.tar.gz`。
   - 密码保存在系统钥匙串中。
-- **Windows**
-  - 暂无安装包，目前仅提供命令行；图形界面可从源码构建（`cargo build --release -p catmail-gui`，需要 WebView2 运行时，Windows 11 自带）。
+- **Windows（x64、ARM64，Windows 10 及以上）**
+  - 图形界面：运行 `catmail-<版本>-<架构>-setup.exe`，装在当前用户下，不需要管理员权限；之后应用里会提示新版本，下载后重启即可更新（多数是增量包）。安装包还没有代码签名，SmartScreen 拦下时点“更多信息 → 仍要运行”。缺 WebView2 运行时的 Windows 10 会先装上它。卸载在“已安装的应用”里，邮件、设置和密码保留。
+  - 命令行：`catmail-<版本>-<架构>-windows.zip`。
+  - 密码保存在 Windows 凭据管理器中。
 
 ### 图形界面
 
@@ -172,7 +174,7 @@ cargo test -p catmail-core --test dovecot --test submission
 | M3 | 草稿、SMTP 发信与 outbox、保存到已发送 | ✅ |
 | M4 | 离线操作队列、IDLE 推送与后台同步、草稿同步到服务器 | ✅ |
 | M5 | 图形界面（起初基于 GPUI，后迁至 Native Shell） | ✅ |
-| M6 | 打包：macOS `.dmg` 与 CLI ✅；Linux Flatpak（自己的仓库，自动更新）与 CLI ✅；Windows 图形界面（接入 Native Shell Windows 后端 ✅；托盘、通知、开机启动 ✅）与打包 | 进行中 |
+| M6 | 打包：macOS `.dmg` 与 CLI ✅；Linux Flatpak（自己的仓库，自动更新）与 CLI ✅；Windows 图形界面（接入 Native Shell Windows 后端 ✅；托盘、通知、开机启动 ✅）、安装包（Velopack，自动更新）与 CLI ✅，待真机验证 | 进行中 |
 | M7 | MCP（[设计](docs/architecture/mcp.md)）：只读、整理、草稿与附件、令牌层级/账户范围/限额、经确认发信、`catmail serve` 与 GUI 托管 ✅；无界面服务器密码（systemd credentials）与 systemd / launchd 服务示例 | 进行中 |
 
 之后：前端通过 IPC 连接正在运行的引擎（让图形界面与命令行可同时访问同一数据目录）。

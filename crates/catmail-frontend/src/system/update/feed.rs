@@ -25,7 +25,8 @@ pub const URL: &str = "https://catmail.yangkx.net/windows/";
 pub const URL_VAR: &str = "CATMAIL_UPDATE_FEED";
 
 /// The public half of the key feeds are signed with (`WINDOWS_FEED_PRIVATE_KEY` in the
-/// `release` environment), `wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=` in base64.
+/// `release` environment), `wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=` in base64; the
+/// packaging checks the private key against packaging/windows/catmail-feed.pem, the same.
 /// Installed apps know no other: a new key needs a release that takes both first.
 const KEY: [u8; 32] = [
     0xc2, 0xfa, 0x0a, 0x39, 0x88, 0xc1, 0x69, 0x79, 0x7d, 0x66, 0x36, 0xd3, 0x22, 0x8a, 0xca, 0x70,
@@ -249,11 +250,33 @@ mod tests {
 
     const FEED: &[u8] = br#"{"Assets":[]}"#;
 
+    /// A file of packaging/windows/, `\n` line ends whichever the checkout gave it.
+    fn packaging(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/windows")
+            .join(name);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .replace("\r\n", "\n")
+    }
+
     #[test]
     fn the_key_is_the_one_the_release_signs_with() {
         // As the doc comment and packaging.md give it: a byte copied wrong shows here.
         let base64 = base64::engine::general_purpose::STANDARD.encode(KEY);
         assert_eq!(base64, "wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=");
+        // The PEM the packaging checks the private key against: an Ed25519 public key's
+        // 12 bytes of DER (`MCowBQYDK2VwAyEA` in base64), then the key.
+        let pem = format!(
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA{base64}\n-----END PUBLIC KEY-----\n"
+        );
+        assert_eq!(packaging("catmail-feed.pem"), pem);
+    }
+
+    #[test]
+    fn the_packaging_checks_the_feed_where_apps_read_it() {
+        let script = packaging("update-windows-feed.sh");
+        assert!(script.contains(&format!("\nurl={URL}\n")));
     }
 
     #[test]

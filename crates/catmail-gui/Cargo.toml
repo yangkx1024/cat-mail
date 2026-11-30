@@ -26,6 +26,11 @@ url.workspace = true
 nsh-core.workspace = true
 nsh-base = { workspace = true, features = ["rich-editor"] }
 
+# For the Windows executable alone (the build script does nothing elsewhere); a build
+# dependency can't be kept to the target's OS.
+[build-dependencies]
+winresource.workspace = true
+
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
 # The headless shell's main thread runs its futures as AppKit's does.
 async-task.workspace = true

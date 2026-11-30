@@ -2,8 +2,9 @@
 
 [← 架构](../architecture.md)
 
-> 状态：macOS 的磁盘映像（Apple 芯片）、Linux 的 Flatpak（自己的仓库，能自动更新，应用里提示更新）和 Linux、macOS
-> 的 CLI tar.gz 已实现；Windows 的打包是 M6 余下的部分（#422：应用内更新和更新源的签名已实现，安装包和发布还没有）。
+> 状态：macOS 的磁盘映像（Apple 芯片）、Linux 的 Flatpak（自己的仓库，能自动更新，应用里提示更新）、Windows 的
+> 安装包（Velopack，自己签名的更新源，能增量更新）和三个平台的 CLI 已实现。Windows 的安装、更新、卸载还要在
+> 真机上验证（#422）。
 
 ## Linux
 
@@ -230,8 +231,6 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 
 ## Windows
 
-> 进行中（#422）：下面是已经定下、应用里已经实现的部分；安装包（`packaging/windows/`）和发布流程随后补上。
-
 图形界面用 [Velopack](https://velopack.io) 打包：`Setup.exe` 按用户装到 `%LocalAppData%\catmail`，不要管理员权限；
 之后从 catmail 自己的更新源更新，支持增量包。应用这边怎么发现、下载、安装和卸载见
 [后台运行](background.md#更新windows)。
@@ -257,7 +256,64 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 - 同一个更新源也替 Velopack 下载包，用系统的证书库（和收发信一样，`rustls-platform-verifier`）：Velopack 自己的
   下载只认 webpki-roots，装了自己根证书的公司代理下会失败。也不带 Velopack 加在请求上的版本号和 id。
 - Velopack 用 1.3 的预发布版：最新正式版 1.2 带着有公告的 zip 8 和没人维护的 derivative，`cargo deny` 过不了。
-  crate 和打包用的 `vpk` 要同一个版本，一起升级。
+  crate 和打包用的 `vpk` 要同一个版本，一起升级：打包脚本按 `Cargo.lock` 里 velopack 的版本装 vpk。
+- 第一版没有 Authenticode 签名：下载的 `Setup.exe` 会被 SmartScreen 拦（"更多信息 → 仍要运行"），应用自己下载的
+  更新不经过它。以后有了证书，给 `vpk pack` 加 `--signTemplate` 或 `--azureTrustedSignFile`。
+
+### 构建：`build-windows.sh`
+
+`packaging/windows/build-windows.sh` 在 Windows 上（Git Bash，MSVC）构建 release 的 `catmail-gui` 和 `catmail`，
+架构是本机的：CI 里 x86_64 在 `windows-latest` 上、aarch64 在 `windows-11-arm` 上各构建一份。
+
+- **C 运行库静态链接**（`-C target-feature=+crt-static`，cc crate 编的 SQLite、ring 也跟着用 `/MT`）：机器上不用有
+  Visual C++ 运行库。Velopack 能在安装前装它（`--framework vcredist…`），但那要管理员权限。WebView2 的 loader 是
+  webview2-com 静态链进去的，不用带 `WebView2Loader.dll`；WebView2 运行时本身由 `Setup.exe` 补装（见下）。脚本用
+  rustup 的 `llvm-objdump`（`llvm-tools` 组件）检查两个 exe 的架构，以及它们只加载 Windows 自带的 DLL。
+- **图标**：resvg（固定版本，读 `build-dmg.sh` 里的，两个平台一致）把 `catmail-light.svg` 画成 16–256 像素的 PNG，脚本拼成
+  `catmail.ico`（Vista 起 Windows 认 PNG 格式的图标图像）。Windows 的图标铺满方块，不像 macOS 留边。
+- **exe 的资源**：`catmail-gui` 的 `build.rs` 用 winresource（MSVC 用 rc.exe，MinGW 用 windres）编进版本信息，
+  `ProductName` 和 `FileDescription` 是 `catmail`（任务管理器、"打开方式"显示的名字）；`CATMAIL_WINDOWS_ICON`
+  指着 `.ico` 时把它作为图标组 1 编进去：资源管理器、开始菜单的快捷方式、任务栏都显示它，nsh 的窗口类也读图标组 1。
+  开发构建没有这个变量，只有版本信息，窗口的图标照旧由应用启动时写的 `.ico` 给（`system::app_icon`）；toast
+  的图标一直是那个文件。
+- 再跑一次：图标的字节没变就不重写（`build.rs` 跟着它的修改时间重编 exe）；用 `--target` 构建，静态链接的产物在
+  `target/<目标>/release`，构建脚本、过程宏和平常的 release 构建共用，切换不用整个重编。
+- 产出：`target/windows/catmail-<版本>-<架构>/`，里面 `app/` 是装好后 `current\` 里的东西（`catmail-gui.exe` 和
+  许可证），旁边是 `catmail.ico`；CLI 是 `catmail-<版本>-<架构>-windows.zip`（`catmail.exe` 和许可证，用 Windows
+  自带的 tar 打 zip，Git Bash 的 tar 不会）。CLI 不放进安装包：放进去也不在 PATH 里，而且 `Update.exe` 安装前会
+  结束安装目录里所有的进程，正在跑的 `catmail serve` 会被它杀掉。
+
+### 安装包和更新源：`update-windows-feed.sh`
+
+`packaging/windows/update-windows-feed.sh <feed> <build>...` 把构建加进更新源的本地副本（空目录就是新建一个），
+每个构建打进它架构的通道。vpk 在 Linux 上也能打 Windows 的包（`vpk [win] pack`），CI 里在 `ubuntu-24.04` 上跑，
+两个架构一起。
+
+- `vpk pack` 的参数：`--packId catmail`、`--aumid`（见上），`--mainExe catmail-gui.exe`，`--icon`（`Setup.exe` 和
+  "已安装的应用"里的图标），`--channel` 和 `--runtime` 是 `win-x64` 或 `win-arm64`，`--packAuthors` 和 AppStream
+  元数据的开发者一样。`--framework webview2`：少数没有 WebView2 运行时的 Windows 10 上，安装前先装它。
+  `--shortcuts StartMenuRoot`：只在开始菜单建快捷方式，不放桌面。`--noPortable`：不出便携版，开机启动和 toast
+  都把 exe 的路径写进注册表，目录一搬就失效。`CATMAIL_RELEASE_NOTES` 是这个版本的说明（Markdown），写进包和
+  更新源。
+- 出来的是完整包 `catmail-<版本>-<通道>-full.nupkg`、从前一个版本算的增量包 `…-delta.nupkg`、更新源
+  `releases.<通道>.json`，和 `Setup.exe`：安装包里就是这个完整包，脚本把它改名成
+  `target/windows/setup/catmail-<版本>-<架构>-setup.exe`。vpk 另写的 `assets.<通道>.json` 和 `RELEASES-<通道>`
+  （给它自己的上传命令和 Squirrel 的旧客户端）删掉。
+- **保留几个版本**：vpk 不合并原来的更新源，而是按目录里有的包重写它，所以本地副本要有所有要保留的包（CI 把 R2
+  上整个 `windows/` 拉下来）。每个通道留最新的四个版本，更早的包打包前删掉，和 Sparkle、Flatpak 一样：前三个版本
+  用增量包更新，更旧的下载完整包。同一个版本重跑时先删掉它的包重打；更新源里已经有更新的版本就失败。
+- **增量链**：Velopack 拿安装目录 `packages\` 里最新的完整包（已装的版本，或下载好还没装的更新）打补丁，套用所有
+  比它新的增量包，不核对第一个是不是从它算的。落后超过三个版本，或者下载好的版本后来从更新源撤掉了，就会把增量包
+  套在不对的文件上。所以应用读更新源时，这个完整包的版本不在里面就去掉增量包，下载完整包（`windows.rs` 的
+  `deltas_from`）。脚本这边保证除了第一个版本，每个版本都有增量包，这样那个版本只要还在更新源里，往后的增量链就是
+  连着的。版本号只能是 `X.Y.Z`：脚本用 `sort -V` 排，和 Velopack 的 semver 只在没有预发布后缀时一致。
+- **签名**：私钥是 `CATMAIL_FEED_KEY` 指的文件，脚本先核对它的公钥就是 `packaging/windows/catmail-feed.pem`（应用
+  编进去的那把，`feed.rs` 的测试核对两者一致），签完再验一遍。`--test-key` 用这次运行临时生成的密钥，只能用在新的
+  更新源上，装好的应用不认它。
+- 脚本还核对更新源列的正好是目录里的包，这个版本排在最前，有旧版本时有它的增量包。
+- `--check <feed>`：经 CDN 读回每个通道的更新源和签名，要和本地的一样、用正式的公钥验得过，最新版本的包都在、
+  长度对。
+- 本地试：vpk 要 .NET SDK（`dotnet tool install` 装进 `target/windows/tools`），签名要 openssl。
 
 ## 发布
 
@@ -274,8 +330,10 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   `ubuntu-24.04-arm` 上各一份未签名的 Flatpak bundle（先关掉 AppArmor 对非特权 user namespace 的限制，flatpak-builder
   的 bwrap 要用），
   `macos-26` 上一份签名、公证过的磁盘映像和 CLI tar.gz（要用 macOS 26 以上的 SDK 链接，窗口才是新系统的样式），
-  以及 Sparkle 的更新包、增量包和 `appcast.xml`。所有平台都构建成功后，`flatpak-repo` job 更新 Flatpak 仓库，
-  最后创建 GitHub release（附 `SHA256SUMS`）。任何一个平台失败都不发布。
+  以及 Sparkle 的更新包、增量包和 `appcast.xml`，`windows-latest` 和 `windows-11-arm` 上各一份 Windows 的构建
+  （`build-windows.sh`）和 CLI zip。所有平台都构建成功后，`flatpak-repo` job 更新 Flatpak 仓库、`windows-feed`
+  job 更新 Windows 的更新源并打出两个架构的 `Setup.exe`，最后创建 GitHub release（附 `SHA256SUMS`）。任何一个
+  平台失败都不发布。
 - **Flatpak 仓库**（`flatpak-repo` job，`release` environment）：
   - 用 `aws s3 sync` 把 R2 上的仓库整个拉下来（`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_ENDPOINT`，
     一个只能读写 `catmail` bucket 对象的 Account API token），导入 `FLATPAK_GPG_PRIVATE_KEY`，对两个架构的
@@ -286,7 +344,16 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   - 它在创建 release 之前：创建失败时，仓库已经比 release 页面新，重跑失败的 job 就行；反过来仓库没更新、
     release 却发了，才是要避免的。
   - PR 和 `build_only` 也跑它（`--test-key`，空的本地仓库），不碰 R2。
-- `publish` 只取名字以 `dist-` 开头的 artifact：构建 job 的未签名 bundle（`flatpak-build-*`）不会混进 release。
+- **Windows 的更新源**（`windows-feed` job，`release` environment，和 `flatpak-repo` 并列）：
+  - 用同一个 R2 token 把 `windows/` 整个拉下来，`WINDOWS_FEED_PRIVATE_KEY` 写进临时文件交给
+    `CATMAIL_FEED_KEY`，对两个架构的构建跑 `update-windows-feed.sh`，再用 `--check` 经 CDN 检查。
+  - 分几遍传回去：先传包，再传签名，再传更新源，最后删掉修剪掉的。更新源列出的包任何时候都在；客户端在两遍
+    之间读到对不上的更新源和签名时，验签失败、不提示，下一次检查（六小时后）就好了。中途失败重跑能接上。
+  - `Setup.exe` 作为 `dist-windows-setup` 进 release，`.nupkg` 和更新源不进（它们在 R2 上）。
+  - `build_only` 用正式的密钥签一个空的本地更新源，不碰 R2，作为 artifact `windows-feed` 上传：放到本地 HTTP
+    服务器上，用 `CATMAIL_UPDATE_FEED` 指过去，就能试从这个构建装上的版本往后更新。PR 用 `--test-key`。
+- `publish` 只取名字以 `dist-` 开头的 artifact：构建 job 的未签名 bundle（`flatpak-build-*`）和 Windows 的构建
+  （`windows-build-*`）不会混进 release。
 - **增量包的旧版本**：`macos` job 构建前，从最近 100 个 release 里按版本号（不按发布时间）从高到低挑出
   三个比这次旧、带 `*-aarch64.app.zip` 的，下载给 `CATMAIL_DELTA_FROM`。还没接 Sparkle 的旧版本没有 zip，
   跳过：它们本来也不会自己更新。`build_only` 也这样挑，构建的版本已经发布过时跳过它自己。
@@ -303,7 +370,7 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   标签已经在了而没有 release：偶发的失败重跑失败的 job（版本 job 的输出会保留），代码的问题就发下一个版本。
 - 推到 main 依赖 main 没有禁止 Actions 推送的保护规则；以后开启分支保护时要允许 `github-actions[bot]`。
 - 改动 `packaging/` 或这个 workflow 的 PR 也构建（用当前版本，不打标签），只作为 artifact 上传，用来在
-  合并前检查打包。PR 拿不到签名的 secrets，macOS 的包是 ad hoc 签名、没有公证的。
+  合并前检查打包。PR 拿不到签名的 secrets，macOS 的包是 ad hoc 签名、没有公证的，两个更新源用临时密钥签。
 - 手动运行时勾上 `build_only`（`gh workflow run release.yml --ref <分支> -f build_only=true`）只构建：
   任何分支都行，用当前版本，不改版本、不打标签、不发布，包作为 artifact 上传。和 PR 走同一条路径；
   同时填了 `version` 会报错。它有自己的 concurrency 组，不会排在发布后面，也不会顶掉排队中的发布。

@@ -1,6 +1,7 @@
 //! The packaging files name the app by [`APP_ID`] too, and can't refer to the constant:
 //! the Flatpak's id, the `.desktop` file's name, the icon and window class it gives, the
-//! AppStream id, the macOS bundle id. Checked here, so a new id can't leave one behind.
+//! AppStream id, the macOS bundle id, the Windows shortcut's AUMID. Checked here, so a new
+//! id can't leave one behind.
 
 use std::fs;
 use std::path::PathBuf;
@@ -85,6 +86,17 @@ fn the_macos_bundle_id_is_the_id() {
         &[format!(
             "<key>CFBundleIdentifier</key>\n\t<string>{APP_ID}</string>"
         )],
+    );
+}
+
+/// The AUMID of the Start menu's shortcut, which nsh registers the app's toasts under and
+/// the taskbar groups its windows by (the packId, the installation's directory, isn't the
+/// id on purpose: nsh keeps the web views' data in a directory named by it).
+#[test]
+fn the_windows_shortcut_is_the_app_by_its_id() {
+    says(
+        "packaging/windows/update-windows-feed.sh",
+        &[format!(" --aumid {APP_ID} ")],
     );
 }
 

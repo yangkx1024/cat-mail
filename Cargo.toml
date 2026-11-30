@@ -180,6 +180,10 @@ uuid = { version = "1.28", features = ["v4"] }
 # derivative; 1.3 has neither. Move to 1.3.0 once it's out. `public-utils` for the
 # manifest type a source of our own (the signed feed) is handed.
 velopack = { version = "=1.3.39-g8d2844f", features = ["public-utils"] }
+# The Windows executable's version resource and icon (catmail-gui's build script): rc.exe
+# with MSVC, windres with MinGW. Without the toml feature, which only reads
+# `package.metadata` the script doesn't use.
+winresource = { version = "0.1.34", default-features = false }
 # catmail-gui's Win32 shell: its message loop and window, Ctrl+Q and the computer
 # waking; catmail-frontend's single-instance handoff letting the app take the focus,
 # opening at login (the registry), and the processes an update would stop (Tool Help).
