@@ -58,6 +58,16 @@ pub fn show() {
     }
 }
 
+/// Whether the notification called `id` is the update's reminder: if so, a press of it
+/// shows the update, on the main thread. From any thread.
+pub fn pressed(id: &str) -> bool {
+    let reminder = id == REMINDER;
+    if reminder {
+        super::invoke(show);
+    }
+    reminder
+}
+
 /// Starts Sparkle's updater, if the app is bundled with Sparkle and a feed: else there is
 /// nothing to update, and no menu item to show. Never dropped: the menu item doesn't
 /// retain its target.
@@ -120,7 +130,6 @@ pub fn start(mtm: MainThreadMarker) -> Option<&'static Updater> {
         _reminders: reminders,
     }));
     STARTED.set(Some(updater));
-    super::notifications::on_click(REMINDER, show);
     Some(updater)
 }
 

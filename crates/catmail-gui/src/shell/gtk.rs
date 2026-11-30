@@ -3,8 +3,6 @@
 //! on the session bus, SIGHUP and SIGINT, the press that takes the focus off a text field,
 //! and a window taking the focus with an activation token.
 
-use std::time::Duration;
-
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
 
 /// Before nsh's `run_app`: nothing, GTK's application is nsh's.
@@ -56,6 +54,11 @@ pub fn launched_at_login() -> bool {
     false
 }
 
+/// Whether the toolkit takes a press of the notification called `id`: none is its own.
+pub fn notification_pressed(_id: &str) -> bool {
+    false
+}
+
 /// Owns the app id on the session bus, where the desktop looks for the app when one of
 /// its notifications is clicked: the portal (in a Flatpak) and GNOME Shell call
 /// `org.freedesktop.Application.ActivateAction` there. nsh's `NON_UNIQUE` app exports
@@ -87,11 +90,6 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 /// Runs `f` on the main thread, from any.
 pub fn invoke(f: impl FnOnce() + Send + 'static) {
     glib::MainContext::default().invoke(f);
-}
-
-/// Runs `f` on the main thread once `delay` is over.
-pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
-    glib::timeout_add_local_once(delay, f);
 }
 
 /// The app runs on with no window: nothing changes, the tray's item was there already.

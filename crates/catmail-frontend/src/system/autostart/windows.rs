@@ -93,7 +93,7 @@ impl Keys<'_> {
         let command = command(exe)?;
         // Not written again as it is: a program the key started shouldn't write to it.
         if read_string(self.run, crate::APP_ID)?.as_deref() != Some(command.as_str()) {
-            write_string(self.run, Some(crate::APP_ID), &command)?;
+            write_string(self.run, crate::APP_ID, &command)?;
         }
         Ok(())
     }

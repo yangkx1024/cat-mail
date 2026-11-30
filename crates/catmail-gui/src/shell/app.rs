@@ -93,12 +93,14 @@ pub fn run(
         requests,
         hidden,
     });
-    (parts.launching)();
     toolkit::launching();
     let options = AppOptions {
         title: APP_NAME.to_owned(),
         app_id: APP_ID.to_owned(),
         appearance: appearance(&settings()),
+        // Its windows' and its toasts': the executable has none of its own.
+        #[cfg(windows)]
+        icon: toolkit::icon(),
         // With `--background`, the Dock icon doesn't flash up first (a login's launch is
         // only known once it has finished). Showing a window makes the app regular,
         // whatever the launch. Not accessory for every launch: the bundle's Dock icon is
@@ -153,6 +155,16 @@ pub(super) fn Catmail() -> impl IntoElement {
     on_app_quit(|| {
         finish();
         async {}
+    });
+    // The notifications the user presses, nsh's: the one that launched the app first, kept
+    // until now. On Linux they are GLib's, and their presses come as an action instead.
+    spawn(async {
+        loop {
+            let id = next_notification_press().await;
+            if !toolkit::notification_pressed(&id) {
+                (parts().notification_pressed)(&id);
+            }
+        }
     });
     restyle();
     spawn(async {

@@ -1,16 +1,14 @@
 //! The shell's main thread on Win32 (Windows): nsh's UI thread, whose message loop
-//! `run_app` runs, with a hidden window of the shell's on it for the main thread's work
-//! (its jobs and timers), which any thread can wake it with; and Ctrl+Q, which nsh's
-//! Windows backend has only on an application menu's Quit item (a menu bar).
+//! `run_app` runs, with a hidden window of the shell's on it for the main thread's jobs,
+//! which any thread can wake it with; Ctrl+Q, which nsh's Windows
+//! backend has only on an application menu's Quit item (a menu bar); and the app's icon,
+//! which nsh takes as a file ([`icon`], `catmail_frontend::system::app_icon`).
 
 // Win32 is C: its windows are made and sent messages with `unsafe`.
 #![allow(unsafe_code)]
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,9 +17,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, HWND_MESSAGE, KillTimer, MSG, PM_REMOVE,
-    PostMessageW, RegisterClassExW, SetTimer, SetWindowsHookExW, WH_GETMESSAGE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_KEYDOWN, WM_NULL, WM_TIMER, WNDCLASSEXW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, HWND_MESSAGE, MSG, PM_REMOVE, PostMessageW,
+    RegisterClassExW, SetWindowsHookExW, WH_GETMESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_KEYDOWN, WM_NULL, WNDCLASSEXW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -57,12 +55,6 @@ static JOBS: Mutex<Jobs> = Mutex::new(Jobs {
     queue: Vec::new(),
     posted: false,
 });
-
-thread_local! {
-    /// What [`after`] put off, by the timer's id.
-    static TIMERS: RefCell<HashMap<usize, Box<dyn FnOnce()>>> = RefCell::default();
-    static NEXT_TIMER: Cell<usize> = const { Cell::new(1) };
-}
 
 /// Before nsh's `run_app`, on the first thread, which isn't the UI thread: Ctrl+C and
 /// Ctrl+Break in a console quit.
@@ -127,13 +119,24 @@ pub fn launched_at_login() -> bool {
     false
 }
 
+/// Whether the toolkit takes a press of the notification called `id`: none is its own.
+pub fn notification_pressed(_id: &str) -> bool {
+    false
+}
+
 /// The app runs on with no window: nothing changes.
 pub fn resident() {}
+
+/// The app's icon file, for nsh's windows and toasts, kept next to the settings: `None`
+/// without a config directory. Before nsh's `run_app`.
+pub fn icon() -> Option<std::path::PathBuf> {
+    catmail_frontend::system::app_icon::file(&super::config_dir()?)
+}
 
 /// nsh's focusing brings the window in front; activation tokens are Wayland's.
 pub fn presented(_activation_token: Option<&str>) {}
 
-/// A message-only window, never shown: what wakes the main thread, and holds its timers.
+/// A message-only window, never shown: what wakes the main thread.
 fn open_shell_window() -> windows::core::Result<()> {
     // SAFETY: the class and window are made once, on the main thread, with valid strings.
     unsafe {
@@ -183,16 +186,6 @@ unsafe extern "system" fn shell_proc(
             }
             LRESULT(0)
         }
-        WM_TIMER => {
-            let id = wparam.0;
-            // SAFETY: the shell's own timer.
-            let _ = unsafe { KillTimer(Some(hwnd), id) };
-            let due = TIMERS.with_borrow_mut(|timers| timers.remove(&id));
-            if let Some(f) = due {
-                f();
-            }
-            LRESULT(0)
-        }
         // SAFETY: the default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
@@ -231,22 +224,6 @@ fn post_jobs() {
     }
 }
 
-/// Runs `f` on the main thread once `delay` is over.
-pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
-    let Some(shell) = shell_window() else {
-        return;
-    };
-    let id = NEXT_TIMER.replace(NEXT_TIMER.get() + 1);
-    TIMERS.with_borrow_mut(|timers| timers.insert(id, Box::new(f)));
-    // `USER_TIMER_MAXIMUM`, some 24 days, at most.
-    let ms = delay.as_millis().min(0x7FFF_FFFF) as u32;
-    // SAFETY: a timer on the shell's window, on its thread.
-    if unsafe { SetTimer(Some(shell), id, ms, None) } == 0 {
-        tracing::warn!(?delay, "couldn't set a timer");
-        TIMERS.with_borrow_mut(|timers| timers.remove(&id));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -257,7 +234,7 @@ mod tests {
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
     };
 
-    use super::{WM_JOBS, after, invoke, shell_window, started};
+    use super::{WM_JOBS, invoke, shell_window, started};
 
     static DONE: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 
@@ -266,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn jobs_and_timers_run_on_the_thread_of_the_shells_window() {
+    fn jobs_run_on_the_thread_of_the_shells_window() {
         // Asked before the window is there: it waits for it.
         std::thread::spawn(|| invoke(|| done("job from before")))
             .join()
@@ -279,11 +256,9 @@ mod tests {
         std::thread::spawn(|| invoke(|| done("job from another thread")))
             .join()
             .unwrap();
-        after(Duration::from_millis(50), || done("later"));
-        after(Duration::ZERO, || done("soon"));
-        // As nsh's loop does, until all four ran.
+        // As nsh's loop does, until both ran.
         let until = Instant::now() + Duration::from_secs(5);
-        while DONE.lock().unwrap().len() < 4 && Instant::now() < until {
+        while DONE.lock().unwrap().len() < 2 && Instant::now() < until {
             let mut msg = MSG::default();
             // SAFETY: taking this thread's messages and dispatching them.
             unsafe {
@@ -295,12 +270,7 @@ mod tests {
         }
         assert_eq!(
             *DONE.lock().unwrap(),
-            [
-                "job from before",
-                "job from another thread",
-                "soon",
-                "later"
-            ]
+            ["job from before", "job from another thread"]
         );
     }
 }

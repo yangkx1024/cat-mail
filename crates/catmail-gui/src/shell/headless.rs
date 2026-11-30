@@ -6,10 +6,8 @@
 //! closing them and quitting. What only a platform has (signals, the tray, the session
 //! bus) isn't here.
 
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -29,14 +27,6 @@ type Job = Box<dyn FnOnce() + Send>;
 /// The queue of the main thread running, or of the last one.
 static QUEUE: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
-/// What [`after`] put off, by when and in order.
-type Timers = BTreeMap<(Instant, u64), Box<dyn FnOnce()>>;
-
-thread_local! {
-    static TIMERS: RefCell<Timers> = RefCell::default();
-    static NEXT_TIMER: Cell<u64> = const { Cell::new(0) };
-}
-
 pub fn launching() {}
 
 pub fn started() {}
@@ -45,43 +35,23 @@ pub fn launched_at_login() -> bool {
     false
 }
 
+pub fn notification_pressed(_id: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn icon() -> Option<std::path::PathBuf> {
+    None
+}
+
 pub fn resident() {}
 
 pub fn presented(_activation_token: Option<&str>) {}
 
 /// Runs the main thread's loop on this thread until the queue is dropped.
 fn run_main_loop(jobs: mpsc::Receiver<Job>) {
-    loop {
-        let next = run_due_timers();
-        let job = match next {
-            Some(at) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        match job {
-            Ok(f) => f(),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-}
-
-/// Runs the timers that are due: when the next is, if any is left.
-fn run_due_timers() -> Option<Instant> {
-    loop {
-        let now = Instant::now();
-        let due = TIMERS.with_borrow_mut(|timers| {
-            let timer = timers.first_entry()?;
-            let (at, _) = *timer.key();
-            Some(if at <= now {
-                Ok(timer.remove())
-            } else {
-                Err(at)
-            })
-        });
-        match due? {
-            Ok(f) => f(),
-            Err(at) => return Some(at),
-        }
+    while let Ok(job) = jobs.recv() {
+        job();
     }
 }
 
@@ -104,12 +74,6 @@ pub fn invoke(f: impl FnOnce() + Send + 'static) {
         // Gone once the loop is over: as on a platform, what comes later never runs.
         let _ = queue.send(Box::new(f));
     }
-}
-
-/// Runs `f` on the main thread once `delay` is over.
-pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
-    let n = NEXT_TIMER.replace(NEXT_TIMER.get() + 1);
-    TIMERS.with_borrow_mut(|timers| timers.insert((Instant::now() + delay, n), Box::new(f)));
 }
 
 /// Whether `done` holds within `timeout`, checked every few milliseconds: for what has no
@@ -166,12 +130,8 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Starts the app, with `main_window` the main window's view, on the test's turn.
-    pub fn start(
-        client: MailClient,
-        main_window: fn() -> nsh_core::prelude::AnyElement,
-        _turn: &Turn,
-    ) -> Self {
+    /// Starts the app made of `parts`, on the test's turn.
+    pub fn start(client: MailClient, parts: Parts, _turn: &Turn) -> Self {
         super::reset();
         lock(&super::app::OPENED).clear();
         let (queue, jobs) = mpsc::channel();
@@ -180,13 +140,7 @@ impl Desktop {
             .name("catmail-main".into())
             .spawn(move || run_main_loop(jobs))
             .expect("the main thread starts");
-        super::app::launch_for_test(Parts {
-            main_window,
-            launching: || {},
-            started: || {},
-            engine_opened: || {},
-            engine_opened_in_app: || {},
-        });
+        super::app::launch_for_test(parts);
         crate::engine::opened_with(Ok(client));
         let environment = Environment {
             // Dialogs show at once, not sliding in.

@@ -112,19 +112,6 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
     "objc2-foundation",
     "SMAppService",
 ] }
-# New mail's notifications on macOS (`UNUserNotificationCenter`). The version of the other
-# objc2 crates.
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
-    "std",
-    "block2",
-    "UNNotification",
-    "UNNotificationContent",
-    "UNNotificationRequest",
-    "UNNotificationResponse",
-    "UNNotificationSound",
-    "UNNotificationTrigger",
-    "UNUserNotificationCenter",
-] }
 # The keys in the reader's image URLs, and Content-IDs in `cid:` URLs. The version `url`
 # uses.
 percent-encoding = "2.3.2"
@@ -133,8 +120,11 @@ pollster = "1"
 # ring configuration (`use_preconfigured_tls`), no native-tls, no HTTP/2, no system proxy
 # lookup.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-# The pixels of the app's icon for Windows' toasts: nsh-core's resvg.
+# The pixels of the app's icon on Windows (its windows', its toasts'): nsh-core's resvg.
 resvg = { version = "0.48", default-features = false }
+# Packs those pixels into an `.ico` file; the version nsh uses, with only the ICO codec
+# (and the PNG one it takes).
+image = { version = "0.25.10", default-features = false, features = ["ico"] }
 # Reads iTerm2 color schemes (XML property lists).
 quick-xml = "0.42.0"
 rcgen = "0.14"
@@ -173,24 +163,17 @@ unicode-width = "0.2.2"
 # The URL parser ammonia uses; the sanitizer's own checks must agree with it.
 url = "2.5.9"
 uuid = { version = "1.28", features = ["v4"] }
-# catmail-gui's Win32 shell: its message loop and window, the windows' subclasses, the
-# session ending and the computer waking; catmail-frontend's single-instance handoff
-# letting the app take the focus, the toasts (WinRT) and their COM class,
-# and opening at login (the registry). The version nsh's Windows platform uses.
+# catmail-gui's Win32 shell: its message loop and window, Ctrl+Q and the computer
+# waking; catmail-frontend's single-instance handoff letting the app take the focus, and
+# opening at login (the registry). The version nsh's Windows platform uses.
 windows = { version = "0.62", features = [
-    "Data_Xml_Dom",
-    "UI_Notifications",
     "Win32_Foundation",
-    "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Notifications",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# What `windows`' `#[implement]` expands to: the toasts' COM class.
-windows-core = "0.62"
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
 # (notifications, the keyring), its blocking calls on async-io.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
@@ -212,10 +195,9 @@ strip = true
 [workspace.lints.rust]
 # Not forbid, which a crate couldn't loosen: catmail-frontend's `memory` module calls
 # malloc_trim, its macOS login item (`autostart`) ServiceManagement, its single-instance
-# handoff (`instance`), Windows toasts (`notifications`) and login item Win32 and COM;
-# catmail-gui's AppKit shell, its wake observer (`wake`) and its new-mail notifications
-# (`new_mail/macos.rs`, UserNotifications) are Objective-C too, and its Win32 shell and
-# Windows wake observer call Win32. Every other crate forbids it at its root.
+# handoff (`instance`) and Windows login item Win32; catmail-gui's AppKit shell and its
+# wake observer (`wake`) are Objective-C too, and its Win32 shell and Windows wake
+# observer call Win32. Every other crate forbids it at its root.
 unsafe_code = "deny"
 
 [workspace.lints.clippy]

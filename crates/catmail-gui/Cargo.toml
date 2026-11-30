@@ -64,16 +64,13 @@ objc2-foundation = { workspace = true, features = [
     "block2",
     "NSArray",
     "NSBundle",
-    "NSError",
     "NSNotification",
     "NSOperation",
     "NSString",
     "NSUserDefaults",
 ] }
-objc2-user-notifications.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-resvg.workspace = true
 nsh-platform-windows.workspace = true
 async-task.workspace = true
 ctrlc.workspace = true

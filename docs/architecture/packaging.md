@@ -144,7 +144,7 @@ catmail.app/Contents/
   `minos` 是 12.0，并且只链接 `/System/Library` 和 `/usr/lib` 下的库：从 Homebrew 或 Nix 链进来的库
   在用户的 Mac 上没有。
 - **为什么一定要 bundle。** 没有 bundle 时菜单栏显示可执行文件名、Dock 没有图标；系统通知
-  （`UNUserNotificationCenter`）在 bundle 外会让进程崩溃，macOS 的新邮件通知因此只能在 bundle 里做；
+  （`UNUserNotificationCenter`）在 bundle 外会让进程崩溃，nsh 在那里不碰它，新邮件通知因此只在 bundle 里有；
   LaunchServices 也按 bundle 把再次打开交给已在运行的那个（见[后台运行](background.md#单实例与唤起)）。bundle id 是 `net.yangkx.catmail`，与 `APP_ID`
   和数据目录的限定名相同。
 - **图标**由 `catmail-light.svg` 渲染（resvg，从 crates.io 装固定版本；CI 按版本缓存装好的 `resvg`，PR 写的
@@ -176,7 +176,8 @@ catmail.app/Contents/
       之后从托盘打开窗口（`Window::present` 从 accessory 切回 regular）也会显示。用户看过、装了、跳过或
       出错时撤掉通知（`standardUserDriverDidReceiveUserAttentionForUpdate:`、`standardUserDriverWillFinishUpdateSession`）。
     - 不让发通知（没授权，或者引擎没打开过、还没问过）时，直接显示 Sparkle 的窗口，和以前一样：不然更新就没人看得到了。
-    - 和新邮件的通知走同一个通知中心（`shell/appkit/notifications.rs`）：更新器启动时认领 identifier `update` 的点击。
+    - 提醒是 nsh 的通知（id 是 `update`，不响），和新邮件的一样经应用的根发出、撤掉；点击由根交给
+      工具包（`appkit::notification_pressed` → `updater::pressed`），回到主线程显示 Sparkle 的窗口。
     - 手动"Check for Updates…"总由 Sparkle 自己显示。
   - 安装时 Sparkle 用 `NSRunningApplication terminate` 让应用退出，和 Dock 的 Quit 一样走
     `applicationShouldTerminate:`（[退出](background.md#退出)）：写信窗口先存好；有一个关不了时退出取消，

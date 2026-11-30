@@ -76,7 +76,7 @@ src/
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
     tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
                    portal 的亮暗
-    new_mail/      新邮件的系统通知：mod.rs 攒与重读；linux.rs GNotification，macos.rs UserNotifications
+    new_mail/      新邮件的系统通知，在应用的根里：mod.rs 攒与重读、macOS 和 Windows 用 nsh 的通知；linux.rs GNotification
     wake.rs        系统唤醒：告诉引擎重新连接并立即同步（logind、NSWorkspace）
   web/             mod.rs 邮件 HTML 的 web view 与图片应答（读信区和写信引文共用）；sideways.rs 自定义横向滚动条
                    （页面：CSP、注入脚本和消息协议在 catmail_frontend::html）
@@ -98,10 +98,13 @@ src/
 那时的 `run_app` 一个视图一个窗口、关窗就结束。评估与迁移见 #413。
 
 - **两个线程**：nsh 的引擎线程跑根和所有窗口：开关窗口、退出流程、常驻、设置与主题的应用、后来的启动交来的请求。
-  工具包的主线程（平台的 UI 线程，`run_app` 在上面跑主循环）跑窗口外的部分：通知、唤醒、Flatpak 的更新、
-  MCP 服务跟随设置。托盘是 nsh 的，在根里（`Parts::engine_opened_in_app`）。主线程经 `shell::in_app`（一个队列，根
+  工具包的主线程（平台的 UI 线程，`run_app` 在上面跑主循环）跑窗口外、只有工具包有的部分：唤醒、Flatpak 的更新、
+  MCP 服务跟随设置、Linux 的 `GNotification`。托盘和新邮件通知在根里（`Parts::engine_opened_in_app`），通知的点击
+  也在根里听（`next_notification_press`）。主线程经 `shell::in_app`（一个队列，根
   启动后由它的任务来取，之前交的排着）请应用做事（`show_at`、信号、Linux 托盘的亮暗变化）；应用经 `toolkit::invoke` 或
-  nsh 的 `run_on_main_thread` 请主线程做事。
+  nsh 的 `run_on_main_thread` 请主线程做事。两者有意并存：nsh 的只能在引擎线程上调、等这一轮提交之后才跑，宿主没有
+  自己的主线程时（无头测试）就在引擎线程上跑；`shell::on_main` 走工具包的队列，哪个线程都能调，测试里落到测试的
+  主线程上，要在那里 `shell::spawn` 的（`engine_opened`、MCP 服务）只能用它。
 - **窗口自己的状态**：所有窗口共用一个引擎，nsh 的 `global` 是整个应用一份。视图的状态用 `shell::local`：窗口内容的
   context 里一个类型一个 signal，随窗口的内容销毁。写信窗口之间、写信窗口和主窗口之间不串（字段、通知、开着的对话框
   的计数），主窗口关了再开也从头开始，和以前一个窗口一个引擎时一样。
@@ -123,12 +126,13 @@ src/
   - Linux：在会话总线上占用 app id（通知的点击，见[后台运行](background.md#单实例与唤起)）、SIGHUP 和 SIGINT、输入框
     失焦（每个 `gtk::Window` 一个 capture 阶段的手势，`window-added` 时装上）、后来的启动带来的激活令牌（按标题
     找到主窗口，`set_startup_id`；托盘给的令牌 nsh 自己用）。⚠️ 都从 `gio::Application::default()` 拿 nsh 建的 GTK 对象。
-  - macOS：`run_app` 之前装好通知的 delegate、启动 Sparkle、Ctrl+C 的处理、输入框失焦的事件 monitor，并观察
+  - macOS：`run_app` 之前启动 Sparkle、装好 Ctrl+C 的处理、输入框失焦的事件 monitor，并观察
     `NSApplicationDidFinishLaunchingNotification`（这时启动的 Apple Event 还是当前的，判断是不是登录启动）；常驻时切到
     Accessory，窗口显示时切回 Regular（`resident`、`presented`），`--background` 由 `AppOptions::activation_policy` 一开始
     就是 Accessory。主线程的 future 用 `async-task` 跑在主 dispatch queue 上。
-  - Windows：nsh 的 UI 线程上一个 message-only 窗口，别的线程交给主线程的事和定时器挂在它上面（`invoke`、`after`）；
+  - Windows：nsh 的 UI 线程上一个 message-only 窗口，别的线程交给主线程的事挂在它上面（`invoke`）；
     它建好之前交来的事排着队，建好后一起跑。Ctrl+C（debug 构建的控制台）。release 构建是 GUI 子系统，不开控制台窗口。
+    `run_app` 之前把应用图标的 `.ico`（`catmail_frontend::system::app_icon`）交给 `AppOptions::icon`（窗口和 toast 的，见[后台运行](background.md#系统通知)）。
 - ⚠️ **文字大小**的设置现在不生效：nsh 只在嵌入的 `AppView` 上有 `set_font_scale`，`run_app` 不把视图交给应用。
 - **输入框失焦**：在输入框外按下时把焦点从输入框拿走，像浏览器那样，否则作用于邮件的单键（E、X、L）到不了
   视图。nsh 把焦点留在输入框里，Linux 和 macOS 各用一个事件 monitor 补上（应由 nsh 提供，#248）。
@@ -557,7 +561,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   `settings.json.bad`。文件读不了（或者复制不了）的这次运行不写回。写回时把设置合并进读到的那个对象，
   不认识的键（更新的版本加的设置，包括嵌套在 `mcp` 里的）原样留着。
 - 配置目录（设置文件所在的目录）只由外壳持有（它的 `SettingsFile`）。别的部分要在里面放东西时（MCP 的 token、
-  主题、Flatpak 开机启动记下的答复、Windows 通知的图标），外壳把目录作为参数交给它们（`shell::config_dir`、
+  主题、Flatpak 开机启动记下的答复、Windows 上应用的图标），外壳把目录作为参数交给它们（`shell::config_dir`、
   `tokens`、`themes_dir`）。`catmail-frontend` 不再存一份全局变量，所以只有这一种取法。
 - 设置和主题是进程级的（`shell/`）：窗口的视图和窗口外的部分都读，设置对话框从主窗口改。改了就写回文件，
   所有窗口（包括写信窗口）随之更新：应用的根跟随设置，把主题设成 nsh 的 token（`set_tokens`）、外观
@@ -658,3 +662,5 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   托盘项的取名（`org.kde.StatusNotifierItem-<pid>-<n>`）或第一次的序号，Flatpak 里的托盘就不显示。
 - longbridge/nsh#3685（Linux 托盘跟着系统的亮暗重涂模板）修了以后，去掉 `system/tray/linux.rs` 对 portal
   `color-scheme` 的跟随。
+- nsh 的 Linux 通知在沙箱里走 portal、GNOME Shell 和 portal 的点击（`ActivateAction`）也回到应用以后，Linux 也换成
+  nsh 的：去掉 `system/new_mail/linux.rs` 和 `gtk.rs` 的 `own_app_id`（见[后台运行 / 系统通知](background.md#系统通知)）。
