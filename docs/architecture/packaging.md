@@ -69,8 +69,8 @@ bundle（`--no-install` 只打 bundle，它不会更新，发布用的见下面�
 由 AI 来开或回复，这个项目做不到。Flatpak 本来就支持任何人托管仓库：Flathub 本身也只是一个签了名的 OSTree
 仓库。
 
-- **托管**：Cloudflare R2 的 bucket `catmail`，绑在 `catmail.yangkx.net` 上，仓库在 `flatpak/` 下（appcast 的
-  转发规则照旧，见下面的"自动更新"）。和 appcast 一样，只有地址写死在装好的 app 里（remote 的配置），所以用自己
+- **托管**：Cloudflare R2 的 bucket `catmail`，绑在 `catmail.yangkx.net` 上，仓库在 `flatpak/` 下（macOS 的更新源在 `macos/`、
+  Windows 的在 `windows/`，见各自的一节）。和 appcast 一样，只有地址写死在装好的 app 里（remote 的配置），所以用自己
   的域名。OSTree 仓库是一个目录，里面是按内容寻址的大量小文件，GitHub release 放不下。
 - **缓存**（Cloudflare 的 Cache Rules，按顺序）：`/flatpak/` 下一律不缓存，`summary`、`summary.idx`、`config`、
   `refs/`、`delta-indexes/` 每次发布都会变；之后一条让 `objects/`、`summaries/` 在边缘缓存一年，它们按内容命名，
@@ -187,9 +187,11 @@ catmail.app/Contents/
   - 放进 bundle 时删掉 XPC 服务（只有进沙盒的 app 用），用 `ditto --arch arm64` 拷，可执行文件只留 arm64，和 app 一样。
   - GUI 不链接它，运行时用 `NSBundle` 加载：开发构建和不在 bundle 里的运行没有它也照常运行，上面"只链接
     系统库"的检查也不用改。
-  - 更新源 `SUFeedURL` 是 `https://catmail.yangkx.net/appcast.xml`，不是 GitHub 的地址：只有它写死在发出去的
-    app 里，appcast 里的下载地址每次发布都能换。现在这个地址由 Cloudflare 302 转发到
-    `releases/latest/download/appcast.xml`，安装包放在 GitHub release；要换托管时只改转发和 appcast。
+  - 更新源 `SUFeedURL` 是 `https://catmail.yangkx.net/macos/appcast.xml`（R2 的 `catmail` bucket 的 `macos/` 下），
+    更新包和增量包放在它旁边，和 Flatpak 仓库、Windows 的更新源一样用自己的域名：只有这个地址写死在发出去的
+    app 里，appcast 里的下载地址每次发布都能换。不放 GitHub release：增量包要从旧版本的完整包算，旧版本的包得
+    一直留在一个地方，三个平台的更新也都在 R2 上，一起管。Cloudflare 对 `/macos/` 一律不缓存：appcast 每次发布都
+    变，同一个版本重跑时 zip 和增量包重新公证、签名，字节不同（和 `/windows/` 一样）。
   - `SUPublicEDKey` 是更新包 EdDSA 签名的公钥；私钥在 `release` environment 的 `SPARKLE_ED_PRIVATE_KEY`，
     另有离线备份。私钥丢了，已经装好的版本就再也收不到更新。
   - **更新包和 appcast**：设了 `CATMAIL_UPDATE_KEY`（放私钥的文件）且公证时，脚本在钉好票据之后
@@ -197,11 +199,12 @@ catmail.app/Contents/
     做法），再用 Sparkle 自带的 `generate_appcast` 生成 `appcast.xml` 和增量包，都放在 `target/macos/updates/`。
     不公证的包不出更新：Sparkle 装更新时不经过 Gatekeeper。
     - `generate_appcast` 给完整包和增量包签名，从 app 里读出最低 macOS（`LSMinimumSystemVersion`）和架构写进
-      appcast。只留这个版本的一条（`--maximum-versions 1`）：appcast 每次从头生成，旧版本的条目会用这次
-      release 的下载地址（`CATMAIL_UPDATE_URL`，CI 里是这个标签的 `releases/download/v<版本>/`），是错的；
-      Sparkle 也只看最新的那条。
+      appcast。只留这个版本的一条（`--maximum-versions 1`）：Sparkle 只看最新的那条，目录里的旧
+      zip 只是用来算增量包的（`generate_appcast` 会给它们各列一条，没有说明）。下载地址前缀是 `SUFeedURL`
+      所在的目录。
     - 增量包从 `CATMAIL_DELTA_FROM` 目录里每个旧版本的 `.app.zip` 各算一个（`catmail<新>-<旧>.delta`），
-      没设时只有完整包。旧版本必须是 release 里发布的那个钉了票据的 zip，不能在本地重新构建：这样增量包
+      没设时只有完整包。目录里这次的版本和更新的版本跳过：`build_only` 构建的版本可能已经发布过，旧分支上的
+      版本比更新源里的旧。旧版本必须是更新源里发布的那个钉了票据的 zip，不能在本地重新构建：这样增量包
       打出来的 app 和完整包里的每个字节都一样，离线也能打开。和这次版本相同的 zip 跳过。
     - `CATMAIL_RELEASE_NOTES` 是一个 Markdown 文件，嵌进 appcast（`sparkle:format="markdown"`），Sparkle 的更新
       窗口里显示。
@@ -241,10 +244,9 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   对不上。
 - **更新源**：`https://catmail.yangkx.net/windows/`（R2 的 `catmail` bucket 的 `windows/` 下），每个架构一个通道
   （`win-x64`、`win-arm64`），Velopack 的 `releases.<通道>.json` 和包放在一起。和 appcast、Flatpak 仓库一样，装好的
-  app 里只写死这个地址（`system/update/feed.rs` 的 `URL`），包的名字从更新源读。不像 appcast 那样转发到 GitHub 的
-  `releases/latest/download/`：更新源列着之前版本的增量包，一条增量链横跨好几个 release，`latest` 只有最新那个
-  release 的文件。Cloudflare 对 `/windows/` 一律不缓存（同一个版本重跑，包的字节就不同，和 Flatpak 的 `deltas/`
-  一样）。`CATMAIL_UPDATE_FEED` 换一个更新源（比如本地的 HTTP 服务器），用来试更新，那里的更新源也要用同一把
+  app 里只写死这个地址（`system/update/feed.rs` 的 `URL`），包的名字从更新源读。不放 GitHub release：更新源列着之前
+  版本的增量包，一条增量链横跨好几个 release，`releases/latest/download/` 只有最新那个 release 的文件。
+  Cloudflare 对 `/windows/` 一律不缓存（同一个版本重跑，包的字节就不同，和 Flatpak 的 `deltas/` 一样）。`CATMAIL_UPDATE_FEED` 换一个更新源（比如本地的 HTTP 服务器），用来试更新，那里的更新源也要用同一把
   密钥签。
 - **签名**：Velopack 只核对包的 SHA-256 和更新源里写的一样，更新源本身不签；包也没有 Authenticode 签名。所以
   发布时用一把只给它用的 Ed25519 密钥签 `releases.<通道>.json`，签名（64 字节，`openssl pkeyutl -sign -rawin`
@@ -335,8 +337,9 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   的 bwrap 要用），
   `macos-26` 上一份签名、公证过的磁盘映像和 CLI tar.gz（要用 macOS 26 以上的 SDK 链接，窗口才是新系统的样式），
   以及 Sparkle 的更新包、增量包和 `appcast.xml`，`windows-latest` 和 `windows-11-arm` 上各一份 Windows 的构建
-  （`build-windows.sh`）和 CLI zip。所有平台都构建成功后，`flatpak-repo` job 更新 Flatpak 仓库、`windows-feed`
-  job 更新 Windows 的更新源并打出两个架构的 `Setup.exe`，最后创建 GitHub release（附 `SHA256SUMS`）。任何一个
+  （`build-windows.sh`）和 CLI zip。所有平台都构建成功后，`flatpak-repo` job 更新 Flatpak 仓库、`macos-feed` job
+  更新 macOS 的更新源、`windows-feed` job 更新 Windows 的更新源并打出两个架构的 `Setup.exe`，最后创建 GitHub
+  release（附 `SHA256SUMS`）。任何一个
   平台失败都不发布。
 - **Flatpak 仓库**（`flatpak-repo` job，`release` environment）：
   - 用 `aws s3 sync` 把 R2 上的仓库整个拉下来（`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_ENDPOINT`，
@@ -356,18 +359,25 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   - `Setup.exe` 作为 `dist-windows-setup` 进 release，`.nupkg` 和更新源不进（它们在 R2 上）。
   - `build_only` 用正式的密钥签一个空的本地更新源，不碰 R2，作为 artifact `windows-feed` 上传：放到本地 HTTP
     服务器上，用 `CATMAIL_UPDATE_FEED` 指过去，就能试从这个构建装上的版本往后更新。PR 用 `--test-key`。
-- `publish` 只取名字以 `dist-` 开头的 artifact：构建 job 的未签名 bundle（`flatpak-build-*`）和 Windows 的构建
-  （`windows-build-*`）不会混进 release。
-- **增量包的旧版本**：`macos` job 构建前，从最近 100 个 release 里按版本号（不按发布时间）从高到低挑出
-  三个比这次旧、带 `*-aarch64.app.zip` 的，下载给 `CATMAIL_DELTA_FROM`。还没接 Sparkle 的旧版本没有 zip，
-  跳过：它们本来也不会自己更新。`build_only` 也这样挑，构建的版本已经发布过时跳过它自己。
+- **macOS 的更新源**（`macos-feed` job，`release` environment，和另外两个并列）：
+  - 只有手动运行（发布、`build_only`）有更新包：PR 的包没有公证，不出更新。
+  - 用同一个 R2 token 把 `macos/` 整个拉下来，对 `macos` job 的 `target/macos/updates/`（artifact
+    `macos-updates`）跑 `update-macos-feed.sh`：放进新版本的完整包、增量包和 appcast，留最新三个版本的完整包
+    （下一个版本从它们各算一个增量包），删掉更早的和 appcast 不再列的增量包。更新源里有比这次新的版本时失败；
+    同一个版本重跑时替换它的包（`macos` job 也重跑时，最老的那个旧版本已经删了，少一个增量包，那个版本下载
+    完整包）。再用 `--check` 经 CDN 读回 appcast，要和本地的一样，列的每个包长度都对。
+  - 分几遍传回去：先传包，再传 appcast，最后删掉修剪掉的。appcast 任何时候列的包都在，中途失败重跑能接上。
+  - DMG 照旧进 release，更新包、增量包和 appcast 不进（它们在 R2 上）。
+  - `build_only` 不碰 R2，放进一个空的本地更新源，只为跑一遍脚本：它要发布的就是 artifact `macos-updates`。
+- `publish` 只取名字以 `dist-` 开头的 artifact：构建 job 的未签名 bundle（`flatpak-build-*`）、macOS 的更新包
+  （`macos-updates`）和 Windows 的构建（`windows-build-*`）不会混进 release。
+- **增量包的旧版本**：`macos` job 构建前，从 R2 上的 `macos/` 拉下所有 `*-aarch64.app.zip`（更新源只留三个），
+  交给 `CATMAIL_DELTA_FROM`。挑哪几个由更新源留几个决定，只在 `update-macos-feed.sh` 里。
 - **release notes** 在 `version` job 推完标签后用 GitHub 的 generate-notes 生成一次，同一份既是 release
   页面的说明，也嵌进 appcast，在 Sparkle 的更新窗口里显示。`macos` job 生成 appcast
   时就要用，`publish` 在它之后才跑，所以放在 `version` job；generate-notes 要写权限，而 `macos` job 拿着签名的
   secrets，不给它写权限。
-- release 不是 draft 也不是 prerelease，并标成 latest：装好的 app 读的 `catmail.yangkx.net/appcast.xml`
-  转发到 `releases/latest/download/appcast.xml`，draft 和 prerelease 都不算 latest。发布后 `publish` job
-  读一遍自己域名的更新源，确认里面是这次的版本，不是就失败（release 已经发出去了，失败是提醒去查转发）。
+- release 不是 draft 也不是 prerelease，并标成 latest：README 的下载链接 `releases/latest` 指向它。
 - 全在一次运行里：用 GITHUB_TOKEN 推的标签不会触发别的 workflow，所以不能靠"推标签触发构建"。也就没有
   按标签触发的入口，手动推的标签不会发布。
 - 先打标签再构建，包是从发布的那个提交构建的，日志里的 commit 就是它，不带 `-dirty`。代价是构建失败时
@@ -376,10 +386,11 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 - 改动 `packaging/`、`crates/catmail-gui/build.rs` 或这个 workflow 的 PR 也构建（用当前版本，不打标签），只作为
   artifact 上传，用来在合并前检查打包。只构建改到的平台（`version` job 的 Platforms 一步按 PR 的文件列表定）：
   `packaging/linux/` 是 Linux 的 CLI、Flatpak 和仓库，`packaging/macos/` 是 macOS；`packaging/windows/` 和
-  `build.rs` 是 Windows 的构建和更新源，两个平台共用的 `packaging/resvg.sh` 是 macOS 和 Windows。改了这个 workflow 就全都构建。`flatpak-repo`、`windows-feed` 照样排在所有构建之后，没跑的平台
+  `build.rs` 是 Windows 的构建和更新源，两个平台共用的 `packaging/resvg.sh` 是 macOS 和 Windows。改了这个 workflow 就全都构建。`flatpak-repo`、`macos-feed`、`windows-feed` 照样排在所有构建之后，没跑的平台
   算跳过，不算失败；任何一个失败它们都不跑。手动运行（发布、`build_only`）总是全部构建。PR 拿不到签名的 secrets，macOS 的包是 ad hoc 签名、没有公证的，两个更新源用临时密钥签。
 - 手动运行时勾上 `build_only`（`gh workflow run release.yml --ref <分支> -f build_only=true`）只构建：
   任何分支都行，用当前版本，不改版本、不打标签、不发布，包作为 artifact 上传。和 PR 走同一条路径；
   同时填了 `version` 会报错。它有自己的 concurrency 组，不会排在发布后面，也不会顶掉排队中的发布。
-  macOS 的包照样签名、公证，也出更新包、增量包和 appcast（下载地址是这个版本的标签，没发布时不存在），
-  用来在发布前看 appcast 对不对、配合 `CATMAIL_UPDATE_FEED` 试升级。本地没有签名身份时，要一个能分发的包就用它。
+  macOS 的包照样签名、公证，也出更新包、增量包和 appcast（下载地址是 R2 上的更新源，没发布时那里没有），
+  用来在发布前看 appcast 对不对；配合 `CATMAIL_UPDATE_FEED` 试升级时，把 artifact `macos-updates` 放到那个更新源，
+  appcast 里的下载地址换成它的（EdDSA 签名是包的，换地址不影响）。本地没有签名身份时，要一个能分发的包就用它。
