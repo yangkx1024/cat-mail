@@ -55,9 +55,13 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     use catmail_frontend::system::instance::{self, Claim, Request};
 
     catmail_core::logging::init(&format!(
-        "catmail_gui=info,catmail_frontend=info,{}",
+        "catmail_gui=info,catmail_frontend=info,velopack=info,{}",
         catmail_frontend::settings::mcp::LOG_FILTER
     ));
+    // What Velopack's Update.exe asks of the Windows app it installed: done here, and the
+    // process ends, when it asks for anything.
+    #[cfg(windows)]
+    catmail_frontend::system::update::launching();
     let config = match std::env::var_os("CATMAIL_DATA_DIR") {
         Some(dir) => Config::with_data_dir(dir),
         None => Config::platform_default()?,
@@ -71,6 +75,12 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
         Claim::Handed => return Ok(std::process::ExitCode::SUCCESS),
         Claim::First { lock, requests } => {
             catmail_core::logging::write_file(&config, "gui");
+            // An update downloaded earlier is installed now, the app alone: Update.exe
+            // starts it again once this launch has ended.
+            #[cfg(windows)]
+            if catmail_frontend::system::update::install_downloaded() {
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
             (MailClient::builder_locked(lock), requests)
         }
         // Opening the engine says why.
@@ -85,7 +95,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
         // On the UI thread, nsh's, as soon as it runs. Updates are watched with the engine
         // open or not.
         started: || {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             system::update::start();
         },
         // It hears of wakes.
@@ -96,8 +106,8 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             system::tray::start();
             system::new_mail::start();
         },
-        // Those of new mail show the main window on their message.
-        notification_pressed: system::new_mail::pressed,
+        // The update's shows the main window; those of new mail show it on their message.
+        notification_pressed: system::notification_pressed,
     };
     let settings = config_dir.map(SettingsFile::new);
     let code = shell::run(builder, requests, settings, hidden, parts);

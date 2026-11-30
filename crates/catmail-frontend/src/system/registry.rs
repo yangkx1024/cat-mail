@@ -1,12 +1,12 @@
 //! The current user's registry on Windows (`HKEY_CURRENT_USER`): what opening at login
-//! reads and writes.
+//! reads and writes, and what uninstalling takes away.
 
 use std::io;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::core::HSTRING;
 
@@ -76,6 +76,15 @@ pub fn delete_value(key: &str, name: &str) -> io::Result<()> {
     let error =
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name)) };
     match error {
+        ERROR_FILE_NOT_FOUND => Ok(()),
+        error => win32(error),
+    }
+}
+
+/// Deletes `key`, with its values and the keys under it: done if there is none.
+pub fn delete_tree(key: &str) -> io::Result<()> {
+    // SAFETY: a valid string.
+    match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) } {
         ERROR_FILE_NOT_FOUND => Ok(()),
         error => win32(error),
     }
@@ -157,5 +166,17 @@ mod tests {
         delete_value(&key, "name").unwrap();
         delete_value(&key, "name").unwrap();
         assert_eq!(read_string(&key, "name").unwrap(), None);
+    }
+
+    #[test]
+    fn a_tree_goes_with_the_keys_under_it() {
+        let test = TestKey::new("registry-tree");
+        let (tree, under) = (test.under("tree"), test.under(r"tree\under"));
+        write_string(&tree, "name", "value").unwrap();
+        write_string(&under, "name", "value").unwrap();
+        delete_tree(&tree).unwrap();
+        assert_eq!(read_string(&tree, "name").unwrap(), None);
+        assert_eq!(read_string(&under, "name").unwrap(), None);
+        delete_tree(&tree).unwrap();
     }
 }

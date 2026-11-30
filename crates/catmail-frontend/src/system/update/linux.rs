@@ -456,7 +456,7 @@ mod tests {
             "Progress",
             &[("status", Value::from(2_u32))],
         );
-        assert_eq!(next(), Some(Update::Installed));
+        assert_eq!(next(), Some(Update::Ready));
     }
 
     #[test]
@@ -505,10 +505,7 @@ mod tests {
             "UpdateAvailable",
             &available("a", "b", "b"),
         );
-        assert_eq!(
-            said.recv_timeout(PATIENCE).unwrap(),
-            Some(Update::Installed)
-        );
+        assert_eq!(said.recv_timeout(PATIENCE).unwrap(), Some(Update::Ready));
     }
 
     #[test]

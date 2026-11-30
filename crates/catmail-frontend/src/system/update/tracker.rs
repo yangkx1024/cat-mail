@@ -88,7 +88,7 @@ impl Tracker {
             }
             Progress::Done => {
                 self.commits.local.clone_from(&self.commits.remote);
-                Some(Update::Installed)
+                Some(Update::Ready)
             }
             Progress::Failed { error, message } => Some(Update::Failed(match error.as_str() {
                 NOT_SUPPORTED | SERVICE_UNKNOWN => Failure::Elsewhere,
@@ -108,7 +108,7 @@ impl Tracker {
         if remote != local {
             Some(Update::Available)
         } else if local != running {
-            Some(Update::Installed)
+            Some(Update::Ready)
         } else {
             None
         }
@@ -158,7 +158,7 @@ mod tests {
         // The software center installed it meanwhile.
         assert_eq!(
             tracker.available(commits("a", "b", "b")),
-            Some(Update::Installed)
+            Some(Update::Ready)
         );
         // Installed, and the repository has a newer one still: installing it comes first.
         assert_eq!(
@@ -188,11 +188,11 @@ mod tests {
             tracker.available(commits("a", "a", "b")),
             Some(Update::Installing(None))
         );
-        assert_eq!(tracker.progress(Progress::Done), Some(Update::Installed));
+        assert_eq!(tracker.progress(Progress::Done), Some(Update::Ready));
         // The monitor's next check agrees.
         assert_eq!(
             tracker.available(commits("a", "b", "b")),
-            Some(Update::Installed)
+            Some(Update::Ready)
         );
 
         let mut tracker = Tracker::default();
@@ -238,7 +238,7 @@ mod tests {
         tracker.available(commits("a", "a", "b"));
         tracker.install();
         // The software center had installed it just before.
-        assert_eq!(tracker.progress(Progress::Empty), Some(Update::Installed));
+        assert_eq!(tracker.progress(Progress::Empty), Some(Update::Ready));
     }
 
     #[test]

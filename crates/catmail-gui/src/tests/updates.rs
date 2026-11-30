@@ -27,7 +27,7 @@ fn the_sidebar_installs_an_update_then_restarts_into_it() {
     });
 
     // Installed by the software center meanwhile: restarting quits, to start it.
-    update::said(Some(Update::Installed));
+    update::said(Some(Update::Ready));
     app.wait_for("Restart to update").unwrap();
     app.press("Restart to update").unwrap();
     desktop.wait_quit();

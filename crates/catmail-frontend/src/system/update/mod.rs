@@ -1,9 +1,15 @@
-//! Updates of the Flatpak, from catmail's own repository: the Flatpak portal's update
-//! monitor (`org.freedesktop.portal.Flatpak`, flatpak 1.5) checks the repository on its
-//! own schedule, installs the new version when asked, and the portal starts it once the
-//! app has quit. What the app shows of it is an [`Update`]. Only in the Flatpak: on macOS
-//! Sparkle updates the app (catmail-gui's AppKit shell), and anywhere else there's nothing
-//! here to update. See docs/architecture/background.md.
+//! Updates of the app, from catmail's own servers, as an [`Update`] the app shows:
+//! - the Flatpak's (`linux.rs`), from its repository: the Flatpak portal's update monitor
+//!   (`org.freedesktop.portal.Flatpak`, flatpak 1.5) checks the repository on its own
+//!   schedule, installs the new version when asked, and the portal starts it once the app
+//!   has quit;
+//! - the Windows app's (`windows.rs`), from its signed feed ([`feed`]): Velopack downloads
+//!   the new version when asked, and its `Update.exe` installs and starts it once the app
+//!   has quit.
+//!
+//! On macOS Sparkle updates the app (catmail-gui's AppKit shell); outside the Flatpak and
+//! a Velopack installation there's nothing here to update. See
+//! docs/architecture/background.md.
 
 use std::fmt;
 
@@ -11,7 +17,22 @@ use std::fmt;
 #[path = "linux.rs"]
 mod platform;
 
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+
+// The Windows app's feed. Built everywhere for its tests, which need no Windows.
+#[cfg(any(windows, test))]
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the Windows app reads the feed; tested everywhere"
+    )
+)]
+mod feed;
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", windows)))]
 mod platform {
     use super::{Error, Update};
 
@@ -42,17 +63,21 @@ mod platform {
 mod tracker;
 
 pub use self::platform::{Updates, restart, watch};
+#[cfg(windows)]
+pub use self::platform::{install_downloaded, launching};
 
 /// A newer version of the app than the one running.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Update {
-    /// In the repository, not installed.
+    /// Out (in the Flatpak's repository, the Windows app's feed), not installed.
     Available,
-    /// Being installed: how far, in percent, once the portal says.
+    /// Being made ready (installed, or downloaded on Windows): how far, in percent, once
+    /// that's known.
     Installing(Option<u8>),
-    /// Installed (by the app, or by the software center in the background): the app runs
-    /// it once started again.
-    Installed,
+    /// Ready: the app runs it once started again. The Flatpak's is installed (by the app,
+    /// or by the software center in the background); the Windows app's downloaded, for
+    /// `Update.exe` to install as the app starts again.
+    Ready,
     /// Installing it failed.
     Failed(Failure),
 }
@@ -64,7 +89,7 @@ impl Update {
         match self {
             Self::Available | Self::Failed(Failure::Other(_)) => Some(Button::Install),
             Self::Installing(percent) => Some(Button::Installing(*percent)),
-            Self::Installed => Some(Button::Restart),
+            Self::Ready => Some(Button::Restart),
             Self::Failed(Failure::Elsewhere | Failure::NotAllowed) => None,
         }
     }
@@ -77,10 +102,7 @@ impl Update {
                 "Update available",
                 "A new version of catmail is ready to install.",
             )),
-            Self::Installed => Some((
-                "Update installed",
-                "Restart catmail to use the new version.",
-            )),
+            Self::Ready => Some(("Update ready", "Restart catmail to use the new version.")),
             Self::Installing(_) | Self::Failed(_) => None,
         }
     }
@@ -116,7 +138,7 @@ pub enum Failure {
     /// The user didn't let the app update itself, in the dialog the portal showed: the
     /// portal keeps that answer.
     NotAllowed,
-    /// Anything else, in the portal's words.
+    /// Anything else, in the portal's or Velopack's words.
     Other(String),
 }
 
@@ -152,7 +174,7 @@ mod tests {
         assert_eq!(retry.button(), Some(Button::Install));
         assert_eq!(Update::Failed(Failure::Elsewhere).button(), None);
         assert_eq!(Update::Failed(Failure::NotAllowed).button(), None);
-        assert_eq!(Update::Installed.button(), Some(Button::Restart));
+        assert_eq!(Update::Ready.button(), Some(Button::Restart));
         let installing = Update::Installing(Some(40)).button().unwrap();
         assert_eq!(installing.label(), "Updating 40%");
         assert_eq!(Button::Installing(None).label(), "Updating");
@@ -161,7 +183,7 @@ mod tests {
     #[test]
     fn only_an_update_to_act_on_is_told_of() {
         assert!(Update::Available.notice().is_some());
-        assert!(Update::Installed.notice().is_some());
+        assert!(Update::Ready.notice().is_some());
         assert_eq!(Update::Installing(None).notice(), None);
         assert_eq!(Update::Failed(Failure::Elsewhere).notice(), None);
     }

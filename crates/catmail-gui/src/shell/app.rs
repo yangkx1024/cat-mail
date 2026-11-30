@@ -329,7 +329,7 @@ fn set_main(main: Option<WindowRef>) {
 
 /// Whether the main window is open (shown or not), whose sidebar shows what the app has
 /// to say. From any thread.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn main_window_open() -> bool {
     MAIN_OPEN.load(Ordering::SeqCst)
 }

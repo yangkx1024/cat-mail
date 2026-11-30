@@ -133,6 +133,8 @@ image = { version = "0.25.10", default-features = false, features = ["ico"] }
 # Reads iTerm2 color schemes (XML property lists).
 quick-xml = "0.42.0"
 rcgen = "0.14"
+# Checks the signature of the Windows app's update feed (Ed25519): the ring rustls runs on.
+ring = "0.17.14"
 # The Model Context Protocol (`catmail-mcp`): its tool macros and Streamable HTTP
 # service, without the client side, OAuth or reqwest.
 rmcp = { version = "3.9.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
@@ -165,9 +167,19 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Unix sockets on Windows (std has them on Unix only), for the single-instance socket.
 uds_windows = "1.2.1"
 unicode-width = "0.2.2"
+# The Windows app's update feed and packages over HTTPS, blocking: the ureq Velopack
+# brings, on rustls and ring, with the system's trust store (as mail's TLS) in place of
+# the webpki roots Velopack's own downloads trust.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 # The URL parser ammonia uses; the sanitizer's own checks must agree with it.
 url = "2.5.9"
 uuid = { version = "1.28", features = ["v4"] }
+# Installs, updates and uninstalls the Windows app (its Setup.exe and Update.exe come from
+# `vpk`, the same version: packaging/windows/). A prerelease: 1.2, the latest release,
+# brings zip 8 (RUSTSEC-2026-0367 and four more, fixed in zip 9) and the unmaintained
+# derivative; 1.3 has neither. Move to 1.3.0 once it's out. `public-utils` for the
+# manifest type a source of our own (the signed feed) is handed.
+velopack = { version = "=1.3.39-g8d2844f", features = ["public-utils"] }
 # catmail-gui's Win32 shell: its message loop and window, Ctrl+Q and the computer
 # waking; catmail-frontend's single-instance handoff letting the app take the focus, and
 # opening at login (the registry). The version nsh's Windows platform uses.
@@ -179,6 +191,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Update packages for Velopack in catmail-frontend's tests: the zip Velopack reads them
+# with, without compression.
+zip = { version = "9", default-features = false }
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
 # (notifications, the keyring), its blocking calls on async-io.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }

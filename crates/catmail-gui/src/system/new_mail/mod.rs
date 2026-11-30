@@ -82,7 +82,7 @@ fn arrived(messages: Vec<MessageId>) {
 
 /// The user pressed the notification called `id`, from any thread: one of new mail's (its
 /// tag) shows the main window where it says.
-pub fn pressed(id: &str) {
+pub(super) fn pressed(id: &str) {
     let target = Target::from_tag(id);
     tracing::info!(id, known = target.is_some(), "a notification was pressed");
     if let Some(target) = target {

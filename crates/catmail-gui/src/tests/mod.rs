@@ -186,7 +186,7 @@ impl TestMail {
             started: || {},
             engine_opened: || {},
             engine_opened_in_app: || {},
-            notification_pressed: crate::system::new_mail::pressed,
+            notification_pressed: crate::system::notification_pressed,
         };
         let mut desktop = Desktop::start(self.client.clone(), parts, &self.turn);
         let main = desktop.window(crate::shell::APP_NAME);
