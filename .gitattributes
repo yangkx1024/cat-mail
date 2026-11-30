@@ -3,3 +3,7 @@ testenv/fixtures/*.eml -text
 # Compared byte for byte with what the test generates (`include_str!`): LF everywhere,
 # also where Git checks text out with CRLF (Windows).
 *.snapshot.json text eol=lf
+# Run by bash, which reads a CR at a line's end as part of it; and read by other scripts
+# (build-windows.sh takes resvg's version from build-dmg.sh). Git for Windows checks text
+# out with CRLF by default.
+*.sh text eol=lf

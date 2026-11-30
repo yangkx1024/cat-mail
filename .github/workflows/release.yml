@@ -3,12 +3,16 @@ name: Release
 # Run by hand on main, it releases: it sets the workspace version (the patch after the
 # current one, or the version given), commits that to main with the tag `v<version>`,
 # builds the macOS app, the Linux app as a Flatpak bundle (on the GNOME runtime, which
-# brings WebKitGTK) and the CLI for Linux and macOS from the tag and publishes them as a
-# GitHub release, with the feed (appcast.xml) and updates Sparkle updates the macOS app
-# from. The macOS ones are signed with the Developer ID and notarized, with the secrets of the
-# `release` environment; pull requests can't have those and sign ad hoc. Run with
-# `build_only` (on any branch), and pull requests that change the packaging, build them
-# at the current version, uploaded as workflow artifacts only.
+# brings WebKitGTK), the Windows app's installer and the CLI for Linux, macOS and Windows
+# from the tag and publishes them as a GitHub release, with the feed (appcast.xml) and
+# updates Sparkle updates the macOS app from. The Flatpak repository and the Windows
+# app's feed, which installed apps update from, go to R2 first. The macOS ones are signed
+# with the Developer ID and notarized, and the feeds signed, with the secrets of the
+# `release` environment; pull requests can't have those and sign ad hoc or with keys
+# made for the run. Run with `build_only` (on any branch), and pull requests that change
+# the packaging, build them at the current version, uploaded as workflow artifacts only:
+# a pull request the platforms it changes the packaging of (`version` says which), each
+# one all of them when it changes this workflow.
 #
 # One run does it all: a tag pushed with GITHUB_TOKEN starts no other workflow.
 on:
@@ -25,6 +29,7 @@ on:
   pull_request:
     paths:
       - "packaging/**"
+      - "crates/catmail-gui/build.rs"
       - ".github/workflows/release.yml"
 
 permissions:
@@ -47,12 +52,41 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The pull request's files, for the platforms it builds.
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       ref: ${{ steps.version.outputs.ref }}
       notes: ${{ steps.notes.outputs.notes }}
+      linux: ${{ steps.platforms.outputs.linux }}
+      macos: ${{ steps.platforms.outputs.macos }}
+      windows: ${{ steps.platforms.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
+
+      # What to build, "true" or "false" for each: everything but for a pull request, which
+      # builds the platforms whose packaging it changes: resvg.sh is macOS's and Windows',
+      # and catmail-gui's build script Windows'.
+      - name: Platforms
+        id: platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            printf '%s=true\n' linux macos windows >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+          # changes <platform> <regex>: whether a file the pull request changes matches.
+          changes() {
+            local changed=false
+            ! grep -qE "^(\.github/workflows/release\.yml|$2)$" <<< "$files" || changed=true
+            echo "$1=$changed" | tee -a "$GITHUB_OUTPUT"
+          }
+          changes linux 'packaging/linux/.*'
+          changes macos 'packaging/macos/.*|packaging/resvg\.sh'
+          changes windows 'packaging/windows/.*|packaging/resvg\.sh|crates/catmail-gui/build\.rs'
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
@@ -144,6 +178,7 @@ jobs:
             os: ubuntu-22.04-arm
     # The oldest glibc the CLI runs on is the one it was built against: Ubuntu 22.04's 2.35.
     needs: version
+    if: needs.version.outputs.linux == 'true'
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -187,6 +222,7 @@ jobs:
           - arch: aarch64
             os: ubuntu-24.04-arm
     needs: version
+    if: needs.version.outputs.linux == 'true'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -224,7 +260,10 @@ jobs:
   # build-only runs try it on an empty local repository, signed with a key made for the run.
   flatpak-repo:
     name: Linux Flatpak repository
-    needs: [version, linux, flatpak, macos]
+    needs: [version, linux, flatpak, macos, windows]
+    # After the other platforms' builds, failing with any of them; a pull request may
+    # build none of those (skipped, not failed).
+    if: ${{ !cancelled() && !failure() && needs.version.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.version.outputs.ref != '' && 'release' || '' }}
     env:
@@ -316,6 +355,7 @@ jobs:
   macos:
     name: macOS (aarch64)
     needs: version
+    if: needs.version.outputs.macos == 'true'
     # AppKit draws a window in the current system's style (Liquid Glass window buttons and
     # toolbars) only for an app linked against the macOS 26 SDK or later; macos-15's
     # default Xcode links against 15.5, which gets the old style on new systems.
@@ -333,14 +373,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      # build-dmg.sh installs resvg from source when it has none of the version it pins;
+      # build-dmg.sh installs resvg from source when it has none of the version resvg.sh pins;
       # keyed by that version. Caches written by a pull request are kept to its own ref,
       # so a release only runs a resvg that a run on main built.
       - name: resvg version
         id: resvg
         run: |
-          version=$(sed -n 's/^resvg_version=//p' packaging/macos/build-dmg.sh)
-          [[ -n $version ]] || { echo "error: no resvg_version in build-dmg.sh" >&2; exit 1; }
+          version=$(sed -n 's/^resvg_version=//p' packaging/resvg.sh)
+          [[ -n $version ]] || { echo "error: no resvg_version in resvg.sh" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
@@ -478,10 +518,169 @@ jobs:
           path: target/dist/
           if-no-files-found: error
 
+  windows:
+    name: Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: windows-latest
+          - arch: aarch64
+            os: windows-11-arm
+    needs: version
+    if: needs.version.outputs.windows == 'true'
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      # llvm-tools: build-windows.sh checks what the binaries load with its llvm-objdump.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: llvm-tools
+
+      # As on macOS: build-windows.sh installs the resvg resvg.sh pins when it has none.
+      - name: resvg version
+        id: resvg
+        run: |
+          version=$(sed -n 's/^resvg_version=//p' packaging/resvg.sh)
+          [[ -n $version ]] || { echo "error: no resvg_version in resvg.sh" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: target/windows/tools/bin
+          key: resvg-${{ steps.resvg.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: App and CLI zip
+        run: packaging/windows/build-windows.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows-${{ matrix.arch }}
+          path: target/windows/*.zip
+          if-no-files-found: error
+
+      # Not for the release: `windows-feed` packs it into the installer and the update.
+      # The directory keeps its name (catmail-<version>-<arch>), after the wildcard.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-build-${{ matrix.arch }}
+          path: target/windows/catmail-*-${{ matrix.arch }}/
+          if-no-files-found: error
+
+  # The feed installed Windows apps update from (on R2) and the installers, which hold the
+  # same full packages: as `flatpak-repo`, only once every package built, and before the
+  # release is created. vpk packs for Windows on Linux too. A build-only run signs with the
+  # feed's key, an empty local feed (to try updates with, through CATMAIL_UPDATE_FEED);
+  # pull requests with a key made for the run.
+  windows-feed:
+    name: Windows update feed
+    needs: [version, linux, flatpak, macos, windows]
+    # As flatpak-repo's.
+    if: ${{ !cancelled() && !failure() && needs.version.outputs.windows == 'true' }}
+    runs-on: ubuntu-24.04
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}
+    env:
+      RELEASE: ${{ needs.version.outputs.ref != '' }}
+      SIGNED: ${{ github.event_name == 'workflow_dispatch' }}
+      # The bucket R2_* reach, and the feed in it: what `URL` in feed.rs serves.
+      REMOTE: s3://catmail/windows/
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: windows-build-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/builds
+
+      - name: Signing key
+        if: env.SIGNED == 'true'
+        env:
+          WINDOWS_FEED_PRIVATE_KEY: ${{ secrets.WINDOWS_FEED_PRIVATE_KEY }}
+        run: |
+          [[ -n $WINDOWS_FEED_PRIVATE_KEY ]] || { echo "error: no WINDOWS_FEED_PRIVATE_KEY" >&2; exit 1; }
+          key=$RUNNER_TEMP/windows-feed-key.pem
+          (umask 077 && printf '%s\n' "$WINDOWS_FEED_PRIVATE_KEY" > "$key")
+          echo "CATMAIL_FEED_KEY=$key" >> "$GITHUB_ENV"
+
+      # The whole feed: the packages of the versions it keeps, from which vpk writes it
+      # again, the newest one's for the delta.
+      - name: Download the feed
+        if: env.RELEASE == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT }}
+        run: aws s3 sync --no-progress "$REMOTE" "$RUNNER_TEMP/feed"
+
+      - name: Release notes
+        if: needs.version.outputs.notes != ''
+        env:
+          NOTES: ${{ needs.version.outputs.notes }}
+        run: |
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/release-notes.md"
+          echo "CATMAIL_RELEASE_NOTES=$RUNNER_TEMP/release-notes.md" >> "$GITHUB_ENV"
+
+      - name: Update the feed
+        run: |
+          test_key=()
+          [[ $SIGNED == true ]] || test_key=(--test-key)
+          packaging/windows/update-windows-feed.sh "${test_key[@]}" "$RUNNER_TEMP/feed" \
+            "$RUNNER_TEMP"/builds/catmail-*/
+
+      # In passes, so a feed never lists a package not there yet or already deleted, and
+      # a re-run after a failed pass can take up what's there: the packages first, then
+      # the feeds and their signatures, then the deletions. A client that reads a feed and
+      # its signature from either side of the upload refuses the pair, and the next check
+      # (in six hours) finds the new one.
+      - name: Upload the feed
+        if: env.RELEASE == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          feed=$RUNNER_TEMP/feed
+          sync=(aws s3 sync --no-progress "$feed" "$REMOTE")
+          "${sync[@]}" --exclude 'releases.*'
+          "${sync[@]}"
+          "${sync[@]}" --delete
+
+      # Through the CDN, as an installed app reads it: it offers what was just uploaded.
+      - name: Check the feed
+        if: env.RELEASE == 'true'
+        run: packaging/windows/update-windows-feed.sh --check "$RUNNER_TEMP/feed"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows-setup
+          path: target/windows/setup/*.exe
+          if-no-files-found: error
+
+      # What a build-only run's installers update from, signed with the feed's key.
+      - uses: actions/upload-artifact@v7
+        if: env.SIGNED == 'true' && env.RELEASE != 'true'
+        with:
+          name: windows-feed
+          path: ${{ runner.temp }}/feed/
+          if-no-files-found: error
+
   publish:
     name: Publish
     if: needs.version.outputs.ref != ''
-    needs: [version, linux, flatpak-repo, macos]
+    needs: [version, linux, flatpak-repo, macos, windows, windows-feed]
     runs-on: ubuntu-latest
     permissions:
       contents: write

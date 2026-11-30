@@ -38,8 +38,6 @@ arch=aarch64
 # linked for. Not tried on anything older than the build machine.
 min_macos=12.0
 export MACOSX_DEPLOYMENT_TARGET=$min_macos
-# Renders the icon. From crates.io, pinned.
-resvg_version=0.49.0
 # The updater the app embeds. Sparkle publishes no checksums: the hash is of the archive
 # its GitHub release served when this version was pinned.
 sparkle_version=2.10.1
@@ -129,11 +127,10 @@ notarize() {
   echo "notarized $(basename "$1")"
 }
 
-resvg=$tools/bin/resvg
-if [[ ! -x $resvg || $("$resvg" --version) != "$resvg_version" ]]; then
-  CARGO_TARGET_DIR=$tools/build cargo install --locked --quiet --root "$tools" \
-    --version "$resvg_version" resvg
-fi
+# Renders the icon.
+# shellcheck source=packaging/resvg.sh
+. "$repo/packaging/resvg.sh"
+install_resvg "$tools"
 
 sparkle=$tools/sparkle-$sparkle_version
 if [[ ! -d $sparkle ]]; then

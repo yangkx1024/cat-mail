@@ -6,7 +6,7 @@
 //! there's nothing here to update. See docs/architecture/background.md.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use velopack::bundle::Manifest;
-use velopack::locator::{LocationContext, auto_locate_app_manifest};
+use velopack::locator::{LocationContext, auto_locate_app_manifest, find_latest_full_package};
 use velopack::sources::UpdateSource;
 use velopack::{
     UpdateCheck, UpdateInfo, UpdateManager, VelopackApp, VelopackAsset, VelopackAssetFeed,
@@ -159,22 +159,20 @@ fn install_on_exit(args: Vec<OsString>) -> Result<Option<String>, Error> {
     Ok(Some(update.Version))
 }
 
-/// Whether Velopack installed this executable: `Update.exe` is next to its `current\`.
-fn installed() -> bool {
-    auto_locate_app_manifest(LocationContext::FromCurrentExe).is_ok()
-}
-
 /// The installation's updates, `None` outside one. Made once: finding the installation
 /// reads its manifest and writes a file to test the directory, each time.
 fn manager() -> Option<UpdateManager> {
     static MANAGER: OnceLock<Option<UpdateManager>> = OnceLock::new();
     MANAGER
         .get_or_init(|| {
-            // Asked first: Velopack logs an error for an executable it didn't install.
-            if !installed() {
-                return None;
-            }
-            UpdateManager::new(Signed(Feed::new()), None, None)
+            // Asked first (Velopack logs an error for an executable it didn't install):
+            // `Update.exe` is next to its `current\`.
+            let installation = auto_locate_app_manifest(LocationContext::FromCurrentExe).ok()?;
+            let source = Signed {
+                feed: Feed::new(),
+                packages: installation.get_packages_dir(),
+            };
+            UpdateManager::new(source, None, None)
                 .inspect_err(|e| tracing::warn!(error = %e, "no updates"))
                 .ok()
         })
@@ -297,7 +295,11 @@ impl Watcher {
 }
 
 /// The feed and packages as Velopack reads them, from the signed feed.
-struct Signed(Feed);
+struct Signed {
+    feed: Feed,
+    /// The installation's `packages\`, where Velopack keeps the full package it patches.
+    packages: PathBuf,
+}
 
 impl UpdateSource for Signed {
     fn get_release_feed(
@@ -306,8 +308,13 @@ impl UpdateSource for Signed {
         _app: &Manifest,
         _staged_user_id: &str,
     ) -> Result<VelopackAssetFeed, velopack::Error> {
-        let feed = self.0.releases(channel).map_err(other)?;
-        Ok(serde_json::from_slice(&feed)?)
+        let feed = self.feed.releases(channel).map_err(other)?;
+        let mut feed = serde_json::from_slice(&feed)?;
+        // Without a package of its own, Velopack downloads the full one anyway.
+        if let Some((_, base)) = find_latest_full_package(&self.packages) {
+            deltas_from(&base.version.to_string(), &mut feed);
+        }
+        Ok(feed)
     }
 
     fn download_release_entry(
@@ -316,13 +323,27 @@ impl UpdateSource for Signed {
         local_file: &Path,
         progress: Option<Sender<i16>>,
     ) -> Result<(), velopack::Error> {
-        self.0
+        self.feed
             .download(&asset.FileName, local_file, |percent| {
                 if let Some(progress) = &progress {
                     let _ = progress.send(percent.into());
                 }
             })
             .map_err(other)
+    }
+}
+
+/// Leaves the feed's deltas only if they start from `base`, the newest full package the
+/// installation has (the installed version's, or a newer one downloaded). A feed keeps the
+/// last few versions, each with its delta from the one before
+/// (`packaging/windows/update-windows-feed.sh`), and Velopack applies every delta newer
+/// than its base without checking that the first starts from it: a base older than the
+/// versions kept, or withdrawn from the feed, would be patched with the wrong deltas. It
+/// downloads the full package instead.
+fn deltas_from(base: &str, feed: &mut VelopackAssetFeed) {
+    if !feed.Assets.iter().any(|asset| asset.Version == base) {
+        feed.Assets
+            .retain(|asset| !asset.Type.eq_ignore_ascii_case("Delta"));
     }
 }
 
@@ -499,7 +520,10 @@ mod tests {
 
     /// A watcher of `installation`, reading the feed at `base` with `key`.
     fn watcher_of(installation: &Installation, base: String, key: [u8; 32]) -> (Watcher, Heard) {
-        let source = Signed(Feed::at(base, key));
+        let source = Signed {
+            feed: Feed::at(base, key),
+            packages: installation.packages().to_owned(),
+        };
         let manager = UpdateManager::new(source, None, Some(installation.locator.clone())).unwrap();
         let heard = Heard::default();
         let said = {
@@ -593,9 +617,57 @@ mod tests {
     }
 
     #[test]
+    fn deltas_are_taken_only_from_a_package_the_feed_has() {
+        // 0.2.0 and 0.3.0, each with its delta from the version before.
+        let asset = |version: &str, kind: &str| {
+            let file = format!("catmail-{version}-win-x64-{}.nupkg", kind.to_lowercase());
+            serde_json::json!({
+                "PackageId": "catmail", "Version": version, "Type": kind,
+                "FileName": file, "SHA1": "", "SHA256": "", "Size": 1,
+            })
+        };
+        let assets = [
+            ("0.3.0", "Full"),
+            ("0.3.0", "Delta"),
+            ("0.2.0", "Full"),
+            ("0.2.0", "Delta"),
+        ];
+        let assets = assets.map(|(version, kind)| asset(version, kind));
+        let feed = serde_json::to_vec(&serde_json::json!({ "Assets": assets })).unwrap();
+        let deltas = |installation: &Installation| {
+            let pair = key_pair();
+            let base = serve(signed("win-x64", &feed, &pair));
+            let (watcher, _) = watcher_of(installation, base, public(&pair));
+            let UpdateCheck::UpdateAvailable(update) = watcher.manager.check_for_updates().unwrap()
+            else {
+                panic!("no update");
+            };
+            assert_eq!(update.TargetFullRelease.Version, "0.3.0");
+            let deltas = update.DeltasToTarget.iter();
+            deltas
+                .map(|delta| delta.Version.clone())
+                .collect::<Vec<_>>()
+        };
+        // The base a package of its own, as Setup.exe or the last update left it.
+        let has = |installation: &Installation, version: &str| {
+            std::fs::create_dir_all(installation.packages()).unwrap();
+            let file = format!("catmail-{version}-win-x64-full.nupkg");
+            std::fs::write(installation.packages().join(file), package(version)).unwrap();
+        };
+
+        let from_the_feed = Installation::new();
+        has(&from_the_feed, "0.2.0");
+        assert_eq!(deltas(&from_the_feed), ["0.3.0"]);
+        // 0.2.0's delta starts from 0.1.0's package, not this one.
+        let from_older = Installation::new();
+        has(&from_older, "0.0.9");
+        assert!(deltas(&from_older).is_empty());
+    }
+
+    #[test]
     fn a_test_run_is_no_installation() {
         // The test binary isn't in a Velopack installation: no updates, nothing to install.
-        assert!(!installed());
+        assert!(manager().is_none());
         assert!(watch(|_| {}).is_none());
         assert!(!install_downloaded());
         assert!(restart().is_err());
