@@ -1,11 +1,11 @@
 //! Reading: opening a message from the list, and the commands on it.
 
+use catmail_frontend::new_mail::Target;
+use nsh_core::notifications::NotificationEvent;
+use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
 use nsh_testing::DialogAnswer;
 
-use catmail_frontend::mailbox::Destination;
-
 use super::{TestMail, WAIT, older_subject, open_message, wait_until};
-use crate::shell;
 
 #[test]
 fn opens_a_message_from_the_list_and_marks_it_read() {
@@ -49,7 +49,7 @@ fn escape_pressed_twice_still_lays_the_list_out_alone() {
 }
 
 #[test]
-fn a_notification_opening_a_message_far_down_the_list_scrolls_to_it() {
+fn pressing_a_notification_of_a_message_far_down_the_list_scrolls_to_it() {
     let mail = TestMail::start_with_older(60);
     let (mut desktop, _main) = mail.open();
     let oldest = older_subject(0);
@@ -58,12 +58,13 @@ fn a_notification_opening_a_message_far_down_the_list_scrolls_to_it() {
     // Too far down for its row to be made.
     assert!(!desktop.app.screen().matches(&in_list).unwrap());
 
-    let to = Destination::Inbox {
-        account,
-        message: Some(message),
-    };
-    // From the main thread, as a notification's click.
-    shell::show_at(Some(to));
+    // As nsh's platform reports a press of the notification, to the app's root.
+    let tag = Target::Message(account, message).tag();
+    desktop.app.engine().control().dispatch_event(
+        ROOT_ID,
+        EventKind::Notification,
+        EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(tag))]),
+    );
     let app = &mut desktop.app;
     app.wait_for_within(&format!("id:reader >> text:{oldest}"), WAIT)
         .unwrap();

@@ -13,8 +13,7 @@
 //! `unsafe_code` is denied (the workspace's lint), not forbidden: [`system::memory`] calls
 //! glibc's `malloc_trim`, the macOS login item ([`system::autostart`]) calls
 //! ServiceManagement, and on Windows a later launch lets the app take the focus
-//! ([`system::instance`]), and the toasts (`system::notifications`) and opening at login
-//! call Win32 and COM.
+//! ([`system::instance`]), and opening at login calls Win32.
 
 pub mod coalesce;
 pub mod composer;

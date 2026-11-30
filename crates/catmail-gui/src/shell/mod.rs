@@ -4,12 +4,13 @@
 //! runs while the engine does. Every window renders from that one nsh engine, on its
 //! thread; what a window keeps for itself is [`local`] to it.
 //!
-//! The parts outside the windows run on the toolkit's main thread, the platform's UI
-//! thread, whose loop runs `run_app` (the notifications, wakes, updates): what they start
-//! runs there ([`spawn`]), and what they ask of the app goes to the engine's
-//! ([`show_at`]). The tray is nsh's, and runs in the app's root ([`chose`]). What only
-//! the toolkit has and nsh hasn't is the toolkit's (`gtk.rs`, `appkit.rs`, `win32.rs`); in
-//! tests the main thread is a thread of the test's (`headless.rs`).
+//! The parts outside the windows that only the toolkit has run on its main thread, the
+//! platform's UI thread, whose loop runs `run_app` (wakes, updates): what they start runs
+//! there ([`spawn`]), and what they ask of the app goes to the engine's ([`show_at`]).
+//! The tray and the notifications are nsh's (on Linux, GLib's notifications), and run in
+//! the app's root ([`chose`], [`Parts::notification_pressed`]). What only the toolkit has and
+//! nsh hasn't is the toolkit's (`gtk.rs`, `appkit.rs`, `win32.rs`); in tests the main
+//! thread is a thread of the test's (`headless.rs`).
 //!
 //! The shell runs what the app's windows show without knowing it: the main window's view
 //! and the parts outside the windows come from `main.rs` ([`Parts`]); a composer window's
@@ -50,15 +51,12 @@ pub(crate) use self::app::in_root;
 #[cfg(target_os = "linux")]
 pub use self::app::main_window_open;
 pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
-#[cfg(target_os = "macos")]
-pub(crate) use self::appkit::notifications;
 pub use self::locals::{in_window, local};
 /// Runs a future on the main thread's loop, from the main thread.
 pub use self::toolkit::spawn;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use catmail_core::MailClient;
 use catmail_frontend::mailbox::{Ask, Asks, Destination, Place};
@@ -80,16 +78,16 @@ use crate::nsh_platform::Appearance;
 pub struct Parts {
     /// The main window's view.
     pub main_window: fn() -> AnyElement,
-    /// On the main thread, before the toolkit's application starts: before it has
-    /// finished launching, and before its first window.
-    pub launching: fn(),
     /// On the main thread, once the toolkit's application runs.
     pub started: fn(),
     /// On the main thread, once the engine is open: what follows it outside the windows.
     pub engine_opened: fn(),
     /// In the app's root, once the engine is open: what follows it there, until the app
-    /// quits (the tray, which is nsh's).
+    /// quits (the tray, which is nsh's, and the notifications).
     pub engine_opened_in_app: fn(),
+    /// The user pressed the notification called `id`, one the toolkit doesn't take (on
+    /// macOS the update's reminder): in the app's root, or on the main thread.
+    pub notification_pressed: fn(&str),
 }
 
 pub use catmail_frontend::APP_ID;
@@ -375,17 +373,14 @@ fn app_jobs() -> Option<mpsc::UnboundedReceiver<Job>> {
     with_jobs(|jobs| jobs.asked.take())
 }
 
-/// Waits `delay` on the main thread's loop.
-pub async fn sleep(delay: Duration) {
-    let (done, slept) = oneshot::channel();
-    toolkit::after(delay, move || {
-        let _ = done.send(());
-    });
-    let _ = slept.await;
-}
-
 /// Runs `f` on the main thread and waits for it: `None` if it never ran (the app has
 /// stopped).
+///
+/// Not nsh's `run_on_main_thread`, on purpose: that one is called only from nsh's engine
+/// thread (a view or the root) and runs after the turn's batches, and where the host has no
+/// main thread of its own it runs on the engine's thread, as nsh-testing's does. This is
+/// the toolkit's queue ([`toolkit::invoke`]): from any thread, and in tests on the test's
+/// main thread, where what `f` starts with [`spawn`] has to run.
 async fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
     let (sent, answer) = oneshot::channel();
     toolkit::invoke(move || {

@@ -10,5 +10,5 @@
   Linux、Windows 上有未读时在它右上角加挖空数字的角标（`tray::badged`）。
 
 浏览器可使用自动版；桌面图标加载器通常不响应 CSS 媒体查询，应根据主题选择固定版本。
-macOS 的 `.icns`、Windows 通知的图标由 `catmail-light.svg` 生成（见
+macOS 的 `.icns`、Windows 上窗口和通知用的 `.ico` 由 `catmail-light.svg` 生成（见
 `docs/architecture/packaging.md`、`docs/architecture/background.md`）。

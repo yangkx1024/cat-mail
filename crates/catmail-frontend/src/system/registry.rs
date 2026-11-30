@@ -1,5 +1,5 @@
-//! The current user's registry on Windows (`HKEY_CURRENT_USER`): what opening at login,
-//! the toasts' registration read and write.
+//! The current user's registry on Windows (`HKEY_CURRENT_USER`): what opening at login
+//! reads and writes.
 
 use std::io;
 
@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::HSTRING;
 
 /// The value `name` of `key` as `flags` reads it, `None` if there is none.
 fn read(key: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Result<Option<Vec<u8>>> {
@@ -53,19 +53,15 @@ pub fn read_binary(key: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     read(key, name, RRF_RT_REG_BINARY)
 }
 
-/// Sets a string, making the key if it is missing; `None` names the key's default value.
-pub fn write_string(key: &str, name: Option<&str>, value: &str) -> io::Result<()> {
+/// Sets the string `name` of `key`, making the key if it is missing.
+pub fn write_string(key: &str, name: &str, value: &str) -> io::Result<()> {
     let data: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
-    let name = name.map(HSTRING::from);
-    let name = name
-        .as_ref()
-        .map_or(PCWSTR::null(), |name| PCWSTR(name.as_ptr()));
     // SAFETY: valid strings, and `data` with its length in bytes.
     let error = unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             &HSTRING::from(key),
-            name,
+            &HSTRING::from(name),
             REG_SZ.0,
             Some(data.as_ptr().cast()),
             (data.len() * 2) as u32,
@@ -151,13 +147,11 @@ mod tests {
         let test = TestKey::new("registry");
         let key = test.under("values");
         assert_eq!(read_string(&key, "name").unwrap(), None);
-        write_string(&key, Some("name"), "通知 & more").unwrap();
+        write_string(&key, "name", "通知 & more").unwrap();
         assert_eq!(
             read_string(&key, "name").unwrap().as_deref(),
             Some("通知 & more")
         );
-        write_string(&key, None, "default").unwrap();
-        assert_eq!(read_string(&key, "").unwrap().as_deref(), Some("default"));
         test.write_binary("values", "mark", &[3, 0]);
         assert_eq!(read_binary(&key, "mark").unwrap(), Some(vec![3, 0]));
         delete_value(&key, "name").unwrap();

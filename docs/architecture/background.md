@@ -4,7 +4,8 @@
 
 > 状态：常驻与单实例唤起、引擎自己发现睡眠、GUI 听系统唤醒、新邮件事件与系统通知（Linux / macOS / Windows）、
 > 托盘（nsh 的：Linux StatusNotifierItem / macOS 状态栏与 Dock 角标 / Windows 通知区域）、`--background`、开机启动
-> （macOS / Linux / Windows）均已实现。⚠️ Windows 的托盘、toast 和开机启动还没在真机上确认过。
+> （macOS / Linux / Windows）均已实现。⚠️ Windows 的托盘、toast 和开机启动还没在真机上确认过；macOS 换成 nsh 的
+> 通知后也还没在真机上看过。
 
 GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘、再次启动或通知回到窗口。
 
@@ -53,8 +54,8 @@ GUI 关掉主窗口后继续同步、发信、提醒新邮件，并能从托盘�
 引擎一直运行到应用退出；视图用 `engine::opened` 等它打开。外壳（`shell/`）另外记着主窗口、写信窗口、托盘和通知
 对主窗口的请求（`Ask`），以及主窗口上次的位置。
 
-不依赖窗口的事件订阅在引擎打开时启动：新邮件通知（`system/new_mail/`，见[新邮件](#新邮件)，在主线程上）、托盘
-（`system/tray/`，见[托盘](#托盘)，在应用的根里）。它们不存 `MailClient`：启动时订阅一次事件，之后每次用到都从 `engine::open` 取（引擎没打开或已在
+不依赖窗口的事件订阅在引擎打开时启动，都在应用的根里：新邮件通知（`system/new_mail/`，见[新邮件](#新邮件)）、
+托盘（`system/tray/`，见[托盘](#托盘)）。它们不存 `MailClient`：启动时订阅一次事件，之后每次用到都从 `engine::open` 取（引擎没打开或已在
 退出时是 `None`），退出后也就不再发出注定得到 `Error::Closed` 的调用。引擎关闭时事件流结束，它们的循环随之停下。
 
 主窗口关闭时它的视图和视图线程随之结束：列表、读信区、图片都释放，WebKit 的渲染进程也退出。重新打开时新建
@@ -229,13 +230,13 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
 
 ### 系统通知
 
-GUI 的 `system/new_mail/` 在引擎打开时订阅事件，有窗口时、常驻时都在。攒、措辞、每条通知的 tag 和点击后的去处不依赖
-UI 库，在 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Target`）；攒、重读和点击后转过去各平台共用
-（`new_mail/mod.rs`），发出通知、听点击各平台自己做（`linux.rs`、`macos.rs`、`windows.rs`）。⚠️ nsh 的通知要经过
-某个视图的根，而应用常驻时没有视图，所以都不用它：
+GUI 的 `system/new_mail/` 在引擎打开时、在应用的根里订阅事件，有窗口时、常驻时都在。攒、措辞、每条通知的 tag 和
+点击后的去处不依赖 UI 库，在 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Target`）；攒、重读各平台共用
+（`new_mail/mod.rs`）。macOS 和 Windows 用 nsh 的通知（`show_notification`）：`run_app` 下它们属于根，常驻时也在。
+Linux 用 GLib 的 `GNotification`（`linux.rs`），原因见下面。
 
-- **先攒 1 秒再说**（`GATHER`）。一次同步按批提交、每批一个 `NewMail`，醒来后各账户又同时同步；不攒的话一阵
-  新邮件会弹出好几条。同一个 tag 的通知替换前一条（`send_notification` 的 id）。
+- **先攒 1 秒再说**（`GATHER`，nsh 的 `timer`）。一次同步按批提交、每批一个 `NewMail`，醒来后各账户又同时同步；
+  不攒的话一阵新邮件会弹出好几条。同一个 tag 的通知替换前一条。
 - **主窗口在前台时也说**：不看窗口在不在前台、开没开着。
 - **说之前重读**：`MailClient::unread_in_inbox` 用一条查询挑出各账户仍未读、仍在 INBOX（Gmail：仍带 INBOX 标签）
   的，与 `Messages::new_mail` 用同一个条件（`UNREAD_IN_INBOX`），攒的这一秒里在别处读过、移走的不再提醒。
@@ -244,14 +245,40 @@ UI 库，在 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Targ
   `<b>`、`<a href>`、`&` 照字面显示。
 - 设置"Notify about new mail"（Settings › General）默认开，关掉时攒够也不重读、不发。
 
-**Linux**：GLib 的 `GNotification`，经 `gtk::Application` 发出（`category` 是
-`email.arrived`）。没有沙箱时 GLib 走 `org.freedesktop.Notifications`，点击回来是应用的 `open-mail` action，带着
-通知的 tag（`Target`：`new-mail/账户/邮件`、`new-mail/账户`，多个账户的合成通知是 `new-mail`）。它变成一个去处
+**点击**：通知的 id 就是 tag（`Target`：`new-mail/账户/邮件`、`new-mail/账户`，多个账户的合成通知是 `new-mail`）。
+应用的根从启动起就等 nsh 交来的点击（`next_notification_press`；点通知启动应用时，那次点击由 nsh 留到这时），
+先问工具包要不要（macOS 的更新提醒是它的），不要的交给 `main.rs` 给的 `Parts::notification_pressed`，即
+`new_mail::pressed`；Linux 的点击从 GLib 的 action 直接到那里。tag 变成一个去处
 （`Destination::Inbox { account, message }`），交给 `shell::show_at`：主窗口开着就转过去；没开就记下，打开主窗口，
 新的邮箱读完文件夹后转过去。哪个是 INBOX 由邮箱按它读到的文件夹决定，与它默认打开的收件箱同一个。邮件可能刚到、
 列表还没读到它：列表记着要选的那封，读到时选中（`list::Reveal`）；只有点击之后开始的读也没有它，才放弃、只打开
 INBOX。这之前用户自己选了别的邮件，就以用户的为准。点击总是去账户的 Inbox，即使窗口正显示 All Inboxes：合并的
-列表里旧一些的新邮件可能不在已加载的那一页。
+列表里旧一些的新邮件可能不在已加载的那一页。不是新邮件的 id 在 macOS 上可能是更新的提醒（`update`，见
+[打包](packaging.md#macos磁盘映像)的"自动更新"）。
+
+**macOS**：nsh 的通知，即 UserNotifications（`UNUserNotificationCenter`）。`run_app` 在应用完成启动之前把 nsh
+设成通知中心的 delegate，点击通知启动应用时那次点击也收得到；应用在前台时照样显示横幅和声音。根在引擎打开时请求
+授权（`request_notification_permission`），只在第一次弹出询问；用户在系统设置里关掉了就什么也不显示，日志记一行。
+正文是纯文本，不转义。通知中心只能在 bundle 里用：在 bundle 外（`cargo run`）nsh 答"unavailable"，不订阅、不发。
+以前应用自己做 delegate（`objc2-user-notifications`），因为 nsh 的通知挂在视图上、常驻时没有视图；`run_app` 的根
+一直在，这个理由没了，自己的那份就删了。
+
+**Windows**：nsh 的 toast（WinRT 的 `ToastNotificationManager`）。应用没有打包，Windows 只按为当前用户登记的东西认它，
+nsh 在第一次用到通知时写一遍（可执行文件可能挪过）：`HKCU\Software\Classes\AppUserModelId\net.yangkx.catmail` 里
+toast 上显示的名字、图标（`IconUri`）和听点击的 COM 类，那个类的 `LocalServer32` 是
+`"catmail-gui.exe" -ToastActivated`：应用退出后点 toast，Windows 用它启动应用，这样的启动照常开主窗口，点击再转过去。
+应用在跑时 COM 把点击交给它自己（nsh 在 UI 线程上注册了这个类），nsh 先把窗口拿到前台。进程的 AppUserModelID 也是
+app id。用户在设置 › 系统 › 通知里关掉了就什么也不显示（权限是"denied"），不另外问；Windows 没有询问。
+
+图标是 nsh 的 `AppOptions::icon`，一个 `.ico` 文件，窗口（标题栏、任务栏、Alt+Tab）和 toast 都用它：可执行文件
+没有自己的图标资源。外壳在 `run_app` 之前交给它：`catmail_frontend::system::app_icon` 把应用图标（亮色版）用
+resvg 画成 16 到 96 像素的 PNG，用 `image` 的 ICO 编码器装进一个 `.ico`（PNG 原样放进去，Vista 起 Windows 认），
+写在设置文件旁边（`app-icon.ico`），内容没变就不重写。
+
+**Linux**：GLib 的 `GNotification`，经 nsh 建的 `gtk::Application` 在 GTK 的线程上发出（`category` 是
+`email.arrived`）。不用 nsh 的：它直接调 `org.freedesktop.Notifications`，不走 portal，Flatpak 里要另开
+`--talk-name`，GNOME Shell 和 portal 的点击（`ActivateAction`）也回不到应用。没有沙箱时 GLib 走
+`org.freedesktop.Notifications`，点击回来是应用的 `open-mail` action，带着通知的 tag。
 
 正文要不要转义看 GLib 走哪条路。GLib 在第一条通知时选一次，依次是：沙箱里（Flatpak、`GIO_USE_PORTALS=1`）
 走 portal，它的 `body` 是纯文本；总线上有人占着 `org.gtk.Notifications`（GNOME Shell）就走它，正文照原样显示；
@@ -268,33 +295,6 @@ portal（xdg-desktop-portal-gtk）或 GNOME Shell 对总线名 `net.yangkx.catma
 （单实例靠 socket），GApplication 照样在对象路径上导出这个接口和 action，只是不占名字；所以 `shell/gtk.rs` 在
 nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改变单实例的做法。另一个数据目录的实例先占了时，这个实例的
 通知点击会到那一个，它找不到邮件、只打开自己的窗口。
-
-**macOS**：UserNotifications（`UNUserNotificationCenter`，`objc2-user-notifications`）。应用自己做通知中心的
-delegate（外壳的 `shell/appkit/notifications.rs`，新邮件和更新的提醒共用），在 `NSApplication` 运行之前设好（`new_mail::install`，`main.rs` 交给外壳的 `Parts::launching`），点击通知启动应用时那次点击才能收到；nsh 的视图
-不抢（`AppOptions::notifications` 关着，nsh 只在它开着时才设 delegate）。通知的 identifier 就是 tag：同一个 tag
-的新通知替换前一条，点击（默认动作）带回 tag，回到主线程后与 Linux 一样交给 `shell::show_at`。应用在前台时
-`willPresentNotification` 照样显示横幅和声音。引擎打开时请求授权（提醒和声音），只在第一次弹出询问；用户在
-系统设置里关掉了就什么也不显示，日志记一行。正文是纯文本，不转义。通知中心只能在 bundle 里用，在 bundle 外
-（`cargo run`）碰它会让进程崩溃，所以没有 bundle identifier 时不订阅、不发。点击按 identifier 分派：
-更新器启动时用 `notifications::on_click` 认领常驻时更新的提醒（`update`，见[打包](packaging.md#macos磁盘映像)的
-"自动更新"），其余的交给 `install` 时新邮件给的处理函数。
-
-**Windows**：WinRT 的 toast（`ToastNotificationManager`），在 `catmail_frontend::system::notifications`：WinRT 和
-COM 的，不属于哪个 UI 库。应用没有打包，Windows 只按它为当前用户登记的东西认它，每次启动重写一遍（`install`，
-在 `launching` 里，可执行文件可能挪过）：
-
-- `HKCU\Software\Classes\AppUserModelId\net.yangkx.catmail`：toast 上显示的名字（`DisplayName`）、图标
-  （`IconUri`）和听点击的 COM 类（`CustomActivator`）。不需要开始菜单的快捷方式。图标是应用图标（亮色版）画成的
-  96 像素 PNG，写在设置文件旁边（`notification-icon.png`），内容没变就不重写。
-- 那个类的 `LocalServer32`：`"catmail-gui.exe" -ToastActivated`。应用退出后点 toast，Windows 用它启动应用，点击交给
-  新进程。这样的启动照常开主窗口，点击再转过去。
-- 类在主线程上、在它的 COM 单元里向 COM 注册（`CoRegisterClassObject`），点击经主线程的消息循环回来，应用在跑
-  时交给它自己，而不是再启动一个。类的 GUID 是固定的，所有拷贝共用，同 app id 一样。
-
-toast 的 `launch` 是 tag，点击原样带回，同 macOS 一样交给 `shell::show_at`；tag 和 group（`catmail`）相同的新 toast
-替换前一条。点击时在 `Activate` 里同步处理：Windows 在它回答之前让应用拿前台。用户在设置 › 系统 › 通知里关掉了
-就什么也不显示，不另外问。没有设进程的 AppUserModelID：没有带同一 id 的快捷方式时，固定到任务栏的图标和运行
-中的窗口会分成两个。
 
 ## 托盘
 
@@ -501,7 +501,7 @@ GUI 常驻就一直持有数据目录锁，CLI 更常遇到 `AlreadyRunning`。C
 1. ✅ 引擎属于应用；"关闭窗口后保持运行"（Settings › General）；主窗口可以反复关闭、重开（#106）。
 2. ✅ 单实例与唤起：数据目录里的 socket、激活令牌（#106）。
 3. ✅ 引擎：`resume()`、自己发现睡眠、`Event::NewMail`，各有假服务器测试（#106）。
-4. 系统通知：✅ Linux（#82）；✅ macOS；✅ Windows。
+4. 系统通知：✅ Linux（#82）；✅ macOS；✅ Windows。macOS、Windows 换成 nsh 的（#413）。
 5. 各平台托盘：✅ Linux（#107）；✅ macOS（#108）；✅ Windows（#109）。
 6. `--background` 与开机启动：✅ `--background`；✅ macOS；✅ Linux；✅ Windows。
 

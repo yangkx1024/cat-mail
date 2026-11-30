@@ -179,11 +179,16 @@ impl TestMail {
 
     /// The app on this client, and its main window as it opens.
     pub fn open_window(&self) -> (Desktop, TestWindow) {
-        let mut desktop = Desktop::start(
-            self.client.clone(),
-            || nsh_core::prelude::IntoElement::into_element(crate::mailbox::window()),
-            &self.turn,
-        );
+        // The main window and what a notification's press does; nothing outside the windows
+        // follows the engine.
+        let parts = crate::shell::Parts {
+            main_window: || nsh_core::prelude::IntoElement::into_element(crate::mailbox::window()),
+            started: || {},
+            engine_opened: || {},
+            engine_opened_in_app: || {},
+            notification_pressed: crate::system::new_mail::pressed,
+        };
+        let mut desktop = Desktop::start(self.client.clone(), parts, &self.turn);
         let main = desktop.window(crate::shell::APP_NAME);
         (desktop, main)
     }

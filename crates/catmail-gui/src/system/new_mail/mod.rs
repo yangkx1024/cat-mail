@@ -1,50 +1,45 @@
-//! The system's notifications for new mail: what the engine announces (`Event::NewMail`) is
-//! gathered for a moment, read again, and told about; clicking a notification shows the
-//! main window on the message. There with or without a window. What they say and where a
-//! click goes are `catmail_frontend::new_mail`'s; showing them and hearing their clicks
-//! is the platform's: GLib's `GNotification` on Linux (`linux.rs`), UserNotifications on
-//! macOS (`macos.rs`), toasts on Windows (`windows.rs`).
-//!
-//! nsh's are the app root's on `run_app` and could do on macOS and Windows; on Linux they
-//! go to `org.freedesktop.Notifications` straight, not through the portal, and a click
-//! from GNOME Shell or the portal (`ActivateAction`) wouldn't reach the app.
+//! The system's notifications for new mail, from the app's root: what the engine announces
+//! (`Event::NewMail`) is gathered for a moment, read again, and told about; pressing a
+//! notification shows the main window on the message ([`pressed`]).
+//! There with or without a window. What they say and where a press goes are
+//! `catmail_frontend::new_mail`'s. nsh shows them on macOS and Windows (its notifications
+//! are the app root's on `run_app`); on Linux GLib's `GNotification` does (`linux.rs`):
+//! nsh's go to `org.freedesktop.Notifications` straight, not through the portal, and a
+//! press from GNOME Shell or the portal (`ActivateAction`) wouldn't reach the app.
 
 use std::cell::RefCell;
 
 use catmail_core::{Event, MessageId, RecvError};
 use catmail_frontend::new_mail::{Arrivals, GATHER, Target, notifications};
+use nsh_core::prelude::*;
 
 use crate::{engine, shell};
 
 #[cfg(target_os = "linux")]
-#[path = "linux.rs"]
-mod platform;
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
-mod platform;
-#[cfg(windows)]
-#[path = "windows.rs"]
-mod platform;
-
-#[cfg(any(target_os = "macos", windows))]
-pub use self::platform::install;
+mod linux;
+#[cfg(target_os = "linux")]
+use self::linux as platform;
+#[cfg(not(target_os = "linux"))]
+use self::nsh as platform;
 
 thread_local! {
-    /// Announced and not yet told about (the main thread).
+    /// Announced and not yet told about (the engine's thread).
     static ARRIVALS: RefCell<Arrivals> = RefCell::default();
 }
 
-/// Tells about the new mail the open engine announces from now on, until it closes. On
-/// the main thread.
+/// Tells about the new mail the open engine announces from now on, until it closes. In
+/// the app's root, once the engine is open.
 pub fn start() {
     let Some(client) = engine::open() else {
         return;
     };
-    if !platform::listen() {
-        return;
-    }
+    // Before asking to notify: what arrives while the user answers is told about too.
     let mut events = client.subscribe();
-    shell::spawn(async move {
+    drop(client);
+    shell::in_root(async move {
+        if !platform::listen().await {
+            return;
+        }
         loop {
             match events.recv().await {
                 Ok(Event::NewMail { messages, .. }) => arrived(messages),
@@ -63,8 +58,8 @@ fn arrived(messages: Vec<MessageId>) {
     if !ARRIVALS.with_borrow_mut(|arrivals| arrivals.arrived(messages)) {
         return;
     }
-    shell::spawn(async {
-        shell::sleep(GATHER).await;
+    shell::in_root(async {
+        timer(GATHER).await;
         let arrived = ARRIVALS.with_borrow_mut(Arrivals::take);
         if !shell::settings().notify_new_mail {
             return;
@@ -78,22 +73,50 @@ fn arrived(messages: Vec<MessageId>) {
             Ok(still_new) => still_new,
             Err(e) => return tracing::warn!(error = %e, "couldn't read new mail"),
         };
+        // In order: the newest last, on top.
         for notice in notifications(&still_new) {
-            platform::show(&notice);
+            platform::show(notice);
         }
     });
 }
 
-/// The notification tagged `tag` was clicked: the main window shows where it says. On the
-/// main thread.
-fn clicked(tag: &str) {
-    let target = Target::from_tag(tag);
-    tracing::info!(
-        tag,
-        known = target.is_some(),
-        "new mail's notification clicked"
-    );
+/// The user pressed the notification called `id`, from any thread: one of new mail's (its
+/// tag) shows the main window where it says.
+pub fn pressed(id: &str) {
+    let target = Target::from_tag(id);
+    tracing::info!(id, known = target.is_some(), "a notification was pressed");
     if let Some(target) = target {
         shell::show_at(target.destination());
+    }
+}
+
+/// nsh's notifications, the root's: macOS's notification center (inside the app's bundle
+/// only), Windows' toasts.
+#[cfg(not(target_os = "linux"))]
+mod nsh {
+    use catmail_frontend::new_mail::Notice;
+    use nsh_core::notifications::{Notification, NotificationPermission};
+
+    use super::*;
+
+    /// Asks the user to let the app notify, the first time (macOS; Windows asks nothing):
+    /// whether there are notifications at all.
+    pub async fn listen() -> bool {
+        let permission = request_notification_permission().await;
+        if permission != NotificationPermission::Granted {
+            // Turned off in the system's settings, they can be turned on again.
+            tracing::info!(permission = permission.as_str(), "new mail's notifications");
+        }
+        permission != NotificationPermission::Unavailable
+    }
+
+    /// Notifies, in place of the notification with the notice's tag if it still shows.
+    pub fn show(notice: Notice) {
+        let shown = show_notification(Notification::new(notice.tag, notice.title, notice.body));
+        drop(spawn(async {
+            if !shown.await {
+                tracing::info!("the system didn't take a notification");
+            }
+        }));
     }
 }

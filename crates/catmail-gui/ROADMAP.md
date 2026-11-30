@@ -40,7 +40,7 @@ Win32 和 WebView2。它起初是
       - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
         message-only 窗口）：输入框失焦、GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
       - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、输入框失焦的 monitor 在 nsh 自己的
-        窗口里是否找得到根视图）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 的点击）、Linux 的画面
+        窗口里是否找得到根视图、nsh 的通知）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 和它的点击、窗口的图标）、Linux 的画面
 - [ ] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：等 longbridge/nsh#3669。外壳已经对所有平台设了
       `QuitRequestOptions::system`，nsh 做到以后不用改代码，在两个平台上验证（见 gui.md 的"升级 nsh 时核对"）
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
@@ -224,8 +224,9 @@ Win32 和 WebView2。它起初是
       拖动窗口。写信窗口保留标题栏，但是应用自己画的
 - [x] macOS 磁盘映像打包这个 `catmail-gui`（`packaging/macos/build-dmg.sh`）：菜单栏显示应用名、Dock 有图标。
       `cargo run` 起的没有 bundle，仍显示可执行文件名
-- [x] macOS 新邮件通知：⚠️ nsh 的通知要经过视图的根，常驻时没有视图，所以应用直接用 `UNUserNotificationCenter`，
-      自己做 delegate（`new_mail/macos.rs`）。只在 bundle 里有，`cargo run` 起的没有
+- [x] macOS 新邮件通知：起初应用自己用 `UNUserNotificationCenter`、自己做 delegate，因为 nsh 的通知挂在视图上、
+      常驻时没有视图；`run_app` 下根一直在，换成了 nsh 的（#413），Sparkle 的提醒也是。只在 bundle 里有，
+      `cargo run` 起的没有。⚠️ 换过之后还没在 Mac 上看过（显示、点击、点击启动应用、更新的提醒）
 - [x] macOS：注销时不取消。nsh 的 `QuitRequestOptions::system` 把注销交给 `on_quit_request`，写信窗口存完、引擎关好
       再 `quit()`；有写信窗口关不了时 `cancel_quit_request`，注销随之取消。⚠️ 还没在真的注销上确认过
 - [x] **Windows 外壳**：接上 nsh 的 Windows 后端（`nsh-platform-windows`：Win32、Direct2D、DirectWrite、正文在 WebView2），
@@ -236,10 +237,9 @@ Win32 和 WebView2。它起初是
       没了，只剩 UI 线程上的 message-only 窗口和 Ctrl+Q 的 hook
 - [x] **Windows 托盘**（#109）：起初是 frontend 自己的 `Shell_NotifyIconW`，因为那时 nsh 的托盘挂在视图的窗口上、常驻时
       没有视图；`run_app` 下根一直在，换成了 nsh 的（见上）
-- [x] **Windows 新邮件通知**：⚠️ nsh 的 toast 要经过视图的根，常驻时没有，同 macOS 由应用自己发：WinRT 的
-      `ToastNotificationManager`，登记在 `HKCU\Software\Classes\AppUserModelId`，点击由自己的 COM 类收
-      （frontend 的 `system::notifications`），不需要开始菜单快捷方式
+- [x] **Windows 新邮件通知**：起初同 macOS 由应用自己发（WinRT 的 toast、自己的 COM 类）；`run_app` 下换成了 nsh 的
+      （#413）。toast 和窗口的图标是外壳在启动时画成的 `.ico`（`AppOptions::icon`）。⚠️ 还没在真机上看过
 - [x] **Windows 开机启动**：frontend 的 `system::autostart`，`HKCU\…\Run`，`--background`
 - [ ] 在真机上确认 Windows 的托盘（nsh 的：单击后主窗口能拿到前台、Explorer 重启、缩放、退出时图标拿掉、角标在 16 像素
       下的样子）、toast（显示、点击、退出后点击启动）和开机启动
-- [ ] Windows 打包（安装包、exe 里的图标；现在任务栏显示默认图标）
+- [ ] Windows 打包（安装包、exe 里的图标；窗口的图标现在由外壳在启动时给）

@@ -1,15 +1,14 @@
 //! The app on the system, around its windows: one app per data directory ([`instance`]),
 //! whether it opens a window and what it does once the last one is gone ([`resident`]),
-//! the tray icon ([`tray`]), the system's notifications on Windows (`notifications`),
+//! the tray icon ([`tray`]), the app's icon as a file on Windows ([`app_icon`]),
 //! opening at login ([`autostart`]), giving the memory the windows used back ([`memory`]),
 //! and updating the Flatpak ([`update`]).
 
+#[cfg(windows)]
+pub mod app_icon;
 pub mod autostart;
 pub mod instance;
 pub mod memory;
-#[cfg(windows)]
-#[allow(unsafe_code, reason = "COM's class for the clicks")]
-pub mod notifications;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod portal_bus;
 #[cfg(windows)]

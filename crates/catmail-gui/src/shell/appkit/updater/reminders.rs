@@ -8,15 +8,18 @@
 
 use std::cell::Cell;
 
+use nsh_core::notifications::Notification;
+use nsh_core::prelude::{close_notification, show_notification, spawn};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{NSObject, NSString};
 
-use super::super::notifications;
+use crate::shell;
 
-/// The identifier of the reminder's notification.
+/// The id of the reminder's notification, nsh's: a press of it shows the update
+/// ([`super::pressed`]).
 pub(super) const REMINDER: &str = "update";
 
 thread_local! {
@@ -82,17 +85,23 @@ pub fn came_back() {
     }
 }
 
-/// Posts the reminder of `update` (an `SUAppcastItem`). The center refuses it when the
-/// app may not notify (turned off, or never asked: the engine asks once it opens), and
-/// the update shows then as Sparkle would have shown it.
+/// Posts the reminder of `update` (an `SUAppcastItem`), from the app's root. The system
+/// refuses it when the app may not notify (turned off, or never asked: the engine asks
+/// once it opens), and the update shows then as Sparkle would have shown it.
 fn remind(update: &AnyObject) {
     // SAFETY: SUAppcastItem's version for people, never nil.
     let version: Retained<NSString> = unsafe { msg_send![update, displayVersionString] };
     WAITING.set(true);
     let body = format!("catmail {version} is out. Click to see what's new and install it.");
-    notifications::post(REMINDER, "Update available", &body, false, |error| {
-        tracing::info!(error, "no reminder of the update; showing it");
-        super::show();
+    shell::in_app(move || {
+        let reminder = Notification::new(REMINDER, "Update available", body).silent(true);
+        let shown = show_notification(reminder);
+        drop(spawn(async {
+            if !shown.await {
+                tracing::info!("no reminder of the update; showing it");
+                super::super::invoke(super::show);
+            }
+        }));
     });
     tracing::info!(%version, "reminding of the update");
 }
@@ -100,6 +109,6 @@ fn remind(update: &AnyObject) {
 /// Takes the reminder away, if there is one.
 fn withdraw() {
     if WAITING.replace(false) {
-        notifications::withdraw(REMINDER);
+        shell::in_app(|| close_notification(REMINDER));
     }
 }

@@ -1,16 +1,18 @@
 //! New mail's notifications on Linux: GLib's (`GNotification`), sent through the
-//! application. Without a sandbox GLib speaks `org.freedesktop.Notifications`, and a
-//! click comes back as the app's `open-mail` action, with the host's activation token
-//! for the window. In a Flatpak GLib uses the notification portal, and on GNOME GNOME
-//! Shell's own interface: there the click activates the action through the app id's
-//! D-Bus name, which the shell owns for that (`own_app_id`).
+//! application on GTK's thread. Without a sandbox GLib speaks
+//! `org.freedesktop.Notifications`, and a press comes back as the app's `open-mail`
+//! action, with the host's activation token for the window. In a Flatpak GLib uses the
+//! notification portal, and on GNOME GNOME Shell's own interface: there the press
+//! activates the action through the app id's D-Bus name, which the shell owns for that
+//! (`own_app_id`).
 
 use std::cell::RefCell;
 
 use catmail_frontend::new_mail::Notice;
+use nsh_core::prelude::run_on_main_thread;
 use nsh_platform_linux::gtk4::{gio, glib, prelude::*};
 
-/// The action a notification's click runs, with its tag.
+/// The action a notification's press runs, with its tag.
 const OPEN: &str = "open-mail";
 
 /// How long the bus and the notification server get to answer.
@@ -29,23 +31,34 @@ thread_local! {
     static MARKUP: RefCell<Markup> = const { RefCell::new(Markup::Unknown) };
 }
 
-/// Hears the notifications' clicks: whether there are notifications. On GTK's thread.
-pub fn listen() -> bool {
+/// Hears the notifications' presses: whether there are notifications. From the app's root.
+pub async fn listen() -> bool {
+    run_on_main_thread(hear_presses).await.unwrap_or(false)
+}
+
+/// On GTK's thread.
+fn hear_presses() -> bool {
     let Some(app) = gio::Application::default() else {
         return false;
     };
     let open = gio::SimpleAction::new(OPEN, Some(glib::VariantTy::STRING));
     open.connect_activate(|_, tag| {
         if let Some(tag) = tag.and_then(|tag| tag.str()) {
-            super::clicked(tag);
+            super::pressed(tag);
         }
     });
     app.add_action(&open);
     true
 }
 
+/// Notifies, in place of the notification with the notice's tag if it still shows. From
+/// the app's root.
+pub fn show(notice: Notice) {
+    drop(run_on_main_thread(move || send(&notice)));
+}
+
 /// On GTK's thread.
-pub fn show(notice: &Notice) {
+fn send(notice: &Notice) {
     let known = MARKUP.with_borrow_mut(|state| match state {
         Markup::Known(markup) => Some(*markup),
         Markup::Asking(waiting) => {
@@ -184,7 +197,7 @@ mod tests {
     use catmail_frontend::new_mail::Notice;
     use nsh_platform_linux::gtk4::{gio, glib, prelude::*};
 
-    use super::show;
+    use super::send;
 
     const ID: &str = "net.yangkx.catmail.NotifTest";
     const CASE_ENV: &str = "CATMAIL_TEST_NOTIF_CASE";
@@ -379,7 +392,7 @@ mod tests {
                 own_name(&server, "org.freedesktop.portal.Desktop", &mut names).await;
             }
 
-            show(&Notice {
+            send(&Notice {
                 tag: "new-mail/1/42".into(),
                 title: "Alice & Bob <team>".into(),
                 body: BODY.into(),

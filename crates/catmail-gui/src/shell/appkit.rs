@@ -10,16 +10,14 @@
 // AppKit is Objective-C: its classes are defined and its messages sent with `unsafe`.
 #![allow(unsafe_code)]
 
-pub(crate) mod notifications;
 mod updater;
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchTime};
+use dispatch2::DispatchQueue;
 use nsh_core::desktop::MenuRole;
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
 use objc2::rc::Retained;
@@ -87,6 +85,12 @@ fn hear_launch_end() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
 /// nsh's `run_app` runs: nothing more.
 pub fn started() {}
 
+/// Whether the toolkit takes a press of the notification called `id`: the update's
+/// reminder ([`updater::pressed`]). From any thread.
+pub fn notification_pressed(id: &str) -> bool {
+    updater::pressed(id)
+}
+
 pub fn launched_at_login() -> bool {
     AT_LOGIN.load(Ordering::SeqCst)
 }
@@ -148,12 +152,6 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 /// Runs `f` on the main thread, from any.
 pub fn invoke(f: impl FnOnce() + Send + 'static) {
     DispatchQueue::main().exec_async(f);
-}
-
-/// Runs `f` on the main thread once `delay` is over.
-pub fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
-    let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::FOREVER);
-    let _ = DispatchQueue::main().after(when, f);
 }
 
 /// The app runs on with no window: an accessory app, which only the status item shows (no
