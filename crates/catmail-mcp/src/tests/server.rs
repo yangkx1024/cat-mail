@@ -362,8 +362,9 @@ async fn a_token_has_only_so_many_requests_answered_at_once() {
 async fn a_stopped_server_listens_no_more() {
     let f = Fixture::new(ServeOptions::default()).await;
     let addr = f.server.local_addr();
+    assert!(answers(addr, &f.secret).await);
     f.server.stop().await;
-    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    assert!(!answers(addr, &f.secret).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

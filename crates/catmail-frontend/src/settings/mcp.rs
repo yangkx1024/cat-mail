@@ -207,10 +207,12 @@ mod tests {
         }
     }
 
-    /// A host on an engine without accounts, and what it says, as it says it.
+    /// A host on an engine without accounts, and what it says, as it says it; a token for
+    /// its server.
     struct Fixture {
         host: Host,
         statuses: std_mpsc::Receiver<Status>,
+        secret: String,
         _dir: tempfile::TempDir,
     }
 
@@ -222,6 +224,7 @@ mod tests {
                 .open()
                 .unwrap();
             let tokens = Tokens::new(dir.path().join("config"));
+            let secret = tokens.add("test", Access::default()).unwrap().secret;
             let (said, statuses) = std_mpsc::channel();
             let host = Host::start(client, tokens, move |status| {
                 let _ = said.send(status);
@@ -230,6 +233,7 @@ mod tests {
             Self {
                 host,
                 statuses,
+                secret,
                 _dir: dir,
             }
         }
@@ -248,8 +252,42 @@ mod tests {
         }
     }
 
-    fn reachable(addr: SocketAddr) -> bool {
-        std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok()
+    /// Whether a server at `addr` takes `secret`, as only the fixture's does. That
+    /// something answers there doesn't say: a stopped server's port is free for any listener, another
+    /// test's MCP server among them, and a connection to a port nothing listens on can
+    /// meet itself.
+    fn serves(addr: SocketAddr, secret: &str) -> bool {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            // A listener that never accepts holds the request.
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        agent
+            .post(format!("http://{addr}/mcp"))
+            .header("Authorization", format!("Bearer {secret}"))
+            .header("Accept", "application/json, text/event-stream")
+            .content_type("application/json")
+            .send(
+                r#"{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"}}}"#,
+            )
+            .ok()
+            .filter(|response| response.status() == 200)
+            .and_then(|mut response| response.body_mut().read_to_string().ok())
+            .is_some_and(|body| body.contains("serverInfo"))
+    }
+
+    /// A port nothing listens on, for now.
+    fn free_port() -> u16 {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    }
+
+    fn in_use(port: u16) -> Status {
+        Status::Failed(format!("Port {port} is in use by another program."))
     }
 
     #[test]
@@ -258,22 +296,39 @@ mod tests {
         // Port 0: any free one.
         fixture.host.want(&on(0));
         let first = fixture.listening();
-        assert!(reachable(first));
+        assert!(serves(first, &fixture.secret));
         // Another setting changed: the server is left alone.
         fixture.host.want(&on(0));
-        // Elsewhere: the first stops before the next starts.
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        fixture.host.want(&on(port));
-        assert_eq!(fixture.next(), Status::Off);
-        let second = fixture.listening();
-        assert_eq!(second.port(), port);
-        assert!(!reachable(first));
+        // Elsewhere: the first stops before the next starts. A port free a moment ago may
+        // be another test's by the time the server binds it: then it is asked for another,
+        // one it wasn't asked for before (that isn't tried again), nor the first's (free
+        // again once it stopped).
+        let mut asked = vec![first.port()];
+        let mut second = None;
+        for attempt in 0..5 {
+            let port = std::iter::repeat_with(free_port)
+                .find(|port| !asked.contains(port))
+                .unwrap();
+            asked.push(port);
+            fixture.host.want(&on(port));
+            if attempt == 0 {
+                assert_eq!(fixture.next(), Status::Off);
+            }
+            match fixture.next() {
+                Status::Listening(addr) => {
+                    assert_eq!(addr.port(), port);
+                    second = Some(addr);
+                    break;
+                }
+                status => assert_eq!(status, in_use(port)),
+            }
+        }
+        let second = second.expect("a free port");
+        assert!(!serves(first, &fixture.secret));
         // Off: said once the port is free.
         fixture.host.want(&McpSettings::default());
         assert_eq!(fixture.next(), Status::Off);
-        assert!(!reachable(second));
+        assert!(!serves(second, &fixture.secret));
         fixture.host.shut_down();
     }
 
@@ -283,16 +338,14 @@ mod tests {
         let taken = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port();
         fixture.host.want(&on(port));
-        assert_eq!(
-            fixture.next(),
-            Status::Failed(format!("Port {port} is in use by another program."))
-        );
-        // Turned off and on again once the port is free, it is tried again.
-        drop(taken);
+        assert_eq!(fixture.next(), in_use(port));
+        // Turned off and on again (the port may be free by then), it is tried again. The
+        // port stays taken here: one let go of may be another test's before it is tried.
         fixture.host.want(&McpSettings::default());
         assert_eq!(fixture.next(), Status::Off);
         fixture.host.want(&on(port));
-        assert_eq!(fixture.listening().port(), port);
+        assert_eq!(fixture.next(), in_use(port));
+        drop(taken);
         fixture.host.shut_down();
     }
 
@@ -301,8 +354,9 @@ mod tests {
         let fixture = Fixture::new();
         fixture.host.want(&on(0));
         let addr = fixture.listening();
+        assert!(serves(addr, &fixture.secret));
         fixture.host.shut_down();
-        assert!(!reachable(addr));
+        assert!(!serves(addr, &fixture.secret));
     }
 
     #[test]
