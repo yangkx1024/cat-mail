@@ -3,7 +3,7 @@
 //! with it or one signed in to again. What tells the providers apart, and the accounts'
 //! access tokens, are the engine's (`engine::oauth`).
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex as SyncMutex, Weak};
 use std::time::{Duration, Instant};
 
 use catmail_proto::Credentials;
@@ -11,32 +11,30 @@ use catmail_proto::oauth::{self, Authorization, Loopback};
 use catmail_types::{Account, AccountAuth, AccountId, NewAccount, OAuthProvider};
 use secrecy::SecretString;
 use tokio::runtime::Handle;
-use tokio::sync::Mutex;
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::sync::{Mutex, oneshot};
+use tokio::task::JoinHandle;
 
 use crate::engine::Engine;
 use crate::engine::oauth::Provider;
-use crate::engine::oauth::tokens::expiry;
+use crate::engine::oauth::tokens::{expiry, store_refresh};
 use crate::engine::runtime::run_on;
-use crate::task::blocking;
+use crate::task::lock;
 use crate::{Error, Result, Verify, accounts};
 
-/// How long the browser has to come back.
+/// How long the browser has to come back, or the address to be pasted.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// A sign-in under way: the address to open in the browser, and the listener on
-/// 127.0.0.1 waiting for the browser to come back (on the engine's runtime). Dropping it
-/// stops the listener.
+/// A sign-in under way: the address to open in the browser, and a task on the engine's
+/// runtime (not keeping the engine alive) that waits for the browser to come back to a
+/// listener on 127.0.0.1, or for the address to be pasted, and trades the code for
+/// tokens, once. Dropping it stops the task.
 pub struct SignIn {
-    /// The engine's runtime, and the engine, not kept alive by a sign-in.
-    runtime: Handle,
-    engine: Weak<Engine>,
     provider: OAuthProvider,
     authorization: Arc<Authorization>,
-    /// The listener, with the code once the browser came back; taken by
-    /// [`finish`](Self::finish).
-    answer: Mutex<Option<JoinHandle<Result<String>>>>,
-    listening: AbortHandle,
+    /// The task, with what signing in handed out; taken by [`finish`](Self::finish).
+    answer: Mutex<Option<JoinHandle<Result<OAuthGrant>>>>,
+    /// Hands the task the code from a pasted address.
+    pasted: SyncMutex<Option<oneshot::Sender<String>>>,
 }
 
 impl SignIn {
@@ -68,23 +66,23 @@ impl SignIn {
         })
         .await?;
         let authorization = Arc::new(authorization);
+        let (pasted, paste) = oneshot::channel();
         let answer = runtime.spawn({
             let authorization = authorization.clone();
             async move {
-                let code = tokio::time::timeout(SIGN_IN_TIMEOUT, loopback.code(&authorization));
-                match code.await {
-                    Ok(code) => Ok(code?),
-                    Err(_) => Err(Error::SignInTimedOut),
-                }
+                let back = tokio::time::timeout(SIGN_IN_TIMEOUT, loopback.code(&authorization));
+                let code = tokio::select! {
+                    back = back => back.map_err(|_| Error::SignInTimedOut)??,
+                    Ok(code) = paste => code,
+                };
+                exchange(engine, provider, &authorization, code).await
             }
         });
         Ok(Self {
-            runtime,
-            engine,
             provider,
             authorization,
-            listening: answer.abort_handle(),
             answer: Mutex::new(Some(answer)),
+            pasted: SyncMutex::new(Some(pasted)),
         })
     }
 
@@ -97,75 +95,81 @@ impl SignIn {
         self.provider
     }
 
-    /// Waits for the browser to come back to the listener, then trades its code for
-    /// tokens. [`Error::SignInTimedOut`] after ten minutes. Dropping the future stops
-    /// waiting, not the listener: it can be waited for again, or the address pasted
-    /// back instead ([`finish_with`](Self::finish_with)).
+    /// Waits for the browser to come back to the listener (or the address to be pasted:
+    /// [`finish_with`](Self::finish_with)), and the code to be traded for tokens.
+    /// [`Error::SignInTimedOut`] after ten minutes. Dropping the future stops waiting,
+    /// not the task: it can be waited for again.
     pub async fn finish(&self) -> Result<OAuthGrant> {
-        let code = {
-            let mut answer = self.answer.lock().await;
-            let waiting = answer
-                .as_mut()
-                .ok_or_else(|| Error::Conflict("the browser's answer was taken already".into()))?;
-            // Gone without an answer: the runtime shut down, or the address was pasted.
-            let code = waiting.await.map_err(|_| Error::Closed);
-            *answer = None;
-            code??
-        };
-        self.exchange(code).await
+        let mut answer = self.answer.lock().await;
+        let waiting = answer
+            .as_mut()
+            .ok_or_else(|| Error::Conflict("the browser's answer was taken already".into()))?;
+        // Gone without an answer: the runtime shut down.
+        let grant = waiting.await.map_err(|_| Error::Closed);
+        *answer = None;
+        grant?
     }
 
     /// As [`finish`](Self::finish) with `redirected`, the address the browser was sent
     /// back to, pasted by the user where the browser can't reach the listener (another
-    /// machine). Checked as the listener checks it; the listener stops.
+    /// machine). Checked as the listener checks it; the listener stops. Whichever comes
+    /// first, the browser or the address, is traded.
     pub async fn finish_with(&self, redirected: &str) -> Result<OAuthGrant> {
         let code = self.authorization.code_from(redirected)?;
-        self.listening.abort();
-        self.exchange(code).await
+        if let Some(pasted) = lock(&self.pasted).take() {
+            // Not wanted any more if the browser came back first.
+            let _ = pasted.send(code);
+        }
+        self.finish().await
     }
+}
 
-    async fn exchange(&self, code: String) -> Result<OAuthGrant> {
-        let engine = self.engine.upgrade().ok_or(Error::Closed)?;
-        let (provider, authorization) = (self.provider, self.authorization.clone());
-        run_on(&self.runtime, async move {
-            let setup = engine.oauth_setup(provider)?;
-            let wanted = Provider::of(provider);
-            let tokens = authorization
-                .exchange(&engine.token_client()?, &code, wanted.token_scope)
-                .await?;
-            let malformed = |what: &str| Error::from(oauth::Error::Malformed(what.into()));
-            let id = tokens.id_token.ok_or_else(|| malformed("no ID token"))?;
-            let username = id
-                .claim(wanted.login_claim)
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| malformed("no login name in the ID token"))?
-                .to_owned();
-            let refresh_token = tokens
-                .refresh_token
-                .ok_or_else(|| malformed("no refresh token"))?;
-            tracing::info!(provider = provider.as_str(), token_endpoint = %setup.registration.token_url,
-                    "signed in");
-            Ok(OAuthGrant {
-                provider,
-                name: id.claim("name").map(str::to_owned),
-                addresses: username
-                    .contains('@')
-                    .then(|| username.clone())
-                    .into_iter()
-                    .collect(),
-                username,
-                refresh_token,
-                access_token: tokens.access_token,
-                expires: expiry(tokens.expires_in),
-            })
-        })
-        .await
-    }
+/// Trades the `code` the browser came back with for tokens, and reads who signed in from
+/// the ID token.
+async fn exchange(
+    engine: Weak<Engine>,
+    provider: OAuthProvider,
+    authorization: &Authorization,
+    code: String,
+) -> Result<OAuthGrant> {
+    let engine = engine.upgrade().ok_or(Error::Closed)?;
+    let setup = engine.oauth_setup(provider)?;
+    let wanted = Provider::of(provider);
+    let tokens = authorization
+        .exchange(&engine.token_client()?, &code, wanted.token_scope)
+        .await?;
+    let malformed = |what: &str| Error::from(oauth::Error::Malformed(what.into()));
+    let id = tokens.id_token.ok_or_else(|| malformed("no ID token"))?;
+    let username = id
+        .claim(wanted.login_claim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| malformed("no login name in the ID token"))?
+        .to_owned();
+    let refresh_token = tokens
+        .refresh_token
+        .ok_or_else(|| malformed("no refresh token"))?;
+    tracing::info!(provider = provider.as_str(), token_endpoint = %setup.registration.token_url,
+            "signed in");
+    Ok(OAuthGrant {
+        provider,
+        name: id.claim("name").map(str::to_owned),
+        addresses: username
+            .contains('@')
+            .then(|| username.clone())
+            .into_iter()
+            .collect(),
+        username,
+        refresh_token,
+        access_token: tokens.access_token,
+        expires: expiry(tokens.expires_in),
+    })
 }
 
 impl Drop for SignIn {
     fn drop(&mut self) {
-        self.listening.abort();
+        if let Some(answer) = self.answer.get_mut() {
+            answer.abort();
+        }
     }
 }
 
@@ -259,16 +263,13 @@ pub(crate) async fn reauthorize(
             grant.username, found.username
         )));
     }
-    let mut slot = engine.tokens(account).await;
+    let slot = engine.tokens(account).await;
     if engine.removed(account) {
         return Err(Error::AccountNotFound(account.to_string()));
     }
-    let storage = engine.storage();
-    let refresh = grant.refresh_token.clone();
-    blocking(move || storage.set_secret(&key, &refresh)).await?;
+    let mut slot = store_refresh(&engine, slot, key, &grant.refresh_token).await?;
     slot.signed_in(grant.refresh_token, grant.access_token, grant.expires);
     drop(slot);
     tracing::info!(%account, "signed in to the account again");
-    engine.signed_in_again(account);
-    Ok(())
+    engine.signed_in_again(account).await
 }

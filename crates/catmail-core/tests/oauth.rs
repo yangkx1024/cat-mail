@@ -5,11 +5,14 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use catmail_core::test_support::local_server;
 use catmail_core::{
     AccountAuth, AccountId, Config, DraftBody, DraftContent, Error, ErrorKind, MailClient,
-    MemorySecrets, OAuthGrant, OAuthProvider, OAuthSetup, OutboxStatus, Registration, Verify,
+    MemorySecrets, OAuthGrant, OAuthProvider, OAuthSetup, OutboxStatus, Registration, SecretStore,
+    SecretString, Verify,
 };
 use catmail_testkit::{
     FakeImap, FakeMailbox, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, browse, form_value,
@@ -29,8 +32,43 @@ struct OAuthEnv {
     smtp: FakeSmtp,
     endpoint: FakeTokenEndpoint,
     client: MailClient,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<Keyring>,
     dir: tempfile::TempDir,
+}
+
+/// The keyring, which can hold up writes as one waiting on the user to unlock it does.
+#[derive(Default)]
+struct Keyring {
+    secrets: MemorySecrets,
+    /// Writes, made on a blocking thread, wait while a test holds it.
+    gate: tokio::sync::Mutex<()>,
+    /// Writes begun, and done.
+    writing: AtomicUsize,
+    written: AtomicUsize,
+}
+
+impl Keyring {
+    fn values(&self) -> Vec<String> {
+        self.secrets.values()
+    }
+}
+
+impl SecretStore for Keyring {
+    fn set(&self, key: &str, secret: &SecretString) -> catmail_core::Result<()> {
+        self.writing.fetch_add(1, Ordering::SeqCst);
+        drop(self.gate.blocking_lock());
+        let set = self.secrets.set(key, secret);
+        self.written.fetch_add(1, Ordering::SeqCst);
+        set
+    }
+
+    fn get(&self, key: &str) -> catmail_core::Result<Option<SecretString>> {
+        self.secrets.get(key)
+    }
+
+    fn delete(&self, key: &str) -> catmail_core::Result<()> {
+        self.secrets.delete(key)
+    }
 }
 
 /// Fake servers taking [`TOKEN`] for [`USER`], and a token endpoint behaving as
@@ -55,7 +93,7 @@ async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
         state.rotate = provider == OAuthProvider::Microsoft;
     }
     let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(MemorySecrets::default());
+    let secrets = Arc::new(Keyring::default());
     OAuthEnv {
         provider,
         client: open(&dir, &secrets, provider, &endpoint, &fake, &smtp),
@@ -69,7 +107,7 @@ async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
 
 fn open(
     dir: &tempfile::TempDir,
-    secrets: &Arc<MemorySecrets>,
+    secrets: &Arc<Keyring>,
     provider: OAuthProvider,
     endpoint: &FakeTokenEndpoint,
     fake: &FakeImap,
@@ -400,4 +438,116 @@ async fn a_server_that_turns_down_the_first_token_adds_nothing() {
     assert!(matches!(**inner, Error::SignInRejected(_)), "{err:?}");
     assert!(env.client.list_accounts().await.unwrap().is_empty());
     assert!(env.secrets.values().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_waits_for_a_refresh_token_being_stored() {
+    let mut env = oauth_env(OAuthProvider::Microsoft).await;
+    let account = env.add().await;
+    env.reopen().await;
+
+    // A sync refreshes, and the keyring holds up writing the replaced refresh token.
+    let gate = env.secrets.gate.lock().await;
+    let sync = tokio::spawn({
+        let client = env.client.clone();
+        async move { client.sync_account(account).await }
+    });
+    common::eventually("the new refresh token to be written", async || {
+        env.secrets.writing.load(Ordering::SeqCst) > env.secrets.written.load(Ordering::SeqCst)
+    })
+    .await;
+    // The removal cancels the sync, and waits for the write rather than for the sync.
+    let removal = tokio::spawn({
+        let client = env.client.clone();
+        async move { client.remove_account(account).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !removal.is_finished(),
+        "removed while the write was under way"
+    );
+    drop(gate);
+    removal.await.unwrap().unwrap();
+    assert!(
+        env.secrets.values().is_empty(),
+        "written back after the removal"
+    );
+    let _ = sync.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_stops_a_refresh_under_way() {
+    let mut env = oauth_env(OAuthProvider::Microsoft).await;
+    let account = env.add().await;
+    env.reopen().await;
+    let requests = env.endpoint.state().requests.len();
+    env.endpoint.state().held = true;
+    let sync = tokio::spawn({
+        let client = env.client.clone();
+        async move { client.sync_account(account).await }
+    });
+    common::eventually("the token to be refreshed", async || {
+        env.endpoint.state().requests.len() > requests
+    })
+    .await;
+    // Not waiting for the token endpoint to answer.
+    let removal = tokio::time::timeout(Duration::from_secs(5), env.client.remove_account(account));
+    removal.await.expect("removed at once").unwrap();
+    assert!(env.secrets.values().is_empty());
+    let _ = sync.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_given_up_on_while_trading_the_code_can_be_waited_for_again() {
+    let env = oauth_env(OAuthProvider::Microsoft).await;
+    env.endpoint.state().held = true;
+    let sign_in = env
+        .client
+        .oauth_sign_in(OAuthProvider::Microsoft, None)
+        .await
+        .unwrap();
+    let back = env.endpoint.approve(sign_in.url());
+    let page = tokio::spawn(async move { browse(&back).await });
+    common::eventually("the code to be traded", async || {
+        !env.endpoint.state().requests.is_empty()
+    })
+    .await;
+    // Given up on while the token endpoint holds its answer.
+    let finish = tokio::time::timeout(Duration::from_millis(50), sign_in.finish());
+    assert!(finish.await.is_err());
+    env.endpoint.release();
+    let grant = sign_in.finish().await.unwrap();
+    assert_eq!(grant.username(), USER);
+    assert_eq!(env.endpoint.state().requests.len(), 1, "traded once");
+    page.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_sends_what_waited_for_it() {
+    let env = oauth_env(OAuthProvider::Google).await;
+    let account = env.add().await;
+    env.endpoint.state().fail = Some((400, r#"{"error":"invalid_grant"}"#.into()));
+    env.new_token("newer-token");
+    let draft = env
+        .client
+        .create_draft(account, None, message(), Vec::new())
+        .await
+        .unwrap();
+    env.client.send_draft(draft.id).await.unwrap();
+    let flushed = env.client.flush_outbox(account).await.unwrap();
+    assert_eq!(
+        flushed.errors.values().next().unwrap().kind,
+        ErrorKind::Reauthorize
+    );
+    let due = async || {
+        let entries = env.client.list_outbox(Some(account)).await.unwrap();
+        entries[0].next_attempt_at.unwrap()
+    };
+    let now = || jiff::Timestamp::now().as_second();
+    assert!(due().await > now(), "put off");
+
+    env.endpoint.state().fail = None;
+    let grant = env.sign_in().await;
+    env.client.reauthorize(account, grant).await.unwrap();
+    assert!(due().await <= now(), "due at once");
 }

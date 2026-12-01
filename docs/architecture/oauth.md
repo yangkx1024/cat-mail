@@ -238,8 +238,14 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
   `Network`，照常重试。`invalid_client`、`unauthorized_client`（注册出了问题）：`Internal`，带原文。
 - `ServerProblem` 加 `needs_sign_in()`，前端据此给出"重新登录"的动作；`login_rejected()` 对 `Reauthorize`
   也成立，后台同步、搜索、预取都按登录被拒等着。CLI 的退出码仍是 1（Failed）。
-- `reauthorize` 之后清掉账户状态里登录被拒的记录，叫醒后台同步和发件箱。删除账户时拿着 token 缓存的锁
-  删 keyring，正在进行的刷新不会把轮换的 refresh token 写回去。
+- `reauthorize` 之后（`Engine::signed_in_again`）清掉账户状态里登录被拒的记录，把发件箱里用账户登录的条目
+  提前到现在，再叫醒后台同步和发件箱：所有待存进已发送的（存走账户的 IMAP 登录），和没有自己密码的身份的
+  待发信；结果不明的照旧等用户。有自己 SMTP 密码的身份没有重新登录，它们的发送记录和推迟都不动。
+- 删除账户时拿着 token 缓存的锁删 keyring。写 refresh token（刷新时轮换的、重新登录换来的）时，锁交给写入
+  本身（`store_refresh` 把锁移进阻塞的写入，写完才还）：调用方不管被怎样丢掉，锁都等写完才放，删除不会
+  先删、再被写回来。
+- 刷新在自己的任务里跑，调用方在 token 端点答复前被丢掉，也不丢服务商换出来的 refresh token；新的 token
+  先放进缓存再写 keyring。删除不等 token 端点：还在请求时账户被删，请求就停。
 
 ### 保存到已发送
 
@@ -273,9 +279,10 @@ impl MailClient {
 pub struct SignIn { /* 授权 URL；引擎 runtime 上的监听任务 */ }
 impl SignIn {
     pub fn url(&self) -> &str;
-    /// 等浏览器回调，10 分钟没等到是 `SignInTimedOut`。丢掉这个 future 不停监听，可以再等，或改用粘回。
+    /// 等浏览器回调（或粘回的地址）并换好 token，10 分钟没等到是 `SignInTimedOut`。丢掉这个 future
+    /// 不停监听、不停正在进行的交换，可以再等。
     pub async fn finish(&self) -> Result<OAuthGrant>;
-    /// 用户粘回的地址，代替回调；`state` 照样核对，监听停掉。
+    /// 用户粘回的地址，代替回调；`state` 照样核对，交给同一个任务，监听停掉。回调已经先到的话换的是它的。
     pub async fn finish_with(&self, redirected: &str) -> Result<OAuthGrant>;
 }
 
@@ -293,8 +300,9 @@ impl OAuthGrant {
 impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 ```
 
-- 监听跑在引擎的 runtime 上，`finish` 只是等它的结果，保持门面与执行器无关。丢掉 `SignIn` 就取消。
-  `finish` 和 `finish_with` 都取 `&self`，CLI 可以同时等回调和标准输入，先到的算数。
+- 监听和换 token 是引擎 runtime 上的一个任务，`finish` 只是等它的结果，保持门面与执行器无关。丢掉
+  `SignIn` 就取消。粘回的 code 也交给这个任务，回调和粘回先到的那个换一次。`finish` 和 `finish_with` 都取
+  `&self`，CLI 可以同时等回调和标准输入。
 - 这个构建没注册的服务商是 `NoOAuthClient`。
 - 拿到的 access token 留给接下来的 `add_oauth_account` 用（`Verify::Login` 的登录检查），不再刷新一次。
 - 密码账户的 `add_account(new, password, verify)` 不变。

@@ -33,6 +33,9 @@ pub struct TokenState {
     /// Hand out this access token rather than a new one each time: the one the fake
     /// mail servers take.
     pub access_token: Option<String>,
+    /// Hold each answer until [`FakeTokenEndpoint::release`]; the request is recorded
+    /// as it arrives.
+    pub held: bool,
     /// Each request's form, in order.
     pub requests: Vec<Vec<(String, String)>>,
     client_id: String,
@@ -114,7 +117,7 @@ pub struct FakeTokenEndpoint {
     url: String,
     state: Arc<Mutex<TokenState>>,
     /// Kept for as long as the endpoint answers.
-    _server: FakeHttp,
+    server: FakeHttp,
 }
 
 impl FakeTokenEndpoint {
@@ -123,6 +126,7 @@ impl FakeTokenEndpoint {
             rotate: false,
             fail: None,
             access_token: None,
+            held: false,
             requests: Vec::new(),
             client_id: client_id.to_owned(),
             client_secret: client_secret.map(str::to_owned),
@@ -139,17 +143,22 @@ impl FakeTokenEndpoint {
             let (status, json) = state.answer(&form);
             state.requests.push(form);
             let status = format!("{status} {}", if status == 200 { "OK" } else { "Error" });
-            Reply::Send(response(
+            let response = response(
                 &status,
                 &["Content-Type: application/json"],
                 json.as_bytes(),
-            ))
+            );
+            if state.held {
+                Reply::Held(response)
+            } else {
+                Reply::Send(response)
+            }
         })
         .await;
         Self {
             url: server.url("/token"),
             state,
-            _server: server,
+            server,
         }
     }
 
@@ -177,6 +186,11 @@ impl FakeTokenEndpoint {
     /// `authorize_url`, having ended it with `error` (`access_denied`: the user said no).
     pub fn decline(&self, authorize_url: &str, error: &str) -> String {
         redirect(authorize_url, &[("error", error)])
+    }
+
+    /// Answers what [`TokenState::held`] held, and from then on at once.
+    pub fn release(&self) {
+        self.server.release();
     }
 
     pub fn state(&self) -> MutexGuard<'_, TokenState> {

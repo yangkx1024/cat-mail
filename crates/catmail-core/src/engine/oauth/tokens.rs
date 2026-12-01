@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use catmail_types::{AccountId, OAuthProvider};
 use secrecy::{ExposeSecret, SecretString};
+use tokio::sync::OwnedMutexGuard;
 
 use super::Provider;
 use crate::engine::Engine;
-use crate::task::blocking;
+use crate::task::{blocking, join_error};
 use crate::{Error, Result};
 
 /// An access token this close to running out is refreshed rather than used: a
@@ -106,12 +107,28 @@ pub(crate) async fn access_token(
             }
         }
     };
+    // A task of its own: a caller dropped while the token endpoint answers (given up on
+    // after a while) mustn't lose a refresh token the provider replaced. A removal
+    // doesn't wait for the token endpoint, though: that stops.
+    let task = tokio::spawn(trade(engine.clone(), login.clone(), slot, refresh));
+    task.await.map_err(join_error)?
+}
+
+/// Trades `refresh` for tokens, and keeps them in `slot`: see [`access_token`].
+async fn trade(
+    engine: Arc<Engine>,
+    login: OAuthLogin,
+    mut slot: OwnedMutexGuard<TokenSlot>,
+    refresh: SecretString,
+) -> Result<(SecretString, bool)> {
     let setup = engine.oauth_setup(login.provider)?;
     let scope = Provider::of(login.provider).token_scope;
-    let refreshed = engine
-        .token_client()?
-        .refresh(&setup.registration, &refresh, scope)
-        .await;
+    let client = engine.token_client()?;
+    let mut removal = engine.cancellation(login.account);
+    let refreshed = tokio::select! {
+        refreshed = client.refresh(&setup.registration, &refresh, scope) => refreshed,
+        () = removal.cancelled() => return Err(Error::Cancelled),
+    };
     let tokens = match refreshed {
         Ok(tokens) => tokens,
         Err(e) if e.needs_sign_in() => {
@@ -124,23 +141,78 @@ pub(crate) async fn access_token(
         }
         Err(e) => return Err(e.into()),
     };
-    match tokens.refresh_token {
-        // Microsoft hands out a new one with each refresh, and may stop taking the old.
-        Some(replaced) if replaced.expose_secret() != refresh.expose_secret() => {
-            let storage = engine.storage();
-            let (key, kept) = (login.key.clone(), replaced.clone());
-            if let Err(e) = blocking(move || storage.set_secret(&key, &kept)).await {
-                tracing::warn!(account = %login.account, error = %e,
-                    "couldn't store the new refresh token; keeping it in memory");
-            }
-            slot.refresh = Some(replaced);
-        }
-        _ => slot.refresh = Some(refresh),
-    }
-    tracing::info!(account = %login.account, "refreshed the access token");
+    // Microsoft hands out a new one with each refresh, and may stop taking the old.
+    let replaced = tokens
+        .refresh_token
+        .filter(|replaced| replaced.expose_secret() != refresh.expose_secret());
+    // Kept before it is written: what the slot signs in with from now on, written or not.
+    slot.refresh = Some(replaced.clone().unwrap_or(refresh));
     slot.access = Some(Access {
         token: tokens.access_token.clone(),
         expires: expiry(tokens.expires_in),
     });
+    tracing::info!(account = %login.account, "refreshed the access token");
+    if let Some(replaced) = replaced
+        && let Err(e) = store_refresh(&engine, slot, login.key, &replaced).await
+    {
+        tracing::warn!(account = %login.account, error = %e,
+            "couldn't store the new refresh token; keeping it in memory");
+    }
     Ok((tokens.access_token, true))
+}
+
+/// Writes `refresh` to the keyring entry `key`, holding `slot` until it is written,
+/// whatever becomes of the caller: a removal, which deletes the entry holding the slot,
+/// deletes it after, never before. The slot back once written.
+pub(crate) async fn store_refresh(
+    engine: &Engine,
+    slot: OwnedMutexGuard<TokenSlot>,
+    key: String,
+    refresh: &SecretString,
+) -> Result<OwnedMutexGuard<TokenSlot>> {
+    let (storage, refresh) = (engine.storage(), refresh.clone());
+    blocking(move || {
+        storage.set_secret(&key, &refresh)?;
+        Ok(slot)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::store_refresh;
+    use crate::client::fixtures::{GatedSecrets, client_with_account, secret_key, stored};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_waits_for_a_write_whose_caller_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (secrets, release) = GatedSecrets::new();
+        // The account's password goes through.
+        release.send(()).unwrap();
+        let (client, account) =
+            client_with_account(dir.path(), secrets.clone(), "a@example.com").await;
+        // What adding it left of `entered`, or the write below would seem entered at once.
+        secrets.entered.notified().await;
+        let (engine, key) = (client.engine().unwrap(), secret_key(&client, account));
+
+        let (slot, rotated) = (engine.tokens(account).await, "rotated".into());
+        tokio::select! {
+            _ = store_refresh(&engine, slot, key.clone(), &rotated) => {
+                unreachable!("set() is gated")
+            }
+            () = secrets.entered.notified() => {} // the caller goes, mid-write
+        }
+        let removal = tokio::spawn({
+            let client = client.clone();
+            async move { client.remove_account(account).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let removed_first = removal.is_finished();
+        release.send(()).unwrap();
+        assert!(!removed_first, "removed while the write was under way");
+        removal.await.unwrap().unwrap();
+        assert_eq!(stored(&secrets.inner, &key), None, "written back");
+    }
 }

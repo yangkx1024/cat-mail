@@ -151,6 +151,23 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
+    /// Brings forward to `now` the account's attempts due later that log in as the
+    /// account: what waited on a login that works again, the user having signed in again.
+    /// Saves to Sent, all with the account's login, and sends by identities without a
+    /// password of their own. A send whose outcome is unknown waits for the user, as
+    /// ever. Returns how many.
+    pub fn bring_forward_account(&self, account: AccountId, now: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET next_attempt_at = ?2
+             WHERE account_id = ?1 AND next_attempt_at > ?2
+               AND (status = 'accepted'
+                    OR status = 'queued'
+                       AND identity_id IN (SELECT id FROM identities
+                                           WHERE account_id = ?1 AND secret_key IS NULL))",
+            (account.0, now),
+        )?)
+    }
+
     /// When the next automatic attempt of any entry is due.
     pub fn next_attempt_at(&self) -> Result<Option<i64>> {
         Ok(self.conn.query_row(
@@ -444,7 +461,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<OutboxEntry> {
 
 #[cfg(test)]
 mod tests {
-    use catmail_types::{Address, DraftContent};
+    use catmail_types::{Address, DraftContent, NewIdentity, Security, ServerConfig};
 
     use super::*;
     use crate::Store;
@@ -620,6 +637,79 @@ mod tests {
             store.read(|db| db.outbox().accounts_due(100)).unwrap(),
             [account]
         );
+    }
+
+    #[test]
+    fn an_accounts_waits_are_brought_forward() {
+        let (store, account, _, id) = setup();
+        store
+            .write(|db| db.outbox().postpone(id, 1000, "sign in again"))
+            .unwrap();
+        let bring_forward = |account| {
+            store
+                .write(|db| db.outbox().bring_forward_account(account, 100))
+                .unwrap()
+        };
+        assert_eq!(
+            bring_forward(AccountId(account.0 + 1)),
+            0,
+            "another account"
+        );
+        assert_eq!(bring_forward(account), 1);
+        assert_eq!(bring_forward(account), 0, "due already");
+
+        // Sent with a login of its own, which wasn't signed in to again.
+        store
+            .write(|db| {
+                let new = NewIdentity {
+                    email: "news@example.com".into(),
+                    display_name: None,
+                    username: "news".into(),
+                    smtp: ServerConfig {
+                        host: "smtp.example.com".into(),
+                        port: 465,
+                        security: Security::Tls,
+                    },
+                };
+                let own = db.identities().insert(account, &new, "key:news", None)?;
+                let own = own.expect("the account").id.0;
+                db.conn
+                    .execute("UPDATE outbox SET identity_id = ?1", [own])?;
+                db.outbox().postpone(id, 1000, "rejected")
+            })
+            .unwrap();
+        assert_eq!(bring_forward(account), 0, "an identity's own login");
+
+        // Sent, then saved to Sent with the account's login all the same.
+        store
+            .write(|db| {
+                let outbox = db.outbox();
+                outbox.begin_send(id)?;
+                outbox.mark_accepted(id, 100)?;
+                outbox.begin_save(id)?;
+                outbox.save_later(id, 1000, "sign in again")
+            })
+            .unwrap();
+        assert_eq!(bring_forward(account), 1, "a save to Sent");
+    }
+
+    #[test]
+    fn a_send_with_an_unknown_outcome_isnt_brought_forward() {
+        let (store, account, _, id) = setup();
+        store
+            .write(|db| {
+                db.outbox().begin_send(id)?;
+                db.outbox().mark_unknown(id, None)?;
+                // It has no time of its own: given one, it still isn't the account's.
+                Ok(db
+                    .conn
+                    .execute("UPDATE outbox SET next_attempt_at = 1000", [])?)
+            })
+            .unwrap();
+        let brought = store
+            .write(|db| db.outbox().bring_forward_account(account, 100))
+            .unwrap();
+        assert_eq!(brought, 0);
     }
 
     #[test]

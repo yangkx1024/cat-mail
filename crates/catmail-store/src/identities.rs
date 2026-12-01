@@ -249,6 +249,16 @@ impl<'c> Identities<'c> {
         Ok(Some((account, true)))
     }
 
+    /// The account's identities that log in to send with a password of their own, not
+    /// with the account's login.
+    pub fn own_logins(&self, account: AccountId) -> Result<Vec<IdentityId>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM identities WHERE account_id = ?1 AND secret_key IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([account.0], |r| r.get(0).map(IdentityId))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Keyring entries of the account's identities that have their own, which go with
     /// it.
     pub fn secret_keys(&self, account: AccountId) -> Result<Vec<String>> {

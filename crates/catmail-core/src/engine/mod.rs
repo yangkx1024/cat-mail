@@ -42,7 +42,7 @@ use catmail_types::{
 use tokio::sync::{Notify, OwnedMutexGuard, broadcast, watch};
 use tokio::task::unconstrained;
 
-use crate::task::{Cancellation, Closing, Cutoff, blocking, lock};
+use crate::task::{Cancellation, Closing, Cutoff, blocking, lock, now};
 use crate::{Error, Result};
 use downloading::{Claim, Downloading};
 use oauth::OAuthSetup;
@@ -380,14 +380,24 @@ impl Engine {
     }
 
     /// The user signed in to the account again: what was found of its login being
-    /// turned down is forgotten, and its background sync and the outbox look at once.
-    pub fn signed_in_again(&self, account: AccountId) {
+    /// turned down is forgotten, what the outbox put off for it comes due, and its
+    /// background sync and the outbox look at once. Identities with logins of their own
+    /// were not signed in to again: theirs waits on.
+    pub async fn signed_in_again(&self, account: AccountId) -> Result<()> {
+        let now = now();
+        let own_logins = self
+            .write(move |db| {
+                db.outbox().bring_forward_account(account, now)?;
+                db.identities().own_logins(account)
+            })
+            .await?;
         let state = self.account(account);
-        if lock(&state.status).forget_rejected_login() {
+        if lock(&state.status).forget_rejected_login(&own_logins) {
             self.emit(Event::AccountStatusChanged { account });
         }
         state.wake.notify_one();
         self.kick_outbox();
+        Ok(())
     }
 
     /// Waits for any other sync of `account` to finish.

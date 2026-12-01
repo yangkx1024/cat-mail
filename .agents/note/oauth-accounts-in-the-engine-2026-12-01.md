@@ -24,9 +24,20 @@ Microsoft 的发件地址候选（Graph、已发送）是后一半。
   `reauthorize`，给前端的"重新登录"用。
 - **轮换的 refresh token 先写 keyring 再用 access token**；写失败只记日志，内存里留着新的，下次刷新照样用它。
 - **删除账户时拿着 token 锁删 keyring**：刷新和重新登录在锁里先看账户已有的"在删除"标记
-  （`Engine::removed`），正在进行的刷新不会在删除之后把条目写回来。
+  （`Engine::removed`）。写 refresh token 时锁交给写入本身（`store_refresh`：`OwnedMutexGuard` 移进
+  `spawn_blocking` 的闭包，写完才还）。原来锁在 async 函数里：要它的同步被删除取消时锁随之放掉，删除会先删
+  keyring、再被还在跑的写入写回来（codex 审查发现）。重新登录原先只因门面恰好 spawn 了它才没事，现在不靠
+  调用方式。
+- **刷新在自己的任务里**：调用方在 token 端点答复前被丢掉，也不丢服务商换出来的 refresh token；新 token
+  先放进缓存再写 keyring。任务里的请求和删除赛跑（`Engine::cancellation`），删除不必等 token 端点最多 30 秒。
 - **`SignIn` 的 `finish` / `finish_with` 取 `&self`**：设计里是 `self`，那样 CLI 没法同时等回调和标准输入。
-  监听在引擎的 runtime 上，丢掉 `SignIn` 就停；10 分钟没回来是 `SignInTimedOut`。
+  监听连同换 token 是引擎 runtime 上的一个任务，丢掉 `SignIn` 就停；`finish` 等的是整个结果，丢掉它不丢已经
+  在换的 token，可以再等（codex 审查发现）。粘回的 code 经 oneshot 交给同一个任务，`finish_with` 再等它：
+  回调和粘回只换一次，不会中途打断已经在换的那个。10 分钟没回来或粘回是 `SignInTimedOut`。
+- **重新登录后马上发**：登录失效时发件箱把信推迟了，最长半小时；`Engine::signed_in_again`（改成 async）把
+  用账户登录的条目提前到现在（`Outbox::bring_forward_account`），结果不明的照旧等用户（codex 审查发现）：
+  待存进已发送的全部算（存走账户的 IMAP 登录，身份有没有自己的 SMTP 密码都一样），待发的只算没有自己密码的
+  身份的。有自己 SMTP 密码的身份没有重新登录，它们的发送推迟和账户状态里的记录都不动（`Identities::own_logins`）。
 - **服务商的差异是数据**：`Provider`（scope、换 token 时的 scope、授权页参数、登录名的声明）不随构建变；
   `OAuthSetup`（端点、client、服务器预设）构建时从内置的 client 来，测试用 `MailClientBuilder::oauth_setup`
   （`test-support`）换成假的。`oauth_providers` 从引擎拿，测试里配上的也算。
@@ -50,13 +61,16 @@ Microsoft 的发件地址候选（Graph、已发送）是后一半。
   1 MB 的栈就溢出了（CI 的 `stdout_closed` 测试，`0xC00000FD`）。
 - proto：`TokenClient::request` 的表单在第一个 await 前放掉（`form_urlencoded::Serializer` 不是 `Send`，
   core 要在 runtime 上跑它才发现）。
-- testkit：假 token 端点可固定发出一个 access token（`access_token`），id token 带上 `preferred_username`；
+- testkit：假 token 端点可固定发出一个 access token（`access_token`）、拦住答复直到 `release`（`held`），id token 带上
+  `preferred_username`；
   假浏览器 `browse(url)` 从 proto 的测试挪进来，两边共用。
 - frontend：账户问题是 `Reauthorize` 时显示 "Sign in to … again"。MCP 的错误说明加上 `reauthorize`。
 - 测试（`catmail-core/tests/oauth.rs`）：两家各走一遍登录、添加、同步、发信、删除；粘回的地址（伪造的
   `state` 被拒）；浏览器带回 `access_denied`、丢掉 `SignIn` 后监听关闭；新引擎里同步和发信同时要 token 只刷新
   一次、轮换后的 refresh token 存下并被下一个引擎用；缓存的 token 被拒后刷新重试、刚刷新的也被拒是
-  `SignInRejected`；`invalid_grant` 后是 `Reauthorize`、不再请求、重新登录后恢复；重新登录要同一服务商；
-  第一次就被拒什么都不留。
+  `SignInRejected`；`invalid_grant` 后是 `Reauthorize`、不再请求、重新登录后恢复，推迟的信马上到期；重新登录
+  要同一服务商；第一次就被拒什么都不留；删除等着写到一半的 refresh token 写完（keyring 的写入被拦住）、
+  不等还没答复的 token 端点；写到一半的调用方被丢掉，删除也等写完（`store_refresh` 的单元测试）；
+  换 token 时丢掉的 `finish` 可以再等（token 端点的答复被拦住）。
 - 文档：`oauth.md`（状态、错误、门面、实现顺序）、`protocol.md`、`storage.md` 的改写条目、`sending.md` 的
   已发送猜测。
