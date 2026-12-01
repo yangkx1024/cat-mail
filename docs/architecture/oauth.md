@@ -5,8 +5,8 @@
 > 状态：设计，实现中（#433）。已实现：`accounts.auth`、`Credentials` 的 `Secret::Bearer`、IMAP 和 SMTP 的
 > XOAUTH2；`catmail_proto::oauth`（授权 URL 与 PKCE、本机回调、粘回的地址、换 token、刷新）和 testkit 的假
 > token 端点；两家的 client id；core 的服务商常量表、token 缓存与刷新、`Reauthorize`、门面
-> （`oauth_sign_in`、`add_oauth_account`、`reauthorize`）、Microsoft 的已发送猜测。还没做：Microsoft 的发件地址
-> 候选（现在 `addresses()` 只有登录名）、CLI、GUI。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
+> （`oauth_sign_in`、`add_oauth_account`、`reauthorize`）、Microsoft 的已发送猜测、Microsoft 的发件地址候选
+> （`catmail_proto::graph` 与 testkit 的假 Graph）。还没做：CLI、GUI；工作账户的 `proxyAddresses` 还没实测。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
 > IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
@@ -53,7 +53,8 @@ Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个�
 | refresh token 轮换 | 每次刷新都换一个新的（个人账户实测） | 不换，刷新的返回里没有 refresh token（实测） |
 | 服务器自动存已发送 | 会（个人账户实测；365 待实测），Message-ID 会被换掉 | 会（实测，已有的 `gmail_server` 猜测），Message-ID 不变 |
 
-只有两处需要按服务商分支：读登录名的声明、`server_saves_sent` 的猜测。别的都是查表。
+别的都是查表：读登录名的声明、`server_saves_sent` 的猜测，以及找发件地址（只有配了 Graph 的服务商，即
+Microsoft，见下文"发件地址"）。
 
 ## 应用注册
 
@@ -137,7 +138,9 @@ SPF、DKIM、DMARC 都是 PASS（实测）；这个从没发过信的地址在 G
 
 - **Graph**：授权时多要 `https://graph.microsoft.com/User.Read`，和收发信的权限一次同意。换 token 时一次只能
   要一个服务的权限（两家混在一起是 `AADSTS70011`，实测），所以授权码换的仍是收发信的 token，再用 refresh
-  token 换一个 Graph 的 token，读完就丢。之后的刷新不碰 Graph。
+  token 换一个 Graph 的 token，读完就丢。之后的刷新不碰 Graph。这次换来的 refresh token 若被换掉，留下的是
+  新的。个人账户还是工作账户看 id token 的 `tid`：个人账户的租户是固定的
+  `9188040d-6c67-4c5b-b112-36a304b66dad`。
   - 个人账户：v1.0 的 `/me` 只给登录名，`$select` 别的字段也不返回（实测）；只有 beta 的
     `/me/profile/emails` 列出账户的全部别名（别家地址、自定义域名、用户起的 outlook.com 地址、系统生成的
     `outlook_<id>@outlook.com`），不标哪个是主地址（实测）。beta 随时可能变，所以只当补充。
@@ -153,6 +156,12 @@ SPF、DKIM、DMARC 都是 PASS（实测）；这个从没发过信的地址在 G
   "其他"让用户自己填。
 - **一个都没有**：登录名是微软自家域名就用它，否则让用户填，并说明用登录名发信会进垃圾邮件。
 - 选定的地址是第一个身份的地址，以后在身份设置里照样能改。
+- 实现：`catmail_proto::graph`（`Graph::me`、`Graph::profile_emails`），`catmail-core/src/oauth/addresses.rs`
+  （两处并行读，各给 20 秒；换 Graph 的 token 不计时，免得换掉的 refresh token 半路丢了，换 token 是
+  `OAuthGrant` 自己的事，换掉的 refresh token 当场换上；合成候选的纯函数）。只在添加账户的登录
+  （`oauth_sign_in`）里、换完 token 之后做；重新登录（`oauth_sign_in_again`）不找。已发送和发信存副本的找法
+  一样（`send::find_sent`），只取最近 50 封的 From（先按序号取 UID，再只取 From）。服务商找不找由
+  `OAuthSetup::graph` 一处决定。测试：它指到 testkit 的 `FakeGraph`。
 
 ## 凭据与存储
 
@@ -264,10 +273,13 @@ Outlook.com 会换掉经 SMTP 发出的信的 Message-ID（换成 `<…@….prod
 
 ```rust
 impl MailClient {
-    /// 开始登录：在本机回环地址上等浏览器回调；返回的 SignIn 带要打开的 URL。
+    /// 为添加账户开始登录：在本机回环地址上等浏览器回调；返回的 SignIn 带要打开的 URL。登录的结果带
+    /// 账户能用来发信的地址。
     pub async fn oauth_sign_in(
         &self, provider: OAuthProvider, login_hint: Option<String>,
     ) -> Result<SignIn>;
+    /// 为重新登录开始登录：服务商和登录名取自账户，不找发件地址。
+    pub async fn oauth_sign_in_again(&self, account: AccountId) -> Result<SignIn>;
     /// 用一次登录的结果添加账户：服务器用预设，用户名取登录名，地址缺省取预选的候选地址。
     pub async fn add_oauth_account(
         &self, grant: OAuthGrant, email: Option<String>, verify: Verify,
@@ -338,7 +350,8 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 - 页面状态（选择、等待、密码表单）放在 `catmail-frontend` 的登录模型里，GUI 只画；headless 测试按这三个状态
   走。
 - 另加一个发件身份的表单（"another sending address"）不变，只有密码。
-- 侧栏账户的问题 `needs_sign_in()` 时，给出 "Sign in again"，走同一流程，调 `reauthorize`。
+- 侧栏账户的问题 `needs_sign_in()` 时，给出 "Sign in again"：`oauth_sign_in_again`，等待状态同上，回来后调
+  `reauthorize`，没有选地址那一步。
 - 设置里 OAuth 账户不显示密码和服务器的编辑项。
 - 打开浏览器用 nsh 的 `open_url`（读信区打开链接已经在用）；Flatpak 下它走 portal（待确认），回调监听只要
   已有的 `--share=network`。

@@ -670,7 +670,7 @@ fn server_saves_sent(sender: &Option<(Account, Identity)>) -> bool {
 }
 
 /// The Sent folder by the server's say, for an account that hasn't been synced.
-async fn find_sent(session: &mut Session) -> Result<Option<String>> {
+pub(crate) async fn find_sent(session: &mut Session) -> Result<Option<String>> {
     let listed = session.list().await?;
     let roles = sync::roles(&listed, sync::mode_of(session, &listed));
     Ok(listed

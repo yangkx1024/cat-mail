@@ -5,7 +5,8 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use catmail_types::{
-    FlagState, Flags, FolderRole, GmailLabel, SearchField, SearchTerm, Security, ServerConfig,
+    Address, FlagState, Flags, FolderRole, GmailLabel, SearchField, SearchTerm, Security,
+    ServerConfig,
 };
 use imap_proto::rfc4315::UidSetMember;
 use imap_proto::{
@@ -844,6 +845,44 @@ impl Session {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+
+    /// Whom the latest `count` of the examined mailbox's `exists` messages (by number) are
+    /// from, the latest first: their UIDs, then just their From headers, peeked. Neither
+    /// reads more of the mailbox than that. Messages without a From, or whose answer
+    /// couldn't be parsed, are left out.
+    pub async fn latest_senders(&mut self, exists: u32, count: u32) -> Result<Vec<Address>> {
+        if exists == 0 || count == 0 {
+            return Ok(Vec::new());
+        }
+        let first = exists.saturating_sub(count - 1).max(1);
+        let numbered = Command::new("FETCH")
+            .raw(&format!("{first}:{exists}"))
+            .raw("(UID)");
+        let uids: Vec<u32> = group_fetches(self.conn.execute(numbered).await?, |_| true)
+            .into_keys()
+            .collect();
+        let from = self
+            .uid_fetch_all(&uid_ranges(&uids), true, |set| {
+                uid_fetch(set, "UID BODY.PEEK[HEADER.FIELDS (FROM)]")
+            })
+            .await?;
+        let wanted: HashSet<u32> = uids.into_iter().collect();
+        let mut senders: Vec<(u32, Vec<Address>)> =
+            group_fetches(from, |uid| wanted.contains(&uid))
+                .into_iter()
+                .map(|(uid, items)| {
+                    let from = items.into_iter().find_map(|item| match item {
+                        AttributeValue::BodySection { data, .. } => {
+                            Some(parse_headers(data.as_deref().unwrap_or_default(), &[]).from)
+                        }
+                        _ => None,
+                    });
+                    (uid, from.unwrap_or_default())
+                })
+                .collect();
+        senders.sort_by_key(|(uid, _)| std::cmp::Reverse(*uid));
+        Ok(senders.into_iter().flat_map(|(_, from)| from).collect())
     }
 
     /// Flags, dates, size, summary headers and attachment presence for `uids`, and what

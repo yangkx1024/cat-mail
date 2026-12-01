@@ -16,9 +16,25 @@ const GOOGLE_CLIENT_ID: &str =
     "884589850390-rbvf9amqrgnehpius9coq16nsbpfpias.apps.googleusercontent.com";
 
 /// IMAP and SMTP for the user, a refresh token, and the login name and name in an ID
-/// token.
-const MICROSOFT_SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All \
-    https://outlook.office.com/SMTP.Send offline_access openid profile";
+/// token: what tokens are asked for.
+macro_rules! microsoft_mail_scope {
+    () => {
+        "https://outlook.office.com/IMAP.AccessAsUser.All \
+         https://outlook.office.com/SMTP.Send offline_access openid profile"
+    };
+}
+/// Reading the user's profile in Microsoft Graph, for the addresses the account sends as
+/// (`oauth::addresses`): a token of its own, Microsoft's tokens being each for one
+/// service.
+macro_rules! graph_scope {
+    () => {
+        "https://graph.microsoft.com/User.Read"
+    };
+}
+const MICROSOFT_MAIL_SCOPE: &str = microsoft_mail_scope!();
+pub(crate) const GRAPH_SCOPE: &str = graph_scope!();
+/// Both, agreed to at once on the authorization page.
+const MICROSOFT_SCOPE: &str = concat!(microsoft_mail_scope!(), " ", graph_scope!());
 const GOOGLE_SCOPE: &str = "https://mail.google.com/ openid email profile";
 
 /// What a provider wants that doesn't change between builds or tests.
@@ -42,7 +58,7 @@ impl Provider {
         match provider {
             OAuthProvider::Microsoft => Self {
                 scope: MICROSOFT_SCOPE,
-                token_scope: Some(MICROSOFT_SCOPE),
+                token_scope: Some(MICROSOFT_MAIL_SCOPE),
                 // Lets someone signed in to several accounts pick one.
                 params: &[("prompt", "select_account")],
                 login_claim: "preferred_username",
@@ -70,6 +86,10 @@ pub struct OAuthSetup {
     pub registration: Registration,
     pub imap: ServerConfig,
     pub smtp: ServerConfig,
+    /// Microsoft Graph's base address: an account added finds the addresses it sends as
+    /// there and in its Sent (`oauth::addresses`). None for a provider whose accounts
+    /// sign in as the address they send as.
+    pub graph: Option<String>,
 }
 
 impl OAuthSetup {
@@ -81,18 +101,20 @@ impl OAuthSetup {
             port,
             security,
         };
-        let (authorize_url, token_url, imap, smtp) = match provider {
+        let (authorize_url, token_url, imap, smtp, graph) = match provider {
             OAuthProvider::Microsoft => (
                 "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
                 "https://login.microsoftonline.com/common/oauth2/v2.0/token",
                 server("outlook.office365.com", 993, Security::Tls),
                 server("smtp.office365.com", 587, Security::StartTls),
+                Some("https://graph.microsoft.com".to_owned()),
             ),
             OAuthProvider::Google => (
                 "https://accounts.google.com/o/oauth2/v2/auth",
                 "https://oauth2.googleapis.com/token",
                 server("imap.gmail.com", 993, Security::Tls),
                 server("smtp.gmail.com", 465, Security::Tls),
+                None,
             ),
         };
         let registration = Registration {
@@ -105,6 +127,7 @@ impl OAuthSetup {
             registration,
             imap,
             smtp,
+            graph,
         })
     }
 }
