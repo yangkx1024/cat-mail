@@ -17,7 +17,7 @@
 
 ### 安全
 
-- **凭据隔离**：密码只存系统密钥环，不进 SQLite。
+- **凭据隔离**：密码和 OAuth 的 refresh token 只存系统密钥环，不进 SQLite；access token 只在内存里。
 - **不可信内容隔离**：邮件 HTML 先清洗再显示；正文页面禁用脚本且断网（CSP 拦截一切外链请求），远程图片默认不加载，点击后才由引擎代为下载（不带 cookie 和 Referer）。
 - **只读不改状态**：同步和阅读只用 `EXAMINE` 与 `BODY.PEEK`，不修改服务器状态；“打开即已读”可在设置中关闭。
 - **发信绝不偷偷重发**：发出后未收到服务器确认的邮件（`unknown`）不会自动重发，交由用户决定。
@@ -32,7 +32,8 @@
 - **终端主题导入**：可直接导入 Alacritty、kitty、Ghostty、WezTerm、iTerm2 等终端配色。
 - **命令行与 AI Agent**：命令行覆盖全部功能，`--json` 输出便于脚本调用；内置 MCP 服务（`catmail serve` 或在图形界面托管），可按权限层级和账户范围让 AI agent 读信、整理、写草稿或经确认后发信。
 
-> **登录范围**：只支持 IMAP / SMTP 密码登录，不做 OAuth2。Gmail 等服务商可使用应用专用密码；仅允许 OAuth2 的服务（如 Microsoft 365、Outlook.com）不支持。
+> **登录范围**：IMAP / SMTP 都支持密码登录（Gmail 等服务商也可用应用专用密码），Microsoft（Outlook.com、Microsoft 365）和 Google（Gmail、Google Workspace）账户还可以在浏览器里用 OAuth 2.0 登录（SASL XOAUTH2），见[设计](docs/architecture/oauth.md)。
+> Google 的登录要先通过 Google 的受限权限审核才对所有人开放，在此之前只有列出的测试用户能用；Microsoft 365 的部分租户在 catmail 完成发布者验证之前需要管理员同意。
 
 ## 使用
 
@@ -59,7 +60,7 @@
 catmail-gui
 ```
 
-首次打开时填写邮箱、密码和收发服务器，实际登录（IMAP 与 SMTP）成功后才保存账户。之后的账户、发件身份、阅读、外观与 MCP 设置都在 **Settings** 中。
+首次打开时选择登录方式：Sign in with Google / Microsoft 在浏览器里登录，Sign in with password 填写邮箱、密码和收发服务器。都是实际登录（IMAP 与 SMTP）成功后才保存账户。账户的登录失效时，侧栏底部会出现 Sign in again。之后的账户、发件身份、阅读、外观与 MCP 设置都在 **Settings** 中。
 
 常用快捷键（macOS 上将 `Ctrl` 换为 `Cmd`）：
 
@@ -78,6 +79,8 @@ catmail-gui
 # 账户（交互输入密码；脚本里用 --password-stdin）
 catmail account add --email me@example.com --imap-host imap.example.com \
     --smtp-host smtp.example.com --smtp-security starttls
+catmail account add --oauth microsoft   # 或 google：在浏览器里登录；没有浏览器时把跳转后的地址粘回终端
+catmail account reauth 1                # 登录失效时重新登录
 catmail account list --json
 
 # 同步与阅读
@@ -176,6 +179,7 @@ cargo test -p catmail-core --test dovecot --test submission
 | M5 | 图形界面（起初基于 GPUI，后迁至 Native Shell） | ✅ |
 | M6 | 打包：macOS `.dmg` 与 CLI ✅；Linux Flatpak（自己的仓库，自动更新）与 CLI ✅；Windows 图形界面（接入 Native Shell Windows 后端 ✅；托盘、通知、开机启动 ✅）、安装包（Velopack，自动更新）与 CLI ✅，待真机验证 | 进行中 |
 | M7 | MCP（[设计](docs/architecture/mcp.md)）：只读、整理、草稿与附件、令牌层级/账户范围/限额、经确认发信、`catmail serve` 与 GUI 托管 ✅；无界面服务器密码（systemd credentials）与 systemd / launchd 服务示例 | 进行中 |
+| M8 | OAuth 登录（[设计](docs/architecture/oauth.md)）：Microsoft 与 Google 账户的 XOAUTH2、发件地址候选、重新登录，命令行与图形界面 ✅；Microsoft 365 账户、Windows 密钥环与 Flatpak 实测，Microsoft 发布者验证与 Google 受限权限审核 | 进行中 |
 
 之后：前端通过 IPC 连接正在运行的引擎（让图形界面与命令行可同时访问同一数据目录）。
 

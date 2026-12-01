@@ -194,7 +194,7 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
 两种都允许），否则是又一个挑战，按机制回答。
 
 token 从哪来、怎么刷新、账户怎么记它，见 [OAuth 登录](oauth.md)；向服务商要 token 的那一半在
-`catmail_proto::oauth`；引擎从它取 token、过期前刷新，前端还没有接上。Microsoft 账户能用来发信的地址，
+`catmail_proto::oauth`；引擎从它取 token、过期前刷新，前端只经门面登录、不碰 token。Microsoft 账户能用来发信的地址，
 登录时从 Microsoft Graph 读（`catmail_proto::graph`，只读个人资料里的地址）。
 
 IMAP 登录之后（PREAUTH 也一样）、打开任何邮箱之前，服务器的 CAPABILITY 里有 `ID` 就发一次

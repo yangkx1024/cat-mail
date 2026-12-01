@@ -97,7 +97,7 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
 `watch` 发现 stdout 关了就像 Ctrl-C 一样停下。stderr 写不进去（`2>&1 | head`）就丢掉那一行（`errln!`）。
 
 - `mark` / `mv` / `archive` / `rm` / `label` / `ops flush`：连不上服务器或超出下载限额（`ReplayReport.error` 的
-  `transient`，改动都还在队列里）是 3；登录被拒绝也留着改动，但重跑没用、要先改密码，所以是 1；服务器拒绝了改动或
+  `transient`，改动都还在队列里）是 3；登录被拒绝（或 OAuth 账户要重新登录）也留着改动，但重跑没用、要先改密码或 `account reauth`，所以是 1；服务器拒绝了改动或
   草稿是 1，断线之前拒绝的也是。
 - `send` / `outbox retry` / `mark-sent` / `outbox flush`：`queued` / `sending` 是 3，`failed` 是 1，
   `unknown` 是 4；`accepted` / `unsaved`（已发出、只是没存进 Sent）算成功。连 SMTP 服务器失败时邮件都推迟、仍是

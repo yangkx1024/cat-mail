@@ -2,12 +2,11 @@
 
 [← 架构](../architecture.md)
 
-> 状态：设计，实现中（#433）。已实现：`accounts.auth`、`Credentials` 的 `Secret::Bearer`、IMAP 和 SMTP 的
-> XOAUTH2；`catmail_proto::oauth`（授权 URL 与 PKCE、本机回调、粘回的地址、换 token、刷新）和 testkit 的假
-> token 端点；两家的 client id；core 的服务商常量表、token 缓存与刷新、`Reauthorize`、门面
-> （`oauth_sign_in`、`add_oauth_account`、`reauthorize`）、Microsoft 的已发送猜测、Microsoft 的发件地址候选
-> （`catmail_proto::graph` 与 testkit 的假 Graph）、CLI（`account add --oauth`、`account reauth`）、GUI（登录页先选方式、选发件地址、侧栏的重新登录）。还没做：工作账户的 `proxyAddresses` 还没实测，Flatpak 里的 `open_url` 还没实测。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
-> IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
+> 状态：已实现（#433）：types / store / proto（#435、#436）、core（#438、#439）、CLI（#440）、GUI（#441）。
+> Outlook.com 和 Gmail 个人账户上实测过授权、IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答（2026-12-01），
+> CLI 的添加、同步、重新登录也在 Outlook.com 上试过。还没实测：Microsoft 365 工作 / 学校账户（token 长度、
+> 自动存已发送、Message-ID、`proxyAddresses`）、Windows keyring 实存、Flatpak 里的 `open_url`；文中标"待实测"
+> 的地方还可能改。发布前还要做的见[发布](#发布)。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
 Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个人账户和 Google Workspace 账户。登录之后
@@ -412,23 +411,12 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 - **真实账户**：发布前手动检查 Outlook.com、一个 Microsoft 365 租户、Gmail 个人账户（用测试状态的 client）、
   一个 Workspace 账户，不进 CI。
 
-## 实现顺序
+## 发布
 
-0. **实测**：注册两家的客户端（Google 先用测试状态）；在 Windows 上量 refresh token 长度、试 keyring；
-   `smtp.office365.com` 收不收个人账户；Microsoft 两种账户是否自动存已发送；两家 IMAP / SMTP 失败时的实际
-   应答；Flatpak 里 `open_url` 能否打开浏览器。两家的客户端已注册；两家个人账户的授权、回调（Microsoft
-   注册 `http://127.0.0.1`，请求时带端口也匹配）、IMAP / SMTP 的 XOAUTH2、刷新、token 长度、自动存已发送、
-   被拒时的应答已测过。还剩：Microsoft 365 账户的各项、Windows 上的 keyring、Flatpak 的 `open_url`。
-1. **types / store / proto**：`accounts.auth`、`Secret::Bearer`、IMAP 和 SMTP 的 XOAUTH2、`catmail_proto::oauth`，
-   带测试。
-2. **core**：服务商常量表、token 缓存与刷新、`Reauthorize`、门面、Microsoft 的已发送猜测（2a）；Microsoft 的
-   发件地址候选（Graph、已发送）（2b）。
-3. **CLI**：`account add --oauth`、`account reauth`、JSON。
-4. **GUI**：登录页先选方式（Google、Microsoft、密码三个按钮），密码进现有表单；重新登录；设置。
-5. **文档**：README 的登录范围、`architecture.md`、`protocol.md` 的认证、`storage.md` 的凭据、
-   `sending.md` 的已发送、`cli.md`、`gui.md`；这份文档改成现状描述。
-6. **发布**：Microsoft 的发布者验证；Google 的受限权限审核（首页、隐私政策、演示视频，可能还有安全评估），
-   通过前发布的包里 Google 登录只对测试用户有效。
+- **Microsoft**：Entra 的发布者验证，不然很多 Microsoft 365 租户要管理员同意（见[应用注册 / Microsoft](#microsoft)）。
+- **Google**：受限权限审核（首页和隐私政策、用途说明、演示视频；年度安全评估可能免，见
+  [应用注册 / Google](#google)）。通过前发布的包里 Google 登录只对测试用户有效，refresh token 7 天失效。
+- 发布前用真实的 Outlook.com、Microsoft 365、Gmail、Workspace 账户各走一遍：添加、同步、发信、重新登录。
 
 ## 待定
 
