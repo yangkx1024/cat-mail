@@ -147,6 +147,7 @@ impl TokenClient {
         };
         if let Some(error) = answer.error {
             return Err(Error::Refused {
+                status: status.as_u16(),
                 error,
                 description: answer.error_description,
             });

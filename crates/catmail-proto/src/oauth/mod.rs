@@ -147,9 +147,11 @@ pub enum Error {
     #[error("the token endpoint answered {0}")]
     Status(u16),
 
-    /// The token endpoint's OAuth error (RFC 6749 §5.2), as it put it.
+    /// The token endpoint's OAuth error (RFC 6749 §5.2), as it put it, and the HTTP
+    /// status it came with.
     #[error("the token endpoint refused: {}", describe(error, description))]
     Refused {
+        status: u16,
         error: String,
         description: Option<String>,
     },
@@ -191,7 +193,11 @@ impl Error {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Request(_) => ErrorKind::Network,
-            Self::Status(status) if *status >= 500 => ErrorKind::Network,
+            // A server that is down or overloaded may still say why in OAuth's words
+            // (`server_error`); it is down all the same.
+            Self::Status(status) | Self::Refused { status, .. } if *status >= 500 => {
+                ErrorKind::Network
+            }
             Self::Refused { error, .. } => match error.as_str() {
                 "temporarily_unavailable" => ErrorKind::Network,
                 // Revoked, expired or replaced, or the provider wants the user back in the
@@ -342,6 +348,7 @@ mod tests {
     #[test]
     fn refusals_that_need_signing_in_again() {
         let refused = |error: &str| Error::Refused {
+            status: 400,
             error: error.into(),
             description: None,
         };

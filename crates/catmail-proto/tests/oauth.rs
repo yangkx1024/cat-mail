@@ -206,6 +206,9 @@ async fn token_endpoint_failures() {
             r#"{"error":"temporarily_unavailable"}"#,
             ErrorKind::Network,
         ),
+        // Down, though saying so in OAuth's words.
+        (503, r#"{"error":"server_error"}"#, ErrorKind::Network),
+        (500, r#"{"error":"invalid_grant"}"#, ErrorKind::Network),
     ];
     for (status, body, kind) in cases {
         endpoint.state().fail = Some((status, body.into()));
@@ -214,15 +217,16 @@ async fn token_endpoint_failures() {
             .await
             .unwrap_err();
         assert_eq!(err.kind(), kind, "{status} {body}: {err:?}");
+        if status == 500 {
+            assert!(!err.needs_sign_in(), "a server error isn't a verdict");
+        }
     }
+    endpoint.state().fail = Some((503, r#"{"error":"server_error"}"#.into()));
     let err = client()
         .refresh(&registration, &refresh, None)
         .await
         .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "the token endpoint refused: temporarily_unavailable"
-    );
+    assert_eq!(err.to_string(), "the token endpoint refused: server_error");
 }
 
 #[tokio::test]

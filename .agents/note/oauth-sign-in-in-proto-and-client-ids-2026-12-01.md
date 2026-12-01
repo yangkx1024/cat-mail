@@ -22,7 +22,9 @@ XOAUTH2 和 `accounts.auth` 已经做完（#435），还缺向服务商拿 token
 - **Google 的 client secret 不进仓库**：只从构建环境来，没有它就不提供 Google，免得公开仓库里出现可能被
   扫描器标出的 secret。发布的包由 release workflow 从仓库的 Actions secret 带上它；审核通过前，测试用户
   以外的人点 Google 登录会被 Google 拦下。两家的 client id 直接写进代码，可用环境变量换。
-- **错误分类**：`needs_sign_in()` 认 `invalid_grant` 等四种，`kind()` 先归到 `Auth`；第 2 步的
+- **错误分类**：5xx 一律是 `Network`，body 里带了 OAuth 错误码（`server_error`，甚至 `invalid_grant`）也一样，
+  所以 `Refused` 记着状态码：服务器出故障时说的话不能当成判决，不能因此让用户重新登录。
+  `needs_sign_in()` 认 `invalid_grant` 等四种，`kind()` 先归到 `Auth`；第 2 步的
   `Reauthorize` 由 core 从 `needs_sign_in()` 转出来。
 
 ## 方案

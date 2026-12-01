@@ -231,8 +231,8 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
   分开说。
 - **重试节奏**：`watch.rs` 对 `Reauthorize` 和 `AuthFailed` 一样等到下一次完整同步，反正它在本地就失败、
   不发请求；`search_slot.rs`、`body/prefetch.rs` 里对 `AuthFailed` 的特殊处理都加上 `Reauthorize`。
-- token 端点连不上、5xx、`temporarily_unavailable`：`Network`，照常重试。`invalid_client`、
-  `unauthorized_client`（注册出了问题）：`Internal`，带原文。
+- token 端点连不上、5xx（不论 body 里带不带 OAuth 错误码，如 `server_error`）、`temporarily_unavailable`：
+  `Network`，照常重试。`invalid_client`、`unauthorized_client`（注册出了问题）：`Internal`，带原文。
 - `ServerProblem` 加 `needs_sign_in()`，前端据此给出"重新登录"的动作。CLI 的退出码仍是 1（Failed）。
 
 ### 保存到已发送
