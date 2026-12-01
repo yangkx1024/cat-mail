@@ -93,31 +93,37 @@ async fn auth_login_and_rejection() {
 
 #[tokio::test]
 async fn xoauth2_logs_in_with_an_access_token() {
-    let mut state = SmtpState::new("alice@example.com", "token");
-    state.faults.auth_mechanisms = vec!["PLAIN", "LOGIN", "XOAUTH2"];
-    let fake = FakeSmtp::start(state).await;
-    let mut session = connect(&fake).await;
-    session.login(&bearer("token")).await.unwrap();
-    send(&mut session, &["bob@example.com"]).await.unwrap();
-    let state = fake.state();
-    let lines: Vec<_> = state.log.iter().map(|c| c.line.as_str()).collect();
-    assert!(lines[1].starts_with("AUTH XOAUTH2 "), "{lines:?}");
-    assert_eq!(state.received.len(), 1);
+    for apart in [false, true] {
+        let mut state = SmtpState::new("alice@example.com", "token");
+        state.faults.auth_mechanisms = vec!["PLAIN", "LOGIN", "XOAUTH2"];
+        state.faults.initial_response_apart = apart;
+        let fake = FakeSmtp::start(state).await;
+        let mut session = connect(&fake).await;
+        session.login(&bearer("token")).await.unwrap();
+        send(&mut session, &["bob@example.com"]).await.unwrap();
+        let state = fake.state();
+        let lines: Vec<_> = state.log.iter().map(|c| c.line.as_str()).collect();
+        assert!(lines[1].starts_with("AUTH XOAUTH2 "), "{lines:?}");
+        assert_eq!(state.received.len(), 1);
+    }
 }
 
 #[tokio::test]
 async fn xoauth2_refusals_end_in_535() {
     // Microsoft refuses at once; Gmail first sends the reason with 334, which an empty
-    // answer gets past.
-    for challenge in [false, true] {
+    // answer gets past. Either may come after the server asked for the response apart.
+    for (challenge, apart) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut state = SmtpState::new("alice@example.com", "token");
         state.faults.auth_mechanisms = vec!["XOAUTH2"];
         state.faults.xoauth2_challenge = challenge;
+        state.faults.initial_response_apart = apart;
         let fake = FakeSmtp::start(state).await;
         let mut session = connect(&fake).await;
         let err = session.login(&bearer("expired")).await.unwrap_err();
         match &err {
-            Error::AuthFailed(text) => assert!(text.starts_with("535"), "{text}"),
+            Error::AuthFailed(text) => {
+                assert!(text.starts_with("535"), "{challenge} {apart}: {text}")
+            }
             other => panic!("{other:?}"),
         }
     }

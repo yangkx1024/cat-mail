@@ -32,6 +32,9 @@ pub struct SmtpFaults {
     /// Refuse a wrong XOAUTH2 token as Gmail does: first `334` with the reason as JSON,
     /// which wants an empty answer, then 535. Without it, 535 at once.
     pub xoauth2_challenge: bool,
+    /// Ask for the SASL initial response on its own line, with an empty `334`, even
+    /// when the AUTH command carries it.
+    pub initial_response_apart: bool,
     /// Reject every login (535).
     pub reject_login: bool,
     /// Advertise `SIZE <n>` and refuse bigger messages.
@@ -70,6 +73,7 @@ impl Default for SmtpFaults {
             unavailable: 0,
             auth_mechanisms: vec!["PLAIN", "LOGIN"],
             xoauth2_challenge: false,
+            initial_response_apart: false,
             reject_login: false,
             size_limit: None,
             no_8bitmime: false,
@@ -260,7 +264,8 @@ async fn serve(
                     m @ ("PLAIN" | "XOAUTH2")
                         if m == "PLAIN" || lock(&state).faults.auth_mechanisms.contains(&m) =>
                     {
-                        let initial = if initial.is_empty() {
+                        let apart = lock(&state).faults.initial_response_apart;
+                        let initial = if initial.is_empty() || apart {
                             io.get_mut().write_all(b"334 \r\n").await?;
                             read_line(&mut io).await?.unwrap_or_default()
                         } else {

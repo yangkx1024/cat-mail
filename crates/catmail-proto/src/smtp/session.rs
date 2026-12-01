@@ -122,17 +122,19 @@ impl Session {
         let reply = match credentials.login(has).map_err(Error::Unsupported)? {
             Login::Sasl(sasl) => {
                 let initial = Zeroizing::new(BASE64_STANDARD.encode(&*sasl.initial));
-                let reply = self
+                let mut reply = self
                     .send_parts(&["AUTH ", sasl.mechanism, " ", &initial])
                     .await?;
-                match reply.code {
-                    // An empty challenge: the server wants the response on its own line
-                    // (RFC 4954 allows either), and gets it again.
-                    334 if reply.text().trim().is_empty() => self.send_line(&initial).await?,
-                    // A further challenge: the server didn't take it.
-                    334 => self.send_line(sasl.after_refusal()).await?,
-                    _ => reply,
+                // An empty challenge: the server wants the response on its own line
+                // (RFC 4954 allows either), and gets it again.
+                if reply.code == 334 && reply.text().trim().is_empty() {
+                    reply = self.send_line(&initial).await?;
                 }
+                // A further challenge, to either: the server didn't take it.
+                if reply.code == 334 {
+                    reply = self.send_line(sasl.after_refusal()).await?;
+                }
+                reply
             }
             Login::Password(..) if !has("LOGIN") => {
                 return Err(Error::Unsupported("a password login mechanism"));
