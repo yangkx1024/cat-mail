@@ -45,7 +45,9 @@ Microsoft 的发件地址候选（Graph、已发送）是后一半。
   `OAuthGrant`、添加与重新登录，在引擎之上）。`SignIn` 只拿 runtime 的 handle 和引擎的弱引用，不认
   `MailClient`，丢掉客户端后不拽着引擎；`connection.rs` 的 `Bearer`（取 token、被拒后刷新重试），IMAP 的 `connect` 和 SMTP 的
   `SmtpLogin::connect` 都用它；`accounts::add` 让密码和 OAuth 共用添加；`Engine` 的 `oauth_setup`、
-  `token_client`、`tokens`、`signed_in_again`；`Storage::set_secret`；`runtime::run_on`。
+  `token_client`、`tokens`、`signed_in_again`；`Storage::set_secret`；`runtime::run_on`（`SignIn` 用）。`Runtime::run` 不能改成调 `run_on`：两层 async fn
+  各存一份传进来的 future，每个引擎调用的 future 翻倍，CLI 顶层的 future 从 26 KB 变成 52 KB，Windows 上主线程
+  1 MB 的栈就溢出了（CI 的 `stdout_closed` 测试，`0xC00000FD`）。
 - proto：`TokenClient::request` 的表单在第一个 await 前放掉（`form_urlencoded::Serializer` 不是 `Send`，
   core 要在 runtime 上跑它才发现）。
 - testkit：假 token 端点可固定发出一个 access token（`access_token`），id token 带上 `preferred_username`；
