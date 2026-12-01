@@ -57,6 +57,24 @@ impl Error {
     }
 }
 
+/// The HTTP client every request of ours starts from: the mail servers' TLS, our user
+/// agent, and `timeout` from the request to the last byte. Each use adds its own
+/// redirect policy.
+pub(crate) fn client_builder(tls: &TlsConfig, timeout: Duration) -> reqwest::ClientBuilder {
+    Client::builder()
+        .use_preconfigured_tls(tls.client_config())
+        .user_agent(concat!("catmail/", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout)
+        .connect_timeout(CONNECT_TIMEOUT.min(timeout))
+}
+
+/// `url` if it is an `http` or `https` URL: not `file:`, not relative.
+pub(crate) fn web_url(url: &str) -> Option<Url> {
+    Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
+
 /// An image as the server sent it, not decoded.
 #[derive(Debug, Clone)]
 pub struct RemoteImage {
@@ -79,13 +97,9 @@ impl ImageFetcher {
     }
 
     fn with_timeout(tls: &TlsConfig, timeout: Duration) -> Result<Self, Error> {
-        let client = Client::builder()
-            .use_preconfigured_tls(tls.client_config())
-            .user_agent(concat!("catmail/", env!("CARGO_PKG_VERSION")))
+        let client = client_builder(tls, timeout)
             .referer(false)
             .redirect(Policy::limited(MAX_REDIRECTS))
-            .timeout(timeout)
-            .connect_timeout(CONNECT_TIMEOUT.min(timeout))
             .build()
             .map_err(Error::Setup)?;
         Ok(Self {
@@ -96,10 +110,7 @@ impl ImageFetcher {
 
     /// The image at `url`, an `http` or `https` URL; redirects to anything else fail.
     pub async fn fetch(&self, url: &str) -> Result<RemoteImage, Error> {
-        let parsed = Url::parse(url)
-            .ok()
-            .filter(|u| matches!(u.scheme(), "http" | "https"))
-            .ok_or_else(|| Error::NotWeb(url.to_owned()))?;
+        let parsed = web_url(url).ok_or_else(|| Error::NotWeb(url.to_owned()))?;
         let mut response = self
             .client
             .get(parsed)

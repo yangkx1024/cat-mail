@@ -9,8 +9,8 @@ use catmail_types::{
     DeleteMode, Draft, DraftAttachment, DraftAttachmentId, DraftChanges, DraftContent, DraftId,
     DraftSummary, Event, Flags, FlushReport, Folder, FolderId, FolderRole, FolderSyncReport,
     Forwarding, GcReport, Identity, IdentityId, ListQuery, Message, MessageId, MessageSummary,
-    NewAccount, NewFile, NewIdentity, OutboxEntry, OutboxId, PendingOp, PendingOpId, ReplayReport,
-    SearchQuery, SyncReport, special_folder,
+    NewAccount, NewFile, NewIdentity, OAuthProvider, OutboxEntry, OutboxId, PendingOp, PendingOpId,
+    ReplayReport, SearchQuery, SyncReport, special_folder,
 };
 use secrecy::SecretString;
 use tokio::sync::broadcast;
@@ -80,6 +80,15 @@ impl MailClient {
     /// [`Event::AccountStatusChanged`].
     pub fn account_status(&self, id: AccountId) -> AccountStatus {
         self.engine().map(|e| e.status(id)).unwrap_or_default()
+    }
+
+    /// The providers this build can sign in to with OAuth, those it has a client
+    /// registered with: what a frontend offers buttons for.
+    pub fn oauth_providers(&self) -> Vec<OAuthProvider> {
+        OAuthProvider::ALL
+            .into_iter()
+            .filter(|&provider| crate::oauth::client(provider).is_some())
+            .collect()
     }
 
     /// Tells the engine the computer just woke from sleep: it starts over on new

@@ -343,6 +343,11 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   更新 macOS 的更新源、`windows-feed` job 更新 Windows 的更新源并打出两个架构的 `Setup.exe`，最后创建 GitHub
   release（附 `SHA256SUMS`）。任何一个
   平台失败都不发布。
+- **构建时读的 OAuth 配置**：四个构建步骤（Linux CLI、Flatpak、macOS、Windows）从仓库的 Actions secret
+  拿 `CATMAIL_GOOGLE_CLIENT_SECRET`，`catmail-core` 编译时读进去（`option_env!`，见
+  [OAuth 登录](oauth.md#应用注册)）。Flatpak 在 flatpak-builder 的沙盒里构建，看不到外面的环境，
+  `build-flatpak.sh` 把设了的 `CATMAIL_*_CLIENT_*` 写进它生成的 cargo 配置的 `[env]`。拿不到 secret 的运行
+  （来自 fork 的 PR）里它是空串，包里就没有 Google 登录。
 - **Flatpak 仓库**（`flatpak-repo` job，`release` environment）：
   - 用 `aws s3 sync` 把 R2 上的仓库整个拉下来（`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_ENDPOINT`，
     一个只能读写 `catmail` bucket 对象的 Account API token），导入 `FLATPAK_GPG_PRIVATE_KEY`，对两个架构的

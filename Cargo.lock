@@ -730,6 +730,8 @@ dependencies = [
  "catmail-testkit",
  "catmail-types",
  "encoding_rs",
+ "futures-util",
+ "getrandom 0.4.3",
  "imap-proto",
  "jiff",
  "mail-builder",
@@ -738,11 +740,15 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
  "socket2",
  "thiserror",
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -768,9 +774,11 @@ dependencies = [
  "mail-parser",
  "rcgen",
  "rustls",
+ "sha2 0.11.1",
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
 ]
 
 [[package]]

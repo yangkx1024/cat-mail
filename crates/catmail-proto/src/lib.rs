@@ -6,6 +6,7 @@
 //! - [`mime`]: header parsing, message content (text, sanitized HTML, attachments), and
 //!   building outgoing messages
 //! - [`http`]: a message's remote images, fetched when the user asks to see them
+//! - [`oauth`]: signing in to a provider in the browser, and the tokens it hands out
 
 #![forbid(unsafe_code)]
 
@@ -14,6 +15,7 @@ pub mod http;
 pub mod imap;
 pub mod mime;
 mod net;
+pub mod oauth;
 pub mod smtp;
 mod tls;
 
