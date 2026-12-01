@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use catmail_core::{AccountId, Event, MailClient, RecvError};
 
 use crate::json::{self, JsonEvent};
-use crate::output::{errln, outln, printable, stdout_closed};
+use crate::output::{errln, outln, printable, reauth_hint, stdout_closed};
 
 /// Prints what changes while background sync keeps every account up to date, until
 /// `stop` resolves. The client must have been built with background sync.
@@ -101,11 +101,15 @@ async fn describe(
         Event::AccountStatusChanged { account } => {
             let status = client.account_status(account);
             Some(match status.sync {
-                Some(problem) => format!(
-                    "{}: can't sync: {}",
-                    email(account),
-                    printable(&problem.error.to_string())
-                ),
+                Some(problem) => {
+                    let hint = reauth_hint(problem.error.kind, Some(account));
+                    format!(
+                        "{}: can't sync: {}{}",
+                        email(account),
+                        printable(&problem.error.to_string()),
+                        hint.map(|h| format!("; {h}")).unwrap_or_default()
+                    )
+                }
                 None if status.syncing => format!("{}: syncing", email(account)),
                 None => format!("{}: synced", email(account)),
             })

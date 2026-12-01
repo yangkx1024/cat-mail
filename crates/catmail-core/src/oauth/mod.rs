@@ -36,8 +36,8 @@ pub struct SignIn {
     authorization: Arc<Authorization>,
     /// The task, with what signing in handed out; taken by [`finish`](Self::finish).
     answer: Mutex<Option<JoinHandle<Result<OAuthGrant>>>>,
-    /// Hands the task the code from a pasted address.
-    pasted: SyncMutex<Option<oneshot::Sender<String>>>,
+    /// Hands the task what a pasted address says: a code, or the provider's refusal.
+    pasted: SyncMutex<Option<oneshot::Sender<Result<String>>>>,
 }
 
 impl SignIn {
@@ -78,7 +78,7 @@ impl SignIn {
                 let back = tokio::time::timeout(SIGN_IN_TIMEOUT, loopback.code(&authorization));
                 let code = tokio::select! {
                     back = back => back.map_err(|_| Error::SignInTimedOut)??,
-                    Ok(code) = paste => code,
+                    Ok(code) = paste => code?,
                 };
                 let engine = engine.upgrade().ok_or(Error::Closed)?;
                 let (mut grant, id) = exchange(&engine, provider, &authorization, code).await?;
@@ -107,7 +107,7 @@ impl SignIn {
     }
 
     /// Waits for the browser to come back to the listener (or the address to be pasted:
-    /// [`finish_with`](Self::finish_with)), and the code to be traded for tokens.
+    /// [`paste`](Self::paste)), and the code to be traded for tokens.
     /// [`Error::SignInTimedOut`] after ten minutes. Dropping the future stops waiting,
     /// not the task: it can be waited for again.
     pub async fn finish(&self) -> Result<OAuthGrant> {
@@ -121,17 +121,22 @@ impl SignIn {
         grant?
     }
 
-    /// As [`finish`](Self::finish) with `redirected`, the address the browser was sent
-    /// back to, pasted by the user where the browser can't reach the listener (another
-    /// machine). Checked as the listener checks it; the listener stops. Whichever comes
-    /// first, the browser or the address, is traded.
-    pub async fn finish_with(&self, redirected: &str) -> Result<OAuthGrant> {
-        let code = self.authorization.code_from(redirected)?;
+    /// Hands the sign-in `redirected`, the address the browser was sent back to, pasted
+    /// by the user where the browser can't reach the listener (another machine): checked
+    /// as the listener checks it, and traded, or the provider's refusal in it answered,
+    /// as [`finish`](Self::finish) then says; the listener stops. Whichever comes first,
+    /// the browser or the address, is answered. An address that isn't the browser's
+    /// answer (another sign-in's, cut short) is an error and hands over nothing.
+    pub fn paste(&self, redirected: &str) -> Result<()> {
+        let answer = match self.authorization.code_from(redirected) {
+            Err(oauth::Error::NotTheAnswer) => return Err(oauth::Error::NotTheAnswer.into()),
+            answer => answer.map_err(Error::from),
+        };
         if let Some(pasted) = lock(&self.pasted).take() {
             // Not wanted any more if the browser came back first.
-            let _ = pasted.send(code);
+            let _ = pasted.send(answer);
         }
-        self.finish().await
+        Ok(())
     }
 }
 

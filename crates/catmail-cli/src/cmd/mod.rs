@@ -11,6 +11,7 @@ pub(crate) mod ops;
 pub(crate) mod outbox;
 pub(crate) mod read;
 pub(crate) mod search;
+mod sign_in;
 pub(crate) mod sync;
 pub(crate) mod watch;
 

@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use catmail_core::{
-    Account, Draft, DraftSummary, Flags, Folder, FolderId, FolderKind, Identity, Message,
-    MessageSummary, OpKind, OpStatus, OutboxEntry, OutboxStatus, PendingOp, ServerConfig,
-    SyncReport, display,
+    Account, AccountId, Draft, DraftSummary, ErrorKind, Flags, Folder, FolderId, FolderKind,
+    Identity, Message, MessageSummary, OpKind, OpStatus, OutboxEntry, OutboxStatus, PendingOp,
+    ServerConfig, SyncReport, display,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -89,11 +89,31 @@ fn closed_is_no_failure(written: io::Result<()>, closed: &AtomicBool) -> Result<
 
 /// [`errln!`]'s line.
 pub(crate) fn write_error_line(line: fmt::Arguments<'_>) {
+    write_error(format_args!("{line}\n"));
+}
+
+/// Asks on stderr, for the answer to follow on the same line.
+pub(crate) fn prompt(question: &str) {
+    write_error(format_args!("{question}"));
+}
+
+fn write_error(text: fmt::Arguments<'_>) {
     #[cfg(test)]
-    eprintln!("{line}");
+    eprint!("{text}");
     // Nowhere to tell of it.
     #[cfg(not(test))]
-    let _ = writeln!(io::stderr(), "{line}");
+    {
+        let mut stderr = io::stderr().lock();
+        let _ = stderr.write_fmt(text).and_then(|()| stderr.flush());
+    }
+}
+
+/// Under an error of `kind` on `account` (unknown: `None`), how to get it working when
+/// only signing in to it again does.
+pub(crate) fn reauth_hint(kind: ErrorKind, account: Option<AccountId>) -> Option<String> {
+    let account = account.map_or_else(|| "<account>".to_owned(), |a| a.to_string());
+    (kind == ErrorKind::Reauthorize)
+        .then(|| format!("`catmail account reauth {account}` signs in to it again"))
 }
 
 /// Shortens to at most `width` terminal columns, marking the cut with `…`.
@@ -204,12 +224,13 @@ pub(crate) fn print_accounts(accounts: &[(Account, Vec<Identity>)]) -> Result<()
             vec![
                 a.id.to_string(),
                 a.email.clone(),
+                a.auth.as_str().to_owned(),
                 server(&a.imap),
                 smtp.map(|i| server(&i.smtp)).unwrap_or_default(),
             ]
         })
         .collect();
-    print_table(&["ID", "EMAIL", "IMAP", "SMTP"], rows)
+    print_table(&["ID", "EMAIL", "AUTH", "IMAP", "SMTP"], rows)
 }
 
 fn server(s: &ServerConfig) -> String {

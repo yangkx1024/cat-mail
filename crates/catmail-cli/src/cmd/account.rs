@@ -1,24 +1,32 @@
-//! `catmail account`: adding, listing and removing accounts.
+//! `catmail account`: adding, listing and removing accounts, and signing in to one again.
 
 use std::io::{self, BufRead, IsTerminal};
 
 use anyhow::{Context, Result, bail};
 use catmail_core::{
-    Account, ExposeSecret, Identity, MailClient, NewAccount, SecretString, Security, ServerConfig,
-    Verify,
+    Account, ExposeSecret, Identity, MailClient, NewAccount, OAuthProvider, SecretString, Security,
+    ServerConfig, Verify,
 };
 use clap::{Args, Subcommand};
 
 use crate::cmd::resolve_account;
+use crate::cmd::sign_in::Console;
 use crate::json::{self, JsonAccount};
 use crate::output::{outln, print_accounts};
 
 #[derive(Subcommand)]
 pub(crate) enum AccountCommand {
-    /// Add an IMAP/SMTP account, once both servers accept the login
+    /// Add an account, once its servers accept the login: with a password and its IMAP
+    /// and SMTP servers, or by signing in to Microsoft or Google in the browser (--oauth)
     Add(AddAccount),
     /// List accounts
     List,
+    /// Sign in in the browser again to an account that signs in with Microsoft or Google,
+    /// once the provider wants it
+    Reauth {
+        /// Account id or email address
+        account: String,
+    },
     /// Remove an account and all local data for it
     Remove {
         /// Account id or email address
@@ -27,18 +35,30 @@ pub(crate) enum AccountCommand {
 }
 
 #[derive(Args)]
+// The SMTP server is wanted unless signing in with OAuth, which knows it.
+#[command(mut_arg("smtp_host", |a| a.required(false).required_unless_present("oauth")))]
 pub(crate) struct AddAccount {
-    #[arg(long)]
-    email: String,
-    /// Display name used in the From header
-    #[arg(long)]
+    /// The address to send as [with --oauth: one the account was found to send as,
+    /// asked for if there are several]
+    #[arg(long, required_unless_present = "oauth")]
+    email: Option<String>,
+    /// Display name used in the From header [with --oauth: the provider's]
+    #[arg(long, conflicts_with = "oauth")]
     name: Option<String>,
+
+    /// Sign in to microsoft or google in the browser, instead of a password and servers.
+    /// Where there is no browser, open the address it prints on any machine and paste
+    /// back the one the browser ends up on
+    #[arg(long, value_name = "PROVIDER", conflicts_with_all = [
+        "username", "imap_host", "imap_port", "imap_security", "SmtpServer", "password_stdin",
+    ])]
+    oauth: Option<OAuthProvider>,
+
     /// Login name [default: the email address]
     #[arg(long)]
     username: Option<String>,
-
-    #[arg(long)]
-    imap_host: String,
+    #[arg(long, required_unless_present = "oauth")]
+    imap_host: Option<String>,
     /// [default: 993 for tls, 143 otherwise]
     #[arg(long)]
     imap_port: Option<u16>,
@@ -47,9 +67,44 @@ pub(crate) struct AddAccount {
     imap_security: Security,
 
     #[command(flatten)]
-    smtp: SmtpServer,
+    smtp: Option<SmtpServer>,
     #[command(flatten)]
     login: Login,
+}
+
+/// What `account add` adds.
+enum Adding {
+    /// With a password, on these servers.
+    Password(NewAccount),
+    /// By signing in to the provider, sending as the address if given.
+    OAuth(OAuthProvider, Option<String>),
+}
+
+impl AddAccount {
+    /// What to add, and how: clap has made sure the servers are there without --oauth.
+    fn adding(self) -> Result<(Adding, Login)> {
+        if let Some(provider) = self.oauth {
+            return Ok((Adding::OAuth(provider, self.email), self.login));
+        }
+        let (Some(email), Some(imap_host), Some(smtp)) = (self.email, self.imap_host, self.smtp)
+        else {
+            bail!("give the account's address and servers, or sign in with --oauth");
+        };
+        let new = NewAccount {
+            username: self.username.unwrap_or_else(|| email.clone()),
+            email,
+            display_name: self.name,
+            imap: ServerConfig {
+                host: imap_host,
+                port: self
+                    .imap_port
+                    .unwrap_or_else(|| self.imap_security.default_imap_port()),
+                security: self.imap_security,
+            },
+            smtp: smtp.config(),
+        };
+        Ok((Adding::Password(new), self.login))
+    }
 }
 
 /// The SMTP server of `account add` and `identity add`.
@@ -110,10 +165,16 @@ impl Login {
 
 pub(crate) async fn account(client: &MailClient, cmd: AccountCommand, json: bool) -> Result<()> {
     match cmd {
-        AccountCommand::Add(args) => {
-            let password = read_password(&args.email, args.login.password_stdin)?;
-            add(client, args, password, json).await?;
-        }
+        AccountCommand::Add(args) => match args.adding()? {
+            (Adding::OAuth(provider, email), login) => {
+                let console = &mut Console::stdin();
+                add_oauth(client, provider, email, &login, console, json).await?;
+            }
+            (Adding::Password(new), login) => {
+                let password = read_password(&new.email, login.password_stdin)?;
+                add(client, new, password, &login, json).await?;
+            }
+        },
         AccountCommand::List => {
             let mut accounts = Vec::new();
             for account in client.list_accounts().await? {
@@ -127,6 +188,17 @@ pub(crate) async fn account(client: &MailClient, cmd: AccountCommand, json: bool
                 json::print_keyed("accounts", &list)?;
             } else {
                 print_accounts(&accounts)?;
+            }
+        }
+        AccountCommand::Reauth { account } => {
+            let account = resolve_account(client, &account).await?;
+            reauth(client, &account, &mut Console::stdin()).await?;
+            if !json {
+                outln!(
+                    "Signed in to account {} ({}) again",
+                    account.id,
+                    account.email
+                )?;
             }
         }
         AccountCommand::Remove { account } => {
@@ -148,25 +220,38 @@ pub(crate) async fn account(client: &MailClient, cmd: AccountCommand, json: bool
 /// behind: no account, no keyring entry.
 async fn add(
     client: &MailClient,
-    args: AddAccount,
+    new: NewAccount,
     password: SecretString,
+    login: &Login,
     json: bool,
 ) -> Result<()> {
-    let new = NewAccount {
-        username: args.username.unwrap_or_else(|| args.email.clone()),
-        email: args.email,
-        display_name: args.name,
-        imap: ServerConfig {
-            host: args.imap_host,
-            port: args
-                .imap_port
-                .unwrap_or_else(|| args.imap_security.default_imap_port()),
-            security: args.imap_security,
-        },
-        smtp: args.smtp.config(),
-    };
-    let added = client.add_account(new, password, args.login.verify()).await;
-    let account = args.login.added("account", added)?;
+    let added = client.add_account(new, password, login.verify()).await;
+    let account = login.added("account", added)?;
+    print_added(client, account, json).await
+}
+
+/// Signs in to `provider` in the browser, and adds the account, sending as `email` or as
+/// one of the addresses it was found to send as.
+async fn add_oauth(
+    client: &MailClient,
+    provider: OAuthProvider,
+    email: Option<String>,
+    login: &Login,
+    console: &mut Console,
+    json: bool,
+) -> Result<()> {
+    // The address fills in the provider's page: an alias signs in too.
+    let sign_in = client.oauth_sign_in(provider, email.clone()).await?;
+    let grant = console.signed_in(sign_in).await?;
+    let email = console.send_as(&grant, email).await?;
+    let added = client
+        .add_oauth_account(grant, Some(email), login.verify())
+        .await;
+    let account = login.added("account", added)?;
+    print_added(client, account, json).await
+}
+
+async fn print_added(client: &MailClient, account: Account, json: bool) -> Result<()> {
     if json {
         let (account, identities) = with_identities(client, account).await?;
         json::print_keyed("account", &JsonAccount::new(&account, &identities))?;
@@ -174,6 +259,13 @@ async fn add(
         outln!("Added account {} ({})", account.id, account.email)?;
     }
     Ok(())
+}
+
+/// Signs in to `account` again in the browser, as the account's login name.
+async fn reauth(client: &MailClient, account: &Account, console: &mut Console) -> Result<()> {
+    let sign_in = client.oauth_sign_in_again(account.id).await?;
+    let grant = console.signed_in(sign_in).await?;
+    Ok(client.reauthorize(account.id, grant).await?)
 }
 
 async fn with_identities(
@@ -206,29 +298,71 @@ pub(crate) fn read_password(email: &str, from_stdin: bool) -> Result<SecretStrin
 
 #[cfg(test)]
 mod tests {
-    use catmail_testkit::{FakeImap, FakeSmtp, ServerState, SmtpState};
+    use std::sync::Arc;
+
+    use catmail_core::test_support::{PERSONAL_TENANT, local_client_secret, local_oauth_setup};
+    use catmail_core::{Config, MemorySecrets};
+    use catmail_testkit::{
+        FakeGraph, FakeImap, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, browse,
+        form_value,
+    };
+    use tokio::sync::mpsc;
 
     use super::*;
     use crate::test_support::client;
 
-    fn args(port: u16, smtp_port: u16, no_verify: bool) -> AddAccount {
-        AddAccount {
-            email: "alice@example.com".into(),
-            name: None,
-            username: Some("alice".into()),
-            imap_host: "127.0.0.1".into(),
-            imap_port: Some(port),
-            imap_security: Security::Plain,
-            smtp: SmtpServer {
-                smtp_host: "127.0.0.1".into(),
-                smtp_port: Some(smtp_port),
-                smtp_security: Security::Plain,
-            },
-            login: Login {
-                password_stdin: true,
-                no_verify,
-            },
+    /// What `catmail account add …` parses to, or clap's error.
+    fn parse(args: &[&str]) -> Result<AddAccount, clap::Error> {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            command: AccountCommand,
         }
+        let args = ["catmail", "add"].iter().chain(args);
+        match <Cli as clap::Parser>::try_parse_from(args)?.command {
+            AccountCommand::Add(add) => Ok(add),
+            _ => unreachable!(),
+        }
+    }
+
+    fn with_password(args: AddAccount) -> (NewAccount, Login) {
+        match args.adding().unwrap() {
+            (Adding::Password(new), login) => (new, login),
+            (Adding::OAuth(..), _) => panic!("not with a password"),
+        }
+    }
+
+    /// Adds alice@example.com with `password`, on the servers on these ports.
+    async fn add_alice(
+        client: &MailClient,
+        (imap, smtp): (u16, u16),
+        password: &str,
+        no_verify: bool,
+    ) -> Result<()> {
+        let (imap, smtp) = (imap.to_string(), smtp.to_string());
+        let mut args = vec![
+            "--email",
+            "alice@example.com",
+            "--username",
+            "alice",
+            "--imap-host",
+            "127.0.0.1",
+            "--imap-port",
+            &imap,
+            "--imap-security",
+            "plain",
+            "--smtp-host",
+            "127.0.0.1",
+            "--smtp-port",
+            &smtp,
+            "--smtp-security",
+            "plain",
+        ];
+        if no_verify {
+            args.push("--no-verify");
+        }
+        let (new, login) = with_password(parse(&args).unwrap());
+        add(client, new, password.into(), &login, false).await
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -237,39 +371,19 @@ mod tests {
         let smtp = FakeSmtp::start(SmtpState::new("alice", "pw")).await;
         let dir = tempfile::tempdir().unwrap();
         let (client, secrets) = client(dir.path());
+        let ports = (fake.port(), smtp.port());
 
-        let err = add(
-            &client,
-            args(fake.port(), smtp.port(), false),
-            "typo".into(),
-            false,
-        )
-        .await
-        .unwrap_err();
+        let err = add_alice(&client, ports, "typo", false).await.unwrap_err();
         assert!(format!("{err:#}").contains("--no-verify"), "{err:#}");
         // Nor does a server for sending that doesn't take it.
         smtp.state().faults.reject_login = true;
-        let err = add(
-            &client,
-            args(fake.port(), smtp.port(), false),
-            "pw".into(),
-            false,
-        )
-        .await
-        .unwrap_err();
+        let err = add_alice(&client, ports, "pw", false).await.unwrap_err();
         assert!(format!("{err:#}").contains("SMTP"), "{err:#}");
         assert!(client.list_accounts().await.unwrap().is_empty());
         assert!(secrets.is_empty());
 
         smtp.state().faults.reject_login = false;
-        add(
-            &client,
-            args(fake.port(), smtp.port(), false),
-            "pw".into(),
-            false,
-        )
-        .await
-        .unwrap();
+        add_alice(&client, ports, "pw", false).await.unwrap();
         assert_eq!(client.list_accounts().await.unwrap().len(), 1);
 
         // Without asking the server, as before.
@@ -278,9 +392,207 @@ mod tests {
             .await
             .unwrap();
         drop(fake);
-        add(&client, args(1, 1, true), "typo".into(), false)
+        add_alice(&client, (1, 1), "typo", true).await.unwrap();
+        assert_eq!(client.list_accounts().await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn oauth_takes_the_place_of_the_password_and_the_servers() {
+        let add = parse(&["--oauth", "microsoft"]).unwrap();
+        assert_eq!(add.oauth, Some(OAuthProvider::Microsoft));
+        let add = parse(&["--oauth", "google", "--email", "a@gmail.com", "--no-verify"]).unwrap();
+        assert_eq!(add.email.as_deref(), Some("a@gmail.com"));
+        for extra in [
+            &["--imap-host", "x"][..],
+            &["--smtp-port", "25"],
+            &["--imap-security", "plain"],
+            &["--username", "a"],
+            &["--password-stdin"],
+            &["--name", "A"],
+        ] {
+            let args = [&["--oauth", "google"][..], extra].concat();
+            let err = parse(&args).err().unwrap();
+            let conflict = clap::error::ErrorKind::ArgumentConflict;
+            assert_eq!(err.kind(), conflict, "{args:?}");
+        }
+        let err = parse(&["--email", "a@example.com", "--imap-host", "x"])
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(err.to_string().contains("--smtp-host"), "{err}");
+        let add = parse(&["--email", "a@b.c", "--imap-host", "x", "--smtp-host", "y"]).unwrap();
+        with_password(add);
+    }
+
+    /// Fake servers taking an access token for alice@example.com, as `provider`'s would.
+    struct OAuthEnv {
+        provider: OAuthProvider,
+        endpoint: FakeTokenEndpoint,
+        graph: FakeGraph,
+        client: MailClient,
+        _servers: (FakeImap, FakeSmtp, tempfile::TempDir),
+    }
+
+    const TOKEN: &str = "good-token";
+
+    async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
+        let mut state = ServerState::new("alice@example.com", TOKEN);
+        state.faults.auth_xoauth2 = true;
+        let mut smtp = SmtpState::new("alice@example.com", TOKEN);
+        smtp.faults.auth_mechanisms = vec!["XOAUTH2"];
+        let (fake, smtp) = (FakeImap::start(state).await, FakeSmtp::start(smtp).await);
+        let endpoint = FakeTokenEndpoint::start("catmail", local_client_secret(provider)).await;
+        endpoint.state().access_token = Some(TOKEN.into());
+        let graph = FakeGraph::start(TOKEN).await;
+        let setup = local_oauth_setup(
+            provider,
+            endpoint.url(),
+            graph.url(),
+            fake.port(),
+            smtp.port(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let client = MailClient::builder(Config::with_data_dir(dir.path()))
+            .runtime(tokio::runtime::Handle::current())
+            .secrets(Arc::new(MemorySecrets::default()))
+            .oauth_setup(provider, setup)
+            .open()
+            .unwrap();
+        OAuthEnv {
+            provider,
+            endpoint,
+            graph,
+            client,
+            _servers: (fake, smtp, dir),
+        }
+    }
+
+    /// The user at the terminal: gets the address opened in the browser, and types.
+    struct User {
+        lines: mpsc::UnboundedSender<String>,
+        opened: mpsc::UnboundedReceiver<String>,
+    }
+
+    fn console(interactive: bool) -> (Console, User) {
+        let (lines, typed) = mpsc::unbounded_channel();
+        let (open, opened) = mpsc::unbounded_channel();
+        let console = Console::answering(typed, interactive, open);
+        (console, User { lines, opened })
+    }
+
+    impl User {
+        /// Signs in on the provider's page, the browser going back to this machine.
+        async fn in_the_browser(&mut self, endpoint: &FakeTokenEndpoint) {
+            let url = self.opened.recv().await.unwrap();
+            let page = browse(&endpoint.approve(&url)).await;
+            assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        }
+
+        /// Signs in on another machine, pasting the address the browser ends up on after
+        /// `before`; then types `after`.
+        async fn pasting(&mut self, endpoint: &FakeTokenEndpoint, before: &[&str], after: &[&str]) {
+            let url = self.opened.recv().await.unwrap();
+            let back = endpoint.approve(&url);
+            let lines = before
+                .iter()
+                .copied()
+                .chain([back.as_str()])
+                .chain(after.iter().copied());
+            for line in lines {
+                self.lines.send(line.to_owned()).unwrap();
+            }
+        }
+    }
+
+    const VERIFY: Login = Login {
+        password_stdin: false,
+        no_verify: false,
+    };
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signing_in_from_another_machine_and_again_in_the_browser() {
+        let env = oauth_env(OAuthProvider::Google).await;
+        let (mut console, mut user) = console(false);
+        let (added, ()) = tokio::join!(
+            add_oauth(&env.client, env.provider, None, &VERIFY, &mut console, true),
+            user.pasting(&env.endpoint, &["", "not the address"], &[]),
+        );
+        added.unwrap();
+        let account = env.client.list_accounts().await.unwrap().remove(0);
+        assert_eq!(account.email, "alice@example.com");
+        assert_eq!(account.auth.as_str(), "google");
+
+        let (again, ()) = tokio::join!(
+            reauth(&env.client, &account, &mut console),
+            user.in_the_browser(&env.endpoint),
+        );
+        again.unwrap();
+        let codes = env
+            .endpoint
+            .state()
+            .requests
+            .iter()
+            .filter(|form| form_value(form, "grant_type") == Some("authorization_code"))
+            .count();
+        assert_eq!(codes, 2);
+
+        let other = parse(&["--email", "b@b.c", "--imap-host", "x", "--smtp-host", "y"]);
+        let (new, _) = with_password(other.unwrap());
+        let login = Login {
+            no_verify: true,
+            ..VERIFY
+        };
+        add(&env.client, new, "pw".into(), &login, false)
             .await
             .unwrap();
-        assert_eq!(client.list_accounts().await.unwrap().len(), 1);
+        let password = env.client.list_accounts().await.unwrap().remove(1);
+        let err = reauth(&env.client, &password, &mut console)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("doesn't sign in with OAuth"),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_address_to_send_as_is_asked_for_among_those_found() {
+        let env = oauth_env(OAuthProvider::Microsoft).await;
+        env.endpoint.state().id_claims =
+            format!(r#"{{"preferred_username":"alice@example.com","tid":"{PERSONAL_TENANT}"}}"#);
+        env.graph.state().profile_emails =
+            vec!["alice@outlook.com".into(), "al@hotmail.com".into()];
+        let add = async |interactive: bool, email: Option<&str>, typed: &[&str]| {
+            let (mut console, mut user) = console(interactive);
+            let email = email.map(str::to_owned);
+            let (added, ()) = tokio::join!(
+                add_oauth(
+                    &env.client,
+                    env.provider,
+                    email,
+                    &VERIFY,
+                    &mut console,
+                    false
+                ),
+                user.pasting(&env.endpoint, &[], typed),
+            );
+            added.unwrap();
+            let account = env.client.list_accounts().await.unwrap().remove(0);
+            env.client.remove_account(account.id).await.unwrap();
+            account.email
+        };
+        assert_eq!(add(true, None, &["3", "2"]).await, "al@hotmail.com");
+        assert_eq!(add(true, None, &[""]).await, "alice@outlook.com");
+        assert_eq!(add(true, None, &["al@outlook.fr"]).await, "al@outlook.fr");
+        assert_eq!(
+            add(false, None, &[]).await,
+            "alice@outlook.com",
+            "the first, unasked"
+        );
+        assert_eq!(
+            add(true, Some("al@hotmail.com"), &[]).await,
+            "al@hotmail.com",
+            "as given, unasked"
+        );
     }
 }

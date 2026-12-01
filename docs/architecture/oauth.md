@@ -6,7 +6,7 @@
 > XOAUTH2；`catmail_proto::oauth`（授权 URL 与 PKCE、本机回调、粘回的地址、换 token、刷新）和 testkit 的假
 > token 端点；两家的 client id；core 的服务商常量表、token 缓存与刷新、`Reauthorize`、门面
 > （`oauth_sign_in`、`add_oauth_account`、`reauthorize`）、Microsoft 的已发送猜测、Microsoft 的发件地址候选
-> （`catmail_proto::graph` 与 testkit 的假 Graph）。还没做：CLI、GUI；工作账户的 `proxyAddresses` 还没实测。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
+> （`catmail_proto::graph` 与 testkit 的假 Graph）、CLI（`account add --oauth`、`account reauth`）。还没做：GUI；工作账户的 `proxyAddresses` 还没实测。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
 > IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
@@ -294,8 +294,10 @@ impl SignIn {
     /// 等浏览器回调（或粘回的地址）并换好 token，10 分钟没等到是 `SignInTimedOut`。丢掉这个 future
     /// 不停监听、不停正在进行的交换，可以再等。
     pub async fn finish(&self) -> Result<OAuthGrant>;
-    /// 用户粘回的地址，代替回调；`state` 照样核对，交给同一个任务，监听停掉。回调已经先到的话换的是它的。
-    pub async fn finish_with(&self, redirected: &str) -> Result<OAuthGrant>;
+    /// 用户粘回的地址，代替回调；`state` 照样核对，交给同一个任务（换 token，或带回服务商的拒绝，由
+    /// `finish` 交回），监听停掉。回调已经先到的话换的是它的。不是回调地址的（`kind` 为 `invalid`）当场
+    /// 报错，什么也不交。
+    pub fn paste(&self, redirected: &str) -> Result<()>;
 }
 
 /// 不透明，token 不出 core；`Debug` 不打印 token。
@@ -313,8 +315,8 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 ```
 
 - 监听和换 token 是引擎 runtime 上的一个任务，`finish` 只是等它的结果，保持门面与执行器无关。丢掉
-  `SignIn` 就取消。粘回的 code 也交给这个任务，回调和粘回先到的那个换一次。`finish` 和 `finish_with` 都取
-  `&self`，CLI 可以同时等回调和标准输入。
+  `SignIn` 就取消。粘回的 code 也交给这个任务，回调和粘回先到的那个换一次。`finish` 和 `paste` 都取
+  `&self`，CLI 一边等 `finish`，一边把标准输入读到的地址交给 `paste`。
 - 这个构建没注册的服务商是 `NoOAuthClient`。
 - 拿到的 access token 留给接下来的 `add_oauth_account` 用（`Verify::Login` 的登录检查），不再刷新一次。
 - 密码账户的 `add_account(new, password, verify)` 不变。
@@ -358,13 +360,21 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 
 ### CLI
 
-- `catmail account add --oauth microsoft|google [--email <地址>] [--no-verify]`：打印授权 URL，试着用系统命令
-  打开浏览器（`open` / `xdg-open` / `start`，不加依赖），然后等回调或粘回的地址。和 `--password-stdin`、
-  服务器参数互斥。没给 `--email` 且候选地址不止一个时，在终端列出来让用户选；标准输入不是终端时取预选的，
-  并在输出里提示可以用 `--email` 指定。
-- `catmail account reauth <账户>`，同样的流程。
-- `--json` 的账户输出加回 `auth` 字段（`"password"` | `"microsoft"` | `"google"`），现在它有信息量了；按
-  cli.md 的约定处理结构版本。错误的 `kind` 多一个 `"reauthorize"`。
+- `catmail account add --oauth microsoft|google [--email <地址>] [--no-verify]`：在 stderr 打印授权 URL，试着用
+  系统命令打开浏览器（macOS `open`、Windows `explorer`、其他 `xdg-open`，不加依赖；不用 `cmd /c start`，它会把
+  URL 里的 `&` 当成自己的），然后等回调或粘回的地址。和 `--password-stdin`、服务器参数、`--name` 互斥（clap
+  当场报错）。`--email` 同时当 `login_hint`（别名也能登录）。
+- 标准输入一行行地由单独的线程读进通道：等 `finish` 的同时，读到的行交给 `paste`，空行跳过，`paste` 不收的
+  （不是回调地址）提示后接着读；回调先到就不再读，后面选地址时接着从同一个通道读。标准输入读完（如
+  `</dev/null`）就只等回调。
+- 没给 `--email` 且候选地址不止一个时，标准输入是终端就在 stderr 列出来，输入序号、直接回车（第一个）或另一个
+  地址；不是终端时取预选的，并在 stderr 提示可以用 `--email` 指定。一个候选都没有：终端里要用户输入，否则报错
+  让用 `--email`。
+- `catmail account reauth <账户>`，同样的流程（`oauth_sign_in_again`，不选地址），成功后 `--json` 下不输出。
+  错误的 `kind` 是 `reauthorize` 时提示这条命令：`sync` 的账户错误、`watch` 的同步状态、发信卡在发件箱、
+  其他命令的错误（不知道账户时写 `<account>`），都用 `output::reauth_hint`。
+- `--json` 的账户输出加回 `auth` 字段（`"password"` | `"microsoft"` | `"google"`），现在它有信息量了；只加字段，
+  结构版本不变。`account list` 的表格多一列 AUTH。错误的 `kind` 多一个 `"reauthorize"`。
 
 ### MCP
 

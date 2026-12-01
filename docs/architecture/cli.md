@@ -114,7 +114,13 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
 - **账户**：`account add` 用 `add_account(.., Verify::Login)`（与 GUI 的添加账户对话框相同），IMAP 和 SMTP 都登录成功才写
   keyring 和账户行，拼错的密码不会留下任何东西；SMTP 失败的错误以 `"outgoing mail server (SMTP)"` 开头，分得清
   是哪一个。`--no-verify` 换成 `Verify::Skip`，用于离线时或脚本里的本地测试服务器；这时密码错误要到第一次
-  `sync` 或发信才发现。`account list` 的 SMTP 列和 `--json` 的 `smtp` 是默认身份的服务器。
+  `sync` 或发信才发现。`account list` 的 SMTP 列和 `--json` 的 `smtp` 是默认身份的服务器；AUTH 列和 `--json` 的
+  `auth` 是登录方式（`password`、`microsoft`、`google`）。
+- **OAuth 账户**：`account add --oauth microsoft|google [--email <地址>] [--no-verify]` 在浏览器里登录（见
+  [OAuth 登录 / CLI](oauth.md#cli)），和密码、服务器参数、`--name` 互斥（服务器是服务商的预设，名字取服务商的，
+  之后可用 `identity name` 改）。授权地址和提示都在 stderr，`--json` 的 stdout 照旧只有账户。
+  `account reauth <账户>` 在服务商要求时重新登录（`kind` 为 `reauthorize` 的错误都会提示这条命令），成功时
+  `--json` 下不输出。
 - **发件身份**：`identity add` 给账户加一个发件身份（另一个地址，经它自己的 SMTP 服务器和登录发信，如 Resend），同样
   用 `add_identity(.., Verify::Login)` 先登录，`--no-verify` 跳过；`identity list`（默认的标 `*`、排在最前；
   `SAVES SENT` 列是服务器会不会自动存已发送，猜的标 `(auto)`）、`identity name <id> [<name>]`（改 From 里的名字，
