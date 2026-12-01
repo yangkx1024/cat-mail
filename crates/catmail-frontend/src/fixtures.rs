@@ -80,6 +80,7 @@ pub fn overview(id: i64, folders: Vec<Folder>) -> AccountOverview {
             auth: AccountAuth::Password,
             mode: Some(AccountMode::Standard),
             gmail_server: false,
+            server_saves_sent: false,
             created_at: 0,
         },
         folders,

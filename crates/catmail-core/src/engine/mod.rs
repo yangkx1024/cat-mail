@@ -1,7 +1,8 @@
 //! The engine: the state every `MailClient` clone and every engine task share
 //! ([`Engine`]), and what it holds and hands out. The data directory and the keyring
 //! ([`storage`]: where they are, [`config`]; the passwords, [`secrets`]; remote images
-//! shown, [`image_cache`]); each account's idle connections ([`pool`]) and the rules for
+//! shown, [`image_cache`]); the providers accounts sign in to with OAuth and their access
+//! tokens ([`oauth`]); each account's idle connections ([`pool`]) and the rules for
 //! taking one ([`connection`]), what its servers last said ([`status`]), its searches'
 //! connection ([`search_slot`]) and the bodies being fetched for someone waiting
 //! ([`downloading`]); what it is set to do ([`settings`]); the events it announces after
@@ -13,6 +14,7 @@ pub(crate) mod connection;
 pub(crate) mod downloading;
 pub(crate) mod events;
 pub(crate) mod image_cache;
+pub(crate) mod oauth;
 pub(crate) mod pool;
 pub(crate) mod runtime;
 pub(crate) mod search_slot;
@@ -32,14 +34,19 @@ use std::time::{Duration, Instant};
 use catmail_proto::TlsConfig;
 use catmail_proto::http::ImageFetcher;
 use catmail_proto::imap::Session;
+use catmail_proto::oauth::TokenClient;
 use catmail_store::Db;
-use catmail_types::{AccountId, AccountStatus, DraftId, Event, FolderId, IdentityId, MessageId};
+use catmail_types::{
+    AccountId, AccountStatus, DraftId, Event, FolderId, IdentityId, MessageId, OAuthProvider,
+};
 use tokio::sync::{Notify, OwnedMutexGuard, broadcast, watch};
 use tokio::task::unconstrained;
 
-use crate::task::{Cancellation, Closing, Cutoff, blocking, lock};
+use crate::task::{Cancellation, Closing, Cutoff, blocking, lock, now};
 use crate::{Error, Result};
 use downloading::{Claim, Downloading};
+use oauth::OAuthSetup;
+use oauth::tokens::TokenSlot;
 use pool::Pool;
 use search_slot::SearchSlot;
 use settings::EngineSettings;
@@ -55,6 +62,10 @@ pub(crate) struct Engine {
     tls: OnceLock<TlsConfig>,
     /// Created on first use: most sessions never load a remote image.
     image_fetcher: OnceLock<ImageFetcher>,
+    /// The providers accounts can sign in to with OAuth, and how.
+    oauth: HashMap<OAuthProvider, OAuthSetup>,
+    /// Created on first use: only accounts signed in with OAuth need it.
+    token_client: OnceLock<TokenClient>,
     /// Wakes the outbox worker, if one runs: something became due.
     outbox_kick: Arc<Notify>,
     settings: EngineSettings,
@@ -132,6 +143,8 @@ struct AccountState {
     /// clock caught up.
     folders_synced: Mutex<HashMap<FolderId, Instant>>,
     status: Mutex<Status>,
+    /// Its access token, if it signs in with OAuth (see [`tokens`](oauth::tokens)).
+    tokens: Arc<tokio::sync::Mutex<TokenSlot>>,
     /// When drafts were last changed, for holding back their upload while they are
     /// being written. Entries older than the delay are dropped as they are found.
     draft_edits: Mutex<HashMap<DraftId, Instant>>,
@@ -196,12 +209,15 @@ impl Engine {
         events: broadcast::Sender<Event>,
         tls: Option<TlsConfig>,
         settings: EngineSettings,
+        oauth: HashMap<OAuthProvider, OAuthSetup>,
     ) -> Self {
         Self {
             storage,
             events,
             tls: tls.map(OnceLock::from).unwrap_or_default(),
             image_fetcher: OnceLock::new(),
+            oauth,
+            token_client: OnceLock::new(),
             outbox_kick: Arc::default(),
             settings,
             closing: watch::Sender::new(()),
@@ -326,6 +342,62 @@ impl Engine {
         }
         let fetcher = ImageFetcher::new(&self.tls()?)?;
         Ok(self.image_fetcher.get_or_init(|| fetcher).clone())
+    }
+
+    pub fn token_client(&self) -> Result<TokenClient> {
+        if let Some(client) = self.token_client.get() {
+            return Ok(client.clone());
+        }
+        let client = TokenClient::new(&self.tls()?)?;
+        Ok(self.token_client.get_or_init(|| client).clone())
+    }
+
+    /// How accounts sign in to `provider`, if this engine can.
+    pub fn oauth_setup(&self, provider: OAuthProvider) -> Result<&OAuthSetup> {
+        self.oauth
+            .get(&provider)
+            .ok_or(Error::NoOAuthClient(provider))
+    }
+
+    /// The providers accounts can sign in to, in the order a sign-in page lists them.
+    pub fn oauth_providers(&self) -> Vec<OAuthProvider> {
+        OAuthProvider::ALL
+            .into_iter()
+            .filter(|provider| self.oauth.contains_key(provider))
+            .collect()
+    }
+
+    /// The account's access token, and whether its sign-in is over (see
+    /// [`tokens`](oauth::tokens)), once no one else is looking at them.
+    pub async fn tokens(&self, account: AccountId) -> OwnedMutexGuard<TokenSlot> {
+        self.account(account).tokens.clone().lock_owned().await
+    }
+
+    /// Whether the account is being removed, or was.
+    pub fn removed(&self, account: AccountId) -> bool {
+        self.existing(account)
+            .is_some_and(|state| *state.removed.borrow())
+    }
+
+    /// The user signed in to the account again: what was found of its login being
+    /// turned down is forgotten, what the outbox put off for it comes due, and its
+    /// background sync and the outbox look at once. Identities with logins of their own
+    /// were not signed in to again: theirs waits on.
+    pub async fn signed_in_again(&self, account: AccountId) -> Result<()> {
+        let now = now();
+        let own_logins = self
+            .write(move |db| {
+                db.outbox().bring_forward_account(account, now)?;
+                db.identities().own_logins(account)
+            })
+            .await?;
+        let state = self.account(account);
+        if lock(&state.status).forget_rejected_login(&own_logins) {
+            self.emit(Event::AccountStatusChanged { account });
+        }
+        state.wake.notify_one();
+        self.kick_outbox();
+        Ok(())
     }
 
     /// Waits for any other sync of `account` to finish.
@@ -698,6 +770,7 @@ impl Engine {
                     asked: Cutoff::default(),
                     folders_synced: Mutex::default(),
                     status: Mutex::new(Status::new()),
+                    tokens: Arc::default(),
                     draft_edits: Mutex::default(),
                 })
             })

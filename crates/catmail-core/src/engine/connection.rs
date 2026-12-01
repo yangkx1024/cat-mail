@@ -10,12 +10,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catmail_proto::imap::{Session, TextSearch};
-use catmail_proto::{Credentials, smtp};
+use catmail_proto::{Credentials, Secret, smtp};
 use catmail_store::{Db, DraftSnapshot, SmtpAnnounced};
-use catmail_types::{Account, AccountId, Address, DraftId, Event, IdentityId, ServerConfig};
+use catmail_types::{
+    Account, AccountAuth, AccountId, Address, DraftId, Event, IdentityId, ServerConfig,
+};
 use secrecy::SecretString;
 
 use crate::engine::Engine;
+use crate::engine::oauth::tokens::{OAuthLogin, access_token};
 use crate::task::blocking;
 use crate::{Error, Result};
 
@@ -30,9 +33,16 @@ pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(60);
 /// leaves what was recorded before, which sending checks anyway, and a search finds out
 /// again.
 pub(crate) async fn connect(engine: &Arc<Engine>, account_id: AccountId) -> Result<Session> {
-    let (account, credentials, recorded) = account_credentials(engine, account_id).await?;
+    let (account, mut credentials, recorded, mut bearer) =
+        account_credentials(engine, account_id).await?;
     let began = Instant::now();
-    let session = login(engine, &account.imap, &credentials).await?;
+    let session = match login(engine, &account.imap, &credentials).await {
+        Ok(session) => session,
+        Err(e) => {
+            another_token(engine, &mut credentials, bearer.as_mut(), e).await?;
+            login(engine, &account.imap, &credentials).await?
+        }
+    };
     tracing::info!(account = %account_id, host = %account.imap.host, took = ?began.elapsed(),
         "logged in to IMAP");
     let announced = Announced::of(&session);
@@ -93,6 +103,55 @@ impl Announced {
     }
 }
 
+/// Where the access token in an account's credentials came from, when it signs in with
+/// OAuth.
+#[derive(Clone)]
+pub(crate) struct Bearer {
+    login: OAuthLogin,
+    /// Just refreshed: a server turning it down isn't turning down an old token.
+    fresh: bool,
+}
+
+/// A login with `credentials` failed with `e`. If a server turned down an access token
+/// that wasn't just refreshed ([`Error::SignInRejected`]), refreshes it into
+/// `credentials` to try once more: tokens run out, and are taken back, before the time
+/// they were given for. Otherwise `e`.
+///
+/// Not a function taking the login to retry: a closure borrowing the server can't be
+/// proven `Send` (see [`with_session`]).
+async fn another_token(
+    engine: &Arc<Engine>,
+    credentials: &mut Credentials,
+    bearer: Option<&mut Bearer>,
+    e: Error,
+) -> Result<()> {
+    let (Error::SignInRejected(text), Some(bearer)) = (&e, bearer) else {
+        return Err(e);
+    };
+    if bearer.fresh {
+        return Err(e);
+    }
+    tracing::info!(account = %bearer.login.account, refused = %text,
+        "the server turned down the access token; refreshing it");
+    let stale = match &credentials.secret {
+        Secret::Bearer(token) => Some(token.clone()),
+        Secret::Password(_) => None,
+    };
+    let (token, _) = access_token(engine, &bearer.login, stale.as_ref()).await?;
+    credentials.secret = Secret::Bearer(token);
+    bearer.fresh = true;
+    Ok(())
+}
+
+/// A login refused with `credentials`: for an access token,
+/// [`SignInRejected`](Error::SignInRejected), which doesn't blame a password.
+fn refused(credentials: &Credentials, e: Error) -> Error {
+    match (e, &credentials.secret) {
+        (Error::AuthFailed(text), Secret::Bearer(_)) => Error::SignInRejected(text),
+        (e, _) => e,
+    }
+}
+
 /// Writes a size limit with `record`, which only logs failing to: see [`connect`].
 async fn record_limit(
     engine: &Arc<Engine>,
@@ -124,6 +183,9 @@ pub(crate) struct SmtpLogin {
     identities: Vec<(SendAs, Option<SmtpAnnounced>)>,
     server: ServerConfig,
     credentials: Credentials,
+    /// Where the token in `credentials` came from, for the account's own login when it
+    /// signs in with OAuth.
+    bearer: Option<Bearer>,
 }
 
 impl SmtpLogin {
@@ -134,7 +196,13 @@ impl SmtpLogin {
     /// Opens a new connection and logs in. What the server announces (SIZE, 8BITMIME) is
     /// recorded for every identity sending over it, as [`connect`] does the APPENDLIMIT.
     pub async fn connect(&mut self, engine: &Arc<Engine>) -> Result<smtp::Session> {
-        let session = smtp_login(engine, &self.server, &self.credentials).await?;
+        let session = match smtp_login(engine, &self.server, &self.credentials).await {
+            Ok(session) => session,
+            Err(e) => {
+                another_token(engine, &mut self.credentials, self.bearer.as_mut(), e).await?;
+                smtp_login(engine, &self.server, &self.credentials).await?
+            }
+        };
         let announced = announced(&session);
         let changed: Vec<_> = self
             .identities
@@ -191,8 +259,10 @@ pub(crate) async fn smtp_logins(
         })
         .await?;
     let mut logins: Vec<std::result::Result<SmtpLogin, _>> = Vec::new();
-    // Each keyring entry read once: the account's serves every identity without its own.
+    // Each keyring entry read once, and the account's login got once: it serves every
+    // identity without a password of its own.
     let mut passwords: HashMap<String, SecretString> = HashMap::new();
+    let mut account_login: Option<(Secret, Option<Bearer>)> = None;
     for (identity, sending) in found {
         // One gone has no address, nor needs one: nothing is recorded about sending as it.
         let email = sending.as_ref().map(|s| s.identity.email.clone());
@@ -204,19 +274,36 @@ pub(crate) async fn smtp_logins(
             logins.push(Err((send_as, Error::IdentityNotFound(identity))));
             continue;
         };
-        let key = sending.login_key;
-        let password = match passwords.get(&key) {
-            Some(password) => password.clone(),
-            None => match password(engine, key.clone(), &sending.identity.email).await {
-                Ok(password) => passwords.entry(key).or_insert(password).clone(),
-                Err(e) => {
-                    logins.push(Err((send_as, e)));
-                    continue;
+        let got =
+            match sending.own_key {
+                Some(key) => match passwords.get(&key) {
+                    Some(password) => Ok(password.clone()),
+                    None => password(engine, key.clone(), &sending.identity.email)
+                        .await
+                        .map(|password| passwords.entry(key).or_insert(password).clone()),
                 }
-            },
+                .map(|password| (Secret::Password(password), None)),
+                None => match &account_login {
+                    Some(login) => Ok(login.clone()),
+                    None => account_credentials(engine, account).await.map(
+                        |(_, credentials, _, bearer)| {
+                            account_login.insert((credentials.secret, bearer)).clone()
+                        },
+                    ),
+                },
+            };
+        let (secret, bearer) = match got {
+            Ok(got) => got,
+            Err(e) => {
+                logins.push(Err((send_as, e)));
+                continue;
+            }
         };
         let server = sending.identity.smtp;
-        let credentials = Credentials::password(sending.identity.username, password);
+        let credentials = Credentials {
+            username: sending.identity.username,
+            secret,
+        };
         let shared = logins.iter_mut().flatten().find(|login| {
             login.server == server
                 && login.credentials.username == credentials.username
@@ -228,6 +315,7 @@ pub(crate) async fn smtp_logins(
                 identities: vec![(send_as, sending.smtp)],
                 server,
                 credentials,
+                bearer,
             })),
         }
     }
@@ -240,15 +328,19 @@ pub(crate) async fn smtp_login(
     credentials: &Credentials,
 ) -> Result<smtp::Session> {
     let mut session = smtp::Session::connect(server, &engine.tls()?, IO_TIMEOUT).await?;
-    session.login(credentials).await?;
-    Ok(session)
+    match session.login(credentials).await {
+        Ok(()) => Ok(session),
+        Err(e) => Err(refused(credentials, e.into())),
+    }
 }
 
-/// Also the APPENDLIMIT the server announced when last connected to.
+/// How the account logs in: its credentials, and for an account that signs in with
+/// OAuth where its access token came from. Also the APPENDLIMIT the server announced
+/// when last connected to.
 async fn account_credentials(
     engine: &Arc<Engine>,
     account_id: AccountId,
-) -> Result<(Account, Credentials, Announced)> {
+) -> Result<(Account, Credentials, Announced, Option<Bearer>)> {
     let ((account, secret_key), recorded) = engine
         .read(move |db| {
             let accounts = db.accounts();
@@ -270,9 +362,24 @@ async fn account_credentials(
         })
         .await?
         .ok_or_else(|| Error::AccountNotFound(account_id.to_string()))?;
-    let password = password(engine, secret_key, &account.email).await?;
-    let credentials = Credentials::password(account.username.clone(), password);
-    Ok((account, credentials, recorded))
+    let username = account.username.clone();
+    let (credentials, bearer) = match account.auth {
+        AccountAuth::Password => {
+            let password = password(engine, secret_key, &account.email).await?;
+            (Credentials::password(username, password), None)
+        }
+        AccountAuth::OAuth(provider) => {
+            let login = OAuthLogin {
+                account: account_id,
+                provider,
+                key: secret_key,
+            };
+            let (token, fresh) = access_token(engine, &login, None).await?;
+            let bearer = Bearer { login, fresh };
+            (Credentials::bearer(username, token), Some(bearer))
+        }
+    };
+    Ok((account, credentials, recorded, bearer))
 }
 
 /// The password in the keyring entry `secret_key`, for the account or identity with
@@ -294,8 +401,10 @@ pub(crate) async fn login(
     credentials: &Credentials,
 ) -> Result<Session> {
     let mut session = Session::connect(server, &engine.tls()?, IO_TIMEOUT).await?;
-    session.login(credentials).await?;
-    Ok(session)
+    match session.login(credentials).await {
+        Ok(()) => Ok(session),
+        Err(e) => Err(refused(credentials, e.into())),
+    }
 }
 
 /// Runs `op` on one of the account's idle connections, or a new one, and keeps the

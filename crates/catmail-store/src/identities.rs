@@ -11,9 +11,9 @@ pub struct Sending {
     pub identity: Identity,
     /// What its SMTP server announced when last connected to; `None` if not yet.
     pub smtp: Option<SmtpAnnounced>,
-    /// Keyring entry name of the password its SMTP server takes: its own, or its
-    /// account's.
-    pub login_key: String,
+    /// Keyring entry name of its own password; `None` if it logs in as its account
+    /// does (the identity made with the account), with whatever that takes.
+    pub own_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,8 +184,7 @@ impl<'c> Identities<'c> {
     pub fn sending(&self, account: AccountId, id: IdentityId) -> Result<Option<Sending>> {
         let sql = format!(
             "SELECT {COLUMNS}, smtp_max_size, smtp_8bitmime,
-                    coalesce(secret_key, (SELECT a.secret_key FROM accounts a
-                                          WHERE a.id = identities.account_id)) AS login_key
+                    secret_key
              FROM identities
              WHERE account_id = :account AND id = :id"
         );
@@ -202,7 +201,7 @@ impl<'c> Identities<'c> {
                         max_size,
                         eight_bit_mime,
                     }),
-                    login_key: r.get("login_key")?,
+                    own_key: r.get("secret_key")?,
                 })
             })
             .optional()?)
@@ -248,6 +247,16 @@ impl<'c> Identities<'c> {
             (id.0, name),
         )?;
         Ok(Some((account, true)))
+    }
+
+    /// The account's identities that log in to send with a password of their own, not
+    /// with the account's login.
+    pub fn own_logins(&self, account: AccountId) -> Result<Vec<IdentityId>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM identities WHERE account_id = ?1 AND secret_key IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([account.0], |r| r.get(0).map(IdentityId))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Keyring entries of the account's identities that have their own, which go with
@@ -417,9 +426,10 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(sending(own).identity.id, own);
+        assert_eq!(sending(own).own_key, None, "the account's login");
         assert_eq!(
-            sending(first.id).login_key,
-            format!("key:{a}:news@example.com"),
+            sending(first.id).own_key,
+            Some(format!("key:{a}:news@example.com")),
             "its own password"
         );
         assert_eq!(sending(first.id).smtp, None);

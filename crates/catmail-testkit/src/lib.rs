@@ -23,6 +23,6 @@ mod tls;
 
 pub use http::{FakeHttp, Reply, Request, response};
 pub use imap::{FakeImap, FakeMailbox, FakeMessage, Faults, LoggedCommand, Previews, ServerState};
-pub use oauth::{FakeTokenEndpoint, TokenState, form_value};
+pub use oauth::{FakeTokenEndpoint, TokenState, browse, form_value};
 pub use smtp::{FakeSmtp, ReceivedMessage, SmtpFaults, SmtpState};
 pub use tls::TestCert;

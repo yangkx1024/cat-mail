@@ -2,6 +2,7 @@
 //! open. The files handed off to other programs are looked after here too, as opening
 //! clears them.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,13 @@ use std::time::Duration;
 
 use catmail_proto::TlsConfig;
 use catmail_store::{BlobStore, Store};
-use catmail_types::Account;
+use catmail_types::{Account, OAuthProvider};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
 use super::{EVENT_CAPACITY, MailClient, Shared};
 use crate::engine::Engine;
+use crate::engine::oauth::OAuthSetup;
 use crate::engine::runtime::Runtime;
 use crate::engine::secrets::{KeyringSecrets, SecretStore};
 use crate::engine::settings::{EngineSettings, EngineTuning, SyncSchedule};
@@ -36,6 +38,7 @@ pub struct MailClientBuilder {
     send_in_background: bool,
     collect_garbage_every: Option<Duration>,
     settings: EngineSettings,
+    oauth: HashMap<OAuthProvider, OAuthSetup>,
 }
 
 /// What [`MailClientBuilder::open_engine`] opened, for [`MailClient::start`]. Background
@@ -128,6 +131,15 @@ impl MailClientBuilder {
             .collect_garbage_every(Some(crate::body::gc::DEFAULT_GC_INTERVAL))
     }
 
+    /// Signs in to `provider` as `setup` says rather than as built in: fake endpoints
+    /// and servers, in tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn oauth_setup(mut self, provider: OAuthProvider, setup: OAuthSetup) -> Self {
+        self.oauth.insert(provider, setup);
+        self
+    }
+
     /// Batch sizes, the whole-message limit and the keepalive of idle connections
     /// [default: `EngineTuning::default()`].
     /// Batch sizes below 1 count as 1.
@@ -208,7 +220,7 @@ impl MailClientBuilder {
         );
 
         let storage = Storage::new(data_dir_lock, store, blobs, secrets);
-        let engine = Engine::new(storage, events, self.tls, settings);
+        let engine = Engine::new(storage, events, self.tls, settings, self.oauth);
         Ok(Opened {
             engine,
             watched,
@@ -230,6 +242,10 @@ impl MailClient {
             send_in_background: false,
             collect_garbage_every: None,
             settings: EngineSettings::default(),
+            oauth: OAuthProvider::ALL
+                .into_iter()
+                .filter_map(|p| Some((p, OAuthSetup::built_in(p)?)))
+                .collect(),
         }
     }
 

@@ -371,8 +371,11 @@ APPEND 的答复也可能丢失，所以尝试次数在每次尝试**之前**加
 
 - **用户说了算**：GUI 的身份设置和 CLI 的 `identity saves-sent <id> yes|no|auto` 可以改它
   （`set_identity_saves_sent`），改过之后不再猜；`auto` 放回去重新猜。
-- **没说过时猜**：服务器是 Gmail 的（`X-GM-EXT-1`），而身份经同一个登录、同一个域（`imap.gmail.com` /
-  `smtp.gmail.com`）的 SMTP 发信。身份经别的服务器发出的 Gmail 看不到，照常保存；别的服务商一概当作不存。
+- **没说过时猜**：服务器是 Gmail 的（`X-GM-EXT-1`），或账户登录的服务商已知会存（`accounts.server_saves_sent`，
+  添加 OAuth 账户时按服务商记下：Exchange Online、Gmail，见 [OAuth 登录](oauth.md#保存到已发送)），而身份经
+  同一个登录、同一个域（`imap.gmail.com` / `smtp.gmail.com`，`outlook.office365.com` / `smtp.office365.com`）的
+  SMTP 发信。身份经别的服务器发出的它们看不到，照常保存；
+  别的服务商一概当作不存。
   看的是服务器是不是 Gmail，不是账户模式："所有邮件"在 IMAP 中隐藏的 Gmail 账户也自动存已发送。
 - **猜测不存下来**，每次保存时现猜：存一个默认值就得在添加身份、第一次认出 Gmail 时各写一次，还要另记
   "用户改过"，而结果和现猜一样。猜的依据是记下的 `accounts.gmail_server`，每次连上 IMAP 服务器时记下

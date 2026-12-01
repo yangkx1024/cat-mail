@@ -44,6 +44,10 @@ CREATE TABLE accounts (
     -- 1: the IMAP server is Gmail's (X-GM-EXT-1), as found when last connected to. A Gmail
     -- server in the standard mode has All Mail hidden from IMAP in its settings.
     gmail_server  INTEGER NOT NULL DEFAULT 0,
+    -- 1: the provider's SMTP server saves what the account sends through it, with its own
+    -- login, to its Sent itself, as known of the provider it signs in to with OAuth
+    -- (Exchange Online, Gmail). Set when it is added. Gmail's is also told by gmail_server.
+    server_saves_sent INTEGER NOT NULL DEFAULT 0,
     -- 0: the IMAP server can't search text (Coremail), as its greeting said when last
     -- connected to. Searches on the server leave it out rather than log in to find out.
     searches_text INTEGER NOT NULL DEFAULT 1,

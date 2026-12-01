@@ -81,6 +81,16 @@ impl MemorySecrets {
     pub(crate) fn len(&self) -> usize {
         self.secrets.lock().unwrap().len()
     }
+
+    /// What is stored, in no order.
+    #[cfg(feature = "test-support")]
+    pub fn values(&self) -> Vec<String> {
+        let secrets = self.secrets.lock().unwrap();
+        secrets
+            .values()
+            .map(|s| s.expose_secret().to_owned())
+            .collect()
+    }
 }
 
 impl SecretStore for MemorySecrets {

@@ -118,7 +118,7 @@ impl Held {
 
     /// Remembers a rejected login, or the account over its limit, if `e` is that.
     fn note_refusal(&mut self, e: &Error) {
-        if matches!(e, Error::AuthFailed(_) | Error::OverLimit(_)) {
+        if e.login_rejected() || matches!(e, Error::OverLimit(_)) {
             self.refused = Some(Instant::now());
         }
     }

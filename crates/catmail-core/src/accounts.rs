@@ -4,9 +4,10 @@
 //! removing deletes the row (`RETURNING secret_key`) before the entry.
 
 use std::sync::Arc;
+use std::time::Instant;
 
-use catmail_proto::Credentials;
 use catmail_proto::imap::Session;
+use catmail_proto::{Credentials, Secret};
 use catmail_store::{Db, SmtpAnnounced};
 use catmail_types::{
     Account, AccountAuth, AccountId, Event, Identity, IdentityId, NewAccount, NewIdentity,
@@ -16,6 +17,8 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::engine::Engine;
 use crate::engine::connection::Announced;
+use crate::engine::oauth::Provider;
+use crate::engine::oauth::tokens::TokenSlot;
 use crate::task::{blocking, now};
 use crate::{
     Error, Result, body::prefetch, drafts, drafts::addresses, engine::connection, sync::watch,
@@ -62,31 +65,62 @@ pub(crate) async fn add_account(
     password: SecretString,
     verify: Verify,
 ) -> Result<Account> {
+    let credentials = Credentials::password(new.username.clone(), password.clone());
+    add(
+        engine,
+        new,
+        AccountAuth::Password,
+        password,
+        credentials,
+        verify,
+        None,
+    )
+    .await
+}
+
+/// Stores the account, checked with [`check_new_account`], logging in as `auth` says
+/// with `secret` in the keyring: with [`Verify::Login`], first logs in with
+/// `credentials`. An access token in `credentials` is kept for the account, lasting
+/// until `expires`: it needn't be refreshed first.
+pub(crate) async fn add(
+    engine: Arc<Engine>,
+    new: NewAccount,
+    auth: AccountAuth,
+    secret: SecretString,
+    credentials: Credentials,
+    verify: Verify,
+    expires: Option<Instant>,
+) -> Result<Account> {
     let (smtp, session) = match verify {
         Verify::Login => {
-            let (smtp, session) =
-                check_account(&engine, &new, &password)
-                    .await
-                    .inspect_err(|e| {
-                        tracing::warn!(
-                            imap = %server(&new.imap),
-                            smtp = %server(&new.smtp),
-                            error = %e,
-                            "couldn't sign in to a new account"
-                        );
-                    })?;
+            let checked = check_account(&engine, &new, &credentials).await;
+            let (smtp, session) = checked.inspect_err(|e| {
+                tracing::warn!(
+                    imap = %server(&new.imap),
+                    smtp = %server(&new.smtp),
+                    error = %e,
+                    "couldn't sign in to a new account"
+                );
+            })?;
             (Some(smtp), Some(session))
         }
         Verify::Skip => (None, None),
     };
     let announced = session.as_ref().map(Announced::of).unwrap_or_default();
+    let refresh = secret.clone();
+    let saves_sent = match auth {
+        AccountAuth::OAuth(provider) => Provider::of(provider).saves_sent,
+        AccountAuth::Password => false,
+    };
     let inserted = blocking({
         let storage = engine.storage();
         move || {
-            storage.insert_with_secret("account", &new.email, &password, |key| {
+            storage.insert_with_secret("account", &new.email, &secret, |key| {
                 storage.write(|db| {
-                    let account = db.insert_account(&new, AccountAuth::Password, key)?;
+                    let account = db.insert_account(&new, auth, key)?;
                     announced.record(db, account.id)?;
+                    db.accounts()
+                        .set_server_saves_sent(account.id, saves_sent)?;
                     if let Some(own) = db.identities().default_of(account.id)?
                         && let Some(smtp) = smtp
                     {
@@ -94,6 +128,7 @@ pub(crate) async fn add_account(
                     }
                     Ok(Account {
                         gmail_server: announced.gmail,
+                        server_saves_sent: saves_sent,
                         ..account
                     })
                 })
@@ -110,6 +145,10 @@ pub(crate) async fn add_account(
             return Err(e);
         }
     };
+    if let (Some(expires), Secret::Bearer(access)) = (expires, credentials.secret) {
+        let mut tokens = engine.tokens(account.id).await;
+        tokens.signed_in(refresh, access, expires);
+    }
     engine.emit(Event::AccountAdded {
         account: account.id,
     });
@@ -198,6 +237,8 @@ pub(crate) fn remove_identity(engine: &Engine, id: IdentityId) -> Result<()> {
 /// See [`MailClient::remove_account`](crate::MailClient::remove_account).
 pub(crate) async fn remove_account(engine: Arc<Engine>, id: AccountId) -> Result<()> {
     let _stopped = engine.start_removal(id).await;
+    // Held while the keyring entry goes: a refresh under way would write it back.
+    let mut tokens = engine.tokens(id).await;
     let result = blocking({
         let engine = engine.clone();
         move || {
@@ -218,6 +259,9 @@ pub(crate) async fn remove_account(engine: Arc<Engine>, id: AccountId) -> Result
         }
     })
     .await;
+    if result.is_ok() {
+        *tokens = TokenSlot::default();
+    }
     if let Err(e) = &result {
         // Nothing was removed.
         engine.cancel_removal(id);
@@ -241,13 +285,12 @@ fn check_password(password: &SecretString) -> Result<()> {
 async fn check_account(
     engine: &Engine,
     new: &NewAccount,
-    password: &SecretString,
+    credentials: &Credentials,
 ) -> Result<(SmtpAnnounced, Session)> {
-    let credentials = Credentials::password(new.username.clone(), password.clone());
     // IMAP's failure is the one to report if both fail, and once it has failed SMTP's
     // answer isn't waited for.
-    let mut imap = std::pin::pin!(connection::login(engine, &new.imap, &credentials));
-    let mut smtp = std::pin::pin!(check_smtp(engine, &new.smtp, &credentials));
+    let mut imap = std::pin::pin!(connection::login(engine, &new.imap, credentials));
+    let mut smtp = std::pin::pin!(check_smtp(engine, &new.smtp, credentials));
     let (session, smtp) = tokio::select! {
         session = &mut imap => (session?, smtp.await),
         smtp = &mut smtp => (imap.await?, smtp),
@@ -417,7 +460,8 @@ mod tests {
                 .read(|db| db.identities().sending(account.id, id))
                 .unwrap()
                 .unwrap()
-                .login_key
+                .own_key
+                .unwrap()
         };
         assert_eq!(
             stored(&secrets, &key(identity.id)).as_deref(),

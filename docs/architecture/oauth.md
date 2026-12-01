@@ -4,7 +4,9 @@
 
 > 状态：设计，实现中（#433）。已实现：`accounts.auth`、`Credentials` 的 `Secret::Bearer`、IMAP 和 SMTP 的
 > XOAUTH2；`catmail_proto::oauth`（授权 URL 与 PKCE、本机回调、粘回的地址、换 token、刷新）和 testkit 的假
-> token 端点；两家的 client id 与 `MailClient::oauth_providers`。引擎和前端还没接上。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
+> token 端点；两家的 client id；core 的服务商常量表、token 缓存与刷新、`Reauthorize`、门面
+> （`oauth_sign_in`、`add_oauth_account`、`reauthorize`）、Microsoft 的已发送猜测。还没做：Microsoft 的发件地址
+> 候选（现在 `addresses()` 只有登录名）、CLI、GUI。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
 > IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
@@ -225,21 +227,33 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
 - 出现过一次之后，引擎在内存里记下这个账户要重新登录，之后直接返回 `Reauthorize`，不再请求 token 端点，
   直到重新授权或引擎重启。
 - **IMAP / SMTP 拒绝了 Bearer 登录**：access token 来自缓存，就丢掉它、强制刷新、再登录一次；刚刷新过的
-  还被拒，才报 `AuthFailed`，带服务器原文（邮箱关了 IMAP、租户关了 SMTP AUTH、Workspace 管理员禁了这个
-  应用之类）。这样 token 提前失效不会被当成登录被拒、停 15 分钟（#29 的第 1 点）。
-- `AuthFailed` 的文字现在写死了"检查用户名和密码"（`crates/catmail-core/src/error.rs`），要按登录方式
-  分开说。
+  还被拒，才报 `SignInRejected`（`kind` 仍是 `auth`），带服务器原文（邮箱关了 IMAP、租户关了 SMTP AUTH、
+  Workspace 管理员禁了这个应用之类）。这样 token 提前失效不会被当成登录被拒、停 15 分钟（#29 的第 1 点）。
+  添加账户时用的是刚换来的 token，被拒直接是 `SignInRejected`。
+- `AuthFailed` 的文字写死了"检查用户名和密码"，只给密码账户；OAuth 账户的是 `SignInRejected`，说 IMAP 或
+  SMTP 可能被关了。
 - **重试节奏**：`watch.rs` 对 `Reauthorize` 和 `AuthFailed` 一样等到下一次完整同步，反正它在本地就失败、
   不发请求；`search_slot.rs`、`body/prefetch.rs` 里对 `AuthFailed` 的特殊处理都加上 `Reauthorize`。
 - token 端点连不上、5xx（不论 body 里带不带 OAuth 错误码，如 `server_error`）、`temporarily_unavailable`：
   `Network`，照常重试。`invalid_client`、`unauthorized_client`（注册出了问题）：`Internal`，带原文。
-- `ServerProblem` 加 `needs_sign_in()`，前端据此给出"重新登录"的动作。CLI 的退出码仍是 1（Failed）。
+- `ServerProblem` 加 `needs_sign_in()`，前端据此给出"重新登录"的动作；`login_rejected()` 对 `Reauthorize`
+  也成立，后台同步、搜索、预取都按登录被拒等着。CLI 的退出码仍是 1（Failed）。
+- `reauthorize` 之后（`Engine::signed_in_again`）清掉账户状态里登录被拒的记录，把发件箱里用账户登录的条目
+  提前到现在，再叫醒后台同步和发件箱：所有待存进已发送的（存走账户的 IMAP 登录），和没有自己密码的身份的
+  待发信；结果不明的照旧等用户。有自己 SMTP 密码的身份没有重新登录，它们的发送记录和推迟都不动。
+- 删除账户时拿着 token 缓存的锁删 keyring。写 refresh token（刷新时轮换的、重新登录换来的）时，锁交给写入
+  本身（`store_refresh` 把锁移进阻塞的写入，写完才还）：调用方不管被怎样丢掉，锁都等写完才放，删除不会
+  先删、再被写回来。
+- 刷新在自己的任务里跑，调用方在 token 端点答复前被丢掉，也不丢服务商换出来的 refresh token；新的 token
+  先放进缓存再写 keyring。删除不等 token 端点：还在请求时账户被删，请求就停。
 
 ### 保存到已发送
 
-Google 账户不用改：`gmail_server` 在连上时记下，现有的猜测照样成立。Exchange Online 会把经 SMTP AUTH
-发出的信自己存进"已发送邮件"（个人账户实测会，存进带 `\Sent` 标记的 `Sent`；365 待实测），`Identity::server_saves_sent` 的猜测加一条：
-Microsoft 账户、经账户自己的登录发出的身份算作会存。用户的设置照旧优先。
+Exchange Online 会把经 SMTP AUTH 发出的信自己存进"已发送邮件"（个人账户实测会，存进带 `\Sent` 标记的
+`Sent`；365 待实测），Gmail 也会。这是服务商的事实，记在常量表里（`Provider::saves_sent`），添加 OAuth 账户时
+写进 `accounts.server_saves_sent`。`Identity::server_saves_sent` 的猜测是"`gmail_server` 或
+`server_saves_sent`，且身份经账户自己的登录、同一个域的 SMTP 发出"，不认具体服务商；Gmail 账户在连上之前
+就已知会存。用户的设置照旧优先。
 
 Outlook.com 会换掉经 SMTP 发出的信的 Message-ID（换成 `<…@….prod.exchangelabs.com>`），收件人看到的和
 它存进已发送的是同一个新的（个人账户实测；365 待实测）。会话照样接得上：同步下来的副本和对方回信引用的
@@ -262,12 +276,14 @@ impl MailClient {
     pub async fn reauthorize(&self, account: AccountId, grant: OAuthGrant) -> Result<()>;
 }
 
-pub struct SignIn { pub url: String, /* 引擎 runtime 上的任务 */ }
+pub struct SignIn { /* 授权 URL；引擎 runtime 上的监听任务 */ }
 impl SignIn {
-    /// 等浏览器回调。
-    pub async fn finish(self) -> Result<OAuthGrant>;
-    /// 用户粘回的地址，代替回调；`state` 照样核对。
-    pub async fn finish_with(self, redirected: &str) -> Result<OAuthGrant>;
+    pub fn url(&self) -> &str;
+    /// 等浏览器回调（或粘回的地址）并换好 token，10 分钟没等到是 `SignInTimedOut`。丢掉这个 future
+    /// 不停监听、不停正在进行的交换，可以再等。
+    pub async fn finish(&self) -> Result<OAuthGrant>;
+    /// 用户粘回的地址，代替回调；`state` 照样核对，交给同一个任务，监听停掉。回调已经先到的话换的是它的。
+    pub async fn finish_with(&self, redirected: &str) -> Result<OAuthGrant>;
 }
 
 /// 不透明，token 不出 core；`Debug` 不打印 token。
@@ -284,8 +300,10 @@ impl OAuthGrant {
 impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 ```
 
-- 监听跑在引擎的 runtime 上（`Runtime::run`），`finish` 只是等它的句柄，保持门面与执行器无关。丢掉
-  `SignIn` 就取消。
+- 监听和换 token 是引擎 runtime 上的一个任务，`finish` 只是等它的结果，保持门面与执行器无关。丢掉
+  `SignIn` 就取消。粘回的 code 也交给这个任务，回调和粘回先到的那个换一次。`finish` 和 `finish_with` 都取
+  `&self`，CLI 可以同时等回调和标准输入。
+- 这个构建没注册的服务商是 `NoOAuthClient`。
 - 拿到的 access token 留给接下来的 `add_oauth_account` 用（`Verify::Login` 的登录检查），不再刷新一次。
 - 密码账户的 `add_account(new, password, verify)` 不变。
 - 测试用：`MailClientBuilder` 加一个隐藏的设置，把各服务商的端点、client id 和服务器预设换成假的。
@@ -367,7 +385,8 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
    被拒时的应答已测过。还剩：Microsoft 365 账户的各项、Windows 上的 keyring、Flatpak 的 `open_url`。
 1. **types / store / proto**：`accounts.auth`、`Secret::Bearer`、IMAP 和 SMTP 的 XOAUTH2、`catmail_proto::oauth`，
    带测试。
-2. **core**：服务商常量表、token 缓存与刷新、`Reauthorize`、门面、Microsoft 的已发送猜测和发件地址候选（Graph、已发送）。
+2. **core**：服务商常量表、token 缓存与刷新、`Reauthorize`、门面、Microsoft 的已发送猜测（2a）；Microsoft 的
+   发件地址候选（Graph、已发送）（2b）。
 3. **CLI**：`account add --oauth`、`account reauth`、JSON。
 4. **GUI**：登录页先选方式（Google、Microsoft、密码三个按钮），密码进现有表单；重新登录；设置。
 5. **文档**：README 的登录范围、`architecture.md`、`protocol.md` 的认证、`storage.md` 的凭据、

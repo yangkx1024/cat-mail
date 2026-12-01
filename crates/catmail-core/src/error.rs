@@ -1,5 +1,5 @@
-use catmail_proto::{http, imap, smtp};
-use catmail_types::{ErrorKind, ReportedError};
+use catmail_proto::{http, imap, oauth, smtp};
+use catmail_types::{ErrorKind, OAuthProvider, ReportedError};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -33,6 +33,34 @@ pub enum Error {
 
     #[error("login rejected by the server ({0}); check the username and password")]
     AuthFailed(String),
+
+    /// An account that signs in with OAuth: the server turned down an access token just
+    /// handed out, so the sign-in is fine and the mailbox isn't open to it (IMAP or SMTP
+    /// turned off for it, an administrator's policy). The server's words say which.
+    #[error(
+        "the server turned down the sign-in ({0}); IMAP or SMTP may be turned off for the account"
+    )]
+    SignInRejected(String),
+
+    /// The account's OAuth sign-in is over (revoked, run out, or the provider wants the
+    /// user back in the browser), with why. Only signing in again helps
+    /// ([`MailClient::reauthorize`](crate::MailClient::reauthorize)); until then the
+    /// provider isn't asked again.
+    #[error("{0}; sign in to the account again")]
+    Reauthorize(String),
+
+    /// Signing in with OAuth, or getting an account a new access token, failed so.
+    #[error(transparent)]
+    OAuth(OAuthError),
+
+    /// This build of catmail has no client registered with the provider (see
+    /// [`MailClient::oauth_providers`](crate::MailClient::oauth_providers)).
+    #[error("this build of catmail can't sign in to {}", .0.name())]
+    NoOAuthClient(OAuthProvider),
+
+    /// The browser didn't come back from signing in before it was given up on.
+    #[error("the sign-in in the browser took too long; start it again")]
+    SignInTimedOut,
 
     /// The server said the account went over its download (or command) limit, with
     /// these words; on logging in too. It lifts on its own.
@@ -145,6 +173,12 @@ pub struct SmtpError(pub(crate) smtp::Error);
 #[error(transparent)]
 pub struct HttpError(pub(crate) http::Error);
 
+/// An OAuth failure: the browser came back without a code, the token endpoint refused or
+/// couldn't be reached. As for [`ImapError`].
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct OAuthError(pub(crate) oauth::Error);
+
 impl Error {
     pub fn kind(&self) -> ErrorKind {
         use ErrorKind as K;
@@ -153,13 +187,17 @@ impl Error {
             Self::Imap(ImapError(e)) => e.kind(),
             Self::Smtp(SmtpError(e)) => e.kind(),
             Self::Http(HttpError(e)) => e.kind(),
+            Self::OAuth(OAuthError(e)) => e.kind(),
             Self::OutgoingServer(e) | Self::Attach { error: e, .. } => e.kind(),
-            Self::AuthFailed(_) => K::Auth,
+            Self::AuthFailed(_) | Self::SignInRejected(_) => K::Auth,
+            Self::Reauthorize(_) => K::Reauthorize,
             Self::OverLimit(_) => K::OverLimit,
             Self::Unsupported(_)
             | Self::InvalidInput(_)
             | Self::NoDataDir
             | Self::NoBackgroundSync
+            | Self::NoOAuthClient(_)
+            | Self::SignInTimedOut
             | Self::DataDirNotOwned(_) => K::Invalid,
             Self::AccountNotFound(_)
             | Self::IdentityNotFound(_)
@@ -187,6 +225,11 @@ impl Error {
             Self::OutgoingServer(e) => e.is_transient(),
             _ => matches!(self.kind(), ErrorKind::Network | ErrorKind::OverLimit),
         }
+    }
+
+    /// See [`ErrorKind::login_rejected`].
+    pub(crate) fn login_rejected(&self) -> bool {
+        self.kind().login_rejected()
     }
 
     /// Whether a command failed but the connection to the server is still usable, so
@@ -268,6 +311,12 @@ impl From<smtp::Error> for Error {
 impl From<http::Error> for Error {
     fn from(e: http::Error) -> Self {
         Self::Http(HttpError(e))
+    }
+}
+
+impl From<oauth::Error> for Error {
+    fn from(e: oauth::Error) -> Self {
+        Self::OAuth(OAuthError(e))
     }
 }
 

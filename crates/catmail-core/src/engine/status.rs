@@ -218,6 +218,21 @@ impl Status {
         self.send.remove(&identity).is_some()
     }
 
+    /// Forgets that the latest attempts found the login rejected, to sync and to send,
+    /// once the user signed in again; not of the identities in `own_logins`, which send
+    /// with logins of their own. Returns whether the [`AccountStatus`] changed.
+    pub fn forget_rejected_login(&mut self, own_logins: &[IdentityId]) -> bool {
+        let sync = self
+            .sync
+            .take_if(|problem| problem.login_rejected())
+            .is_some();
+        let sending = self.send.len();
+        self.send.retain(|identity, sent| {
+            own_logins.contains(identity) || !sent.problem.login_rejected()
+        });
+        sync || self.send.len() != sending
+    }
+
     /// Whether the latest attempt to sync found the login rejected.
     pub fn login_rejected(&self) -> bool {
         self.sync

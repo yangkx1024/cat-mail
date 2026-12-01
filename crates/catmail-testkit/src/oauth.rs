@@ -10,13 +10,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 use url::Url;
 
 use crate::http::{FakeHttp, Reply, Request, response};
 use crate::tls::lock;
 
-/// The ID token's claims.
-const ID_CLAIMS: &str = r#"{"email":"alice@example.com","name":"Alice"}"#;
+/// The ID token's claims: the login name as both providers put it (Google's `email`,
+/// Microsoft's `preferred_username`), and the user's name.
+pub const ID_CLAIMS: &str =
+    r#"{"email":"alice@example.com","preferred_username":"alice@example.com","name":"Alice"}"#;
 
 /// What the endpoint knows and how it behaves; tests change it through
 /// [`FakeTokenEndpoint::state`].
@@ -26,6 +30,12 @@ pub struct TokenState {
     pub rotate: bool,
     /// Answer every request with this status and body instead.
     pub fail: Option<(u16, String)>,
+    /// Hand out this access token rather than a new one each time: the one the fake
+    /// mail servers take.
+    pub access_token: Option<String>,
+    /// Hold each answer until [`FakeTokenEndpoint::release`]; the request is recorded
+    /// as it arrives.
+    pub held: bool,
     /// Each request's form, in order.
     pub requests: Vec<Vec<(String, String)>>,
     client_id: String,
@@ -43,8 +53,12 @@ impl TokenState {
     fn tokens(&mut self, refresh: bool, id_token: bool) -> String {
         self.issued += 1;
         let n = self.issued;
+        let access = self
+            .access_token
+            .clone()
+            .unwrap_or_else(|| format!("access-{n}"));
         let mut json =
-            format!(r#"{{"token_type":"Bearer","access_token":"access-{n}","expires_in":3599"#);
+            format!(r#"{{"token_type":"Bearer","access_token":"{access}","expires_in":3599"#);
         if refresh {
             let token = format!("refresh-{n}");
             json.push_str(&format!(r#","refresh_token":"{token}""#));
@@ -103,7 +117,7 @@ pub struct FakeTokenEndpoint {
     url: String,
     state: Arc<Mutex<TokenState>>,
     /// Kept for as long as the endpoint answers.
-    _server: FakeHttp,
+    server: FakeHttp,
 }
 
 impl FakeTokenEndpoint {
@@ -111,6 +125,8 @@ impl FakeTokenEndpoint {
         let state = Arc::new(Mutex::new(TokenState {
             rotate: false,
             fail: None,
+            access_token: None,
+            held: false,
             requests: Vec::new(),
             client_id: client_id.to_owned(),
             client_secret: client_secret.map(str::to_owned),
@@ -127,17 +143,22 @@ impl FakeTokenEndpoint {
             let (status, json) = state.answer(&form);
             state.requests.push(form);
             let status = format!("{status} {}", if status == 200 { "OK" } else { "Error" });
-            Reply::Send(response(
+            let response = response(
                 &status,
                 &["Content-Type: application/json"],
                 json.as_bytes(),
-            ))
+            );
+            if state.held {
+                Reply::Held(response)
+            } else {
+                Reply::Send(response)
+            }
         })
         .await;
         Self {
             url: server.url("/token"),
             state,
-            _server: server,
+            server,
         }
     }
 
@@ -167,9 +188,31 @@ impl FakeTokenEndpoint {
         redirect(authorize_url, &[("error", error)])
     }
 
+    /// Answers what [`TokenState::held`] held, and from then on at once.
+    pub fn release(&self) {
+        self.server.release();
+    }
+
     pub fn state(&self) -> MutexGuard<'_, TokenState> {
         lock(&self.state)
     }
+}
+
+/// What a browser gets for a GET of `url`, an address on 127.0.0.1: where the
+/// authorization page sent it back to ([`FakeTokenEndpoint::approve`]), say.
+pub async fn browse(url: &str) -> String {
+    let url = Url::parse(url).unwrap();
+    let port = url.port().unwrap();
+    let mut target = url.path().to_owned();
+    if let Some(query) = url.query() {
+        target = format!("{target}?{query}");
+    }
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
 }
 
 /// The value of `key` in a form, as the token endpoint got it.

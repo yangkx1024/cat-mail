@@ -10,6 +10,10 @@ pub enum ErrorKind {
     Network,
     /// The server rejected the login: the password needs fixing.
     Auth,
+    /// The account signs in with OAuth, and its sign-in ran out or was taken back
+    /// (revoked, a changed password, a policy that wants another factor): only signing
+    /// in to it again in the browser brings it back.
+    Reauthorize,
     /// The server said the account went over its download (or command) limit. Nothing
     /// works on the account until that lifts on its own, within a day at most; trying
     /// again meanwhile may only add to it.
@@ -32,11 +36,19 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
+    /// Whether the login was turned down, by the server or, for an account that signs in
+    /// with OAuth, by the provider: trying again changes nothing until the user does
+    /// something, and each try may count towards locking the account.
+    pub fn login_rejected(self) -> bool {
+        matches!(self, Self::Auth | Self::Reauthorize)
+    }
+
     /// Its name for scripts and agents, as serde writes it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Network => "network",
             Self::Auth => "auth",
+            Self::Reauthorize => "reauthorize",
             Self::OverLimit => "over_limit",
             Self::Refused => "refused",
             Self::OutOfSync => "out_of_sync",

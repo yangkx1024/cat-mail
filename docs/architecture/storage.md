@@ -281,6 +281,9 @@ token，看 `accounts.auth`（`password`，或服务商 `microsoft` | `google`�
   和 blob 是同一条规则：行引用的东西先存好，再写行（`catmail-core/src/engine/storage.rs`）。
 - 删除：`DELETE … RETURNING secret_key` 原子地删行并取得键，再删密钥。删除账户时在同一个事务里先读出
   它的身份自己的键（身份随账户级联删除），再一并删掉。
+- 改写：OAuth 账户的 refresh token 被服务商换掉（Microsoft 每次刷新都换）或用户重新登录时，原地改写条目
+  （`Storage::set_secret`）。access token 不进 keyring，只在内存里（见 [OAuth 登录](oauth.md#凭据与存储)）。
+  删除账户时拿着它的 token 缓存的锁删条目，刷新不会在删除之后把条目写回来。
 
 任何能看到这一行的人也一定能看到它的密钥，所以并发删除不会留下孤立凭据。唯一的残留窗口是进程恰好
 在"写密钥"与"插入行"之间崩溃，只会留下一条无害的孤立条目。
