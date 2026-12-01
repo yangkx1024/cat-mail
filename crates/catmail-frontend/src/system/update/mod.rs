@@ -3,7 +3,7 @@
 //!   (`org.freedesktop.portal.Flatpak`, flatpak 1.5) checks the repository on its own
 //!   schedule, installs the new version when asked, and the portal starts it once the app
 //!   has quit;
-//! - the Windows app's (`windows.rs`), from its signed feed ([`feed`]): Velopack downloads
+//! - the Windows app's (`windows.rs`), from its signed feed (`feed.rs`): Velopack downloads
 //!   the new version when asked, and its `Update.exe` installs and starts it once the app
 //!   has quit.
 //!

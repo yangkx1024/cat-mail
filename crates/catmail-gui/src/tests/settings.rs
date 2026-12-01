@@ -1,4 +1,4 @@
-//! The settings, the sign-in page, and running on without a window.
+//! The settings, and running on without a window.
 
 use catmail_frontend::settings::{Appearance, DEFAULT_TEXT_SIZE};
 use catmail_frontend::system::tray::Command;
@@ -70,26 +70,4 @@ fn the_trays_new_message_brings_the_main_window_back_with_a_composer() {
     let composer = desktop.window("New message");
     assert!(desktop.is_open(&main));
     assert!(desktop.is_open(&composer));
-}
-
-#[test]
-fn signs_in_from_the_window() {
-    let mail = TestMail::without_account();
-    let (mut desktop, _main) = mail.open_window();
-    let app = &mut desktop.app;
-    app.wait_for_within("Add an account", WAIT).unwrap();
-    app.type_text("label:Email", "alice@example.com").unwrap();
-    app.type_text("label:Password", "pw").unwrap();
-    app.type_text("label:Username", "alice").unwrap();
-    for (n, port) in [mail.imap.port(), mail.smtp.port()].into_iter().enumerate() {
-        app.type_text(&format!("label:Server >> nth={n}"), "127.0.0.1")
-            .unwrap();
-        app.type_text(&format!("label:Port >> nth={n}"), &port.to_string())
-            .unwrap();
-        app.press(&format!("label:None >> nth={n}")).unwrap();
-    }
-    app.press("Sign in").unwrap();
-    // Background sync brings the account's messages.
-    app.wait_for_within("Weekend plans", WAIT).unwrap();
-    assert!(app.shows("alice@example.com"));
 }

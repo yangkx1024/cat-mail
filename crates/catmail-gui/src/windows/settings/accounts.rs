@@ -143,7 +143,7 @@ fn account_rows(entry: catmail_frontend::mailbox::AccountEntry) -> AnyElement {
                                 .selectable_text()
                                 .text_color(move || theme().foreground),
                         )
-                        .child(help(account.imap.host.clone())),
+                        .child(help(accounts::signs_in(account))),
                 )
                 // The confirmation says what goes, and that the server keeps it all.
                 .child(icon_button(

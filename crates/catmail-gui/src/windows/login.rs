@@ -1,22 +1,28 @@
 //! The login forms: the sign-in page, which takes the window's place while there is no
-//! account (and from Settings › Accounts' "Add account"), and the form for another address
-//! an account sends as, in a dialog over Settings. Both try the login before anything is
-//! stored; their fields and how they read are `catmail_frontend::login`'s.
+//! account (and from Settings › Accounts' "Add account"), the form for another address
+//! an account sends as, in a dialog over Settings, and the dialog that signs an account in
+//! to its provider again. The page first asks how: with Google or Microsoft in the browser
+//! (docs/architecture/oauth.md), or with a password in the IMAP and SMTP form. All try the
+//! login before anything is stored; their steps, fields and wording are
+//! `catmail_frontend::login`'s.
 
 use std::rc::Rc;
 
-use catmail_core::{AccountId, Security, Verify};
+use catmail_core::{AccountAuth, AccountId, OAuthGrant, OAuthProvider, Security, Verify};
 use catmail_frontend::login::{
-    AccountValues, IdentityValues, LoginValues, NAME_HELP, PLAIN_WARNING, SECURITY, ServerValues,
-    Submission,
+    self, AccountValues, AddressChoice, IdentityValues, LoginValues, NAME_HELP, PLAIN_WARNING,
+    SECURITY, ServerValues, SignInPage, Step, Submission, sign_in_with,
 };
 use catmail_frontend::settings::accounts;
 use nsh_base::theme;
+use nsh_core::element::{Spawned, open_url};
 use nsh_core::prelude::*;
 
 use crate::accounts::with_account;
+use crate::buttons::busy_note;
 use crate::engine::client;
-use crate::form::{self, field, modal, text_input};
+use crate::form::{self, change, field, modal, text_input};
+use crate::icons::{Icon, icon};
 use crate::shell::local;
 
 #[derive(Clone, Copy)]
@@ -165,12 +171,15 @@ impl ServerFields {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || theme().foreground),
                     )
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap(px(16.0))
-                            .children(SECURITY.map(|(mode, label)| radio(security, mode, label))),
-                    )
+                    .child(view().flex_row().gap(px(16.0)).children(SECURITY.map(
+                        |(mode, label)| {
+                            radio(
+                                label,
+                                move || security.get() == mode,
+                                move || security.set(mode),
+                            )
+                        },
+                    )))
                     .child(when(
                         move || security.get() == Security::Plain,
                         || {
@@ -183,16 +192,20 @@ impl ServerFields {
     }
 }
 
-/// One of a choice's options: a dot, filled when it is the one chosen, and its label.
-fn radio(chosen: Signal<Security>, mode: Security, label: &'static str) -> AnyElement {
-    let on = move || chosen.get() == mode;
+/// One of a choice's options: a dot, filled while `on`, and its label.
+fn radio(
+    label: impl Into<String>,
+    on: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> AnyElement {
+    let label = label.into();
     view()
         .flex_row()
         .items_center()
         .gap(px(6.0))
         .role(AccessibilityRole::Radio)
-        .label(label)
-        .on_press(move || chosen.set(mode))
+        .label(label.clone())
+        .on_press(press)
         .child(
             view()
                 .w(px(16.0))
@@ -223,7 +236,350 @@ pub fn add_account(cancellable: bool) {
     local::<SignIn>().set(SignIn(Some(cancellable)));
 }
 
+fn leave_sign_in_page() {
+    local::<SignIn>().set(SignIn(None));
+}
+
+/// Signing in with a provider, from the page: its model, and the work it runs.
+#[derive(Clone, Copy)]
+struct Flow {
+    page: Signal<SignInPage>,
+    /// The browser waited for, or the account being added.
+    running: Stored<Option<Spawned<()>>>,
+    /// What signing in handed out, while the address to send as is chosen.
+    grant: Stored<Option<OAuthGrant>>,
+    /// The page's owner, which the work runs under: leaving the page stops it (the
+    /// engine stops waiting for the browser), while a step's buttons, which go with the
+    /// step they change, don't.
+    owner: Stored<Owner>,
+}
+
+impl Flow {
+    fn new() -> Self {
+        Self {
+            page: signal(SignInPage::new(client().oauth_providers())),
+            running: stored(None),
+            grant: stored(None),
+            owner: stored(Owner::current()),
+        }
+    }
+
+    fn page(self) -> Signal<SignInPage> {
+        self.page
+    }
+
+    /// Opens `provider`'s page in the browser and waits for it to come back; then the
+    /// address to send as, unless there is only one, and the account added.
+    fn sign_in_with(self, provider: OAuthProvider) {
+        self.run(async move {
+            let signed_in = async {
+                let sign_in = client()
+                    .oauth_sign_in(provider, None)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.page
+                    .update(|p| p.in_browser(provider, sign_in.url().to_owned()));
+                in_the_browser(&sign_in).await
+            };
+            let grant = match signed_in.await {
+                Ok(grant) => grant,
+                Err(e) => return self.failed(e),
+            };
+            let address = change(self.page, |p| {
+                p.signed_in(grant.username(), grant.addresses())
+            });
+            match address {
+                Some(address) => self.add(grant, address).await,
+                None => self.grant.with(|g| *g = Some(grant)),
+            }
+        });
+    }
+
+    /// The address chosen, `other` if it is another: the account added with it.
+    fn address_chosen(self, other: &str) {
+        let Some(address) = change(self.page, |p| p.address_chosen(other)) else {
+            return;
+        };
+        let Some(grant) = self.grant.with(Option::take) else {
+            return;
+        };
+        self.run(self.add(grant, address));
+    }
+
+    async fn add(self, grant: OAuthGrant, address: String) {
+        match client()
+            .add_oauth_account(grant, Some(address), Verify::Login)
+            .await
+        {
+            // Background sync syncs it, as one added with a password.
+            Ok(_) => leave_sign_in_page(),
+            Err(e) => self.failed(e),
+        }
+    }
+
+    /// Back to the choice, what was going on stopped.
+    fn back(self) {
+        self.stop();
+        self.page.update(SignInPage::back);
+    }
+
+    fn failed(self, e: impl std::fmt::Display) {
+        self.grant.with(Option::take);
+        self.page.update(|p| p.failed(e));
+    }
+
+    fn run(self, work: impl Future<Output = ()> + 'static) {
+        self.stop();
+        let task = self.owner.with(|owner| owner.run(|| spawn(work)));
+        self.running.with(|r| *r = Some(task));
+    }
+
+    fn stop(self) {
+        if let Some(task) = self.running.with(Option::take) {
+            task.cancel();
+        }
+        self.grant.with(Option::take);
+    }
+}
+
+/// Opens the provider's page in the browser, and waits for it to come back.
+async fn in_the_browser(sign_in: &catmail_core::SignIn) -> Result<OAuthGrant, String> {
+    if !open_url(sign_in.url().to_owned()).await {
+        return Err("the browser couldn't be opened".into());
+    }
+    sign_in.finish().await.map_err(|e| e.to_string())
+}
+
 pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
+    let flow = Flow::new();
+    let page = flow.page();
+    // A step's view is built again only when the step changes, not when the address
+    // chosen does, say.
+    let step = computed(move || page.with(|p| std::mem::discriminant(p.step())));
+    let leave: Option<Rc<dyn Fn()>> =
+        cancellable.then(|| Rc::new(leave_sign_in_page) as Rc<dyn Fn()>);
+    // The password form's way back to the choice, if there was one; else out, if there
+    // is somewhere to go.
+    let back = if page.with_untracked(SignInPage::has_choice) {
+        Some(Leave {
+            label: "Back",
+            go: Rc::new(move || flow.back()),
+        })
+    } else {
+        leave.clone().map(|go| Leave {
+            label: "Cancel",
+            go,
+        })
+    };
+    scroll().flex_1().bg(move || theme().background).child(
+        view().items_center().child(
+            view()
+                .w_full()
+                .max_w(px(576.0))
+                .p(px(24.0))
+                .gap(px(24.0))
+                .child(
+                    view()
+                        .gap(px(4.0))
+                        .child(
+                            text("Add an account")
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(when(
+                            move || page.with(|p| matches!(p.step(), Step::Password)),
+                            || {
+                                text("catmail signs in to check these settings before saving them.")
+                                    .text_sm()
+                                    .text_color(move || theme().muted_foreground)
+                            },
+                        )),
+                )
+                .child(dynamic(move || {
+                    let _ = step.get();
+                    match page.with_untracked(|p| p.step().clone()) {
+                        Step::Choose => ways(flow, leave.clone()).into_element(),
+                        Step::Browser { provider, url } => {
+                            in_browser(flow, provider, url).into_element()
+                        }
+                        Step::Address(choice) => address_choice(flow, choice).into_element(),
+                        Step::Adding => {
+                            // The account's login checked before it is stored, as with a
+                            // password.
+                            busy_note("Signing in to the mail servers…").into_element()
+                        }
+                        Step::Password => password_form(back.clone()).into_element(),
+                    }
+                })),
+        ),
+    )
+}
+
+/// The ways to sign in, one button each, the same width; why the last try failed over
+/// them.
+fn ways(flow: Flow, leave: Option<Rc<dyn Fn()>>) -> impl IntoElement {
+    let page = flow.page();
+    view()
+        .gap(px(12.0))
+        .child(page_error(page))
+        .children(
+            page.with_untracked(|p| p.providers().to_vec())
+                .into_iter()
+                .map(|provider| {
+                    let logo = match provider {
+                        OAuthProvider::Google => Icon::Google,
+                        OAuthProvider::Microsoft => Icon::Microsoft,
+                    };
+                    way_button(Some(logo), sign_in_with(provider), move || {
+                        flow.sign_in_with(provider);
+                    })
+                    .into_element()
+                }),
+        )
+        .child(way_button(
+            None,
+            "Sign in with password".into(),
+            move || page.update(SignInPage::with_password),
+        ))
+        .child(form::buttons(
+            leave.map(|leave| {
+                form::form_button("Cancel", false, || false, move || leave()).into_element()
+            }),
+            None,
+        ))
+}
+
+/// A way to sign in: a wide button, the provider's logo at its start, its label in the
+/// middle.
+fn way_button(logo: Option<Icon>, label: String, press: impl Fn() + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(40.0))
+        .px(px(16.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().background)
+        .hover(|s| s.bg(move || theme().accent))
+        .role(AccessibilityRole::Button)
+        .label(label.clone())
+        .on_press(press)
+        .children(logo.map(|logo| {
+            view()
+                .absolute()
+                .left(px(16.0))
+                .top_0()
+                .bottom_0()
+                .justify_center()
+                .child(icon(move || logo, 18.0))
+                .into_element()
+        }))
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground),
+        )
+}
+
+/// While the provider's page at `url` is in the browser: it can be opened again (closed
+/// by mistake, say), or the sign-in given up.
+fn in_browser(flow: Flow, provider: OAuthProvider, url: String) -> impl IntoElement {
+    view()
+        .gap(px(20.0))
+        .child(busy_note(login::in_browser(provider)))
+        .child(form::buttons(
+            Some(form::form_button("Cancel", false, || false, move || flow.back()).into_element()),
+            Some(
+                form::form_button(
+                    "Open the page again",
+                    false,
+                    || false,
+                    move || {
+                        drop(open_url(url.clone()));
+                    },
+                )
+                .into_element(),
+            ),
+        ))
+}
+
+/// The addresses the account was found to send as, one to choose, or another to type.
+fn address_choice(flow: Flow, choice: AddressChoice) -> impl IntoElement {
+    let page = flow.page();
+    let chosen = move || {
+        page.with(|p| match p.step() {
+            Step::Address(choice) => choice.chosen(),
+            _ => None,
+        })
+    };
+    let choose = move |n: Option<usize>| page.update(|p| p.choose_address(n));
+    let other = signal(String::new());
+    let confirm = move || flow.address_chosen(&other.get_untracked());
+    let another = text_input()
+        .placeholder("you@example.com".to_owned())
+        .on_change(move |text: &str| {
+            other.set(text.to_owned());
+            choose(None);
+        })
+        .on_submit(move |_: &str| confirm());
+    let found = choice.found();
+    let choices = view()
+        .gap(px(10.0))
+        .children(found.iter().enumerate().map(|(n, address)| {
+            radio(
+                address.clone(),
+                move || chosen() == Some(n),
+                move || choose(Some(n)),
+            )
+        }));
+    let another = if found.is_empty() {
+        field("Address to send as", None, another.auto_focus(true)).into_element()
+    } else {
+        view()
+            .gap(px(6.0))
+            .child(radio(
+                "Another address".to_owned(),
+                move || chosen().is_none(),
+                move || choose(None),
+            ))
+            .child(another.label("Another address").ml(px(22.0)))
+            .into_element()
+    };
+    view()
+        .gap(px(16.0))
+        .child(
+            text(choice.note())
+                .text_sm()
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(choices)
+        .child(another)
+        .child(page_error(page))
+        .child(form::actions(
+            Some(Rc::new(move || flow.back())),
+            "Continue",
+            || false,
+            confirm,
+        ))
+}
+
+fn page_error(page: Signal<SignInPage>) -> impl IntoElement {
+    form::error_text(move || page.with(|p| p.error().map(str::to_owned)))
+}
+
+/// A way out of a form: its button's label, and what it does.
+#[derive(Clone)]
+struct Leave {
+    label: &'static str,
+    go: Rc<dyn Fn()>,
+}
+
+/// The IMAP and SMTP form, and its way out if it can be left.
+fn password_form(back: Option<Leave>) -> impl IntoElement {
     let login = LoginFields::new(None);
     let imap = ServerFields::new(
         "Incoming mail (IMAP)",
@@ -250,40 +606,21 @@ pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
         });
         // Background sync syncs it: its folders and messages appear through the engine's
         // events, and how that goes in its status.
-        form::submit(submission, request, |_| local::<SignIn>().set(SignIn(None)));
+        form::submit(submission, request, |_| leave_sign_in_page());
     });
-    let cancel: Option<Rc<dyn Fn()>> =
-        cancellable.then(|| Rc::new(|| local::<SignIn>().set(SignIn(None))) as Rc<dyn Fn()>);
     let submit = sign_in.clone();
-    scroll().flex_1().bg(move || theme().background).child(
-        view().items_center().child(
-            view()
-                .w_full()
-                .max_w(px(576.0))
-                .p(px(24.0))
-                .gap(px(24.0))
-                .child(
-                    view()
-                        .gap(px(4.0))
-                        .child(
-                            text("Add an account")
-                                .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(
-                            text("catmail signs in to check these settings before saving them.")
-                                .text_sm()
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                )
-                .child(login.view(sign_in.clone()))
-                .child(imap.view(sign_in.clone()))
-                .child(smtp.view(sign_in.clone()))
-                .child(form::error(submission))
-                .child(form::actions(cancel, "Sign in", busy, move || submit())),
-        ),
-    )
+    view()
+        .gap(px(24.0))
+        .child(login.view(sign_in.clone()))
+        .child(imap.view(sign_in.clone()))
+        .child(smtp.view(sign_in.clone()))
+        .child(form::error(submission))
+        .child(form::buttons(
+            back.map(|Leave { label, go }| {
+                form::form_button(label, false, busy, move || go()).into_element()
+            }),
+            Some(form::form_button("Sign in", true, busy, move || submit()).into_element()),
+        ))
 }
 
 /// The form for another address of the account, while it is open.
@@ -371,4 +708,85 @@ fn identity_form(account: AccountId, title: String, name: Option<String>) -> imp
                 move || submit(),
             )),
     )
+}
+
+/// The dialog that signs an account in to its provider again, while it is open.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SignInAgain(Option<AccountId>);
+
+/// Signs `account` in to its provider again, in the browser, from a dialog that waits
+/// for it: its sign-in ended (`ServerProblem::needs_sign_in`).
+pub fn sign_in_again(account: AccountId) {
+    local::<SignInAgain>().set(SignInAgain(Some(account)));
+}
+
+fn close_sign_in_again() {
+    local::<SignInAgain>().set(SignInAgain(None));
+}
+
+pub fn sign_in_again_dialog() -> impl IntoElement {
+    dynamic(move || {
+        let Some(account) = local::<SignInAgain>().get().0 else {
+            return view().into_element();
+        };
+        let found = with_account(account, |entry| {
+            (entry.account.email.clone(), entry.account.auth)
+        });
+        match found {
+            Some((email, AccountAuth::OAuth(provider))) => {
+                again_form(account, email, provider).into_element()
+            }
+            _ => view().into_element(),
+        }
+    })
+}
+
+/// Opens the provider's page at once, and waits; failing, says why and can try again.
+/// Cancel, closing the dialog, stops waiting: the work is the dialog's.
+fn again_form(account: AccountId, email: String, provider: OAuthProvider) -> impl IntoElement {
+    let submission = signal(Submission::new("sign in"));
+    let busy = move || submission.with(Submission::busy);
+    let dialog = stored(Owner::current());
+    let start = move || {
+        if change(submission, |s| s.begin(Ok(()))).is_none() {
+            return;
+        }
+        let work = async move {
+            let result = signed_in_again(account).await;
+            if change(submission, |s| s.ended(result)).is_some() {
+                close_sign_in_again();
+            }
+        };
+        drop(dialog.with(|dialog| dialog.run(|| spawn(work))));
+    };
+    start();
+    modal(
+        448.0,
+        close_sign_in_again,
+        view()
+            .gap(px(20.0))
+            .child(form::title(login::sign_in_again_title(&email)))
+            .child(when(busy, move || busy_note(login::in_browser(provider))))
+            .child(form::error(submission))
+            .child(form::buttons(
+                Some(
+                    form::form_button("Cancel", false, || false, close_sign_in_again)
+                        .into_element(),
+                ),
+                Some(form::form_button("Sign in", true, busy, start).into_element()),
+            )),
+    )
+}
+
+async fn signed_in_again(account: AccountId) -> Result<(), String> {
+    let client = client();
+    let sign_in = client
+        .oauth_sign_in_again(account)
+        .await
+        .map_err(|e| e.to_string())?;
+    let grant = in_the_browser(&sign_in).await?;
+    client
+        .reauthorize(account, grant)
+        .await
+        .map_err(|e| e.to_string())
 }

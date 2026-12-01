@@ -72,7 +72,7 @@ src/
     composer/      写信窗口：mod.rs 状态、保存发送关闭、附件、发件人、格式与图片；rich.rs 正文的编辑器；
                    quote.rs 引文；view.rs 窗口
     settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs 各一节
-    login.rs       登录页和发件身份的表单
+    login.rs       登录页（先选 Google、Microsoft 或密码）、发件身份的表单和重新登录的对话框
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
     tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
                    portal 的亮暗
@@ -597,13 +597,15 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 ## 登录页
 
-没有账户时自动打开、不能离开，Settings › Accounts 的 Add account 也能打开。调用
-`MailClient::add_account(.., Verify::Login)`，之后由后台同步做首次同步；密码或服务器填错不会留下账户行或孤立的
-密钥环条目。
+没有账户时自动打开、不能离开，Settings › Accounts 的 Add account 也能打开。先选登录方式：这个构建配置了的服务商
+各一个按钮（Sign in with Google / Microsoft，在浏览器里登录，见 [OAuth](oauth.md#gui)），和 Sign in with
+password；一个服务商都没有时直接是密码表单。密码表单调用 `MailClient::add_account(.., Verify::Login)`，Back 回到
+选择。之后由后台同步做首次同步；密码或服务器填错不会留下账户行或孤立的密钥环条目。账户的登录失效时，侧栏底部
+多一个 Sign in again，在对话框里重新登录。
 
 - 进行中不能取消：`add_account` 一旦开始就会写入，此时离开也撤销不了。
-- 字段怎么读、端口的默认值（与 CLI 相同）和提交的状态在 `catmail_frontend::login`（`AccountValues`、
-  `IdentityValues`、`Submission`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。
+- 字段怎么读、端口的默认值（与 CLI 相同）、提交的状态和登录页的步骤在 `catmail_frontend::login`
+  （`AccountValues`、`IdentityValues`、`Submission`、`SignInPage`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。
 - 登录页和发件身份的表单共用字段；任一字段按 Enter 提交。对话框的外框、按钮和只要一个名字的对话框（文件夹的
   名字、发件身份的名字）在 `form.rs`：提交时转圈，失败留在对话框里说明原因，存好才关。
 

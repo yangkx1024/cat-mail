@@ -143,6 +143,7 @@ fn mailbox() -> impl IntoElement {
         }))
         .child(settings::dialog())
         .child(login::identity_dialog())
+        .child(login::sign_in_again_dialog())
         .child(form::name_dialog())
 }
 

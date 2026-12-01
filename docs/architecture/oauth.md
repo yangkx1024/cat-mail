@@ -6,7 +6,7 @@
 > XOAUTH2；`catmail_proto::oauth`（授权 URL 与 PKCE、本机回调、粘回的地址、换 token、刷新）和 testkit 的假
 > token 端点；两家的 client id；core 的服务商常量表、token 缓存与刷新、`Reauthorize`、门面
 > （`oauth_sign_in`、`add_oauth_account`、`reauthorize`）、Microsoft 的已发送猜测、Microsoft 的发件地址候选
-> （`catmail_proto::graph` 与 testkit 的假 Graph）、CLI（`account add --oauth`、`account reauth`）。还没做：GUI；工作账户的 `proxyAddresses` 还没实测。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
+> （`catmail_proto::graph` 与 testkit 的假 Graph）、CLI（`account add --oauth`、`account reauth`）、GUI（登录页先选方式、选发件地址、侧栏的重新登录）。还没做：工作账户的 `proxyAddresses` 还没实测，Flatpak 里的 `open_url` 还没实测。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
 > IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
@@ -343,18 +343,28 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
   （`oauth_providers`）；两家都没有时跳过这一步，直接是密码表单，和现在一样。
 - 用词跟现有的提交按钮 "Sign in" 一致，也是两家品牌规范里的写法。Google 和 Microsoft 的按钮带各自的标志，
   按它们的品牌规范画（Google 的受限权限审核也会看）。
-- **点 Google / Microsoft**：打开浏览器，三个按钮换成等待状态（转圈和 Cancel，Cancel 回到三个按钮）；回来后
-  带 `Verify::Login` 添加账户，显示名取 id token 的 `name`。失败的原因显示在按钮上方，按钮照旧可点。
-- **发件地址**：`addresses()` 不止一个时，回来后先多一步，单选列出它们（预选第一个）加"其他"的输入框，确认
-  后再添加账户；只有一个就跳过这步；一个都没有就只有输入框，并说明原因。
+- **点 Google / Microsoft**：`oauth_sign_in` 后用 nsh 的 `open_url` 打开浏览器，按钮换成等待状态：转圈、一句
+  "在浏览器里登录"、"Open the page again"（标签页关错了时再打开同一个地址）和 Cancel。Cancel 回到三个按钮，
+  同时取消等待的任务，丢掉 `SignIn`，监听随之停掉；离开登录页也一样。回来后带 `Verify::Login` 添加账户（转圈，
+  "Signing in to the mail servers…"），显示名取 id token 的 `name`。失败（浏览器打不开、服务商拒绝、登录检查
+  不过）都回到三个按钮，原因显示在按钮上方，按钮照旧可点。添加账户这一步不能取消，和密码表单一样。
+- **发件地址**：`addresses()` 不止一个时，回来后先多一步，单选列出它们（预选第一个）加"Another address"和输入框
+  （在输入框里打字就选中它），Continue 后再添加账户；只有一个就跳过这步；一个都没有就只有输入框，并说明原因。
+  另填的地址要带 `@`，否则提示。Cancel 回到三个按钮，丢掉换来的 grant。
 - **点 "Sign in with password"**：换成现有的 IMAP / SMTP 表单，不改它的字段；取消按钮换成 Back，回到第一步。
-  从设置打开时，第一步的 Cancel 关掉登录页。
-- 页面状态（选择、等待、密码表单）放在 `catmail-frontend` 的登录模型里，GUI 只画；headless 测试按这三个状态
-  走。
+  从设置打开时，第一步有 Cancel，关掉登录页。
+- 页面状态在 `catmail_frontend::login::SignInPage`（`Step`：选择、浏览器、选地址、添加中、密码表单），GUI 只画
+  当前一步，并跑它要的请求；grant 和正在跑的任务留在 GUI（grant 不出 core、不能克隆）。任务跑在登录页的 owner
+  下：离开登录页就停（core 不再等浏览器），而一步里的按钮会随它切换的那一步一起消失，不能当 owner。重新登录的
+  对话框同理，任务属于对话框，关掉就停。
 - 另加一个发件身份的表单（"another sending address"）不变，只有密码。
-- 侧栏账户的问题 `needs_sign_in()` 时，给出 "Sign in again"：`oauth_sign_in_again`，等待状态同上，回来后调
-  `reauthorize`，没有选地址那一步。
-- 设置里 OAuth 账户不显示密码和服务器的编辑项。
+- 侧栏底部的连接说明是"Sign in to … again"（`needs_sign_in()`）时，旁边多一个 "Sign in again" 按钮：
+  `catmail_frontend::mailbox::connection_note` 交回说明和它要重新登录的账户，两者出自同一次选择。它打开一个对话框，立即
+  `oauth_sign_in_again` 并打开浏览器，等待状态同上，回来后调 `reauthorize`，关掉对话框；失败时说明原因，
+  "Sign in" 再试一次，Cancel 停止等待。没有选地址那一步。
+- 设置里账户地址下面一行，密码账户是 IMAP 服务器，OAuth 账户是 "Signed in with Google / Microsoft"；删除
+  账户的确认说删掉的是"sign-in"而不是"password"。本来就没有密码和服务器的编辑项。
+- 按钮上的两家标志在 `crates/catmail-gui/assets/brands/`，按两家的品牌规范原样画（自带颜色，不随主题）。
 - 打开浏览器用 nsh 的 `open_url`（读信区打开链接已经在用）；Flatpak 下它走 portal（待确认），回调监听只要
   已有的 `--share=network`。
 
@@ -394,8 +404,11 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
   - `invalid_grant` → `Reauthorize`，之后不再请求 token 端点，`reauthorize` 后恢复；
   - 轮换的 refresh token 写回 keyring；删除账户删掉 keyring 条目；
   - 回调的 `state` 不对被拒、超时、取消。
-- **GUI**：headless 测试走一遍登录页的三条路（两家的按钮，端点指向假的、拦下 `open_url`；密码进表单再 Back
-  回来）、只配置了一家或都没配置时显示什么，以及 "Sign in again"。
+- **GUI**（`crates/catmail-gui/src/tests/sign_in.rs`）：headless 测试走一遍登录页的几条路：密码进表单再 Back
+  回来、等浏览器时 Cancel、Google 登录后加上账户并同步；Microsoft 找到两个地址时报"另填"为空、再选第二个；
+  登录失效（token 端点回 `invalid_grant`）后侧栏出现 "Sign in again"，重新登录后消失。端点指向假的，nsh 的
+  headless 记下 `open_url` 的地址，测试拿它去假 token 端点批准、请求回调。都没配置时直接是密码表单，由
+  `SignInPage` 的单元测试覆盖（构建总带着 Microsoft 的 client id，GUI 测试里去不掉）。
 - **真实账户**：发布前手动检查 Outlook.com、一个 Microsoft 365 租户、Gmail 个人账户（用测试状态的 client）、
   一个 Workspace 账户，不进 CI。
 

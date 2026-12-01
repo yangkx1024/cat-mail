@@ -8,7 +8,7 @@ use catmail_frontend::mailbox::reader::{self, Header};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::buttons::{Size, icon_button, menu_button, separator, spinner};
+use crate::buttons::{Size, busy_note, icon_button, menu_button, separator};
 use crate::clock::clock;
 use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
@@ -378,16 +378,7 @@ fn body(sideways: web::Sideways) -> impl IntoElement {
 
 /// Where the body will be, while the message loads (from the server, likely).
 fn loading_message() -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(spinner(16.0).text_color(move || theme().muted_foreground))
-        .child(
-            text("Loading the message…")
-                .text_sm()
-                .text_color(move || theme().muted_foreground),
-        )
+    busy_note("Loading the message…")
 }
 
 /// The page's background, which shows in the web view until the page paints.

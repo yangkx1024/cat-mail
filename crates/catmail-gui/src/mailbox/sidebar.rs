@@ -13,7 +13,7 @@ use catmail_frontend::mailbox::sidebar::{
     Folds, Group, Heading, Item, Loaded, Selection, SidebarModel, sidebar_groups,
 };
 use catmail_frontend::mailbox::{
-    self, AccountEntry, Destination, Place, SYNC_ON_OPEN_AFTER, Source,
+    self, AccountEntry, ConnectionNote, Destination, Place, SYNC_ON_OPEN_AFTER, Source,
 };
 use nsh_base::theme;
 use nsh_core::ContextMenuEvent;
@@ -21,7 +21,8 @@ use nsh_core::prelude::*;
 
 use crate::accounts::{Accounts, has_accounts, with_accounts};
 use crate::buttons::{
-    Size, fold_button, icon_button, menu_item, menu_item_background, primary_button, tooltip,
+    Size, fold_button, icon_button, menu_item, menu_item_background, primary_button, text_button,
+    tooltip,
 };
 use crate::engine::client;
 use crate::icons::{Icon, icon};
@@ -33,6 +34,7 @@ use crate::motion;
 use crate::shell::local;
 use crate::shell::tasks::in_view;
 use crate::toast::report;
+use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
 
 /// The reads of the sidebar. Not reactive: nothing shows it.
@@ -226,6 +228,10 @@ pub fn sidebar() -> impl IntoElement {
         local::<Folds>().with(|folds| local::<Accounts>().with(|a| sidebar_groups(a.list(), folds)))
     });
     let note = computed(move || local::<Accounts>().with(|a| mailbox::connection_note(a.list())));
+    let text_of_note =
+        move || note.with(|n| n.as_ref().map(|n| n.text().to_owned()).unwrap_or_default());
+    let sign_in_again =
+        computed(move || note.with(|n| n.as_ref().and_then(ConnectionNote::sign_in_again)));
     form::keys_without_dialog(|| on_key("F2", move |_| rename_selected()));
     // As wide as the pane it is in, which the user drags.
     view()
@@ -277,15 +283,26 @@ pub fn sidebar() -> impl IntoElement {
                     settings::open,
                 ))
                 .child(
-                    text(move || note.get().unwrap_or_default())
+                    text(text_of_note)
                         .number_of_lines(1)
                         .flex_1()
                         .text_xs()
                         .text_color(move || theme().muted_foreground)
                         // All of it, when the line is cut short: every address that can't
                         // send, say.
-                        .tooltip(tooltip(move || note.get().unwrap_or_default())),
+                        .tooltip(tooltip(text_of_note)),
                 )
+                // What the note asks for, when the user can do it from here.
+                .child(when(
+                    move || sign_in_again.get().is_some(),
+                    move || {
+                        text_button("Sign in again", true, move || {
+                            if let Some(account) = sign_in_again.get_untracked() {
+                                login::sign_in_again(account);
+                            }
+                        })
+                    },
+                ))
                 .child(update_button()),
         )
 }

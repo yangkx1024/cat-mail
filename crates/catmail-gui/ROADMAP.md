@@ -136,6 +136,8 @@ Win32 和 WebView2。它起初是
 
 - [x] 没有账户时自动打开；`add_account(.., Verify::Login)`；进行中不能取消
 - [x] 表单字段与发件身份的表单共用；任一字段按 Enter 提交
+- [x] 先选登录方式：Google、Microsoft（OAuth，在浏览器里登录、多个地址时选发件地址）或密码；侧栏的 Sign in again
+      （docs/architecture/oauth.md「GUI」）。⚠️ Flatpak 里 `open_url` 能否打开浏览器还没实测
 
 ## P9 常驻与系统集成（docs/architecture/background.md）
 

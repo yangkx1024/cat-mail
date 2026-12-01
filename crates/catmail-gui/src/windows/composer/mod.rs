@@ -3,7 +3,7 @@
 //! it saves, sends and closes is `catmail_frontend::composer`'s ([`Lifecycle`]); here is
 //! what the window does with it, `view.rs` how it looks.
 //!
-//! The window is the shell's (`shell::opened`, which the mailbox gives [`view`]), and
+//! The window is the shell's (`shell::opened`, which the mailbox gives [`mod@view`]), and
 //! closing it asks the view, which saves first and then closes it
 //! (`shell::composer_closed`). State is the window's own (`shell::local`): what starts a
 //! message runs in the mailbox's view, and is `mailbox::compose`.

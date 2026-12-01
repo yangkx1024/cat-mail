@@ -1,18 +1,32 @@
 //! Settings › Accounts without its widgets: what removing an account or a sending address
 //! asks, and what the forms for an address start with.
 
-use catmail_core::{Identity, IdentityId};
+use catmail_core::{Account, AccountAuth, Identity, IdentityId};
 
 use crate::confirm::Confirm;
 use crate::mailbox::AccountEntry;
 
 pub fn remove_account(entry: &AccountEntry) -> Confirm {
+    let secret = match entry.account.auth {
+        AccountAuth::Password => "password",
+        AccountAuth::OAuth(_) => "sign-in",
+    };
     Confirm {
         title: format!("Remove “{}”?", entry.account.email),
-        description: "Its mail, drafts and outbox are deleted from this computer, and its \
-                      password from the keyring. Nothing changes on the server."
-            .into(),
+        description: format!(
+            "Its mail, drafts and outbox are deleted from this computer, and its {secret} \
+             from the keyring. Nothing changes on the server."
+        ),
         action: "Remove",
+    }
+}
+
+/// Under the account's address: how it signs in, its IMAP server for a password, which
+/// the user doesn't choose with a provider.
+pub fn signs_in(account: &Account) -> String {
+    match account.auth {
+        AccountAuth::Password => account.imap.host.clone(),
+        AccountAuth::OAuth(provider) => format!("Signed in with {}", provider.name()),
     }
 }
 
