@@ -183,6 +183,12 @@ impl Storage {
         self.0.secrets.get(key)
     }
 
+    /// Replaces what the keyring entry `key`, which a row names already, holds: a
+    /// refresh token the provider replaced, or one from signing in again.
+    pub fn set_secret(&self, key: &str, secret: &SecretString) -> Result<()> {
+        self.0.secrets.set(key, secret)
+    }
+
     /// Deletes the keyring entry of a row already deleted: left behind, it would only be
     /// clutter.
     pub fn forget_secret(&self, key: &str) {

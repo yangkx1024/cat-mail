@@ -40,7 +40,12 @@ impl Runtime {
         F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        self.handle.spawn(fut).await.map_err(run_error)?
+        run_on(&self.handle, fut).await
+    }
+
+    /// For what runs work on the runtime after the call that made it returned.
+    pub(crate) fn handle(&self) -> Handle {
+        self.handle.clone()
     }
 
     pub(crate) fn spawn<F>(&self, fut: F)
@@ -75,6 +80,15 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.shut_down();
     }
+}
+
+/// [`Runtime::run`] with a handle to the runtime: once it is shut down, [`Error::Closed`].
+pub(crate) async fn run_on<F, T>(handle: &Handle, fut: F) -> Result<T>
+where
+    F: Future<Output = Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    handle.spawn(fut).await.map_err(run_error)?
 }
 
 /// Why a call's task on the runtime ended without its result. Nothing aborts those: one

@@ -6,7 +6,7 @@ use crate::error::is_unique_violation;
 use crate::{Error, Result};
 
 const COLUMNS: &str = "id, email, username,
-    imap_host, imap_port, imap_security, auth, mode, gmail_server,
+    imap_host, imap_port, imap_security, auth, mode, gmail_server, server_saves_sent,
     created_at";
 
 pub struct Accounts<'c> {
@@ -149,6 +149,16 @@ impl<'c> Accounts<'c> {
 
     /// Records whether the account's server is Gmail's, as found on connecting. Returns
     /// whether it changed.
+    /// Records whether the provider's SMTP server saves what the account sends to Sent
+    /// itself ([`Account::server_saves_sent`]).
+    pub fn set_server_saves_sent(&self, id: AccountId, saves: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET server_saves_sent = ?2 WHERE id = ?1",
+            (id.0, saves),
+        )?;
+        Ok(())
+    }
+
     pub fn set_gmail_server(&self, id: AccountId, gmail: bool) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE accounts SET gmail_server = ?2 WHERE id = ?1 AND gmail_server <> ?2",
@@ -184,6 +194,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
         auth: parse_text(row, "auth")?,
         mode: parse_opt_text(row, "mode")?,
         gmail_server: row.get("gmail_server")?,
+        server_saves_sent: row.get("server_saves_sent")?,
         created_at: row.get("created_at")?,
     })
 }
@@ -292,10 +303,9 @@ mod tests {
             db.identities()
                 .sending(a.id, own.id)
                 .unwrap()
-                .map(|s| s.login_key)
-                .as_deref(),
-            Some("key:a@example.com"),
-            "the account's password"
+                .map(|s| s.own_key),
+            Some(None),
+            "the account's login"
         );
         assert!(db.identities().secret_keys(a.id).unwrap().is_empty());
     }
@@ -342,6 +352,10 @@ mod tests {
         assert!(accounts.set_gmail_server(a.id, true).unwrap());
         assert!(!accounts.set_gmail_server(a.id, true).unwrap());
         assert!(accounts.get(a.id).unwrap().unwrap().gmail_server);
+
+        assert!(!a.server_saves_sent);
+        accounts.set_server_saves_sent(a.id, true).unwrap();
+        assert!(accounts.get(a.id).unwrap().unwrap().server_saves_sent);
     }
 
     #[test]

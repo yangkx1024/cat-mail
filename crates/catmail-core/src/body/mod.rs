@@ -223,10 +223,10 @@ pub(crate) async fn attachment_blobs(
 /// another FETCH would fare no better, and one to an account over its download limit
 /// only adds to it.
 fn account_wide(e: &Error) -> bool {
-    matches!(
-        e.kind(),
-        ErrorKind::Network | ErrorKind::Auth | ErrorKind::OverLimit
-    ) || matches!(e, Error::Cancelled)
+    let kind = e.kind();
+    matches!(kind, ErrorKind::Network | ErrorKind::OverLimit)
+        || kind.login_rejected()
+        || matches!(e, Error::Cancelled)
 }
 
 /// `missing` in batches to fetch together: of one message, within [`BATCH_BYTES`], in

@@ -2,10 +2,9 @@
 
 use catmail_proto::TlsConfig;
 use catmail_proto::oauth::{Authorization, Error, Loopback, Registration, TokenClient};
-use catmail_testkit::{FakeTokenEndpoint, form_value};
+use catmail_testkit::{FakeTokenEndpoint, browse, form_value};
 use catmail_types::ErrorKind;
 use secrecy::{ExposeSecret, SecretString};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 fn registration(endpoint: &FakeTokenEndpoint, secret: Option<&str>) -> Registration {
@@ -21,22 +20,6 @@ fn client() -> TokenClient {
     TokenClient::new(&TlsConfig::with_roots_only([]).unwrap()).unwrap()
 }
 
-/// What the browser gets for a GET of `target` from the listener.
-async fn browse(port: u16, target: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).await.unwrap();
-    answer
-}
-
-fn port_and_target(url: &str) -> (u16, String) {
-    let url = reqwest::Url::parse(url).unwrap();
-    let target = format!("{}?{}", url.path(), url.query().unwrap_or_default());
-    (url.port().unwrap(), target)
-}
-
 #[tokio::test]
 async fn signs_in_through_the_browser() {
     let endpoint = FakeTokenEndpoint::start("client", None).await;
@@ -46,17 +29,17 @@ async fn signs_in_through_the_browser() {
     let sign_in =
         Authorization::new(&registration(&endpoint, None), redirect, "mail openid", &[]).unwrap();
     let back = endpoint.approve(sign_in.url());
-    let (port, target) = port_and_target(&back);
 
     let browser = async {
         // A connection opened ahead of need that never sends anything mustn't hold up
         // the rest.
+        let port = reqwest::Url::parse(redirect).unwrap().port().unwrap();
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let favicon = browse(port, "/favicon.ico").await;
+        let favicon = browse(&format!("{redirect}favicon.ico")).await;
         assert!(favicon.starts_with("HTTP/1.1 400"), "{favicon}");
-        let forged = browse(port, "/?code=stolen&state=forged").await;
+        let forged = browse(&format!("{redirect}?code=stolen&state=forged")).await;
         assert!(forged.starts_with("HTTP/1.1 400"), "{forged}");
-        let page = browse(port, &target).await;
+        let page = browse(&back).await;
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert!(page.contains("Signed in"), "{page}");
     };
@@ -87,8 +70,8 @@ async fn the_browser_comes_back_without_a_code() {
     let redirect = loopback.redirect_uri();
     let sign_in =
         Authorization::new(&registration(&endpoint, None), redirect, "mail", &[]).unwrap();
-    let (port, target) = port_and_target(&endpoint.decline(sign_in.url(), "access_denied"));
-    let (code, page) = tokio::join!(loopback.code(&sign_in), browse(port, &target));
+    let back = endpoint.decline(sign_in.url(), "access_denied");
+    let (code, page) = tokio::join!(loopback.code(&sign_in), browse(&back));
     assert!(page.contains("didn't finish"), "{page}");
     let err = code.unwrap_err();
     assert!(

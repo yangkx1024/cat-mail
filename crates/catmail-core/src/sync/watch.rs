@@ -236,8 +236,9 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
                 session = None;
                 let delay = match e {
                     // Each try is another rejected login, which servers count towards
-                    // locking the account.
-                    Error::AuthFailed(_) => schedule.full_sync,
+                    // locking the account; or the sign-in is over, which only the user
+                    // can change.
+                    _ if e.login_rejected() => schedule.full_sync,
                     Error::OverLimit(_) => schedule.over_limit,
                     _ => failures.retry_in(
                         schedule.retry_after_wake,

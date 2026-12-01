@@ -102,7 +102,7 @@ impl FromStr for AccountMode {
 }
 
 /// A provider an account can sign in to with OAuth 2.0 (see `docs/architecture/oauth.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OAuthProvider {
     /// Outlook.com and Microsoft 365.
@@ -119,6 +119,14 @@ impl OAuthProvider {
         match self {
             Self::Microsoft => "microsoft",
             Self::Google => "google",
+        }
+    }
+
+    /// As people know it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Microsoft => "Microsoft",
+            Self::Google => "Google",
         }
     }
 }
@@ -188,6 +196,12 @@ pub struct Account {
     /// to check the account counts); false until then. Not the same as the Gmail mode,
     /// which also needs All Mail listed.
     pub gmail_server: bool,
+    /// The provider's SMTP server saves what the account sends through it, with the
+    /// account's login, to Sent itself, as known of the provider it signs in to with OAuth
+    /// (Exchange Online, Gmail); false for an account with a password, whose server only
+    /// [`gmail_server`](Self::gmail_server) tells of. See
+    /// [`Identity::server_saves_sent`].
+    pub server_saves_sent: bool,
     /// Unix timestamp, seconds.
     pub created_at: i64,
 }
@@ -246,9 +260,10 @@ impl Identity {
     }
 
     /// Whether its SMTP server saves what it sends to the account's Sent itself, so that
-    /// saving a copy would make a second one. Unless the user said, a guess: Gmail does,
-    /// for mail sent through its own SMTP server with the account's login (the same login,
-    /// on a server in the IMAP server's domain); what goes out elsewhere it never sees.
+    /// saving a copy would make a second one. Unless the user said, a guess: a server
+    /// known to ([`Account::gmail_server`], [`Account::server_saves_sent`]) does, for
+    /// mail sent through its own SMTP server with the account's login (the same login, on
+    /// a server in the IMAP server's domain); what goes out elsewhere it never sees.
     /// Other servers are taken not to.
     pub fn server_saves_sent(&self, account: &Account) -> bool {
         // `imap.gmail.com` and `smtp.gmail.com`.
@@ -259,7 +274,7 @@ impl Identity {
             }
         }
         self.saves_sent.unwrap_or_else(|| {
-            account.gmail_server
+            (account.gmail_server || account.server_saves_sent)
                 && self.username == account.username
                 && domain(&self.smtp.host).eq_ignore_ascii_case(domain(&account.imap.host))
         })
@@ -316,6 +331,9 @@ pub struct ServerProblem {
     /// The latest error. If its kind is [`ErrorKind::Auth`](crate::ErrorKind::Auth),
     /// the server rejected the login: retrying is slowed down, since servers lock
     /// accounts after repeated failed logins, and the password needs fixing. If it is
+    /// [`ErrorKind::Reauthorize`](crate::ErrorKind::Reauthorize), the account's OAuth
+    /// sign-in is over: retrying is slowed down as for a rejected login, and the user
+    /// signs in again ([`needs_sign_in`](Self::needs_sign_in)). If it is
     /// [`ErrorKind::OverLimit`](crate::ErrorKind::OverLimit), the server stopped serving
     /// the account for a while: retrying is slowed down too, and nothing needs fixing.
     pub error: ReportedError,
@@ -325,8 +343,15 @@ pub struct ServerProblem {
 }
 
 impl ServerProblem {
+    /// Whether the server rejected the login, or the account's OAuth sign-in is over:
+    /// either way trying again changes nothing until the user does something.
     pub fn login_rejected(&self) -> bool {
-        self.error.kind == crate::ErrorKind::Auth
+        self.error.kind.login_rejected()
+    }
+
+    /// Whether the user has to sign in to the account again, in the browser.
+    pub fn needs_sign_in(&self) -> bool {
+        self.error.kind == crate::ErrorKind::Reauthorize
     }
 
     /// Whether the server said the account went over its download limit.
@@ -374,6 +399,7 @@ mod tests {
             auth: AccountAuth::Password,
             mode: None,
             gmail_server,
+            server_saves_sent: false,
             created_at: 0,
         }
     }
@@ -402,6 +428,30 @@ mod tests {
         // Gmail never sees what goes out elsewhere.
         assert!(!identity("resend", "smtp.resend.com").server_saves_sent(&gmail));
         assert!(!identity("bob@gmail.com", "smtp.gmail.com").server_saves_sent(&gmail));
+    }
+
+    #[test]
+    fn a_provider_known_to_save_saves_what_goes_through_its_own_smtp_server() {
+        let microsoft = Account {
+            email: "alice@outlook.com".into(),
+            username: "alice@outlook.com".into(),
+            imap: server("outlook.office365.com"),
+            auth: AccountAuth::OAuth(OAuthProvider::Microsoft),
+            server_saves_sent: true,
+            ..account(false)
+        };
+        let own = Identity {
+            email: "alice@outlook.com".into(),
+            ..identity("alice@outlook.com", "smtp.office365.com")
+        };
+        assert!(own.server_saves_sent(&microsoft));
+        assert!(!identity("resend", "smtp.resend.com").server_saves_sent(&microsoft));
+        // Not known of its provider.
+        let unknown = Account {
+            server_saves_sent: false,
+            ..microsoft
+        };
+        assert!(!own.server_saves_sent(&unknown));
     }
 
     #[test]

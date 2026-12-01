@@ -34,6 +34,8 @@ pub use accounts::Verify;
 pub use body::filename::safe_filename;
 pub use body::images::RemoteImageStream;
 pub use catmail_proto::TlsConfig;
+#[cfg(feature = "test-support")]
+pub use catmail_proto::oauth::Registration;
 /// Files and directories for the user alone, as the data directory's are: for what
 /// frontends keep elsewhere (MCP tokens in the config directory).
 pub use catmail_store::{create_private_dir, private_file_options};
@@ -42,10 +44,13 @@ pub use client::{DraftEditor, MailClient, MailClientBuilder};
 pub use drafts::addresses::{format_addresses, parse_addresses};
 pub use drafts::{EditMark, named_as_image};
 pub use engine::config::{APP_ID, Config, DataDirLock};
+#[cfg(feature = "test-support")]
+pub use engine::oauth::OAuthSetup;
 pub use engine::secrets::{MemorySecrets, SecretStore};
 pub use engine::settings::{BodyPrefetch, EngineTuning, SyncSchedule};
-pub use error::{Error, HttpError, ImapError, Result, SmtpError, StoreError};
+pub use error::{Error, HttpError, ImapError, OAuthError, Result, SmtpError, StoreError};
 pub use logging::version::VERSION;
+pub use oauth::{OAuthGrant, SignIn};
 pub use secrecy::{ExposeSecret, SecretString};
 pub use send::{DraftRevision, SendPreview};
 /// What [`MailClient::subscribe`]'s receiver returns when it falls behind or the engine

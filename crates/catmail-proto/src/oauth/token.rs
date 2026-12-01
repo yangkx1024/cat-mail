@@ -110,15 +110,19 @@ impl TokenClient {
         scope: Option<&str>,
     ) -> Result<Tokens, Error> {
         let url = endpoint(&registration.token_url)?;
-        let mut form = url::form_urlencoded::Serializer::new(String::new());
-        form.extend_pairs(grant)
-            .append_pair("client_id", &registration.client_id);
-        if let Some(secret) = &registration.client_secret {
-            form.append_pair("client_secret", secret);
-        }
-        if let Some(scope) = scope {
-            form.append_pair("scope", scope);
-        }
+        // Let go of before the first await: the serializer isn't `Send`.
+        let form = {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.extend_pairs(grant)
+                .append_pair("client_id", &registration.client_id);
+            if let Some(secret) = &registration.client_secret {
+                form.append_pair("client_secret", secret);
+            }
+            if let Some(scope) = scope {
+                form.append_pair("scope", scope);
+            }
+            form.finish()
+        };
         // The grant is in it, and goes to reqwest as it is: what reqwest does with it is
         // out of reach, as with what is written to a mail server's socket.
         let mut response = self
@@ -126,7 +130,7 @@ impl TokenClient {
             .post(url)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(ACCEPT, "application/json")
-            .body(form.finish())
+            .body(form)
             .send()
             .await
             .map_err(Error::Request)?;

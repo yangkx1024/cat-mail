@@ -261,6 +261,15 @@ impl Env {
     }
 }
 
+/// Each entry a flush of the outbox worked on, as (status, attempts).
+pub fn counts(report: catmail_core::FlushReport) -> Vec<(catmail_core::OutboxStatus, u32)> {
+    report
+        .entries
+        .into_iter()
+        .map(|e| (e.status, e.attempts))
+        .collect()
+}
+
 /// Waits until `ready` returns true, trying every few milliseconds. Panics after 10
 /// seconds.
 #[allow(dead_code)]
@@ -295,14 +304,7 @@ impl Env {
     /// Works through the outbox once: each entry worked on, as (status, attempts).
     #[allow(dead_code)]
     pub async fn flush(&self) -> Vec<(catmail_core::OutboxStatus, u32)> {
-        self.client
-            .flush_outbox(self.account)
-            .await
-            .unwrap()
-            .entries
-            .into_iter()
-            .map(|e| (e.status, e.attempts))
-            .collect()
+        counts(self.client.flush_outbox(self.account).await.unwrap())
     }
 
     /// Runs SQL on the client's database behind its back, e.g. to add a trigger that

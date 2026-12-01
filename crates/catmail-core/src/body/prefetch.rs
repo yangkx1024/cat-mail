@@ -179,7 +179,7 @@ async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
                 Ok(Batch::Paused(wait)) => Next::Sleep(wait),
                 Err(Error::AccountNotFound(_) | Error::Cancelled) => return,
                 // Each try is another rejected login: wait for one that works.
-                Err(Error::AuthFailed(e)) => {
+                Err(e) if e.login_rejected() => {
                     tracing::warn!(%account, error = %e,
                         "login rejected; prefetch waits for a sync that gets through");
                     rejected_at = Some(Instant::now());

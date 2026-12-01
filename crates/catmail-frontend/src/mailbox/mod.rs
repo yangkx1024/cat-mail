@@ -365,6 +365,7 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<String> {
         if let Some(problem) = &status.sync {
             return Some(match problem.error.kind {
                 ErrorKind::Auth => format!("Can't sign in to {email}"),
+                ErrorKind::Reauthorize => format!("Sign in to {email} again"),
                 ErrorKind::Network => format!("Can't reach {email}"),
                 ErrorKind::OverLimit => {
                     format!("{email} is over the server's download limit for now")

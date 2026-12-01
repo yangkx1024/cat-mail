@@ -514,8 +514,9 @@ impl FolderSynced {
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct ErrorOut {
-    /// `network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,
-    /// `invalid`, `conflict`, `internal`.
+    /// `network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs
+    /// in again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,
+    /// `not_found`, `invalid`, `conflict`, `internal`.
     pub kind: &'static str,
     pub message: String,
 }

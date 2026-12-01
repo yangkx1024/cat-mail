@@ -19,6 +19,7 @@ use crate::body::images::RemoteImageStream;
 use crate::engine::Engine;
 use crate::engine::runtime::Runtime;
 use crate::html::RemoteImage;
+use crate::oauth::{self, OAuthGrant, SignIn};
 use crate::task::{Closing, lock};
 use crate::{
     Config, DraftRevision, EditMark, Error, Result, SendPreview, Verify, accounts, body,
@@ -85,10 +86,9 @@ impl MailClient {
     /// The providers this build can sign in to with OAuth, those it has a client
     /// registered with: what a frontend offers buttons for.
     pub fn oauth_providers(&self) -> Vec<OAuthProvider> {
-        OAuthProvider::ALL
-            .into_iter()
-            .filter(|&provider| crate::oauth::client(provider).is_some())
-            .collect()
+        self.engine()
+            .map(|engine| engine.oauth_providers())
+            .unwrap_or_default()
     }
 
     /// Tells the engine the computer just woke from sleep: it starts over on new
@@ -210,6 +210,52 @@ impl MailClient {
         self.shared
             .rt
             .run(accounts::add_account(self.engine()?, new, password, verify))
+            .await
+    }
+
+    /// Starts signing in to `provider` with OAuth: the frontend opens [`SignIn::url`] in
+    /// the browser, then waits with [`SignIn::finish`] for the browser to come back to a
+    /// listener on 127.0.0.1, or takes the address it was sent back to from the user
+    /// ([`SignIn::finish_with`]). `login_hint` fills in the address on the provider's
+    /// page. [`Error::NoOAuthClient`] for a provider not among
+    /// [`oauth_providers`](Self::oauth_providers).
+    pub async fn oauth_sign_in(
+        &self,
+        provider: OAuthProvider,
+        login_hint: Option<String>,
+    ) -> Result<SignIn> {
+        let engine = Arc::downgrade(&self.engine()?);
+        SignIn::begin(engine, self.shared.rt.handle(), provider, login_hint).await
+    }
+
+    /// Adds the account `grant` signed in to: the provider's servers, its login name as
+    /// the username, the user's name as the provider has it, sending as `email` (by
+    /// default the first of [`OAuthGrant::addresses`]). As
+    /// [`add_account`](Self::add_account) does, with the access token the sign-in handed
+    /// out; the servers turning that down is [`Error::SignInRejected`]. The keyring
+    /// holds the refresh token.
+    pub async fn add_oauth_account(
+        &self,
+        grant: OAuthGrant,
+        email: Option<String>,
+        verify: Verify,
+    ) -> Result<Account> {
+        self.shared
+            .rt
+            .run(oauth::add_account(self.engine()?, grant, email, verify))
+            .await
+    }
+
+    /// Signs the account in again with `grant`, after its sign-in was over
+    /// ([`Error::Reauthorize`], [`ServerProblem::needs_sign_in`]): the keyring gets the
+    /// new refresh token, and syncing and sending start again at once.
+    /// [`Error::InvalidInput`] if `grant` is for another provider or login name.
+    ///
+    /// [`ServerProblem::needs_sign_in`]: catmail_types::ServerProblem::needs_sign_in
+    pub async fn reauthorize(&self, account: AccountId, grant: OAuthGrant) -> Result<()> {
+        self.shared
+            .rt
+            .run(oauth::reauthorize(self.engine()?, account, grant))
             .await
     }
 

@@ -128,7 +128,7 @@
         "ErrorOut": {
           "properties": {
             "kind": {
-              "description": "`network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,\n`invalid`, `conflict`, `internal`.",
+              "description": "`network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs\nin again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,\n`not_found`, `invalid`, `conflict`, `internal`.",
               "type": "string"
             },
             "message": {
@@ -986,7 +986,7 @@
         "ErrorOut": {
           "properties": {
             "kind": {
-              "description": "`network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,\n`invalid`, `conflict`, `internal`.",
+              "description": "`network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs\nin again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,\n`not_found`, `invalid`, `conflict`, `internal`.",
               "type": "string"
             },
             "message": {
@@ -2010,7 +2010,7 @@
         "ErrorOut": {
           "properties": {
             "kind": {
-              "description": "`network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,\n`invalid`, `conflict`, `internal`.",
+              "description": "`network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs\nin again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,\n`not_found`, `invalid`, `conflict`, `internal`.",
               "type": "string"
             },
             "message": {
@@ -2253,7 +2253,7 @@
         "ErrorOut": {
           "properties": {
             "kind": {
-              "description": "`network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,\n`invalid`, `conflict`, `internal`.",
+              "description": "`network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs\nin again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,\n`not_found`, `invalid`, `conflict`, `internal`.",
               "type": "string"
             },
             "message": {
@@ -3326,7 +3326,7 @@
         "ErrorOut": {
           "properties": {
             "kind": {
-              "description": "`network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,\n`invalid`, `conflict`, `internal`.",
+              "description": "`network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs\nin again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,\n`not_found`, `invalid`, `conflict`, `internal`.",
               "type": "string"
             },
             "message": {
@@ -3546,7 +3546,7 @@
         "ErrorOut": {
           "properties": {
             "kind": {
-              "description": "`network`, `auth`, `over_limit`, `refused`, `out_of_sync`, `not_found`,\n`invalid`, `conflict`, `internal`.",
+              "description": "`network`, `auth`, `reauthorize` (the account's sign-in is over: the user signs\nin again in the app or the CLI), `over_limit`, `refused`, `out_of_sync`,\n`not_found`, `invalid`, `conflict`, `internal`.",
               "type": "string"
             },
             "message": {
