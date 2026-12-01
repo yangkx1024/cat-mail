@@ -8,11 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use catmail_core::test_support::local_server;
+use catmail_core::test_support::{PERSONAL_TENANT, local_client_secret, local_oauth_setup};
 use catmail_core::{
     AccountAuth, AccountId, Config, DraftBody, DraftContent, Error, ErrorKind, MailClient,
-    MemorySecrets, OAuthGrant, OAuthProvider, OAuthSetup, OutboxStatus, Registration, SecretStore,
-    SecretString, SignIn, Verify,
+    MemorySecrets, OAuthGrant, OAuthProvider, OutboxStatus, SecretStore, SecretString, SignIn,
+    Verify,
 };
 use catmail_testkit::{
     FakeGraph, FakeImap, FakeMailbox, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, browse,
@@ -32,9 +32,6 @@ const GRAPH: &str = "graph.microsoft.com";
 fn for_graph(form: &[(String, String)]) -> bool {
     form_value(form, "scope").is_some_and(|scope| scope.contains(GRAPH))
 }
-
-/// Microsoft's personal accounts' tenant.
-const PERSONAL: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 struct OAuthEnv {
     provider: OAuthProvider,
@@ -97,8 +94,7 @@ async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
     smtp.faults.auth_mechanisms = vec!["XOAUTH2"];
     let fake = FakeImap::start(state).await;
     let smtp = FakeSmtp::start(smtp).await;
-    let secret = (provider == OAuthProvider::Google).then_some("not-so-secret");
-    let endpoint = FakeTokenEndpoint::start("catmail", secret).await;
+    let endpoint = FakeTokenEndpoint::start("catmail", local_client_secret(provider)).await;
     {
         let mut state = endpoint.state();
         state.access_token = Some(TOKEN.into());
@@ -128,17 +124,13 @@ fn open(
     fake: &FakeImap,
     smtp: &FakeSmtp,
 ) -> MailClient {
-    let setup = OAuthSetup {
-        registration: Registration {
-            authorize_url: "https://login.example.com/authorize".into(),
-            token_url: endpoint.url().into(),
-            client_id: "catmail".into(),
-            client_secret: (provider == OAuthProvider::Google).then(|| "not-so-secret".into()),
-        },
-        imap: local_server(fake.port()),
-        smtp: local_server(smtp.port()),
-        graph: (provider == OAuthProvider::Microsoft).then(|| graph.url()),
-    };
+    let setup = local_oauth_setup(
+        provider,
+        endpoint.url(),
+        graph.url(),
+        fake.port(),
+        smtp.port(),
+    );
     MailClient::builder(Config::with_data_dir(dir.path()))
         .runtime(Handle::current())
         .secrets(secrets.clone())
@@ -307,12 +299,25 @@ async fn pasted_back_instead() {
         .unwrap();
     let back = env.endpoint.approve(sign_in.url());
     let forged = back.replace("state=", "state=x");
-    let err = sign_in.finish_with(&forged).await.unwrap_err();
+    let err = sign_in.paste(&forged).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Invalid, "{err:?}");
-    let grant = sign_in.finish_with(&back).await.unwrap();
+    sign_in.paste(&back).unwrap();
+    let grant = sign_in.finish().await.unwrap();
     assert_eq!(grant.username(), USER);
     let form = env.endpoint.state().requests[0].clone();
     assert_eq!(form_value(&form, "client_secret"), Some("not-so-secret"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_refusal_ends_the_sign_in() {
+    let env = oauth_env(OAuthProvider::Microsoft).await;
+    let sign_in = env.client.oauth_sign_in(env.provider, None).await.unwrap();
+    sign_in
+        .paste(&env.endpoint.decline(sign_in.url(), "access_denied"))
+        .unwrap();
+    let err = sign_in.finish().await.unwrap_err();
+    assert!(err.to_string().contains("access_denied"), "{err}");
+    assert!(env.endpoint.state().requests.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -595,7 +600,7 @@ async fn signing_in_again_sends_what_waited_for_it() {
 async fn a_personal_microsoft_account_offers_microsofts_addresses_it_sent_from_first() {
     let mut env = oauth_env(OAuthProvider::Microsoft).await;
     env.endpoint.state().id_claims =
-        format!(r#"{{"preferred_username":"{USER}","name":"Alice","tid":"{PERSONAL}"}}"#);
+        format!(r#"{{"preferred_username":"{USER}","name":"Alice","tid":"{PERSONAL_TENANT}"}}"#);
     env.graph.state().profile_emails = vec![USER.into(), "alice@outlook.com".into()];
     let sent = env.fake.state().mailbox_mut("Sent").append(
         b"From: Al <al@hotmail.com>\r\nTo: b@example.com\r\nSubject: hi\r\n\r\nhi\r\n",

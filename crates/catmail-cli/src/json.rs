@@ -81,6 +81,8 @@ pub(crate) struct JsonAccount {
     /// Its default identity's.
     display_name: Option<String>,
     username: String,
+    /// How it logs in: `password`, or `microsoft` or `google` (OAuth).
+    auth: &'static str,
     imap: JsonServer,
     /// Its default identity's.
     smtp: Option<JsonServer>,
@@ -102,6 +104,7 @@ impl JsonAccount {
             email: a.email.clone(),
             display_name: default.and_then(|i| i.display_name.clone()),
             username: a.username.clone(),
+            auth: a.auth.as_str(),
             imap: (&a.imap).into(),
             smtp: default.map(|i| (&i.smtp).into()),
             mode: a.mode.map(AccountMode::as_str),

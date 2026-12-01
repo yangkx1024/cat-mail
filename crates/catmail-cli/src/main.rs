@@ -135,6 +135,12 @@ async fn main() -> ExitCode {
     // for the hints some errors end with.
     if let Err(e) = &result {
         errln!("Error: {}", printable_text(&format!("{e:#}")));
+        let kind = e
+            .chain()
+            .find_map(|e| e.downcast_ref::<catmail_core::Error>());
+        if let Some(hint) = kind.and_then(|e| output::reauth_hint(e.kind(), None)) {
+            errln!("{hint}");
+        }
     }
     ExitCode::from(exit::code(&result, output::stdout_closed()))
 }

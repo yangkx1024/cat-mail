@@ -12,7 +12,7 @@ use clap::Subcommand;
 use crate::cmd::ops::save_to_server;
 use crate::exit::{Exit, Outcome};
 use crate::json::{self, JsonOutboxEntry};
-use crate::output::{errln, outln, print_outbox, printable};
+use crate::output::{errln, outln, print_outbox, printable, reauth_hint};
 
 #[derive(Subcommand)]
 pub(crate) enum OutboxCommand {
@@ -176,9 +176,12 @@ fn report(entry: &OutboxEntry, blocked: Option<&ReportedError>, json: bool) -> R
             return Ok(());
         }
         OutboxStatus::Queued | OutboxStatus::Sending if let Some(e) = blocked => format!(
-            "can't send: {}\nThe message waits in the outbox; `catmail outbox flush` sends it \
-             once the account works, `catmail outbox cancel {id}` makes it a draft again.",
-            printable(&e.message)
+            "can't send: {}\n{}The message waits in the outbox; `catmail outbox flush` sends \
+             it once the account works, `catmail outbox cancel {id}` makes it a draft again.",
+            printable(&e.message),
+            reauth_hint(e.kind, Some(entry.account_id))
+                .map(|h| format!("{h}. "))
+                .unwrap_or_default()
         ),
         OutboxStatus::Queued | OutboxStatus::Sending => format!(
             "not sent yet: {error}\n`catmail outbox flush` tries again; \

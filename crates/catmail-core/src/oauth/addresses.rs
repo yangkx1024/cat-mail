@@ -19,11 +19,9 @@ use crate::Result;
 use crate::drafts::addresses::check_address;
 use crate::engine::Engine;
 use crate::engine::connection::login;
-use crate::engine::oauth::GRAPH_SCOPE;
+use crate::engine::oauth::{GRAPH_SCOPE, PERSONAL_TENANT};
 use crate::send::find_sent;
 
-/// The tenant Microsoft's personal accounts sign in through: an ID token's `tid`.
-const PERSONAL_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 /// How long each place has to answer.
 const LOOKUP: Duration = Duration::from_secs(20);
 /// How many of the latest messages in Sent are read.

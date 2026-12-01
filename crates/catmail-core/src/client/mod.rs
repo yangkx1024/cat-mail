@@ -216,7 +216,7 @@ impl MailClient {
     /// Starts signing in to `provider` with OAuth, for an account to be added: the
     /// frontend opens [`SignIn::url`] in the browser, then waits with [`SignIn::finish`]
     /// for the browser to come back to a listener on 127.0.0.1, or takes the address it
-    /// was sent back to from the user ([`SignIn::finish_with`]). What comes of it has the
+    /// was sent back to from the user ([`SignIn::paste`]). What comes of it has the
     /// addresses the account can send as ([`OAuthGrant::addresses`]). `login_hint` fills
     /// in the address on the provider's page. [`Error::NoOAuthClient`] for a provider not
     /// among [`oauth_providers`](Self::oauth_providers).

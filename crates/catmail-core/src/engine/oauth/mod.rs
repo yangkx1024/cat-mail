@@ -34,6 +34,8 @@ macro_rules! graph_scope {
 const MICROSOFT_MAIL_SCOPE: &str = microsoft_mail_scope!();
 pub(crate) const GRAPH_SCOPE: &str = graph_scope!();
 /// Both, agreed to at once on the authorization page.
+/// The tenant Microsoft's personal accounts sign in through: an ID token's `tid`.
+pub(crate) const PERSONAL_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const MICROSOFT_SCOPE: &str = concat!(microsoft_mail_scope!(), " ", graph_scope!());
 const GOOGLE_SCOPE: &str = "https://mail.google.com/ openid email profile";
 
