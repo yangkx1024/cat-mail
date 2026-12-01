@@ -99,7 +99,9 @@ fn candidates(username: &str, personal: bool, sent: &[String], graphed: &Graphed
 }
 
 /// An address at one of Microsoft's own domains for personal accounts: outlook.com,
-/// hotmail.co.uk, live.fr, msn.com and their like.
+/// hotmail.co.uk, live.fr, msn.com and their like. By the name alone: the candidates are
+/// the account's own addresses, and one at someone else's `outlook.` domain is the
+/// user's to pass over.
 fn microsofts(address: &str) -> bool {
     let Some((_, domain)) = address.rsplit_once('@') else {
         return false;
@@ -180,7 +182,8 @@ async fn from_sent(
         Ok(senders.into_iter().map(|address| address.email).collect())
     };
     let read: Result<Vec<String>> = read.await;
-    session.logout().await;
+    // Not waited for: what was read is the lookup's, whenever the server says goodbye.
+    tokio::spawn(session.logout());
     read
 }
 

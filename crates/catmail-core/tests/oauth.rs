@@ -727,3 +727,21 @@ async fn signing_in_again_doesnt_look_for_addresses() {
         .unwrap();
     assert!(matches!(err, Error::AccountNotFound(_)), "{err:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_sent_had_isnt_lost_to_a_logout_never_answered() {
+    let env = oauth_env(OAuthProvider::Microsoft).await;
+    env.graph.state().fail = Some(503);
+    let _logout = {
+        let mut fake = env.fake.state();
+        fake.mailbox_mut("Sent").append(
+            b"From: al@contoso.com\r\nTo: b@example.com\r\nSubject: hi\r\n\r\nhi\r\n",
+            &[],
+        );
+        fake.hold("LOGOUT")
+    };
+    let grant = tokio::time::timeout(Duration::from_secs(10), env.sign_in())
+        .await
+        .expect("not waiting for LOGOUT");
+    assert_eq!(grant.addresses(), ["al@contoso.com", USER]);
+}

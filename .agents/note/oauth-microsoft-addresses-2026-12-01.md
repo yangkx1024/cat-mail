@@ -23,6 +23,11 @@
 - **个人还是工作账户看 `tid`**：个人账户的租户固定。个人账户读 beta 的 `/me/profile/emails`，只留微软自家域名
   （outlook、hotmail、live、windowslive、msn 开头的域）；工作账户读 v1.0 `/me` 的 `mail` 和 `proxyAddresses`，读到
   `smtp:` 项就只留其中的，`SMTP:` 是主地址。
+- **微软自家域名只看域名的第一段**（outlook、hotmail、live、windowslive、msn）：候选都来自账户自己（登录名、
+  Microsoft 登记的别名、自己发过的信），用户恰好有一个别人家 `outlook.` / `live.xx` 域下的地址太少见；完整的
+  白名单 Microsoft 没有公开，漏掉真别名比多一个怪候选更糟（codex 审查提过，决定不改）。
+- **LOGOUT 不等**：读完 From 就交出结果，LOGOUT 另起任务发；原先它在 20 秒的时限里，服务器不回 LOGOUT 时已经
+  读到的地址也一起丢了（codex 审查发现）。
 - **顺序即预选**：已发送里最近用过的、登录名、Graph 的（主地址在前），去重、过滤后第一个就是预选。合成是纯函数
   （`candidates`），单元测试覆盖两种账户。
 - **已发送**和发信存副本用同一个找法（`send::find_sent`）。只取最近 50 封的 From：新的
@@ -43,5 +48,6 @@
   （`TokenState::id_claims`）。
 - 测试：proto 读两种答复和失败的分类；core 的个人账户（已发送最近用过的在前、别家地址滤掉、不改已读、留下换掉的
   refresh token 以后还能刷新）、工作账户（只留 Exchange 的地址、主地址在前）、Graph 失败时只有登录名、Google 不碰
-  Graph、重新登录不找（不换 Graph 的 token、不读已发送），不是 OAuth 的账户不能 `oauth_sign_in_again`。
+  Graph、重新登录不找（不换 Graph 的 token、不读已发送），不是 OAuth 的账户不能 `oauth_sign_in_again`；
+  服务器不回 LOGOUT 时已读到的地址照样在（假服务器拦住 LOGOUT）。
 - 文档：`oauth.md`（状态、Graph、实现）、`protocol.md`、`architecture.md`、`AGENTS.md` 的 crate 表。

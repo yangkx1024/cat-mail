@@ -149,7 +149,7 @@ SPF、DKIM、DMARC 都是 PASS（实测）；这个从没发过信的地址在 G
 - **已发送**：拿到 token 后用 IMAP 登录一次，读带 `\Sent` 标记的文件夹里最近 50 封信的 `From`
   （`BODY.PEEK[HEADER.FIELDS (FROM)]`，不改已读状态）。用户在 Outlook 网页版或 App 里发过信，这里就是他
   实际在用的地址。不要额外权限、接口稳定；新账户这里是空的。
-- **过滤**：个人账户只留微软自家域名（outlook.com、hotmail.*、live.*、msn.com 等）的地址，别的经 Exchange
+- **过滤**：个人账户只留微软自家域名（outlook.com、hotmail.*、live.*、msn.com 等，按域名的第一段认）的地址，别的经 Exchange
   发出会像上面那样进垃圾邮件，也顺带滤掉了以前用错的地址从"已发送"里带来的候选。工作账户读到了
   `proxyAddresses` 就只留其中的，读不到就不滤。
 - **预选**：已发送里最近用过的；没有就登录名（在候选里的话）；再没有就主地址（知道的话）或第一个。另有一项
