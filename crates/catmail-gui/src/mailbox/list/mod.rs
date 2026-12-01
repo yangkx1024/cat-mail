@@ -268,14 +268,10 @@ fn follow_selection(list: ElementRef) {
                     _ if open => (0.5, 0.0),
                     _ => return None,
                 };
-                Some(Place {
-                    index: ix as u32,
-                    position,
-                    offset,
-                })
+                Some((ix as u32, position, offset))
             });
-            if let Some(place) = place {
-                place.scroll(list);
+            if let Some((ix, position, offset)) = place {
+                list.scroll_to_index(ix, Percentage(position), px(offset), false);
             }
             // The switch's commit gone, rows read again may glide.
             next_frame().await;
@@ -283,51 +279,12 @@ fn follow_selection(list: ElementRef) {
                 return;
             }
             motion::still_rows(false);
-            if let Some(place) = place {
-                hold(list, place).await;
-            }
-            if !current() {
-                return;
-            }
             if open {
                 // Then the pane in, beside the list in its new shape.
                 local::<PaneOpen>().set(PaneOpen(true));
             }
         });
     });
-}
-
-/// Where [`follow_selection`] puts the row it keeps in place: `scroll_to_index`'s
-/// arguments.
-#[derive(Clone, Copy)]
-struct Place {
-    index: u32,
-    position: f32,
-    offset: f32,
-}
-
-impl Place {
-    fn scroll(self, list: ElementRef) {
-        list.scroll_to_index(
-            self.index,
-            Percentage(self.position),
-            px(self.offset),
-            false,
-        );
-    }
-}
-
-/// Scrolls the list to `place` again for the two frames after [`follow_selection`] did,
-/// before the pane slides in: nsh 0.7 makes a scroll to a row a plain offset with the
-/// sizes it knows in that commit, and on macOS the row can still end up elsewhere a frame
-/// later: a row opened near the bottom, the list scrolled a little first, showed 124 to
-/// 180 points higher, the list reporting the scroll position it was sent to. Each scroll
-/// sends the offset again, from the sizes known then. Nothing moves when it is there.
-async fn hold(list: ElementRef, place: Place) {
-    for _ in 0..2 {
-        place.scroll(list);
-        next_frame().await;
-    }
 }
 
 /// Puts the rows under the days of the user's zone again when it changes, and when a day
