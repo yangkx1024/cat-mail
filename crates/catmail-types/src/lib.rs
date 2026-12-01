@@ -19,8 +19,8 @@ mod search;
 mod sync;
 
 pub use account::{
-    Account, AccountMode, AccountOverview, AccountStatus, Identity, NewAccount, NewIdentity,
-    Security, SendProblem, ServerConfig, ServerProblem,
+    Account, AccountAuth, AccountMode, AccountOverview, AccountStatus, Identity, NewAccount,
+    NewIdentity, OAuthProvider, Security, SendProblem, ServerConfig, ServerProblem,
 };
 pub use draft::{
     Answer, Attribution, Draft, DraftAttachment, DraftBody, DraftChanges, DraftContent,

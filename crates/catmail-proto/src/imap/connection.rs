@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::command::{Command, Literals};
 use super::framing::{Framer, MAX_RESPONSE};
 use super::{Error, Result};
+use crate::credentials::Sasl;
 
 pub(crate) use crate::Stream;
 use crate::net::with_timeout;
@@ -354,28 +355,25 @@ impl Connection {
         }
     }
 
-    /// Runs `AUTHENTICATE <mechanism>`, answering the first challenge with `initial`.
-    /// A rejection becomes [`Error::AuthFailed`].
-    pub async fn authenticate(
-        &mut self,
-        mechanism: &str,
-        initial: Zeroizing<Vec<u8>>,
-    ) -> Result<Response> {
+    /// Runs `AUTHENTICATE` with `sasl`: its initial response to the first challenge, and
+    /// [`Sasl::after_refusal`] to any later one. A rejection becomes
+    /// [`Error::AuthFailed`].
+    pub async fn authenticate(&mut self, sasl: Sasl) -> Result<Response> {
         let tag = self.next_tag()?;
-        self.write(&[format!("{tag} AUTHENTICATE {mechanism}\r\n")])
+        self.write(&[format!("{tag} AUTHENTICATE {}\r\n", sasl.mechanism)])
             .await?;
-        let mut initial = Some(initial);
+        let mut initial = Some(&sasl.initial);
         // Nothing in the answer is authoritative, so unparsable responses don't matter.
         let mut response = Response::default();
         loop {
             let raw = self.next_response(true).await?;
             match self.step(&raw, &tag, "AUTHENTICATE", &mut response, Mode::Command)? {
                 Step::Continue => {
-                    // A second challenge means the server didn't take the answer; cancel
-                    // and let it send the tagged NO.
+                    // A second challenge means the server didn't take the answer; it
+                    // sends the tagged NO once answered.
                     let answer = match initial.take() {
-                        Some(data) => Zeroizing::new(STANDARD.encode(&*data).into_bytes()),
-                        None => Zeroizing::new(b"*".to_vec()),
+                        Some(data) => Zeroizing::new(STANDARD.encode(&**data).into_bytes()),
+                        None => Zeroizing::new(sasl.after_refusal().as_bytes().to_vec()),
                     };
                     self.write(&[&answer[..], &b"\r\n"[..]]).await?;
                 }

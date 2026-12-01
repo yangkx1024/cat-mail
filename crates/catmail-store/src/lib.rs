@@ -335,7 +335,8 @@ pub(crate) mod test_util {
     use std::collections::HashMap;
 
     use catmail_types::{
-        AccountId, FolderId, FolderKind, FolderRole, MessageId, NewAccount, Security, ServerConfig,
+        AccountAuth, AccountId, FolderId, FolderKind, FolderRole, MessageId, NewAccount, Security,
+        ServerConfig,
     };
     use tempfile::TempDir;
 
@@ -391,7 +392,7 @@ pub(crate) mod test_util {
             smtp: server,
         };
         store
-            .write(|db| db.insert_account(&new, &format!("key:{email}")))
+            .write(|db| db.insert_account(&new, AccountAuth::Password, &format!("key:{email}")))
             .unwrap()
             .id
     }

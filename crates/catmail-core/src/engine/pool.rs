@@ -291,10 +291,7 @@ mod tests {
             let mut session = Session::connect(&server, &tls, Duration::from_secs(10))
                 .await
                 .unwrap();
-            let credentials = Credentials {
-                username: "alice".into(),
-                password: "pw".into(),
-            };
+            let credentials = Credentials::password("alice", "pw".into());
             session.login(&credentials).await.unwrap();
             session.examine(name).await.unwrap();
             session

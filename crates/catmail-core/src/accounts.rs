@@ -9,7 +9,8 @@ use catmail_proto::Credentials;
 use catmail_proto::imap::Session;
 use catmail_store::{Db, SmtpAnnounced};
 use catmail_types::{
-    Account, AccountId, Event, Identity, IdentityId, NewAccount, NewIdentity, ServerConfig,
+    Account, AccountAuth, AccountId, Event, Identity, IdentityId, NewAccount, NewIdentity,
+    ServerConfig,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -84,7 +85,7 @@ pub(crate) async fn add_account(
         move || {
             storage.insert_with_secret("account", &new.email, &password, |key| {
                 storage.write(|db| {
-                    let account = db.insert_account(&new, key)?;
+                    let account = db.insert_account(&new, AccountAuth::Password, key)?;
                     announced.record(db, account.id)?;
                     if let Some(own) = db.identities().default_of(account.id)?
                         && let Some(smtp) = smtp
@@ -242,10 +243,7 @@ async fn check_account(
     new: &NewAccount,
     password: &SecretString,
 ) -> Result<(SmtpAnnounced, Session)> {
-    let credentials = Credentials {
-        username: new.username.clone(),
-        password: password.clone(),
-    };
+    let credentials = Credentials::password(new.username.clone(), password.clone());
     // IMAP's failure is the one to report if both fail, and once it has failed SMTP's
     // answer isn't waited for.
     let mut imap = std::pin::pin!(connection::login(engine, &new.imap, &credentials));
@@ -268,10 +266,7 @@ async fn check_identity(
     new: &NewIdentity,
     password: &SecretString,
 ) -> Result<SmtpAnnounced> {
-    let credentials = Credentials {
-        username: new.username.clone(),
-        password: password.clone(),
-    };
+    let credentials = Credentials::password(new.username.clone(), password.clone());
     check_smtp(engine, &new.smtp, &credentials).await
 }
 

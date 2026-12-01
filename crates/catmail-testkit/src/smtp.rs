@@ -1,8 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -10,6 +8,7 @@ use tokio::task::JoinHandle;
 
 use crate::TestCert;
 use crate::imap::LoggedCommand;
+use crate::sasl;
 use crate::tls::{Stream, TlsMode, lock};
 
 /// A message the fake server accepted (or took in before dropping the connection).
@@ -27,8 +26,12 @@ pub struct SmtpFaults {
     /// Greet this many connections with `421` and close them, as a server that is down
     /// for maintenance does.
     pub unavailable: usize,
-    /// Offered after EHLO; empty means no AUTH at all.
+    /// Offered after EHLO; empty means no AUTH at all. `XOAUTH2` takes the password as
+    /// the one valid access token.
     pub auth_mechanisms: Vec<&'static str>,
+    /// Refuse a wrong XOAUTH2 token as Gmail does: first `334` with the reason as JSON,
+    /// which wants an empty answer, then 535. Without it, 535 at once.
+    pub xoauth2_challenge: bool,
     /// Reject every login (535).
     pub reject_login: bool,
     /// Advertise `SIZE <n>` and refuse bigger messages.
@@ -66,6 +69,7 @@ impl Default for SmtpFaults {
         Self {
             unavailable: 0,
             auth_mechanisms: vec!["PLAIN", "LOGIN"],
+            xoauth2_challenge: false,
             reject_login: false,
             size_limit: None,
             no_8bitmime: false,
@@ -253,25 +257,42 @@ async fn serve(
             "AUTH" => {
                 let (mechanism, initial) = arg.split_once(' ').unwrap_or((arg, ""));
                 let ok = match mechanism.to_ascii_uppercase().as_str() {
-                    "PLAIN" => {
+                    m @ ("PLAIN" | "XOAUTH2")
+                        if m == "PLAIN" || lock(&state).faults.auth_mechanisms.contains(&m) =>
+                    {
                         let initial = if initial.is_empty() {
                             io.get_mut().write_all(b"334 \r\n").await?;
                             read_line(&mut io).await?.unwrap_or_default()
                         } else {
                             initial.to_owned()
                         };
-                        let decoded = decode(&initial);
-                        let parts: Vec<&[u8]> = decoded.split(|&b| b == 0).collect();
-                        let st = lock(&state);
-                        parts.len() == 3
-                            && parts[1] == st.username.as_bytes()
-                            && parts[2] == st.password.as_bytes()
+                        let (ok, challenge) = {
+                            let st = lock(&state);
+                            let response = sasl::decode(&initial);
+                            let ok = sasl::accepts(m, &response, &st.username, &st.password);
+                            (ok, m == "XOAUTH2" && st.faults.xoauth2_challenge)
+                        };
+                        if !ok && challenge {
+                            let reason = sasl::xoauth2_refusal();
+                            io.get_mut()
+                                .write_all(format!("334 {reason}\r\n").as_bytes())
+                                .await?;
+                            let answer = read_line(&mut io).await?.unwrap_or_default();
+                            if !answer.is_empty() {
+                                // Taken as another AUTH answer, not a command.
+                                io.get_mut()
+                                    .write_all(b"501 5.5.2 Cannot Decode response\r\n")
+                                    .await?;
+                                continue;
+                            }
+                        }
+                        ok
                     }
                     "LOGIN" => {
                         io.get_mut().write_all(b"334 VXNlcm5hbWU6\r\n").await?;
-                        let user = decode(&read_line(&mut io).await?.unwrap_or_default());
+                        let user = sasl::decode(&read_line(&mut io).await?.unwrap_or_default());
                         io.get_mut().write_all(b"334 UGFzc3dvcmQ6\r\n").await?;
-                        let pass = decode(&read_line(&mut io).await?.unwrap_or_default());
+                        let pass = sasl::decode(&read_line(&mut io).await?.unwrap_or_default());
                         let st = lock(&state);
                         user == st.username.as_bytes() && pass == st.password.as_bytes()
                     }
@@ -428,8 +449,4 @@ fn param<'a>(arg: &'a str, name: &str) -> Option<&'a str> {
         let (key, value) = p.split_once('=')?;
         key.eq_ignore_ascii_case(name).then_some(value)
     })
-}
-
-fn decode(line: &str) -> Vec<u8> {
-    BASE64_STANDARD.decode(line.trim()).unwrap_or_default()
 }

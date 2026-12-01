@@ -1,9 +1,9 @@
 //! Accounts, folders and messages for the models' tests.
 
 use catmail_core::{
-    Account, AccountId, AccountMode, AccountOverview, AccountStatus, Flags, Folder, FolderId,
-    FolderKind, FolderRole, MessageId, MessageSummary, OutboxEntry, OutboxId, OutboxStatus,
-    Security, ServerConfig,
+    Account, AccountAuth, AccountId, AccountMode, AccountOverview, AccountStatus, Flags, Folder,
+    FolderId, FolderKind, FolderRole, MessageId, MessageSummary, OutboxEntry, OutboxId,
+    OutboxStatus, Security, ServerConfig,
 };
 
 use crate::mailbox::AccountEntry;
@@ -77,6 +77,7 @@ pub fn overview(id: i64, folders: Vec<Folder>) -> AccountOverview {
             email: format!("user{id}@example.com"),
             username: format!("user{id}"),
             imap: server,
+            auth: AccountAuth::Password,
             mode: Some(AccountMode::Standard),
             gmail_server: false,
             created_at: 0,

@@ -21,20 +21,25 @@ fn server(port: u16, security: Security) -> ServerConfig {
 }
 
 fn creds(password: &str) -> Credentials {
-    Credentials {
-        username: "alice".into(),
-        password: password.into(),
-    }
+    Credentials::password("alice", password.into())
 }
 
 fn no_tls() -> TlsConfig {
     TlsConfig::with_roots_only([]).unwrap()
 }
 
-async fn login(fake: &FakeImap) -> Session {
-    let mut session = Session::connect(&server(fake.port(), Security::Plain), &no_tls(), TIMEOUT)
+fn bearer(token: &str) -> Credentials {
+    Credentials::bearer("alice@example.com", token.into())
+}
+
+async fn connect(fake: &FakeImap) -> Session {
+    Session::connect(&server(fake.port(), Security::Plain), &no_tls(), TIMEOUT)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn login(fake: &FakeImap) -> Session {
+    let mut session = connect(fake).await;
     session.login(&creds("pw")).await.unwrap();
     session
 }
@@ -291,6 +296,59 @@ async fn authenticate_plain_and_non_ascii_login() {
         .await
         .unwrap();
     session.login(&creds("密码 \"pw\"")).await.unwrap();
+}
+
+#[tokio::test]
+async fn xoauth2_logs_in_with_an_access_token() {
+    let mut state = ServerState::new("alice@example.com", "token");
+    state.faults.auth_plain = true;
+    state.faults.auth_xoauth2 = true;
+    let fake = FakeImap::start(state).await;
+    let mut session = connect(&fake).await;
+    session.login(&bearer("token")).await.unwrap();
+    session.examine("INBOX").await.unwrap();
+    let log = fake.state().log.clone();
+    assert!(
+        log.iter().any(|c| c.line.ends_with("AUTHENTICATE XOAUTH2")),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|c| c.line.contains("PLAIN")), "{log:?}");
+}
+
+#[tokio::test]
+async fn xoauth2_refusals_end_in_no() {
+    // Exchange refuses at once; Gmail first sends the reason in a challenge, which an
+    // empty answer gets past (a cancel would end in BAD, without the reason).
+    for challenge in [false, true] {
+        let mut state = ServerState::new("alice@example.com", "token");
+        state.faults.auth_xoauth2 = true;
+        state.faults.xoauth2_challenge = challenge;
+        let fake = FakeImap::start(state).await;
+        let mut session = connect(&fake).await;
+        let err = session.login(&bearer("expired")).await.unwrap_err();
+        match &err {
+            Error::AuthFailed(text) => assert!(text.contains("Invalid credentials"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_needs_xoauth2() {
+    let mut state = ServerState::new("alice@example.com", "token");
+    state.faults.auth_plain = true;
+    let fake = FakeImap::start(state).await;
+    let mut session = connect(&fake).await;
+    let err = session.login(&bearer("token")).await.unwrap_err();
+    assert!(matches!(err, Error::Unsupported("XOAUTH2")), "{err:?}");
+    assert!(
+        !fake
+            .state()
+            .log
+            .iter()
+            .any(|c| c.line.contains("AUTHENTICATE")),
+        "the token isn't sent any other way"
+    );
 }
 
 #[tokio::test]

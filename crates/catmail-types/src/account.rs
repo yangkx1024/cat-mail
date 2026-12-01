@@ -101,6 +101,73 @@ impl FromStr for AccountMode {
     }
 }
 
+/// A provider an account can sign in to with OAuth 2.0 (see `docs/architecture/oauth.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OAuthProvider {
+    /// Outlook.com and Microsoft 365.
+    Microsoft,
+    /// Gmail and Google Workspace.
+    Google,
+}
+
+impl OAuthProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Microsoft => "microsoft",
+            Self::Google => "google",
+        }
+    }
+}
+
+/// How an account logs in to its IMAP server, and its first identity to the SMTP server.
+/// Either way the keyring entry `accounts.secret_key` holds its secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountAuth {
+    /// With a password (or an app password): the keyring holds it.
+    Password,
+    /// With the provider's access tokens (SASL XOAUTH2): the keyring holds the refresh
+    /// token they come from.
+    OAuth(OAuthProvider),
+}
+
+impl FromStr for OAuthProvider {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "microsoft" => Ok(Self::Microsoft),
+            "google" => Ok(Self::Google),
+            other => Err(format!("unknown OAuth provider `{other}`")),
+        }
+    }
+}
+
+impl AccountAuth {
+    /// As stored: `password`, or the provider's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::OAuth(provider) => provider.as_str(),
+        }
+    }
+}
+
+impl FromStr for AccountAuth {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "password" => Ok(Self::Password),
+            other => other
+                .parse()
+                .map(Self::OAuth)
+                .map_err(|_| format!("unknown way to log in `{other}`")),
+        }
+    }
+}
+
 /// A mailbox on an IMAP server. What it sends as, and through which SMTP server, are its
 /// [`Identity`]s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +178,7 @@ pub struct Account {
     /// but not always the email address.
     pub username: String,
     pub imap: ServerConfig,
+    pub auth: AccountAuth,
     /// As found when its mailboxes were last listed, by a sync; `None` until the first.
     pub mode: Option<AccountMode>,
     /// The server is Gmail's (X-GM-EXT-1), as found when last connected to (logging in
@@ -282,12 +350,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn auth_round_trips_through_its_text() {
+        for auth in [
+            AccountAuth::Password,
+            AccountAuth::OAuth(OAuthProvider::Microsoft),
+            AccountAuth::OAuth(OAuthProvider::Google),
+        ] {
+            assert_eq!(auth.as_str().parse(), Ok(auth));
+        }
+        assert!("oauth".parse::<AccountAuth>().is_err());
+    }
+
     fn account(gmail_server: bool) -> Account {
         Account {
             id: AccountId(1),
             email: "alice@gmail.com".into(),
             username: "alice@gmail.com".into(),
             imap: server("imap.gmail.com"),
+            auth: AccountAuth::Password,
             mode: None,
             gmail_server,
             created_at: 0,

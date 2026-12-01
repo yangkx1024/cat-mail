@@ -26,8 +26,12 @@ CREATE TABLE accounts (
     imap_host     TEXT    NOT NULL,
     imap_port     INTEGER NOT NULL,
     imap_security TEXT    NOT NULL,
-    -- Keyring entry holding the password. Random and globally unique; written before
-    -- the row exists, so anyone who sees the row also sees the secret.
+    -- How it logs in (AccountAuth): password, or the OAuth provider (microsoft | google)
+    -- whose access tokens it logs in with.
+    auth          TEXT    NOT NULL DEFAULT 'password',
+    -- Keyring entry holding the password, or the provider's refresh token. Random and
+    -- globally unique; written before the row exists, so anyone who sees the row also
+    -- sees the secret.
     secret_key    TEXT    NOT NULL UNIQUE,
     -- The largest message the IMAP server said it takes in APPEND (RFC 7889) when last
     -- connected to, which limits a draft's attachments (the copies in Drafts and Sent).

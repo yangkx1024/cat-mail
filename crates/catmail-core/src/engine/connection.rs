@@ -13,7 +13,7 @@ use catmail_proto::imap::{Session, TextSearch};
 use catmail_proto::{Credentials, smtp};
 use catmail_store::{Db, DraftSnapshot, SmtpAnnounced};
 use catmail_types::{Account, AccountId, Address, DraftId, Event, IdentityId, ServerConfig};
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 
 use crate::engine::Engine;
 use crate::task::blocking;
@@ -215,18 +215,19 @@ pub(crate) async fn smtp_logins(
                 }
             },
         };
-        let (server, username) = (sending.identity.smtp, sending.identity.username);
+        let server = sending.identity.smtp;
+        let credentials = Credentials::password(sending.identity.username, password);
         let shared = logins.iter_mut().flatten().find(|login| {
             login.server == server
-                && login.credentials.username == username
-                && login.credentials.password.expose_secret() == password.expose_secret()
+                && login.credentials.username == credentials.username
+                && login.credentials.secret == credentials.secret
         });
         match shared {
             Some(login) => login.identities.push((send_as, sending.smtp)),
             None => logins.push(Ok(SmtpLogin {
                 identities: vec![(send_as, sending.smtp)],
                 server,
-                credentials: Credentials { username, password },
+                credentials,
             })),
         }
     }
@@ -270,10 +271,7 @@ async fn account_credentials(
         .await?
         .ok_or_else(|| Error::AccountNotFound(account_id.to_string()))?;
     let password = password(engine, secret_key, &account.email).await?;
-    let credentials = Credentials {
-        username: account.username.clone(),
-        password,
-    };
+    let credentials = Credentials::password(account.username.clone(), password);
     Ok((account, credentials, recorded))
 }
 

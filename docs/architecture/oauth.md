@@ -2,7 +2,8 @@
 
 [← 架构](../architecture.md)
 
-> 状态：设计，尚未实现（#433）。实现之前先做第 0 步的实测，结论可能改动下面带"待实测"的地方。
+> 状态：设计，实现中（#433）。已实现：`accounts.auth`、`Credentials` 的 `Secret::Bearer`、IMAP 和 SMTP 的
+> XOAUTH2。其余尚未实现；第 0 步的实测可能改动下面带"待实测"的地方。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
 Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个人账户和 Google Workspace 账户。登录之后
@@ -140,8 +141,8 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
   在第一个 `+` 后回初始应答；不必用 SASL-IR。
 - **失败时的第二个挑战**：Gmail 失败时先回 `+ <base64 json>`，按 XOAUTH2 的约定客户端回一个空行，服务器才
   回 tagged NO；Exchange 直接回 NO。现有代码对第二个挑战回 `*`（取消），Gmail 会回 BAD，原因就丢了。
-  所以 `authenticate` 加一个参数，说明第二个挑战回什么：XOAUTH2 回空行，PLAIN 照旧回 `*`。那段 JSON 记
-  debug 日志。
+  所以第二个挑战的回答跟着机制走：XOAUTH2 回空行，PLAIN 照旧回 `*`（`credentials.rs` 的
+  `Sasl::after_refusal`，IMAP 和 SMTP 共用）。
 - **SMTP**：`AUTH XOAUTH2 <初始应答>`，235 成功。回 334（带错误 JSON 的挑战）就发一个空行，拿到 535。
   4xx 照旧当作暂时失败。
 - `535 5.7.139 ... SmtpClientAuthentication is disabled`（Microsoft）这类拒绝，重新登录也解决不了，要管理员
