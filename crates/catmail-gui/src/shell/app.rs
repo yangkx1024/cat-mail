@@ -141,8 +141,9 @@ pub(super) fn Catmail() -> impl IntoElement {
     // The app decides, once its last window is gone, and before quitting: the composers
     // save what they hold first.
     set_quit_mode(QuitMode::Explicit);
-    // A logout waits for them too, and a composer that can't close calls it off. ⚠️ On
-    // macOS only: nsh asks only there (longbridge/nsh#3669).
+    // A logout waits for them too, and a composer that can't close calls it off: on macOS
+    // and Windows, and on Linux where a session manager asks the apps first (the portal's
+    // or GNOME's; longbridge/nsh#3669).
     nsh_core::element::desktop::set_quit_request_options(
         nsh_core::desktop::QuitRequestOptions::default().system(true),
     );

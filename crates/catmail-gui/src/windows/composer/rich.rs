@@ -487,7 +487,7 @@ mod tests {
         paste(
             &rich,
             &format!(
-                r#"<p>Hi {pixel}<img src="cid:a@catmail"><img src="cid:other@x"><img src="catmail-image:3/cid/a%40b"><img src="file:///Users/me/a.png"><img src="/Users/me/a.png"><img src="data:image/png;base64,aGk="></p>"#
+                r#"<p>Hi {pixel}<img src="cid:a@catmail"><img src="cid:other@x"><img src="catmail-image://app/3/cid/a%40b"><img src="file:///Users/me/a.png"><img src="/Users/me/a.png"><img src="data:image/png;base64,aGk="></p>"#
             ),
         );
         let data = "data:image/png;base64,aGk=";

@@ -1,6 +1,6 @@
 //! The pages the reader's one web view shows, one after another, and their images: the
 //! open message's inline parts as they load, and its remote images, cached or asked for.
-//! A page refers to them by URLs of the reader's own scheme ([`IMAGE_SCHEME`]), and the
+//! A page refers to them by URLs of the reader's own scheme ([`IMAGE_SCHEME`](super::IMAGE_SCHEME)), and the
 //! web view asks the reader for each, answered once the image is here (where the web
 //! view needs it, a few at a time: [`pacer`](super::pacer)). A page shown never loads
 //! again for them (it would lose its place), and its images are never copied into a
@@ -11,13 +11,15 @@ use std::collections::HashMap;
 use catmail_core::html::{Image, RemoteImage, Served, ServedImage};
 
 use super::pacer::Pacer;
-use super::page::{Appearance, IMAGE_SCHEME, blank_page, body_page};
+use super::page::{Appearance, IMAGE_ORIGIN, blank_page, body_page};
 
 /// The page that asks for `url`, and what it asks for; `None` for a URL the reader didn't
-/// write.
+/// write: `catmail-image://app/<page>/<path>` ([`IMAGE_SCHEME`](super::IMAGE_SCHEME)).
 fn image_of(url: &str) -> Option<(u64, ServedImage)> {
-    let rest = url.strip_prefix(IMAGE_SCHEME)?.strip_prefix(':')?;
-    let (page, path) = rest.split_once('/')?;
+    let (page, path) = url.strip_prefix(IMAGE_ORIGIN)?.split_once('/')?;
+    if !page.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     Some((page.parse().ok()?, ServedImage::from_path(path)?))
 }
 
@@ -279,6 +281,7 @@ impl RemoteImages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::html::IMAGE_SCHEME;
     use crate::html::page::tests::light;
 
     fn png(bytes: &[u8]) -> Image {
@@ -322,9 +325,9 @@ mod tests {
         assert_eq!(
             image_urls(&page),
             [
-                "catmail-image:2/cid/logo%40x",
-                "catmail-image:2/remote/https%3A%2F%2Fx%2Fa.gif",
-                "catmail-image:2/cid/logo%40x",
+                "catmail-image://app/2/cid/logo%40x",
+                "catmail-image://app/2/remote/https%3A%2F%2Fx%2Fa.gif",
+                "catmail-image://app/2/cid/logo%40x",
             ]
         );
         assert_eq!(page.remote_urls, ["https://x/a.gif"]);
@@ -485,11 +488,17 @@ mod tests {
         images.page(Some(HTML), None, &light());
         assert!(images.add_inline("logo@x".into(), png(b"hi")).is_empty());
         for url in [
-            "catmail-image:1/cid/",
-            "catmail-image:x/cid/logo%40x",
-            "catmail-image:1/file/%2Fetc%2Fpasswd",
-            "other:1/cid/logo%40x",
-            "catmail-image:1",
+            "catmail-image://app/1/cid/",
+            "catmail-image://app/1/",
+            "catmail-image://app/x/cid/logo%40x",
+            "catmail-image://app/+1/cid/logo%40x",
+            "catmail-image://app//cid/logo%40x",
+            "catmail-image://other/1/cid/logo%40x",
+            "catmail-image://1/cid/logo%40x",
+            "catmail-image:1/cid/logo%40x",
+            "catmail-image://app/1/file/%2Fetc%2Fpasswd",
+            "other://app/1/cid/logo%40x",
+            "catmail-image://app/1",
         ] {
             assert!(images.request(url, ()).is_empty(), "{url}");
         }
@@ -523,7 +532,11 @@ mod tests {
         assert!(images.holds_back());
 
         // Of another page, or not the reader's: nothing goes.
-        assert!(images.loaded(&urls[0].replace(":1/", ":0/")).is_empty());
+        assert!(
+            images
+                .loaded(&urls[0].replace("/app/1/", "/app/0/"))
+                .is_empty()
+        );
         assert!(images.loaded("data:image/png;base64,aGk=").is_empty());
         assert_eq!(requests(images.loaded(&urls[0])), [1]);
         assert_eq!(requests(images.loaded(&urls[1])), [2]);

@@ -427,8 +427,11 @@ fn uninstalling() {
 }
 
 /// The registration nsh writes for the app's toasts: the app id's key, and the COM class
-/// it names, which starts the app when a toast is pressed. nsh has no call that takes it
-/// away (longbridge/nsh#3712): this follows how it writes them.
+/// it names, which starts the app when a toast is pressed. nsh takes them away only as
+/// `run_app` starts with `--nsh-unregister` (longbridge/nsh#3714), and this hook runs
+/// before `run_app`, in `main`; launching the app again from here would go through the
+/// single instance and the downloaded update. So this removes the same keys, the class
+/// read from the app id's `CustomActivator`, not worked out as nsh does.
 fn forget_toasts() -> std::io::Result<()> {
     let app = format!(r"Software\Classes\AppUserModelId\{}", crate::APP_ID);
     if let Some(class) = registry::read_string(&app, "CustomActivator")? {
