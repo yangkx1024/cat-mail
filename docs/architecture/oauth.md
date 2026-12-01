@@ -2,7 +2,9 @@
 
 [← 架构](../architecture.md)
 
-> 状态：设计，尚未实现（#433）。实现之前先做第 0 步的实测，结论可能改动下面带"待实测"的地方。
+> 状态：设计，实现中（#433）。已实现：`accounts.auth`、`Credentials` 的 `Secret::Bearer`、IMAP 和 SMTP 的
+> XOAUTH2。其余尚未实现。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
+> IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
 Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个人账户和 Google Workspace 账户。登录之后
@@ -39,14 +41,14 @@ Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个�
 |---|---|---|
 | 授权端点 | `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` | `https://accounts.google.com/o/oauth2/v2/auth` |
 | token 端点 | `https://login.microsoftonline.com/common/oauth2/v2.0/token` | `https://oauth2.googleapis.com/token` |
-| scope | `https://outlook.office.com/IMAP.AccessAsUser.All`、`https://outlook.office.com/SMTP.Send`、`offline_access`、`openid`、`profile` | `https://mail.google.com/`、`openid`、`email`、`profile` |
+| scope | `https://outlook.office.com/IMAP.AccessAsUser.All`、`https://outlook.office.com/SMTP.Send`、`offline_access`、`openid`、`profile`；授权时另加 `https://graph.microsoft.com/User.Read`（见"发件地址"） | `https://mail.google.com/`、`openid`、`email`、`profile` |
 | 要 refresh token 的方式 | scope 里的 `offline_access` | 参数 `access_type=offline`；还要 `prompt=consent`，否则再次授权时不给 refresh token |
 | client secret | 无（公共客户端） | 有，桌面应用类型的 secret 不算秘密，照样编进程序、换 token 时带上 |
 | 登录名（id token 的声明） | `preferred_username` | `email` |
 | IMAP | `outlook.office365.com:993` TLS | `imap.gmail.com:993` TLS |
-| SMTP | `smtp.office365.com:587` STARTTLS（个人账户待实测） | `smtp.gmail.com:465` TLS |
-| refresh token 轮换 | 每次刷新可能换一个新的 | 一般不换 |
-| 服务器自动存已发送 | 会（待实测） | 会（已有的 `gmail_server` 猜测） |
+| SMTP | `smtp.office365.com:587` STARTTLS（个人账户实测可用，只提供 `LOGIN XOAUTH2`） | `smtp.gmail.com:465` TLS |
+| refresh token 轮换 | 每次刷新都换一个新的（个人账户实测） | 不换，刷新的返回里没有 refresh token（实测） |
+| 服务器自动存已发送 | 会（个人账户实测；365 待实测），Message-ID 会被换掉 | 会（实测，已有的 `gmail_server` 猜测），Message-ID 不变 |
 
 只有两处需要按服务商分支：读登录名的声明、`server_saves_sent` 的猜测。别的都是查表。
 
@@ -112,7 +114,39 @@ IMAP 和 SMTP 的权限在同一个 token 里。
 ### 刷新
 
 POST `grant_type=refresh_token`，同样的 scope（Google 带 `client_secret`）。返回里有新的 refresh token 就先
-写回 keyring，再用 access token。
+写回 keyring，再用 access token。返回的 `scope` 不列 `offline_access`、`openid`、`profile`（Microsoft 实测），
+有没有 refresh token 只看返回里有没有这个字段；Google 刷新时一直不给（实测），留着原来的。
+
+### 发件地址（Microsoft）
+
+XOAUTH2 用登录名，From 用地址，模型里本来就分开；Microsoft 账户的两者可能不同。Microsoft 365 的登录名
+（UPN）可能不是邮箱的主地址；个人账户的登录名可以是别家的地址（如 Gmail 地址），这时 `preferred_username`
+就是它。实测（个人账户，登录名是 Gmail 地址）：From 写登录名 Exchange 照发，但签名的域名（outlook.com）
+和 From 的域名对不上，Gmail 显示"通过 outlook.com"并放进了垃圾邮件。改用账户自己的 outlook.com 别名发，
+SPF、DKIM、DMARC 都是 PASS（实测）；这个从没发过信的地址在 Gmail 那里照样先进了垃圾邮件，理由是内容像
+垃圾邮件，那是收件方对新发件人的判断，和发法无关。所以 From 不能总等于登录名。
+
+做法：登录时从两处收集账户能用的地址，合成候选，**不止一个就让用户选**，只有一个就直接用。两处都是尽力
+而为，任何一处失败都只是少一些候选，登录本身不因此失败。
+
+- **Graph**：授权时多要 `https://graph.microsoft.com/User.Read`，和收发信的权限一次同意。换 token 时一次只能
+  要一个服务的权限（两家混在一起是 `AADSTS70011`，实测），所以授权码换的仍是收发信的 token，再用 refresh
+  token 换一个 Graph 的 token，读完就丢。之后的刷新不碰 Graph。
+  - 个人账户：v1.0 的 `/me` 只给登录名，`$select` 别的字段也不返回（实测）；只有 beta 的
+    `/me/profile/emails` 列出账户的全部别名（别家地址、自定义域名、用户起的 outlook.com 地址、系统生成的
+    `outlook_<id>@outlook.com`），不标哪个是主地址（实测）。beta 随时可能变，所以只当补充。
+  - 工作 / 学校账户：v1.0 `/me` 的 `mail` 和 `proxyAddresses` 里的 `smtp:` 项，`SMTP:` 大写的是主地址（待
+    实测）。
+- **已发送**：拿到 token 后用 IMAP 登录一次，读带 `\Sent` 标记的文件夹里最近 50 封信的 `From`
+  （`BODY.PEEK[HEADER.FIELDS (FROM)]`，不改已读状态）。用户在 Outlook 网页版或 App 里发过信，这里就是他
+  实际在用的地址。不要额外权限、接口稳定；新账户这里是空的。
+- **过滤**：个人账户只留微软自家域名（outlook.com、hotmail.*、live.*、msn.com 等）的地址，别的经 Exchange
+  发出会像上面那样进垃圾邮件，也顺带滤掉了以前用错的地址从"已发送"里带来的候选。工作账户读到了
+  `proxyAddresses` 就只留其中的，读不到就不滤。
+- **预选**：已发送里最近用过的；没有就登录名（在候选里的话）；再没有就主地址（知道的话）或第一个。另有一项
+  "其他"让用户自己填。
+- **一个都没有**：登录名是微软自家域名就用它，否则让用户填，并说明用登录名发信会进垃圾邮件。
+- 选定的地址是第一个身份的地址，以后在身份设置里照样能改。
 
 ## 凭据与存储
 
@@ -123,8 +157,8 @@ POST `grant_type=refresh_token`，同样的 scope（Google 带 `client_secret`�
   access token 只在内存里，引擎每次启动多一次刷新。理由：
   - 不用每小时写一次 keyring；
   - Windows 凭据管理器单条上限 2560 字节，`keyring` 按 UTF-16 存，只剩约 1280 个字符，Microsoft 的 access
-    token 常常超过。refresh token 的长度待实测（Google 的很短，Microsoft 的不确定）；超了就分几条存
-    （`<key>`、`<key>.1`……），按实测结果决定。
+    token 常常超过（个人账户实测 1420 个字符）。refresh token 短得多：Microsoft 个人账户实测 481 个字符，
+    Google 127 个字符（access token 253），一条放得下。工作 / 学校账户的还没量；真超了再分几条存（`<key>`、`<key>.1`……）。
 - **发件身份**：账户自带的那个身份 `secret_key` 为 NULL，本来就表示"用账户的登录"，对 OAuth 账户就是用账户
   的 token，不用改。账户之后加的别的身份（如 Resend）照旧用自己的密码。
 - **`catmail_proto::Credentials`** 改成 `{ username, secret: Secret }`，
@@ -140,12 +174,19 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
   在第一个 `+` 后回初始应答；不必用 SASL-IR。
 - **失败时的第二个挑战**：Gmail 失败时先回 `+ <base64 json>`，按 XOAUTH2 的约定客户端回一个空行，服务器才
   回 tagged NO；Exchange 直接回 NO。现有代码对第二个挑战回 `*`（取消），Gmail 会回 BAD，原因就丢了。
-  所以 `authenticate` 加一个参数，说明第二个挑战回什么：XOAUTH2 回空行，PLAIN 照旧回 `*`。那段 JSON 记
-  debug 日志。
+  所以第二个挑战的回答跟着机制走：XOAUTH2 回空行，PLAIN 照旧回 `*`（`credentials.rs` 的
+  `Sasl::after_refusal`，IMAP 和 SMTP 共用）。
 - **SMTP**：`AUTH XOAUTH2 <初始应答>`，235 成功。回 334（带错误 JSON 的挑战）就发一个空行，拿到 535。
   4xx 照旧当作暂时失败。
 - `535 5.7.139 ... SmtpClientAuthentication is disabled`（Microsoft）这类拒绝，重新登录也解决不了，要管理员
   打开，所以服务器的原文必须显示出来。
+- 实测的拒绝（编造的 token，个人账户）：
+  - Gmail：两边都先给挑战 `{"status":"400","schemes":"Bearer","scope":"https://mail.google.com/"}`，回空行后
+    IMAP 是 `NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)`，SMTP 是两行的
+    `535 5.7.8 Username and Password not accepted. …`。
+  - Microsoft：没有挑战，IMAP 直接 `NO AUTHENTICATE failed.`，SMTP 直接
+    `535 5.7.3 Authentication unsuccessful [<服务器> <时间> <id>]`。
+  - 两家的原文都不说是 token 过期还是别的原因，所以"拒绝后强制刷新再试一次"（见下文）不能看原文分情况。
 
 ## 引擎
 
@@ -184,8 +225,13 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
 ### 保存到已发送
 
 Google 账户不用改：`gmail_server` 在连上时记下，现有的猜测照样成立。Exchange Online 会把经 SMTP AUTH
-发出的信自己存进"已发送邮件"（个人账户和 365 都待实测确认），`Identity::server_saves_sent` 的猜测加一条：
+发出的信自己存进"已发送邮件"（个人账户实测会，存进带 `\Sent` 标记的 `Sent`；365 待实测），`Identity::server_saves_sent` 的猜测加一条：
 Microsoft 账户、经账户自己的登录发出的身份算作会存。用户的设置照旧优先。
+
+Outlook.com 会换掉经 SMTP 发出的信的 Message-ID（换成 `<…@….prod.exchangelabs.com>`），收件人看到的和
+它存进已发送的是同一个新的（个人账户实测；365 待实测）。会话照样接得上：同步下来的副本和对方回信引用的
+是同一个。按 Message-ID 在 Sent 里找副本（见 sending.md）只在 cat-mail 自己 APPEND 时才做，这里跳过了；
+用户把它改成"不会存"时，cat-mail 存的那份带原来的 Message-ID，和服务器的那份是两份。
 
 ## 门面 API
 
@@ -195,7 +241,7 @@ impl MailClient {
     pub async fn oauth_sign_in(
         &self, provider: OAuthProvider, login_hint: Option<String>,
     ) -> Result<SignIn>;
-    /// 用一次登录的结果添加账户：服务器用预设，用户名取登录名，地址缺省同登录名。
+    /// 用一次登录的结果添加账户：服务器用预设，用户名取登录名，地址缺省取预选的候选地址。
     pub async fn add_oauth_account(
         &self, grant: OAuthGrant, email: Option<String>, verify: Verify,
     ) -> Result<Account>;
@@ -217,6 +263,8 @@ impl OAuthGrant {
     pub fn provider(&self) -> OAuthProvider;
     pub fn username(&self) -> &str;
     pub fn name(&self) -> Option<&str>;
+    /// 能用来发信的地址，预选的在前；Google 只有登录名，Microsoft 见"发件地址"。可能为空（要用户填）。
+    pub fn addresses(&self) -> &[String];
 }
 
 /// 配置了 client id 的服务商，前端据此显示登录按钮。
@@ -227,8 +275,6 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
   `SignIn` 就取消。
 - 拿到的 access token 留给接下来的 `add_oauth_account` 用（`Verify::Login` 的登录检查），不再刷新一次。
 - 密码账户的 `add_account(new, password, verify)` 不变。
-- `smtp.office365.com` 若不收个人账户的 token，Microsoft 的 SMTP 预设按 id token 的 `tid` 选（个人账户固定
-  是 `9188040d-6c67-4c5b-b112-36a304b66dad`，选 `smtp-mail.outlook.com`）。
 - 测试用：`MailClientBuilder` 加一个隐藏的设置，把各服务商的端点、client id 和服务器预设换成假的。
 
 ## 前端
@@ -254,6 +300,8 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
   按它们的品牌规范画（Google 的受限权限审核也会看）。
 - **点 Google / Microsoft**：打开浏览器，三个按钮换成等待状态（转圈和 Cancel，Cancel 回到三个按钮）；回来后
   带 `Verify::Login` 添加账户，显示名取 id token 的 `name`。失败的原因显示在按钮上方，按钮照旧可点。
+- **发件地址**：`addresses()` 不止一个时，回来后先多一步，单选列出它们（预选第一个）加"其他"的输入框，确认
+  后再添加账户；只有一个就跳过这步；一个都没有就只有输入框，并说明原因。
 - **点 "Sign in with password"**：换成现有的 IMAP / SMTP 表单，不改它的字段；取消按钮换成 Back，回到第一步。
   从设置打开时，第一步的 Cancel 关掉登录页。
 - 页面状态（选择、等待、密码表单）放在 `catmail-frontend` 的登录模型里，GUI 只画；headless 测试按这三个状态
@@ -268,7 +316,8 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 
 - `catmail account add --oauth microsoft|google [--email <地址>] [--no-verify]`：打印授权 URL，试着用系统命令
   打开浏览器（`open` / `xdg-open` / `start`，不加依赖），然后等回调或粘回的地址。和 `--password-stdin`、
-  服务器参数互斥。
+  服务器参数互斥。没给 `--email` 且候选地址不止一个时，在终端列出来让用户选；标准输入不是终端时取预选的，
+  并在输出里提示可以用 `--email` 指定。
 - `catmail account reauth <账户>`，同样的流程。
 - `--json` 的账户输出加回 `auth` 字段（`"password"` | `"microsoft"` | `"google"`），现在它有信息量了；按
   cli.md 的约定处理结构版本。错误的 `kind` 多一个 `"reauthorize"`。
@@ -300,10 +349,12 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 
 0. **实测**：注册两家的客户端（Google 先用测试状态）；在 Windows 上量 refresh token 长度、试 keyring；
    `smtp.office365.com` 收不收个人账户；Microsoft 两种账户是否自动存已发送；两家 IMAP / SMTP 失败时的实际
-   应答；Flatpak 里 `open_url` 能否打开浏览器。
+   应答；Flatpak 里 `open_url` 能否打开浏览器。两家的客户端已注册；两家个人账户的授权、回调（Microsoft
+   注册 `http://127.0.0.1`，请求时带端口也匹配）、IMAP / SMTP 的 XOAUTH2、刷新、token 长度、自动存已发送、
+   被拒时的应答已测过。还剩：Microsoft 365 账户的各项、Windows 上的 keyring、Flatpak 的 `open_url`。
 1. **types / store / proto**：`accounts.auth`、`Secret::Bearer`、IMAP 和 SMTP 的 XOAUTH2、`catmail_proto::oauth`，
    带测试。
-2. **core**：服务商常量表、token 缓存与刷新、`Reauthorize`、门面、Microsoft 的已发送猜测。
+2. **core**：服务商常量表、token 缓存与刷新、`Reauthorize`、门面、Microsoft 的已发送猜测和发件地址候选（Graph、已发送）。
 3. **CLI**：`account add --oauth`、`account reauth`、JSON。
 4. **GUI**：登录页先选方式（Google、Microsoft、密码三个按钮），密码进现有表单；重新登录；设置。
 5. **文档**：README 的登录范围、`architecture.md`、`protocol.md` 的认证、`storage.md` 的凭据、
@@ -313,8 +364,6 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 
 ## 待定
 
-- **地址和登录名不一致**：Microsoft 365 的登录名（UPN）可能不是邮箱的主地址。XOAUTH2 用登录名，From 用地址，
-  模型里本来就分开；GUI 默认地址等于登录名，要不要让用户改、在哪改，做 GUI 时再定。
 - **密码账户改用 OAuth**：已经用应用专用密码添加的 Gmail 账户，能否就地换成 OAuth 而不删了重加（不用重新
   同步）。`reauthorize` 放宽到"服务器是这家的预设、登录名一致"的密码账户就能做到，第一版先不做。
 - **以别的地址发信**：经同一个 OAuth 登录、以别名（Gmail 的"发送邮件为"、Microsoft 的代理发送）发信，需要

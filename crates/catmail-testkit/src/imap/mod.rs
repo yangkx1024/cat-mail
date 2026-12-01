@@ -7,8 +7,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -17,6 +15,7 @@ use tokio::task::JoinHandle;
 use self::search::{SearchKey, search_key};
 use self::wire::{Read, Tok, literal, quote, read_command, tokenize};
 use crate::TestCert;
+use crate::sasl;
 use crate::tls::{Stream, TlsMode, lock};
 
 #[derive(Debug, Clone)]
@@ -243,6 +242,12 @@ pub struct Faults {
     pub condstore: bool,
     /// Advertise AUTH=PLAIN (otherwise only LOGIN is available).
     pub auth_plain: bool,
+    /// Advertise AUTH=XOAUTH2, which takes the password as the one valid access token.
+    pub auth_xoauth2: bool,
+    /// Refuse a wrong XOAUTH2 token as Gmail does: first a challenge carrying the reason
+    /// as JSON, which wants an empty answer, then NO (BAD for any other answer). Without
+    /// it, NO at once, as Exchange does.
+    pub xoauth2_challenge: bool,
     /// Close the connection without answering when the n-th header FETCH arrives
     /// (1-based, counted across connections). Fires once.
     pub drop_on_fetch: Option<usize>,
@@ -446,6 +451,8 @@ impl Default for Faults {
         Self {
             condstore: true,
             auth_plain: false,
+            auth_xoauth2: false,
+            xoauth2_challenge: false,
             drop_on_fetch: None,
             hang_on_fetch: false,
             fetch_gate: None,
@@ -1242,6 +1249,9 @@ fn capabilities(state: &ServerState, session: &Session) -> String {
     if state.faults.auth_plain {
         caps.push("AUTH=PLAIN");
     }
+    if state.faults.auth_xoauth2 {
+        caps.push("AUTH=XOAUTH2");
+    }
     if state.faults.condstore {
         caps.push("CONDSTORE");
     }
@@ -1401,26 +1411,49 @@ async fn handle(
                 out += &format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n");
             }
         }
-        "AUTHENTICATE" if word(1) == "PLAIN" => {
+        "AUTHENTICATE"
+            if word(1) == "PLAIN" || (word(1) == "XOAUTH2" && lock(state).faults.auth_xoauth2) =>
+        {
+            let mechanism = word(1);
             io.get_mut().write_all(b"+ \r\n").await?;
             let mut response = String::new();
             io.read_line(&mut response).await?;
-            let decoded = BASE64_STANDARD
-                .decode(response.trim_end())
-                .unwrap_or_default();
-            let parts: Vec<&[u8]> = decoded.split(|&b| b == 0).collect();
-            let st = lock(state);
-            let ok = !st.faults.reject_login
-                && parts.len() == 3
-                && parts[1] == st.username.as_bytes()
-                && parts[2] == st.password.as_bytes();
-            if let Some(text) = &st.faults.login_refusal {
-                out += &format!("{tag} NO {text}\r\n");
-            } else if ok {
-                session.authenticated = true;
-                out += &format!("{tag} OK Logged in\r\n");
-            } else {
-                out += &format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n");
+            let response = sasl::decode(&response);
+            let (refusal, challenge) = {
+                let st = lock(state);
+                let refusal = if let Some(text) = &st.faults.login_refusal {
+                    Some(text.clone())
+                } else if st.faults.reject_login
+                    || !sasl::accepts(&mechanism, &response, &st.username, &st.password)
+                {
+                    Some("[AUTHENTICATIONFAILED] Invalid credentials".to_owned())
+                } else {
+                    None
+                };
+                (
+                    refusal,
+                    mechanism == "XOAUTH2" && st.faults.xoauth2_challenge,
+                )
+            };
+            match refusal {
+                None => {
+                    session.authenticated = true;
+                    out += &format!("{tag} OK Logged in\r\n");
+                }
+                Some(text) if challenge => {
+                    let reason = sasl::xoauth2_refusal();
+                    io.get_mut()
+                        .write_all(format!("+ {reason}\r\n").as_bytes())
+                        .await?;
+                    let mut answer = String::new();
+                    io.read_line(&mut answer).await?;
+                    out += &if answer.trim_end().is_empty() {
+                        format!("{tag} NO {text}\r\n")
+                    } else {
+                        format!("{tag} BAD Invalid SASL argument\r\n")
+                    };
+                }
+                Some(text) => out += &format!("{tag} NO {text}\r\n"),
             }
         }
         _ if !session.authenticated => out += &format!("{tag} NO Not authenticated\r\n"),

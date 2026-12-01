@@ -9,6 +9,7 @@ use secrecy::zeroize::Zeroizing;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::{Error, Result};
+use crate::credentials::Login;
 use crate::mime::fits_in_angle_brackets;
 use crate::net::{self, with_timeout};
 use crate::{Credentials, Stream, TlsConfig};
@@ -104,9 +105,10 @@ impl Session {
         self.has("8BITMIME")
     }
 
-    /// Authenticates with AUTH PLAIN, else AUTH LOGIN. A server that doesn't offer AUTH
-    /// is taken to need none (a local relay); STARTTLS can't have been stripped, since
-    /// it is required whenever it is configured.
+    /// Authenticates: a password with AUTH PLAIN, else AUTH LOGIN; an access token with
+    /// AUTH XOAUTH2. A server that doesn't offer AUTH is taken to need none (a local
+    /// relay); STARTTLS can't have been stripped, since it is required whenever it is
+    /// configured.
     pub async fn login(&mut self, credentials: &Credentials) -> Result<()> {
         let Some(mechanisms) = self.extensions.get("AUTH") else {
             tracing::debug!("server offers no AUTH; sending without logging in");
@@ -117,31 +119,37 @@ impl Session {
             .map(str::to_ascii_uppercase)
             .collect();
         let has = |m: &str| mechanisms.iter().any(|x| x == m);
-        let reply = if has("PLAIN") {
-            let initial = Zeroizing::new(BASE64_STANDARD.encode(credentials.sasl_plain()));
-            let reply = self.send_parts(&["AUTH PLAIN ", &initial]).await?;
-            if reply.code == 334 {
-                // A server that wants the response on its own line (RFC 4954 allows
-                // either) gets it again.
-                self.send_line(&initial).await?
-            } else {
+        let reply = match credentials.login(has).map_err(Error::Unsupported)? {
+            Login::Sasl(sasl) => {
+                let initial = Zeroizing::new(BASE64_STANDARD.encode(&*sasl.initial));
+                let mut reply = self
+                    .send_parts(&["AUTH ", sasl.mechanism, " ", &initial])
+                    .await?;
+                // An empty challenge: the server wants the response on its own line
+                // (RFC 4954 allows either), and gets it again.
+                if reply.code == 334 && reply.text().trim().is_empty() {
+                    reply = self.send_line(&initial).await?;
+                }
+                // A further challenge, to either: the server didn't take it.
+                if reply.code == 334 {
+                    reply = self.send_line(sasl.after_refusal()).await?;
+                }
                 reply
             }
-        } else if has("LOGIN") {
-            let mut reply = self.send_line("AUTH LOGIN").await?;
-            for answer in [
-                credentials.username.as_str(),
-                credentials.password.expose_secret(),
-            ] {
-                if reply.code != 334 {
-                    break;
-                }
-                let answer = Zeroizing::new(BASE64_STANDARD.encode(answer));
-                reply = self.send_line(&answer).await?;
+            Login::Password(..) if !has("LOGIN") => {
+                return Err(Error::Unsupported("a password login mechanism"));
             }
-            reply
-        } else {
-            return Err(Error::Unsupported("a password login mechanism"));
+            Login::Password(username, password) => {
+                let mut reply = self.send_line("AUTH LOGIN").await?;
+                for answer in [username, password.expose_secret()] {
+                    if reply.code != 334 {
+                        break;
+                    }
+                    let answer = Zeroizing::new(BASE64_STANDARD.encode(answer));
+                    reply = self.send_line(&answer).await?;
+                }
+                reply
+            }
         };
         match reply.code {
             235 => Ok(()),

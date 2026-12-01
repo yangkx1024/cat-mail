@@ -178,9 +178,22 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
 
 ## 认证
 
-`catmail_proto::Credentials { username, password }` 是协议层看到的全部，IMAP 和 SMTP 共用。只支持
-密码登录，不做 OAuth2（见 [README](../../README.md#特点)）。IMAP 有 `AUTH=PLAIN` 就用 `AUTHENTICATE PLAIN`，
-否则 `LOGIN`（`LOGINDISABLED` 时报错）；SMTP 优先 `AUTH PLAIN`，其次 `AUTH LOGIN`。
+`catmail_proto::Credentials { username, secret }` 是协议层看到的全部，IMAP 和 SMTP 共用。`secret` 是密码
+（`Secret::Password`）或 OAuth 2.0 的 access token（`Secret::Bearer`），也决定怎么发：
+
+- **密码**：IMAP 有 `AUTH=PLAIN` 就用 `AUTHENTICATE PLAIN`，否则 `LOGIN`（`LOGINDISABLED` 时报错）；SMTP 优先
+  `AUTH PLAIN`，其次 `AUTH LOGIN`。
+- **access token**：SASL XOAUTH2（`user=<用户名>^Aauth=Bearer <token>^A^A`），IMAP 要 `AUTH=XOAUTH2`，SMTP
+  要 `AUTH` 里有 `XOAUTH2`，没有就报 `Unsupported("XOAUTH2")`，不改用别的方式发 token。拒绝时 Gmail 先回一个
+  带原因（JSON）的挑战，IMAP 的 `+ …` 或 SMTP 的 `334 …`，要回一个空行才给 NO / 535；Exchange 直接拒绝。
+  所以第一个之后的挑战，XOAUTH2 回空行，PLAIN 回 `*` 取消。
+
+选哪个机制、它的初始应答、被拒后怎么回，都在 `Credentials::login` 给出的 SASL 机制值（`credentials.rs` 的
+`Sasl`）里，IMAP 的 `AUTHENTICATE` 和 SMTP 的 `AUTH` 共用；两边只各自处理没有 SASL 机制时的密码（IMAP
+`LOGIN`，SMTP `AUTH LOGIN`）。SMTP 在初始应答之后收到 334：内容为空是服务器要把应答单独再发一行（RFC 4954
+两种都允许），否则是又一个挑战，按机制回答。
+
+token 从哪来、怎么刷新、账户怎么记它，见 [OAuth 登录](oauth.md)（引擎和前端还没有接上）。
 
 IMAP 登录之后（PREAUTH 也一样）、打开任何邮箱之前，服务器的 CAPABILITY 里有 `ID` 就发一次
 `ID ("name" "catmail" "version" "<版本>")`（RFC 2971）：网易邮箱（163、126、yeah.net，Coremail）对没发过

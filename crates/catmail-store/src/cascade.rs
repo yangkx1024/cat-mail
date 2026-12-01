@@ -8,8 +8,8 @@
 //! addressed by its UIDs with it, a draft that was sent goes with its outbox entry.
 
 use catmail_types::{
-    Account, AccountId, Flags, FolderId, IdentityId, MessageId, NewAccount, NewIdentity,
-    OutboxEntry, OutboxId,
+    Account, AccountAuth, AccountId, Flags, FolderId, IdentityId, MessageId, NewAccount,
+    NewIdentity, OutboxEntry, OutboxId,
 };
 
 use crate::drafts::DraftUpload;
@@ -36,11 +36,16 @@ pub struct DeletedIdentity {
 
 /// Accounts and identities.
 impl Db<'_> {
-    /// `secret_key` names the keyring entry that already holds the account's password.
-    /// Also makes its first identity, the default: its address through `new.smtp`,
-    /// logging in as the account.
-    pub fn insert_account(&self, new: &NewAccount, secret_key: &str) -> Result<Account> {
-        let account = self.accounts().insert(new, secret_key)?;
+    /// `secret_key` names the keyring entry that already holds the account's secret for
+    /// `auth`. Also makes its first identity, the default: its address through
+    /// `new.smtp`, logging in as the account.
+    pub fn insert_account(
+        &self,
+        new: &NewAccount,
+        auth: AccountAuth,
+        secret_key: &str,
+    ) -> Result<Account> {
+        let account = self.accounts().insert(new, auth, secret_key)?;
         let identity = NewIdentity {
             email: new.email.clone(),
             display_name: new.display_name.clone(),

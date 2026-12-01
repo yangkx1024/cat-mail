@@ -16,17 +16,22 @@ fn server(port: u16, security: Security) -> ServerConfig {
 }
 
 fn creds(password: &str) -> Credentials {
-    Credentials {
-        username: "alice".into(),
-        password: password.into(),
-    }
+    Credentials::password("alice", password.into())
+}
+
+fn bearer(token: &str) -> Credentials {
+    Credentials::bearer("alice@example.com", token.into())
+}
+
+async fn connect(fake: &FakeSmtp) -> Session {
+    let tls = TlsConfig::with_roots_only([]).unwrap();
+    Session::connect(&server(fake.port(), Security::Plain), &tls, TIMEOUT)
+        .await
+        .unwrap()
 }
 
 async fn login(fake: &FakeSmtp) -> Session {
-    let tls = TlsConfig::with_roots_only([]).unwrap();
-    let mut session = Session::connect(&server(fake.port(), Security::Plain), &tls, TIMEOUT)
-        .await
-        .unwrap();
+    let mut session = connect(fake).await;
     session.login(&creds("pw")).await.unwrap();
     session
 }
@@ -84,6 +89,52 @@ async fn auth_login_and_rejection() {
     let err = session.login(&creds("wrong")).await.unwrap_err();
     assert!(matches!(err, Error::AuthFailed(_)), "{err:?}");
     assert!(err.is_permanent());
+}
+
+#[tokio::test]
+async fn xoauth2_logs_in_with_an_access_token() {
+    for apart in [false, true] {
+        let mut state = SmtpState::new("alice@example.com", "token");
+        state.faults.auth_mechanisms = vec!["PLAIN", "LOGIN", "XOAUTH2"];
+        state.faults.initial_response_apart = apart;
+        let fake = FakeSmtp::start(state).await;
+        let mut session = connect(&fake).await;
+        session.login(&bearer("token")).await.unwrap();
+        send(&mut session, &["bob@example.com"]).await.unwrap();
+        let state = fake.state();
+        let lines: Vec<_> = state.log.iter().map(|c| c.line.as_str()).collect();
+        assert!(lines[1].starts_with("AUTH XOAUTH2 "), "{lines:?}");
+        assert_eq!(state.received.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn xoauth2_refusals_end_in_535() {
+    // Microsoft refuses at once; Gmail first sends the reason with 334, which an empty
+    // answer gets past. Either may come after the server asked for the response apart.
+    for (challenge, apart) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut state = SmtpState::new("alice@example.com", "token");
+        state.faults.auth_mechanisms = vec!["XOAUTH2"];
+        state.faults.xoauth2_challenge = challenge;
+        state.faults.initial_response_apart = apart;
+        let fake = FakeSmtp::start(state).await;
+        let mut session = connect(&fake).await;
+        let err = session.login(&bearer("expired")).await.unwrap_err();
+        match &err {
+            Error::AuthFailed(text) => {
+                assert!(text.starts_with("535"), "{challenge} {apart}: {text}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_needs_xoauth2() {
+    let fake = FakeSmtp::start(SmtpState::new("alice@example.com", "token")).await;
+    let mut session = connect(&fake).await;
+    let err = session.login(&bearer("token")).await.unwrap_err();
+    assert!(matches!(err, Error::Unsupported("XOAUTH2")), "{err:?}");
 }
 
 #[tokio::test]

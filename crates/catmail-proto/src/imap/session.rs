@@ -21,6 +21,7 @@ use super::{
     UidStatus, utf7,
 };
 use crate::Credentials;
+use crate::credentials::Login;
 use crate::mime::{Headers, MimeNode, SUMMARY_HEADER_FIELDS, parse_headers, preview_snippet};
 use crate::{TlsConfig, net};
 
@@ -183,21 +184,24 @@ impl Session {
     }
 
     async fn authenticate(&mut self, credentials: &Credentials) -> Result<()> {
-        let response = if self.caps.has("AUTH=PLAIN") {
-            self.conn
-                .authenticate("PLAIN", credentials.sasl_plain())
-                .await?
-        } else if self.caps.has("LOGINDISABLED") {
-            return Err(Error::Unsupported("a password login mechanism"));
-        } else {
-            let command = Command::new("LOGIN")
-                .astring(credentials.username.as_bytes())
-                .and_then(|c| c.astring(credentials.password.expose_secret().as_bytes()))
-                .map_err(|_| Error::AuthFailed("username or password contains a NUL".into()))?;
-            self.conn.execute(command).await.map_err(|e| match e {
-                Error::Command { text, .. } => Error::AuthFailed(text),
-                other => other,
-            })?
+        let login = credentials
+            .login(|mechanism| self.caps.has(&format!("AUTH={mechanism}")))
+            .map_err(Error::Unsupported)?;
+        let response = match login {
+            Login::Sasl(sasl) => self.conn.authenticate(sasl).await?,
+            Login::Password(..) if self.caps.has("LOGINDISABLED") => {
+                return Err(Error::Unsupported("a password login mechanism"));
+            }
+            Login::Password(username, password) => {
+                let command = Command::new("LOGIN")
+                    .astring(username.as_bytes())
+                    .and_then(|c| c.astring(password.expose_secret().as_bytes()))
+                    .map_err(|_| Error::AuthFailed("username or password contains a NUL".into()))?;
+                self.conn.execute(command).await.map_err(|e| match e {
+                    Error::Command { text, .. } => Error::AuthFailed(text),
+                    other => other,
+                })?
+            }
         };
         // Capabilities usually change after login; servers often include them in the OK.
         let caps = match capabilities_in(&response) {

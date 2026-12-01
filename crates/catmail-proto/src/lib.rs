@@ -17,7 +17,7 @@ mod net;
 pub mod smtp;
 mod tls;
 
-pub use credentials::Credentials;
+pub use credentials::{Credentials, Secret};
 pub use tls::TlsConfig;
 
 pub(crate) use net::Stream;

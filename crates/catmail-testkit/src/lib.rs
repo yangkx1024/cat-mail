@@ -14,6 +14,7 @@
 
 mod http;
 mod imap;
+mod sasl;
 mod smtp;
 mod tls;
 

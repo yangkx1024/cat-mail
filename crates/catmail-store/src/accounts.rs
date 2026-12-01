@@ -1,12 +1,12 @@
-use catmail_types::{Account, AccountId, AccountMode, NewAccount};
+use catmail_types::{Account, AccountAuth, AccountId, AccountMode, NewAccount};
 use rusqlite::{Connection, OptionalExtension, Row, named_params};
 
-use crate::columns::{parse_opt_text, server, size_limit, size_limit_column};
+use crate::columns::{parse_opt_text, parse_text, server, size_limit, size_limit_column};
 use crate::error::is_unique_violation;
 use crate::{Error, Result};
 
 const COLUMNS: &str = "id, email, username,
-    imap_host, imap_port, imap_security, mode, gmail_server,
+    imap_host, imap_port, imap_security, auth, mode, gmail_server,
     created_at";
 
 pub struct Accounts<'c> {
@@ -18,15 +18,20 @@ impl<'c> Accounts<'c> {
         Self { conn }
     }
 
-    /// `secret_key` names the keyring entry that already holds the account's password.
-    /// Without an identity: see `Db::insert_account`.
-    pub(crate) fn insert(&self, new: &NewAccount, secret_key: &str) -> Result<Account> {
+    /// `secret_key` names the keyring entry that already holds the account's secret for
+    /// `auth`. Without an identity: see `Db::insert_account`.
+    pub(crate) fn insert(
+        &self,
+        new: &NewAccount,
+        auth: AccountAuth,
+        secret_key: &str,
+    ) -> Result<Account> {
         let conn = self.conn;
         let sql = format!(
             "INSERT INTO accounts (email, username,
-                                   imap_host, imap_port, imap_security, secret_key)
+                                   imap_host, imap_port, imap_security, auth, secret_key)
              VALUES (:email, :username,
-                     :imap_host, :imap_port, :imap_security, :secret_key)
+                     :imap_host, :imap_port, :imap_security, :auth, :secret_key)
              RETURNING {COLUMNS}"
         );
         let account = conn
@@ -38,6 +43,7 @@ impl<'c> Accounts<'c> {
                     ":imap_host": new.imap.host,
                     ":imap_port": new.imap.port,
                     ":imap_security": new.imap.security.as_str(),
+                    ":auth": auth.as_str(),
                     ":secret_key": secret_key,
                 },
                 from_row,
@@ -73,7 +79,7 @@ impl<'c> Accounts<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keyring entry name for the account's password.
+    /// Keyring entry name for the account's password or refresh token.
     pub fn secret_key(&self, id: AccountId) -> Result<Option<String>> {
         let conn = self.conn;
         Ok(conn
@@ -175,6 +181,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
         email: row.get("email")?,
         username: row.get("username")?,
         imap: server(row, "imap")?,
+        auth: parse_text(row, "auth")?,
         mode: parse_opt_text(row, "mode")?,
         gmail_server: row.get("gmail_server")?,
         created_at: row.get("created_at")?,
@@ -211,18 +218,19 @@ mod tests {
         format!("key:{email}")
     }
 
+    /// A password account.
+    fn insert(accounts: &Accounts<'_>, email: &str) -> Result<Account> {
+        accounts.insert(&new_account(email), AccountAuth::Password, &key(email))
+    }
+
     #[test]
     fn insert_get_list_delete() {
         let store = test_util::store();
         let conn = store.conn();
         let accounts = Accounts::new(&conn);
 
-        let a = accounts
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
-        let b = accounts
-            .insert(&new_account("b@example.com"), &key("b@example.com"))
-            .unwrap();
+        let a = insert(&accounts, "a@example.com").unwrap();
+        let b = insert(&accounts, "b@example.com").unwrap();
         assert_eq!(a.imap.security, Security::Tls);
         assert!(a.created_at > 0);
 
@@ -249,12 +257,28 @@ mod tests {
     }
 
     #[test]
+    fn keeps_how_it_logs_in() {
+        let store = test_util::store();
+        let conn = store.conn();
+        let accounts = Accounts::new(&conn);
+        let google = AccountAuth::OAuth(catmail_types::OAuthProvider::Google);
+        let a = accounts
+            .insert(&new_account("a@example.com"), google, &key("a@example.com"))
+            .unwrap();
+        let b = insert(&accounts, "b@example.com").unwrap();
+        assert_eq!((a.auth, b.auth), (google, AccountAuth::Password));
+        assert_eq!(accounts.get(a.id).unwrap().unwrap().auth, google);
+    }
+
+    #[test]
     fn insert_makes_the_default_identity() {
         let store = test_util::store();
         let conn = store.conn();
         let db = Db { conn: &conn };
         let new = new_account("a@example.com");
-        let a = db.insert_account(&new, &key("a@example.com")).unwrap();
+        let a = db
+            .insert_account(&new, AccountAuth::Password, &key("a@example.com"))
+            .unwrap();
         let identities = db.identities().list(a.id).unwrap();
         assert_eq!(identities.len(), 1);
         let own = &identities[0];
@@ -281,9 +305,7 @@ mod tests {
         let store = test_util::store();
         let conn = store.conn();
         let accounts = Accounts::new(&conn);
-        let a = accounts
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
+        let a = insert(&accounts, "a@example.com").unwrap();
         assert!(accounts.searches_text(a.id).unwrap());
         accounts.set_searches_text(a.id, false).unwrap();
         assert!(!accounts.searches_text(a.id).unwrap());
@@ -294,9 +316,7 @@ mod tests {
         let store = test_util::store();
         let conn = store.conn();
         let accounts = Accounts::new(&conn);
-        let a = accounts
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
+        let a = insert(&accounts, "a@example.com").unwrap();
         assert_eq!(accounts.append_limit(a.id).unwrap(), None);
         accounts.set_append_limit(a.id, Some(u64::MAX)).unwrap();
         assert_eq!(accounts.append_limit(a.id).unwrap(), Some(i64::MAX as u64));
@@ -309,9 +329,7 @@ mod tests {
         let store = test_util::store();
         let conn = store.conn();
         let accounts = Accounts::new(&conn);
-        let a = accounts
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
+        let a = insert(&accounts, "a@example.com").unwrap();
         assert_eq!(a.mode, None);
         assert!(accounts.set_mode(a.id, AccountMode::Standard).unwrap());
         assert!(accounts.set_mode(a.id, AccountMode::Gmail).unwrap());
@@ -329,34 +347,24 @@ mod tests {
     #[test]
     fn ids_are_not_reused() {
         let store = test_util::store();
-        let a = Accounts::new(&store.conn())
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
+        let a = insert(&Accounts::new(&store.conn()), "a@example.com").unwrap();
         Accounts::new(&store.conn()).delete(a.id).unwrap();
-        let b = Accounts::new(&store.conn())
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
+        let b = insert(&Accounts::new(&store.conn()), "a@example.com").unwrap();
         assert!(b.id > a.id);
     }
 
     #[test]
     fn duplicate_email_is_rejected() {
         let store = test_util::store();
-        Accounts::new(&store.conn())
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
-        let err = Accounts::new(&store.conn())
-            .insert(&new_account("A@example.com"), &key("A@example.com"))
-            .unwrap_err();
+        insert(&Accounts::new(&store.conn()), "a@example.com").unwrap();
+        let err = insert(&Accounts::new(&store.conn()), "A@example.com").unwrap_err();
         assert!(matches!(err, Error::AlreadyExists(_)), "{err:?}");
     }
 
     #[test]
     fn corrupt_enum_is_reported() {
         let store = test_util::store();
-        let a = Accounts::new(&store.conn())
-            .insert(&new_account("a@example.com"), &key("a@example.com"))
-            .unwrap();
+        let a = insert(&Accounts::new(&store.conn()), "a@example.com").unwrap();
         store
             .conn()
             .execute("UPDATE accounts SET imap_security = 'ssl3'", [])
