@@ -36,6 +36,8 @@ pub struct TokenState {
     /// Hold each answer until [`FakeTokenEndpoint::release`]; the request is recorded
     /// as it arrives.
     pub held: bool,
+    /// The ID token's claims, as JSON: `ID_CLAIMS` unless a test says otherwise.
+    pub id_claims: String,
     /// Each request's form, in order.
     pub requests: Vec<Vec<(String, String)>>,
     client_id: String,
@@ -65,7 +67,7 @@ impl TokenState {
             self.refresh_tokens.insert(token);
         }
         if id_token {
-            let claims = BASE64_URL_SAFE_NO_PAD.encode(ID_CLAIMS);
+            let claims = BASE64_URL_SAFE_NO_PAD.encode(&self.id_claims);
             json.push_str(&format!(r#","id_token":"eyJhbGciOiJub25lIn0.{claims}.""#));
         }
         json.push('}');
@@ -127,6 +129,7 @@ impl FakeTokenEndpoint {
             fail: None,
             access_token: None,
             held: false,
+            id_claims: ID_CLAIMS.into(),
             requests: Vec::new(),
             client_id: client_id.to_owned(),
             client_secret: client_secret.map(str::to_owned),

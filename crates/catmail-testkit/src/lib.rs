@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod graph;
 mod http;
 mod imap;
 mod oauth;
@@ -21,6 +22,7 @@ mod sasl;
 mod smtp;
 mod tls;
 
+pub use graph::{FakeGraph, GraphState};
 pub use http::{FakeHttp, Reply, Request, response};
 pub use imap::{FakeImap, FakeMailbox, FakeMessage, Faults, LoggedCommand, Previews, ServerState};
 pub use oauth::{FakeTokenEndpoint, TokenState, browse, form_value};

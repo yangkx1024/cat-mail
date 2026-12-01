@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod credentials;
+pub mod graph;
 pub mod http;
 pub mod imap;
 pub mod mime;

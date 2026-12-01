@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use catmail_store::Db;
 use catmail_types::{
-    Account, AccountId, AccountOverview, AccountStatus, Answer, AttachmentId, ChangeReport,
-    DeleteMode, Draft, DraftAttachment, DraftAttachmentId, DraftChanges, DraftContent, DraftId,
-    DraftSummary, Event, Flags, FlushReport, Folder, FolderId, FolderRole, FolderSyncReport,
-    Forwarding, GcReport, Identity, IdentityId, ListQuery, Message, MessageId, MessageSummary,
-    NewAccount, NewFile, NewIdentity, OAuthProvider, OutboxEntry, OutboxId, PendingOp, PendingOpId,
-    ReplayReport, SearchQuery, SyncReport, special_folder,
+    Account, AccountAuth, AccountId, AccountOverview, AccountStatus, Answer, AttachmentId,
+    ChangeReport, DeleteMode, Draft, DraftAttachment, DraftAttachmentId, DraftChanges,
+    DraftContent, DraftId, DraftSummary, Event, Flags, FlushReport, Folder, FolderId, FolderRole,
+    FolderSyncReport, Forwarding, GcReport, Identity, IdentityId, ListQuery, Message, MessageId,
+    MessageSummary, NewAccount, NewFile, NewIdentity, OAuthProvider, OutboxEntry, OutboxId,
+    PendingOp, PendingOpId, ReplayReport, SearchQuery, SyncReport, special_folder,
 };
 use secrecy::SecretString;
 use tokio::sync::broadcast;
@@ -213,19 +213,37 @@ impl MailClient {
             .await
     }
 
-    /// Starts signing in to `provider` with OAuth: the frontend opens [`SignIn::url`] in
-    /// the browser, then waits with [`SignIn::finish`] for the browser to come back to a
-    /// listener on 127.0.0.1, or takes the address it was sent back to from the user
-    /// ([`SignIn::finish_with`]). `login_hint` fills in the address on the provider's
-    /// page. [`Error::NoOAuthClient`] for a provider not among
-    /// [`oauth_providers`](Self::oauth_providers).
+    /// Starts signing in to `provider` with OAuth, for an account to be added: the
+    /// frontend opens [`SignIn::url`] in the browser, then waits with [`SignIn::finish`]
+    /// for the browser to come back to a listener on 127.0.0.1, or takes the address it
+    /// was sent back to from the user ([`SignIn::finish_with`]). What comes of it has the
+    /// addresses the account can send as ([`OAuthGrant::addresses`]). `login_hint` fills
+    /// in the address on the provider's page. [`Error::NoOAuthClient`] for a provider not
+    /// among [`oauth_providers`](Self::oauth_providers).
     pub async fn oauth_sign_in(
         &self,
         provider: OAuthProvider,
         login_hint: Option<String>,
     ) -> Result<SignIn> {
         let engine = Arc::downgrade(&self.engine()?);
-        SignIn::begin(engine, self.shared.rt.handle(), provider, login_hint).await
+        SignIn::begin(engine, self.shared.rt.handle(), provider, login_hint, true).await
+    }
+
+    /// As [`oauth_sign_in`](Self::oauth_sign_in), to sign the account in again
+    /// ([`reauthorize`](Self::reauthorize)): with its provider, its login name filled in.
+    /// [`Error::InvalidInput`] for an account that doesn't sign in with OAuth.
+    pub async fn oauth_sign_in_again(&self, account: AccountId) -> Result<SignIn> {
+        let found = self.read(move |db| db.accounts().get(account)).await?;
+        let found = found.ok_or_else(|| Error::AccountNotFound(account.to_string()))?;
+        let AccountAuth::OAuth(provider) = found.auth else {
+            return Err(Error::InvalidInput(format!(
+                "{} doesn't sign in with OAuth",
+                found.email
+            )));
+        };
+        let engine = Arc::downgrade(&self.engine()?);
+        let hint = Some(found.username);
+        SignIn::begin(engine, self.shared.rt.handle(), provider, hint, false).await
     }
 
     /// Adds the account `grant` signed in to: the provider's servers, its login name as

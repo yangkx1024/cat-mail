@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use super::{Error, Registration, endpoint};
 use crate::TlsConfig;
-use crate::http::client_builder;
+use crate::http::{client_builder, read_capped};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A token answer is a few KiB; nothing stops a server from sending without end.
@@ -138,11 +138,9 @@ impl TokenClient {
         // Sized up front, so that growing it leaves no copy of the tokens behind.
         let capacity = response.content_length().unwrap_or(4096) as usize;
         let mut bytes = Zeroizing::new(Vec::with_capacity(capacity.min(MAX_ANSWER_BYTES)));
-        while let Some(chunk) = response.chunk().await.map_err(Error::Request)? {
-            if bytes.len() + chunk.len() > MAX_ANSWER_BYTES {
-                return Err(Error::Malformed("an answer too large to be tokens".into()));
-            }
-            bytes.extend_from_slice(&chunk);
+        let read = read_capped(&mut response, &mut bytes, MAX_ANSWER_BYTES).await;
+        if !read.map_err(Error::Request)? {
+            return Err(Error::Malformed("an answer too large to be tokens".into()));
         }
         let answer: Answer = match serde_json::from_slice(&bytes) {
             Ok(answer) => answer,

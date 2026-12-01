@@ -68,6 +68,22 @@ pub(crate) fn client_builder(tls: &TlsConfig, timeout: Duration) -> reqwest::Cli
         .connect_timeout(CONNECT_TIMEOUT.min(timeout))
 }
 
+/// Reads the rest of `response` onto `body`: `false`, having read no further, once it
+/// would grow past `max` bytes. Nothing stops a server from sending without end.
+pub(crate) async fn read_capped(
+    response: &mut reqwest::Response,
+    body: &mut Vec<u8>,
+    max: usize,
+) -> reqwest::Result<bool> {
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > max {
+            return Ok(false);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(true)
+}
+
 /// `url` if it is an `http` or `https` URL: not `file:`, not relative.
 pub(crate) fn web_url(url: &str) -> Option<Url> {
     Url::parse(url)
@@ -139,11 +155,9 @@ impl ImageFetcher {
             .filter(|v| v != "image/svg+xml");
         let capacity = response.content_length().unwrap_or(0) as usize;
         let mut bytes = Vec::with_capacity(capacity.min(self.max_bytes));
-        while let Some(chunk) = response.chunk().await.map_err(Error::Request)? {
-            if bytes.len() + chunk.len() > self.max_bytes {
-                return Err(Error::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
+        let read = read_capped(&mut response, &mut bytes, self.max_bytes).await;
+        if !read.map_err(Error::Request)? {
+            return Err(Error::TooLarge);
         }
         let mime_type = sniff_image(&bytes)
             .map(str::to_owned)
