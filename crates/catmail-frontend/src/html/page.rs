@@ -21,14 +21,18 @@ const CSP: &str = "default-src 'none'; img-src data: catmail-image:; \
                    style-src 'unsafe-inline'; font-src data:; form-action 'none'; \
                    base-uri 'none'";
 
-/// The scheme of the URLs the page's images have: `catmail-image:<page>/<path>`, the
-/// number of the page that refers to them, then
-/// [`ServedImage::path`](catmail_core::html::ServedImage::path). The path stays
-/// opaque (no `//`), as `serve_images` needs.
+/// The scheme of the URLs the page's images have: `catmail-image://app/<page>/<path>`,
+/// the number of the page that refers to them, then
+/// [`ServedImage::path`](catmail_core::html::ServedImage::path). Scheme, host and path:
+/// the form every web view passes on as written (WebView2 registers the scheme with an
+/// authority, and would read `catmail-image:x/y` as `catmail-image://x/y`).
 pub const IMAGE_SCHEME: &str = "catmail-image";
 
+/// What the page's image URLs start with, before the page's number ([`IMAGE_SCHEME`]).
+pub(super) const IMAGE_ORIGIN: &str = "catmail-image://app/";
+
 fn image_base(number: u64) -> String {
-    format!("{IMAGE_SCHEME}:{number}/")
+    format!("{IMAGE_ORIGIN}{number}/")
 }
 
 /// Ours, under the message's own styles: the page has no margins of its own (the
@@ -505,8 +509,8 @@ pub(super) mod tests {
             Some(FromPage::Painted(3, 480.0))
         );
         assert_eq!(
-            FromPage::parse("l:catmail-image:3/cid/a%40b"),
-            Some(FromPage::Loaded("catmail-image:3/cid/a%40b"))
+            FromPage::parse("l:catmail-image://app/3/cid/a%40b"),
+            Some(FromPage::Loaded("catmail-image://app/3/cid/a%40b"))
         );
         assert_eq!(
             FromPage::parse("x:3:120.5:400:1600"),

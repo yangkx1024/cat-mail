@@ -114,9 +114,10 @@ src/
   Dock、托盘、SIGINT / SIGHUP，macOS 上还有注销和 Sparkle 装更新：`QuitRequestOptions::system`）都进 `quit`：先让写信
   窗口存完关掉（有一个关不了就取消，macOS 上 `cancel_quit_request` 连注销一起取消），再关 MCP 服务、
   `MailClient::shut_down` 并等 `closed()`（最多 2 秒），最后调 nsh 的 `quit()`。Windows 上 `run_app` 结束时直接结束
-  进程，所以引擎一律在 `quit()` 之前关完。平台自己结束应用（Linux 的 SIGTERM 和 `query-end`、Windows 的会话结束）
-  不问应用，`on_app_quit` 里同步关引擎（`finish`）。⚠️ 这时写信窗口来不及存，也不能取消注销（longbridge/nsh#3669），
-  见[后台运行 / 退出](background.md#退出)。
+  进程，所以引擎一律在 `quit()` 之前关完。注销、关机在三个平台上都先问应用（`QuitRequestOptions::system`；Linux 上
+  只在会话管理器先问应用时，longbridge/nsh#3669），有一个写信窗口关不了就取消注销。平台不问就结束应用时（Linux 的
+  SIGTERM、没有会话管理器的注销，Windows 上用户在系统的阻止界面选了仍然注销），`on_app_quit` 里同步关引擎
+  （`finish`）。⚠️ 这时写信窗口来不及存，见[后台运行 / 退出](background.md#退出)。
 - **快捷键**：Linux 的 Ctrl+Q、Ctrl+W 是 nsh 的；macOS 的 ⌘Q、⌘W 在菜单栏里（`appkit::menu_bar`，`set_application_menu`
   的角色；打包的 app 还有"Check for Updates…"）。Windows 上 nsh 只有应用菜单（会显示成菜单栏）的 Quit 项接 Ctrl+Q，
   又不让应用自己绑。⚠️ 外壳在 UI 线程上挂一个 `WH_GETMESSAGE` hook，在分发前认出 Ctrl+Q；Ctrl+W 用 `on_key`。
@@ -439,14 +440,16 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
 ### 图片
 
 页面里的图片由读信区经 nsh 的 URL scheme handler（`url_scheme`，macOS 上是 `WKURLSchemeHandler`，Linux 上是
-`webkit_web_context_register_uri_scheme`）应答，WebKit 自己读字节，不再编成 `data:` URL 写进脚本。⚠️ nsh 的
-Windows 后端还没有 `url_scheme`：WebView2 不认 `catmail-image:`（`ERR_UNKNOWN_URL_SCHEME`），Windows 上正文的图片
-都不显示。
+`webkit_web_context_register_uri_scheme`，Windows 上是 WebView2 的 `WebResourceRequested`，longbridge/nsh#3748）
+应答，浏览器引擎自己读字节，不再编成 `data:` URL 写进脚本。
 
 - **URL**：建页时 `catmail_html::serve_images` 把 `cid:` 图片和前 `MAX_REMOTE_IMAGES` 张远程图片改写成
-  `catmail-image:<页号>/cid/<Content-ID>` 和 `catmail-image:<页号>/remote/<URL>`（URL 按 `remote_image_url` 的写法），
-  同时返回改写了的远程 URL（读信区要下载的就是这一批，不再单独过一遍清洗）。路径必须是不透明的（没有 `//`），
-  否则 `..` 这样的 Content-ID 会被当成点段去掉；
+  `catmail-image://app/<页号>/cid/<Content-ID>` 和 `catmail-image://app/<页号>/remote/<URL>`（URL 按 `remote_image_url`
+  的写法），同时返回改写了的远程 URL（读信区要下载的就是这一批，不再单独过一遍清洗）。三个平台一个写法：scheme、
+  固定的主机 `app`、路径。WebView2 注册 scheme 时带 authority（不带的话 Chromium 只给 `<img>` 读），会把
+  `catmail-image:x/y` 读成 `catmail-image://x/y`，只有带主机的写法各个 web view 都原样交给 handler（nsh 的文档、
+  gallery 的 `gallery://app/logo` 也是）。路径分层，URL 解析器会去掉点段：只有 `.` 或 `..` 的 Content-ID（RFC 2392 里不合法）
+  那张图不显示，请求解析不出来就丢掉；别的 Content-ID 里的 `/` 都编码了，出不了自己那一段。
   键里除 unreserved 字符外都百分号编码：URL 解析器对这样的 URL 不再改写，页面请求时的写法和建页时一样，读信区
   按它解析回来（`ServedImage`）。别的 URL 照旧，CSP 拦下。只有 `<img>` 有图：清洗不保留 `background` 属性和样式
   里的 `url()`（见[正文](bodies.md)），表格布局邮件的 `<td background="…">` 背景图不显示。
@@ -656,9 +659,6 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 应用里有些值抄自 nsh 的内部实现，nsh 改了不会报错，只会悄悄对不上。升级 nsh 时逐条看一遍：
 
 - `list::hold` 里按同样的目标再滚：去掉它再试一次（先往上滚几行，打开视口底部那封），不跳了才删（见上一节）。
-- longbridge/nsh#3669（`QuitRequestOptions::system` 做到 Windows 和 Linux）有了以后：代码不用改，`shell/app.rs` 已经对
-  所有平台打开了这个选项。在 Windows、Linux 上各注销一次，看写信窗口先存好，有一个关不了时注销被拒绝；再去掉
-  这里、[外壳](#外壳)、[后台运行 / 退出](background.md#退出)和 ROADMAP 里对应的 ⚠️。
 - nsh 给 `run_app` 的应用文字大小（引擎里的 `set_font_scale` 或等价的）以后，接上设置里的文字大小。
 - Windows 的 Ctrl+Q：nsh 不用应用菜单也接它（或让应用绑）以后，去掉 `win32.rs` 的 `WH_GETMESSAGE` hook。
 - Linux 的 SIGTERM 现在由 nsh 直接关窗口：nsh 让它也经过 `on_quit_request` 以后，写信窗口就能先存（见[后台运行 / 退出](background.md#退出)）。

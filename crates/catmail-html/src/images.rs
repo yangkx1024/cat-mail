@@ -151,8 +151,9 @@ pub struct Served {
 /// pass, unless they can't be (they come from CSS variables): [`Served::dark`] says
 /// whether the page is to be dark.
 ///
-/// `base` must leave the path opaque (`scheme:...`, not `scheme://...`): a URL parser
-/// resolves dot segments in a hierarchical path, and a Content-ID may be `..`.
+/// With a hierarchical `base` (`scheme://host/`), a URL parser resolves dot segments: a
+/// Content-ID that is only `.` or `..` (not a valid one, RFC 2392) then names no image.
+/// The rest can't leave their segment: [`ServedImage::path`] encodes `/`.
 pub fn serve_images(html: &str, base: &str, dark: Option<DarkPalette>) -> Served {
     let remote = Arc::new(Mutex::new(Vec::new()));
     let serving = || -> Option<ImageHook> {

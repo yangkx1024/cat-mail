@@ -353,8 +353,10 @@ nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改�
 
 - 记下退出原因，让每个写信窗口走关闭流程、存下最后的输入（`OpenComposers::close_all`）。全部关掉了就关掉主窗口、
   停掉 MCP 服务、关引擎（见下），最后调 nsh 的 `quit()` 结束 `run_app`；有一个关不了（地址要改、保存或附件失败）
-  就取消退出，那个窗口留下，记 `quit called off`。macOS 上平台问的退出用 `cancel_quit_request` 答不退出，注销也就
-  取消了；外壳设了 `QuitRequestOptions::system`，注销、关机也先问应用（longbridge/nsh#2050）。
+  就取消退出，那个窗口留下，记 `quit called off`。平台问的退出用 `cancel_quit_request` 答不退出，注销也就
+  取消了；外壳设了 `QuitRequestOptions::system`，注销、关机也先问应用：macOS（longbridge/nsh#2050）、Windows
+  （`WM_QUERYENDSESSION` 先答不结束，挂上阻止的理由，#3682）、Linux（会话管理器问应用时 GTK 的 `query-end`，先拿
+  注销的 inhibitor，#3746）。没回答的请求 110 秒后算取消。
 - 退出途中最后一个窗口关掉时，`Quit::last_window_gone` 看到正在退出，不会进入常驻。
 - 主窗口开不了，又没有别的窗口时，以 `no_window` 退出，不常驻：nsh 只在不是桌面平台、或者应用没有开窗口的权限时
   开不了窗口，两样都不会变，常驻也没有窗口可以再打开。
@@ -371,12 +373,10 @@ nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改�
   会话结束时系统等的就是它。数据库留下的样子同进程被杀一样，下次打开时 SQLite 自己恢复。GPUI 版同样有上限，是
   GPUI 给退出回调的 `SHUTDOWN_TIMEOUT`。停 MCP 服务（可能要等进行中的请求）和等引擎都放在单独的线程上
   （`shell::shut_down`），不占引擎线程，窗口最后几轮照常处理。
-- 平台不问应用就结束它时（Linux 的 SIGTERM 和会话管理器的 `query-end`、Windows 的 `WM_QUERYENDSESSION` /
-  `WM_ENDSESSION`），nsh 直接关掉窗口、结束运行，应用只在 `on_app_quit` 里听到：外壳在那里同步关引擎、等它
+- 平台不问应用就结束它时（Linux 的 SIGTERM、没有会话管理器问应用的注销，Windows 上用户在系统的阻止界面选了
+  仍然注销、`WM_ENDSESSION`），nsh 直接关掉窗口、结束运行，应用只在 `on_app_quit` 里听到：外壳在那里同步关引擎、等它
   （`finish`，和正常退出共用 `shut_down`，同样最多 2 秒；`run_app` 返回后再兜一次，已经关了就什么也不做）。⚠️ 写信窗口这时来不及存最后的
-  输入，也不能拒绝注销：nsh 在 Windows 和 Linux 上不把会话结束当成退出请求交给应用（只等 500 ms，再给退出
-  监听 200 ms）。已向上游提 longbridge/nsh#3669；以前自己的外壳在 Windows 上最多等 4 秒、关不了就拒绝，Linux 上
-  SIGTERM 也走 `quit`。
+  输入。Windows 和 Linux 的会话结束起初也是这样（longbridge/nsh#3669，由 #3682、#3746 修好）。
 - SIGHUP、SIGINT 走 `quit`，写信窗口先存好再退出；第二个信号不再等写信窗口，直接调 nsh 的 `quit()`，`quit_then`
   给的那一步也不跑。Linux 上用 GLib
   的 unix 信号源，在 nsh 的 GTK 应用跑起来后装在主循环上；SIGTERM 是 nsh 的（见上）。macOS 上用 `ctrlc` 在它自己的
@@ -462,8 +462,8 @@ Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`
   旧进程已经不应答，等它放开数据目录再接手。
 - **卸载**（Velopack 的卸载钩子，有 30 秒）：删掉开机启动的 `Run` 值和 `StartupApproved` 里它的标记（应用里关掉
   开机启动时标记留着：用户在设置里关的，只能用户在那里打开）、nsh 给 toast 登记的 AUMID 和它指向的
-  COM 类（只删格式对的类 id：空的或别的值会指到整个 `CLSID` 或别的键；⚠️ 这是照着 nsh 写注册表的方式删的，nsh
-  没有对应的接口，longbridge/nsh#3712，见 `crates/catmail-gui/ROADMAP.md`）、nsh 在 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2`
+  COM 类（只删格式对的类 id：空的或别的值会指到整个 `CLSID` 或别的键；⚠️ 这是照着 nsh 写注册表的方式删的：nsh
+  的 `--nsh-unregister` 只在 `run_app` 启动时生效（longbridge/nsh#3714），卸载钩子在那之前，见 `crates/catmail-gui/ROADMAP.md`）、nsh 在 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2`
   下的数据（网页视图的配置，一份缓存；上面那层目录 nsh 当作应用的数据，它自己的卸载程序也留着）。邮件、设置和密码留着，和 macOS 拖进废纸篓、`flatpak uninstall` 一样：
   再装一次账户都在。安装目录和开始菜单的快捷方式由 Velopack 删。
 - 测试：更新源的签名、下载和进度在所有平台上对着本地 HTTP 服务器测（`feed.rs`）；Velopack 那一层在 Windows

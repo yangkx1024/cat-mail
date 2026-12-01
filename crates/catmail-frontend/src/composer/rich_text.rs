@@ -387,7 +387,7 @@ mod tests {
             "https://example.com/x.png",
             "/blobs/aa/aaaa",
             "file:///blobs/aa/aaaa",
-            "catmail-image:3/cid/a%40b",
+            "catmail-image://app/3/cid/a%40b",
             "",
         ] {
             assert_eq!(images.shown(src), None, "{src}");
@@ -408,8 +408,8 @@ mod tests {
         let unsendable = [
             // Another message's part, the reader's, files.
             "cid:other@x",
-            "catmail-image:3/cid/a%40b",
-            "catmail-image:3/remote/https%3A%2F%2Fx%2Fa.gif",
+            "catmail-image://app/3/cid/a%40b",
+            "catmail-image://app/3/remote/https%3A%2F%2Fx%2Fa.gif",
             "/blobs/aa/aaaa",
             "/Users/me/secret.png",
             "file:///Users/me/secret.png",

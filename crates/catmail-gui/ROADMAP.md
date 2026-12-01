@@ -34,16 +34,17 @@ Win32 和 WebView2。它起初是
       主窗口和写信窗口，一个引擎渲染所有窗口；窗口自己的状态用 `shell::local`，不用 `global`。引擎由应用持有
       （`engine.rs`），退出时先存写信窗口，再 `shut_down` 并等它关好，最后 `quit()`。到 2026-11 是自建的
       `gtk::Application` / `NSApplication` / Win32 消息循环，每个窗口一个 `AppView`。⚠️ 缺口：
-      - Windows、Linux 的会话结束不问应用（longbridge/nsh#3669）：写信窗口来不及存，也不能拒绝注销；Linux 的
-        SIGTERM 也是 nsh 直接关窗口。见下面的待办
+      - Linux 的 SIGTERM 是 nsh 直接关窗口，写信窗口来不及存；没有会话管理器问应用时，注销也一样
       - 设置里的文字大小不生效：`set_font_scale` 只在嵌入的 `AppView` 上
       - Windows 的 Ctrl+Q：nsh 只在应用菜单（菜单栏）的 Quit 项上接，又不让应用绑，用 `WH_GETMESSAGE` hook 补
       - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
         message-only 窗口）：输入框失焦、GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
       - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、输入框失焦的 monitor 在 nsh 自己的
         窗口里是否找得到根视图、nsh 的通知）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 和它的点击、窗口的图标）、Linux 的画面
-- [ ] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：等 longbridge/nsh#3669。外壳已经对所有平台设了
-      `QuitRequestOptions::system`，nsh 做到以后不用改代码，在两个平台上验证（见 gui.md 的"升级 nsh 时核对"）
+- [x] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：nsh 做到了（longbridge/nsh#3669，Windows 的
+      #3682、Linux 的 #3746），外壳早已对所有平台设了 `QuitRequestOptions::system`，代码没改。Linux 上只在会话管理器
+      先问应用时（portal 的 Inhibit monitor、GNOME 的会话管理器，GTK 的 `query-end`）。⚠️ 还没在真的注销上确认过：
+      Windows、Linux 上各注销一次，看写信窗口先存好，有一个关不了时注销被拒绝
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）
@@ -241,7 +242,9 @@ Win32 和 WebView2。它起初是
 - [x] Windows 的正文（WebView2）：开 JS，页面自己的脚本靠 CSP 挡，因为 Chromium 关 JS 时注入脚本的回调都不调，
       页面报不出高度；经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 关掉 Chromium 的遮挡判断，虚拟机里它误判窗口被
       挡住、不出帧。两处都是 Chromium 本身的行为，由应用处理
-- [ ] Windows 正文的图片：nsh 的 Windows 后端没有 `url_scheme`，`catmail-image:` 的图片（内嵌、远程）都不显示
+- [x] Windows 正文的图片：nsh 的 Windows 后端有了 `url_scheme`（longbridge/nsh#3748）。WebView2 带 authority 注册
+      scheme，图片的 URL 在三个平台上都换成 `catmail-image://app/<页号>/…`（scheme、主机、路径）。
+      ⚠️ 还没在真机上看过（内嵌、远程、换邮件时旧页面的请求）
 - [ ] 在真机上确认 Windows 的托盘（nsh 的：单击后主窗口能拿到前台、Explorer 重启、缩放、退出时图标拿掉、角标在 16 像素
       下的样子）、toast（显示、点击、退出后点击启动）和开机启动
 - [x] Windows 打包（#422）：Velopack 的 `Setup.exe` 和自己签名的更新源（`packaging/windows/`，发布的
@@ -249,5 +252,7 @@ Win32 和 WebView2。它起初是
       照旧由外壳在启动时给）。⚠️ 还没在真机上装过
 - [x] Windows 的应用内更新（#422）：frontend 的 `system::update`（`windows.rs`、签名的更新源 `feed.rs`），提示和重启
       同 Flatpak。⚠️ 卸载时照着 nsh 写的东西删：toast 的 `AppUserModelId\<id>` 和它 `CustomActivator` 指向的
-      `CLSID`，WebView2 的 `%LOCALAPPDATA%\<id>\WebView2`（上面那层 nsh 当作应用的数据留着）。nsh 没有"注销这个应用"的接口（longbridge/nsh#3712），它改了键名、类 id 的算法或目录，
-      这里就删不干净；nsh 有了接口就换成它。⚠️ 还没在真机上装过、更新过、卸载过
+      `CLSID`，WebView2 的 `%LOCALAPPDATA%\<id>\WebView2`（上面那层 nsh 当作应用的数据留着）。nsh 只在 `run_app` 带着
+      `--nsh-unregister` 启动时删 toast 的注册（longbridge/nsh#3714），卸载钩子在 `main` 里、`run_app` 之前跑，再启动
+      一次应用又要过单实例和装下载好的更新，所以照旧自己删；类 id 从 `CustomActivator` 读，不照 nsh 的算法算。nsh 改了
+      键名或目录，这里就删不干净。⚠️ 还没在真机上装过、更新过、卸载过
