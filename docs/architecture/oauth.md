@@ -357,8 +357,10 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
   下：离开登录页就停（core 不再等浏览器），而一步里的按钮会随它切换的那一步一起消失，不能当 owner。重新登录的
   对话框同理，任务属于对话框，关掉就停。
 - 另加一个发件身份的表单（"another sending address"）不变，只有密码。
-- 侧栏底部的连接说明是"Sign in to … again"（`needs_sign_in()`）时，旁边多一个 "Sign in again" 按钮：
-  `catmail_frontend::mailbox::connection_note` 交回说明和它要重新登录的账户，两者出自同一次选择。它打开一个对话框，立即
+- 侧栏底部的连接说明是"Sign in to … again"时，旁边多一个 "Sign in again" 按钮：
+  `catmail_frontend::mailbox::connection_note` 交回说明和它要重新登录的账户，两者出自同一次选择。同步或发信
+  （账户自己的地址经它的登录发信）哪一边先发现登录失效（`needs_sign_in()`）都算：IMAP 的连接还开着时，先撞上的
+  可能是发信。它打开一个对话框，立即
   `oauth_sign_in_again` 并打开浏览器，等待状态同上，回来后调 `reauthorize`，关掉对话框；失败时说明原因，
   "Sign in" 再试一次，Cancel 停止等待。没有选地址那一步。
 - 设置里账户地址下面一行，密码账户是 IMAP 服务器，OAuth 账户是 "Signed in with Google / Microsoft"；删除

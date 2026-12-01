@@ -395,6 +395,13 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
                 sign_in_again: problem.needs_sign_in().then_some(entry.account.id),
             });
         }
+        // Sending found the sign-in over first (IMAP's connection still open, say).
+        if status.send.iter().any(|p| p.problem.needs_sign_in()) {
+            return Some(ConnectionNote {
+                text: crate::login::sign_in_again_title(email),
+                sign_in_again: Some(entry.account.id),
+            });
+        }
         // Every address whose server is out of reach.
         (!status.send.is_empty()).then(|| {
             let from: Vec<_> = status.send.iter().map(|p| p.email.as_str()).collect();
@@ -412,6 +419,45 @@ mod tests {
 
     use super::*;
     use crate::fixtures::{account, folder, gmail, gmail_folder, standard};
+
+    #[test]
+    fn a_sign_in_over_is_offered_again_whichever_found_it() {
+        use catmail_core::{ErrorKind, IdentityId, ReportedError, SendProblem, ServerProblem};
+        let problem = |kind| ServerProblem {
+            error: ReportedError {
+                kind,
+                message: "no".into(),
+                transient: false,
+            },
+            since: 0,
+            failures: 1,
+        };
+        let mut entry = standard(1);
+        let email = entry.account.email.clone();
+        let send = |kind| SendProblem {
+            identity: IdentityId(1),
+            email: email.clone(),
+            problem: problem(kind),
+        };
+
+        entry.status.send = vec![send(ErrorKind::Network)];
+        let note = connection_note(std::slice::from_ref(&entry)).unwrap();
+        assert_eq!(note.text(), format!("Can't send from {email}"));
+        assert_eq!(note.sign_in_again(), None);
+
+        entry.status.send = vec![send(ErrorKind::Reauthorize)];
+        let note = connection_note(std::slice::from_ref(&entry)).unwrap();
+        assert_eq!(note.text(), format!("Sign in to {email} again"));
+        assert_eq!(note.sign_in_again(), Some(AccountId(1)));
+
+        entry.status.send.clear();
+        entry.status.sync = Some(problem(ErrorKind::Reauthorize));
+        let note = connection_note(std::slice::from_ref(&entry)).unwrap();
+        assert_eq!(note.sign_in_again(), Some(AccountId(1)));
+        entry.status.sync = Some(problem(ErrorKind::Auth));
+        let note = connection_note(std::slice::from_ref(&entry)).unwrap();
+        assert_eq!(note.sign_in_again(), None, "a password to fix");
+    }
 
     #[test]
     fn a_place_is_named_and_drawn_as_the_sidebar_shows_it() {

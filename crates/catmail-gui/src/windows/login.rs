@@ -15,6 +15,7 @@ use catmail_frontend::login::{
 };
 use catmail_frontend::settings::accounts;
 use nsh_base::theme;
+use nsh_core::Checked;
 use nsh_core::element::{Spawned, open_url};
 use nsh_core::prelude::*;
 
@@ -192,7 +193,8 @@ impl ServerFields {
     }
 }
 
-/// One of a choice's options: a dot, filled while `on`, and its label.
+/// One of a choice's options: a dot, filled while `on` (checked, to screen readers), and
+/// its label.
 fn radio(
     label: impl Into<String>,
     on: impl Fn() -> bool + Copy + 'static,
@@ -205,6 +207,11 @@ fn radio(
         .gap(px(6.0))
         .role(AccessibilityRole::Radio)
         .label(label.clone())
+        // Which is chosen, for screen readers too, not only the dot.
+        .accessibility_state(move || AccessibilityState {
+            checked: Some(if on() { Checked::True } else { Checked::False }),
+            ..AccessibilityState::default()
+        })
         .on_press(press)
         .child(
             view()

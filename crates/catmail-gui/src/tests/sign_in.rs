@@ -3,6 +3,7 @@
 
 use catmail_core::OAuthProvider;
 use catmail_core::test_support::PERSONAL_TENANT;
+use nsh_core::Checked;
 use nsh_testing::Headless;
 
 use super::{TestMail, WAIT};
@@ -74,11 +75,22 @@ fn chooses_the_address_a_microsoft_account_sends_as() {
     sign_in(&mail, app, "Sign in with Microsoft");
 
     app.wait_for_within("Another address", WAIT).unwrap();
+    // The first preselected, and screen readers told which.
+    let checked = |app: &Headless, label: &str| {
+        app.screen()
+            .accessibility_state(&format!("role:radio[{label}]"))
+            .unwrap()
+            .checked
+    };
+    assert_eq!(checked(app, "alice@outlook.com"), Some(Checked::True));
+    assert_eq!(checked(app, "al@hotmail.com"), Some(Checked::False));
     app.press("Another address").unwrap();
     app.press("Continue").unwrap();
     app.wait_for_within("Type the address to send as.", WAIT)
         .unwrap();
     app.press("al@hotmail.com").unwrap();
+    assert_eq!(checked(app, "al@hotmail.com"), Some(Checked::True));
+    assert_eq!(checked(app, "Another address"), Some(Checked::False));
     app.press("Continue").unwrap();
     app.wait_for_within("Weekend plans", WAIT).unwrap();
     assert_eq!(mail.account_emails(), ["al@hotmail.com"]);
