@@ -14,6 +14,7 @@ mod drafts;
 mod engine;
 mod error;
 pub mod logging;
+mod oauth;
 /// What renderers of [`MessageBody::html`] need to resolve and block its images.
 pub mod html {
     pub use catmail_html::{

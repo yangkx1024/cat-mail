@@ -3,7 +3,8 @@
 [← 架构](../architecture.md)
 
 > 状态：设计，实现中（#433）。已实现：`accounts.auth`、`Credentials` 的 `Secret::Bearer`、IMAP 和 SMTP 的
-> XOAUTH2。其余尚未实现。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
+> XOAUTH2；`catmail_proto::oauth`（授权 URL 与 PKCE、本机回调、粘回的地址、换 token、刷新）和 testkit 的假
+> token 端点；两家的 client id 与 `MailClient::oauth_providers`。引擎和前端还没接上。第 0 步已在 Outlook.com 个人账户和 Gmail 个人账户上实测（2026-12-01）：授权、
 > IMAP 和 SMTP 的 XOAUTH2、刷新、发信、被拒时的应答，结果已写进下文；下面带"待实测"的地方还可能改。
 
 用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
@@ -54,9 +55,12 @@ Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个�
 
 ## 应用注册
 
-两家各注册一个客户端。client id（和 Google 的 secret）编进 `catmail-core`，构建时可用环境变量
-`CATMAIL_MICROSOFT_CLIENT_ID`、`CATMAIL_GOOGLE_CLIENT_ID`、`CATMAIL_GOOGLE_CLIENT_SECRET`（`option_env!`）
-换掉，自己从源码编译的人可以用自己的注册。哪家没有配置 client id，前端就不显示那家的登录按钮。
+两家各注册一个客户端，client id 编进 `catmail-core`（`oauth.rs`），构建时可用环境变量
+`CATMAIL_MICROSOFT_CLIENT_ID`、`CATMAIL_GOOGLE_CLIENT_ID`（`option_env!`）换掉，自己从源码编译的人可以用
+自己的注册；设成空串就关掉那家。Google 的 client secret 不进仓库，只从构建环境的
+`CATMAIL_GOOGLE_CLIENT_SECRET` 来，没有它就不提供 Google。发布的包由 release workflow 从仓库的 Actions
+secret 带上它（见 [打包](packaging.md#发布)）；本地构建要用 Google 就自己设。
+`MailClient::oauth_providers` 给出配置齐了的服务商，前端据此显示登录按钮。
 
 ### Microsoft
 
@@ -80,9 +84,9 @@ Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个�
 - **年度安全评估（CASA）**：Google 的受限权限文档把它限定在"能从第三方服务器或经第三方服务器访问数据"的
   应用。catmail 的邮件只在用户自己的设备上，没有我们的服务器，按这个说法应该免评估；以审核时 Google 的
   结论为准。
-- **审核通过之前**：发布状态只能是"测试"，最多 100 个测试用户，refresh token 7 天就失效。所以内置的 Google
-  client id 在审核通过后才随版本发出；之前只有开发者用自己的 client id 构建来用。代码不等审核，和
-  Microsoft 一起做完、一起测。
+- **审核通过之前**：发布状态只能是"测试"，最多 100 个测试用户，refresh token 7 天就失效。发布的包照样
+  带着 Google 的登录按钮，测试用户以外的人点了会被 Google 的页面拦下。代码不等审核，和 Microsoft 一起做完、
+  一起测。
 - Workspace 管理员可以禁止用户授权未经允许的应用或高风险的 Gmail 权限，那时服务器的拒绝原文照样显示。
 
 ## 登录流程
@@ -199,9 +203,18 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
 - keyring 读写照旧放在 `blocking()` 里，HTTP 请求是 async 的；取凭据整个是 async 的（它现在已经是）。
 - 缓存在内存里，按账户；删除账户、重新授权时清掉。
 - 一个数据目录只有一个引擎（锁文件），不会有两个进程同时轮换同一个 refresh token。
-- token 端点的 HTTP 请求放在 `catmail-proto` 的新模块 `oauth`（PKCE、授权 URL、换 token、刷新、本机回调
-  监听、解析粘回的地址），端点和参数由调用方传入；各服务商的常量放在 core。现有的 `catmail_proto::http`
-  刻意只做 GET 远程图片，不混用。
+- token 端点的 HTTP 请求放在 `catmail-proto` 的模块 `oauth`，端点和参数由调用方传入（`Registration`），
+  各服务商的常量放在 core。现有的 `catmail_proto::http` 刻意只做 GET 远程图片，不混用。
+  - `Authorization`：一次登录。生成 `state` 和 PKCE 的 verifier（32 个随机字节），拼授权 URL（调用方的额外
+    参数排在标准参数后面）；`code_from` 从回调或粘回的地址里取 code，`state` 不对或没有 code 都是
+    `NotTheAnswer`，带 `error` 的是 `Declined`；`exchange` 换 token，`scope` 可选（Microsoft 要说明这个
+    token 给哪个服务）。
+  - `Loopback`：`127.0.0.1` 随机端口上的监听。同时读多个连接，浏览器预先开着却不发请求的连接 10 秒后
+    丢掉，不挡别的；不是答复的请求（favicon、旧标签页）回 400 接着等。不设总时限，调用方自己加，丢掉
+    future 就是取消。
+  - `TokenClient`：POST 表单，不跟随重定向，答复限 256 KiB。答复里有 OAuth `error` 的是 `Refused`，原样
+    带上；`needs_sign_in()` 认 `invalid_grant`、`interaction_required`、`login_required`、
+    `consent_required`。id token 只解载荷（`IdToken::claim`）。
 
 ### 登录被拒与重新授权
 
@@ -360,7 +373,7 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 5. **文档**：README 的登录范围、`architecture.md`、`protocol.md` 的认证、`storage.md` 的凭据、
    `sending.md` 的已发送、`cli.md`、`gui.md`；这份文档改成现状描述。
 6. **发布**：Microsoft 的发布者验证；Google 的受限权限审核（首页、隐私政策、演示视频，可能还有安全评估），
-   通过后内置的 Google client id 才随版本发出。
+   通过前发布的包里 Google 登录只对测试用户有效。
 
 ## 待定
 

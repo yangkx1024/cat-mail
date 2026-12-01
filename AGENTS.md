@@ -62,14 +62,14 @@ ignored there with a reason, never by loosening the check.
 |---|---|
 | `catmail-types` | Domain types. Pure data: no IO, no async |
 | `catmail-store` | SQLite schema, migrations, repositories, content-addressed `BlobStore`. Synchronous |
-| `catmail-proto` | IMAP (our own command encoding and connection driver; `imap-proto` parses responses), SMTP, MIME adapters; remote images over HTTP |
+| `catmail-proto` | IMAP (our own command encoding and connection driver; `imap-proto` parses responses), SMTP, MIME adapters; remote images over HTTP; OAuth sign-in and token endpoints |
 | `catmail-html` | Sanitizing message HTML and its style sheets, and the passes readers make over the result (images, dark recoloring, the text it shows). Pure functions, no IO |
 | `catmail-core` | Engine, services, runtime bridge, secrets, the `MailClient` facade |
 | `catmail-cli` | The `catmail` binary |
 | `catmail-gui` | The `catmail-gui` desktop binary, on Native Shell (nsh): GTK 4 and WebKitGTK on Linux, AppKit and WKWebView on macOS, Win32 and WebView2 on Windows; message bodies in a web view |
 | `catmail-frontend` | The desktop logic no UI toolkit needs: the settings file, the themes, single instance, the sidebar's folders and model, which engine events read what again, the list's rows, the commands on messages, the composer's model, the outbox's choices, the login forms, display formats, the reader's header and HTML policy, the tray icon (its menu, what it shows for the unread count; nsh shows the tray), what new-mail notifications say, what happens once the last window closes and how the app quits, opening at login, the MCP server the app hosts (its thread, following the settings) |
 | `catmail-mcp` | The tools AI agents call over MCP, their tokens (a file in the config directory, not the database), and the Streamable HTTP server on a local address that runs them; hosted by whichever process holds the engine (`catmail serve`, the app). See [docs/architecture/mcp.md](docs/architecture/mcp.md) |
-| `catmail-testkit` | Fake IMAP and SMTP servers with fault injection; dev-dependency only |
+| `catmail-testkit` | Fake IMAP and SMTP servers with fault injection, a fake OAuth token endpoint; dev-dependency only |
 
 Frontends depend on `catmail-core` only; it re-exports the types they need. Desktop logic that
 no UI toolkit needs goes in `catmail-frontend`, not in `catmail-gui`: its tests build and

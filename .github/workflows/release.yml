@@ -41,6 +41,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Not here: only the four build steps get CATMAIL_GOOGLE_CLIENT_SECRET, which
+  # catmail-core reads at compile time (`option_env!`). Without it, as in a run that
+  # can't read secrets, the packages don't offer signing in with Google. See
+  # docs/architecture/oauth.md.
   # For R2, which the jobs that read or write a feed reach with the AWS CLI (the keys only
   # go to the steps that use them).
   AWS_DEFAULT_REGION: auto
@@ -196,6 +200,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: CLI tarball
+        env:
+          CATMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.CATMAIL_GOOGLE_CLIENT_SECRET }}
         run: |
           cargo build --release --locked -p catmail-cli
           name=catmail-$VERSION-${{ matrix.arch }}-linux
@@ -252,6 +258,8 @@ jobs:
 
       # Not for the release (no `dist-` prefix): `flatpak-repo` makes the bundle to publish.
       - name: Flatpak bundle
+        env:
+          CATMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.CATMAIL_GOOGLE_CLIENT_SECRET }}
         run: packaging/linux/build-flatpak.sh --no-install
 
       - uses: actions/upload-artifact@v7
@@ -480,6 +488,8 @@ jobs:
           echo "CATMAIL_RELEASE_NOTES=$RUNNER_TEMP/release-notes.md" >> "$GITHUB_ENV"
 
       - name: Disk image and CLI tarball
+        env:
+          CATMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.CATMAIL_GOOGLE_CLIENT_SECRET }}
         run: packaging/macos/build-dmg.sh
 
       - name: Collect the packages
@@ -541,6 +551,8 @@ jobs:
           key: resvg-${{ steps.resvg.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: App and CLI zip
+        env:
+          CATMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.CATMAIL_GOOGLE_CLIENT_SECRET }}
         run: packaging/windows/build-windows.sh
 
       - uses: actions/upload-artifact@v7

@@ -112,6 +112,9 @@ pub enum OAuthProvider {
 }
 
 impl OAuthProvider {
+    /// Every provider, in the order a sign-in page lists them.
+    pub const ALL: [Self; 2] = [Self::Google, Self::Microsoft];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Microsoft => "microsoft",

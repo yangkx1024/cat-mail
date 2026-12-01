@@ -193,7 +193,8 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
 `LOGIN`，SMTP `AUTH LOGIN`）。SMTP 在初始应答之后收到 334：内容为空是服务器要把应答单独再发一行（RFC 4954
 两种都允许），否则是又一个挑战，按机制回答。
 
-token 从哪来、怎么刷新、账户怎么记它，见 [OAuth 登录](oauth.md)（引擎和前端还没有接上）。
+token 从哪来、怎么刷新、账户怎么记它，见 [OAuth 登录](oauth.md)；向服务商要 token 的那一半在
+`catmail_proto::oauth`（引擎和前端还没有接上）。
 
 IMAP 登录之后（PREAUTH 也一样）、打开任何邮箱之前，服务器的 CAPABILITY 里有 `ID` 就发一次
 `ID ("name" "catmail" "version" "<版本>")`（RFC 2971）：网易邮箱（163、126、yeah.net，Coremail）对没发过

@@ -43,6 +43,17 @@ cargo vendor --locked --versioned-dirs "$out/vendor" |
   sed 's|^directory = .*|directory = "/run/build/catmail/vendor"|' > "$out/cargo-config.toml"
 grep -q '^directory = "/run/build/catmail/vendor"$' "$out/cargo-config.toml" ||
   die "unexpected cargo vendor output"
+# The build doesn't see this environment: the OAuth clients catmail-core reads at compile
+# time (`option_env!`, CATMAIL_<PROVIDER>_CLIENT_ID / _SECRET) go to it through cargo's [env].
+env_lines=()
+for var in $(compgen -v | grep -E '^CATMAIL_[A-Z]+_CLIENT_(ID|SECRET)$' || true); do
+  [[ ${!var} =~ ^[A-Za-z0-9._-]*$ ]] || die "$var isn't a client id or secret"
+  env_lines+=("$var = \"${!var}\"")
+done
+if (( ${#env_lines[@]} )); then
+  printf '\n[env]\n' >> "$out/cargo-config.toml"
+  printf '%s\n' "${env_lines[@]}" >> "$out/cargo-config.toml"
+fi
 
 "${builder[@]}" --force-clean --install-deps-from=flathub \
   --state-dir="$out/state" --repo="$out/repo" --user $install \

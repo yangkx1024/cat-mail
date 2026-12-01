@@ -1,10 +1,13 @@
-//! A web server for remote images: each request answered as the test says, or held.
+//! A web server for tests: each request answered as the test says, or held. Remote
+//! images use it, and the fake OAuth token endpoint.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+
+use crate::tls::lock;
 
 pub enum Reply {
     /// Sends this response, then closes the connection.
@@ -27,14 +30,24 @@ pub fn response(status: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A request as it arrived.
+pub struct Request {
+    /// The request line and the headers, up to the blank line.
+    pub head: String,
+    /// The request target: `/path?query`.
+    pub path: String,
+    /// As long as `Content-Length` says; empty without it.
+    pub body: Vec<u8>,
+}
+
 #[derive(Default)]
 struct State {
     heads: Vec<String>,
     abandoned: usize,
 }
 
-/// Answers every request on 127.0.0.1 with the [`Reply`] its closure gives for the path,
-/// keeping the requests' heads. Runs on the tokio runtime it is started on.
+/// Answers every request on 127.0.0.1 with the [`Reply`] its closure gives, keeping the
+/// requests' heads. Runs on the tokio runtime it is started on.
 pub struct FakeHttp {
     base: String,
     state: Arc<Mutex<State>>,
@@ -42,7 +55,13 @@ pub struct FakeHttp {
 }
 
 impl FakeHttp {
+    /// Answers by the request's path.
     pub async fn start(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Self {
+        Self::serve(move |request| answer(&request.path)).await
+    }
+
+    /// Answers by the whole request.
+    pub async fn serve(answer: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = Self {
             base: format!("http://{}", listener.local_addr().unwrap()),
@@ -59,18 +78,12 @@ impl FakeHttp {
                 let (state, mut released, answer) =
                     (state.clone(), released.clone(), answer.clone());
                 tokio::spawn(async move {
-                    let mut head = Vec::new();
                     let mut byte = [0; 1];
-                    while !head.ends_with(b"\r\n\r\n") {
-                        if socket.read(&mut byte).await.unwrap_or(0) == 0 {
-                            return;
-                        }
-                        head.push(byte[0]);
-                    }
-                    let head = String::from_utf8_lossy(&head).into_owned();
-                    let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
-                    lock(&state).heads.push(head);
-                    let response = match answer(&path) {
+                    let Some(request) = read_request(&mut socket).await else {
+                        return;
+                    };
+                    lock(&state).heads.push(request.head.clone());
+                    let response = match answer(&request) {
                         Reply::Send(response) => response,
                         Reply::Held(response) => {
                             let gone =
@@ -116,6 +129,28 @@ impl FakeHttp {
     }
 }
 
-fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
+/// The next request on `socket`, once it has all arrived: the head byte by byte, so
+/// nothing after it is read, then the body.
+async fn read_request(socket: &mut TcpStream) -> Option<Request> {
+    let mut head = Vec::new();
+    let mut byte = [0; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if socket.read(&mut byte).await.ok()? == 0 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())?
+        })
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).await.ok()?;
+    Some(Request { head, path, body })
 }
