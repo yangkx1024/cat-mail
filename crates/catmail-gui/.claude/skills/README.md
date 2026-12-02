@@ -1,8 +1,8 @@
 # Vendored nsh skills
 
-Copied unmodified from <https://github.com/longbridge/nsh/tree/c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef/skills>
-at `main`'s commit `c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef` (2026-12-01), the revision
-the workspace `Cargo.toml` pins:
+Copied unmodified from <https://github.com/longbridge/nsh/tree/v0.8.0/skills>
+at the release `v0.8.0` (commit `9a8afffa70042b74600217e0862ae7e364635e61`), the version
+the workspace `Cargo.toml` uses:
 
 - `nsh-design-guides`: the Design Guides, for any change to a screen, layout, spacing,
   color, component, interaction state or interface copy.
