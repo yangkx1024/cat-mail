@@ -161,6 +161,25 @@ fn deleting_from_trash_asks_first() {
 }
 
 #[test]
+fn moves_a_message_to_the_folder_picked() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+
+    open_message(app, "Lunch on Friday");
+    app.press_key("mod+shift+m").unwrap();
+    app.wait_for_within("text:Move to", WAIT).unwrap();
+    // Sent, Archive, Trash: the second, chosen from the filter, which has the focus.
+    app.press_key("down").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for_gone("text:Move to", WAIT).unwrap();
+    app.wait_for_gone("Lunch on Friday", WAIT).unwrap();
+    wait_until("the server moved it", || {
+        mail.on_server("Archive") == ["Lunch on Friday"]
+    });
+}
+
+#[test]
 fn the_move_to_picker_closes_from_its_button() {
     let mail = TestMail::start();
     let (mut desktop, _main) = mail.open();

@@ -1,5 +1,6 @@
 //! The icons, Heroicons (`assets/heroicons`, MIT) and a spinner of our own, drawn with
-//! `currentColor`, so they take the text color of where they are.
+//! `currentColor`, so they take the text color of where they are; and the providers'
+//! logos (`assets/brands`), in their own colors.
 
 use catmail_core::FolderRole;
 use catmail_frontend::mailbox::folders::FolderIcon;
@@ -49,12 +50,16 @@ pub enum Icon {
     Funnel,
     /// Filled, as the list's filter while it filters.
     FunnelSolid,
+    /// Google's "G", on its sign-in button.
+    Google,
     InformationCircle,
     Italic,
     Key,
     Link,
     ListBullet,
     MagnifyingGlass,
+    /// Microsoft's four squares, on its sign-in button.
+    Microsoft,
     Moon,
     NumberedList,
     PaperAirplane,
@@ -160,12 +165,14 @@ impl Icon {
             Icon::FolderArrowRight => hero!("folder-arrow-right"),
             Icon::Funnel => hero!("funnel"),
             Icon::FunnelSolid => hero!("solid", "funnel"),
+            Icon::Google => include_str!("../assets/brands/google.svg"),
             Icon::InformationCircle => hero!("information-circle"),
             Icon::Italic => hero!("italic"),
             Icon::Key => hero!("key"),
             Icon::Link => hero!("link"),
             Icon::ListBullet => hero!("list-bullet"),
             Icon::MagnifyingGlass => hero!("magnifying-glass"),
+            Icon::Microsoft => include_str!("../assets/brands/microsoft.svg"),
             Icon::Moon => hero!("moon"),
             Icon::NumberedList => hero!("numbered-list"),
             Icon::PaperAirplane => hero!("paper-airplane"),

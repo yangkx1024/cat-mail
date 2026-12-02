@@ -113,6 +113,23 @@ pub fn page(content: impl IntoElement) -> View {
         .child(content)
 }
 
+/// The bar at the top of a page whose way out is a button in its top left corner
+/// (signing in): as tall as the top bars, `button` after the window's buttons where they
+/// are over the top, in the row that moves the window.
+pub fn page_bar(button: impl IntoElement) -> View {
+    move_row()
+        .flex_row()
+        .items_center()
+        .pl(move || {
+            px(if has_window_buttons() {
+                title_bar().left.0 + 8.0
+            } else {
+                12.0
+            })
+        })
+        .child(button)
+}
+
 /// A composer's title bar on macOS, in the theme's colors: `title` in the middle of the
 /// window, as the system's would be. Nothing elsewhere: the system draws it. In the
 /// view's root, once.

@@ -3,7 +3,7 @@
 //! it saves, sends and closes is `catmail_frontend::composer`'s ([`Lifecycle`]); here is
 //! what the window does with it, `view.rs` how it looks.
 //!
-//! The window is the shell's (`shell::opened`, which the mailbox gives [`view`]), and
+//! The window is the shell's (`shell::opened`, which the mailbox gives [`mod@view`]), and
 //! closing it asks the view, which saves first and then closes it
 //! (`shell::composer_closed`). State is the window's own (`shell::local`): what starts a
 //! message runs in the mailbox's view, and is `mailbox::compose`.
@@ -211,8 +211,11 @@ fn link_to(typed: &str) -> bool {
 }
 
 fn close_link_dialog() {
+    // Read first: from the dialog, closing it disposes the owner the window's state is
+    // found from.
+    let rich = rich();
     local::<LinkDialog>().set(LinkDialog(None));
-    rich().focus();
+    rich.focus();
 }
 
 fn rich() -> Rc<rich::Rich> {

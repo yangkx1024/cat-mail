@@ -82,13 +82,14 @@ tokio reactor。`MailClient` 持有
 store / IMAP / SMTP 错误包在不透明的 `StoreError` / `ImapError` / `SmtpError` 里，下层的错误枚举
 不属于公开 API。
 
-- 前端按 `Error::kind()`（`ErrorKind`：`Network`、`Auth`、`OverLimit`、`Refused`、`OutOfSync`、`NotFound`、
-  `Invalid`、`Conflict`、`Internal`）决定图标和动作，不去解析 `Display` 文本。`is_transient()`：
+- 前端按 `Error::kind()`（`ErrorKind`：`Network`、`Auth`、`Reauthorize`、`OverLimit`、`Refused`、`OutOfSync`、
+  `NotFound`、`Invalid`、`Conflict`、`Internal`）决定图标和动作，不去解析 `Display` 文本。`is_transient()`：
   什么都不改、稍后重试可能成功（网络、SMTP 4xx、超出下载限额）；`is_refusal()`：命令失败但连接仍可用，同一连接上
   其余的工作照常继续（引擎内部"记日志、跳过这个文件夹"的判断）。
 - 后台工作的错误以 `ReportedError { kind, message, transient }` 交给前端：`ServerProblem.error`
-  （账户状态）、`FolderSyncReport.error` 和 `ReplayReport.error`。登录被拒绝就是 `kind == Auth`，
-  没有单独的布尔位；`transient` 是 `is_transient()` 的结果，因为单看种类分不出 SMTP 的 421 和 554。
+  （账户状态）、`FolderSyncReport.error` 和 `ReplayReport.error`。登录被拒绝就是 `kind == Auth`；OAuth 账户的
+  登录失效、要用户重新登录是 `kind == Reauthorize`（`ServerProblem::needs_sign_in`，见
+  [OAuth 登录](architecture/oauth.md#登录被拒与重新授权)），两者都算 `login_rejected()`，没有单独的布尔位；`transient` 是 `is_transient()` 的结果，因为单看种类分不出 SMTP 的 421 和 554。
 - **超出服务器的下载限额**（`OverLimit`）：服务器没有响应码，只能按文字认（proto 的
   `imap::Error::over_limit`：Gmail 的 `Account exceeded command or bandwidth limits`，网易的
   `Fetch volume limit exceed` / "flow over limit"）。IMAP 错误提升为 core 错误时最先认它，不论它出现在登录
@@ -209,7 +210,7 @@ runtime 上（`runtime`）和自己发现睡眠（`sleep`）。上面是各项�
 | [文件夹与标签的管理](architecture/folders.md) | 新建、重命名、删除文件夹和 Gmail 标签：当场在服务器上做而不进队列、能改哪些、答复丢失后的重来 |
 | [位置与标签](architecture/labels.md) | Gmail 按标签建模：一封邮件一行、位置与标签、同步、操作与界面 |
 | [IMAP / SMTP 连接](architecture/protocol.md) | IMAP 库（改用 imap-proto 的决定）、连接层的严格解析、连接池、认证、TLS |
-| [OAuth 登录](architecture/oauth.md) | 实现中：Microsoft 与 Google 账户的 XOAUTH2、应用注册与审核、浏览器授权与本机回调、token 的存放与刷新、重新授权、登录页 |
+| [OAuth 登录](architecture/oauth.md) | Microsoft 与 Google 账户的 XOAUTH2、应用注册与审核、浏览器授权与本机回调、token 的存放与刷新、重新授权、发件地址、登录页与 CLI |
 | [存储](architecture/storage.md) | SQLite 约定、计数、跨账户约束、全文搜索、BlobStore 与 GC、凭据 |
 | [CLI](architecture/cli.md) | 命令的代码结构、`--json` 的结构与版本、退出码、添加账户前的登录检查、不覆盖文件 |
 | [GUI](architecture/gui.md) | 选型、外壳与线程、视图结构、事件刷新、正文在 WebView 里（断网、图片、深色）、写信窗口、发件箱、主题与设置、已知问题 |

@@ -72,7 +72,7 @@ src/
     composer/      写信窗口：mod.rs 状态、保存发送关闭、附件、发件人、格式与图片；rich.rs 正文的编辑器；
                    quote.rs 引文；view.rs 窗口
     settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs 各一节
-    login.rs       登录页和发件身份的表单
+    login.rs       登录页（先选 Google、Microsoft 或密码）、发件身份的表单和重新登录的对话框
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
     tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
                    portal 的亮暗
@@ -156,7 +156,8 @@ src/
   `title_bar().top` 报的就是它）。红绿灯由应用摆（nsh 的 `controls_offset`）：在这一行里居中，左边距 12 pt，和侧栏
   内容（Compose）对齐；AppKit 给没有工具栏的窗口的位置更靠边。右栏的工具栏和中栏的同步、搜索一行都是
   这个高度、互相对齐，侧栏顶部空出这一行。这一行按下拖动窗口（`window_drag`）。全屏时红绿灯隐藏，这一行回到
-  平常的 48 pt。登录页、打不开引擎的页顶部空出这一行（`chrome::page`）。
+  平常的 48 pt。打不开引擎的页顶部空出这一行（`chrome::page`）；登录页的这一行放它的返回图标（`chrome::page_bar`，
+  在红绿灯后面）。
 - **写信窗口保留标题栏**，但是应用自己画的：侧栏的颜色，标题（信的 Subject）居中。系统的标题栏配不上导入
   主题的颜色。设置是主窗口里的对话框，没有自己的窗口。
 - 窗口标题仍然设置（窗口菜单、Mission Control、辅助功能读它），只是不显示。
@@ -597,13 +598,15 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 ## 登录页
 
-没有账户时自动打开、不能离开，Settings › Accounts 的 Add account 也能打开。调用
-`MailClient::add_account(.., Verify::Login)`，之后由后台同步做首次同步；密码或服务器填错不会留下账户行或孤立的
-密钥环条目。
+没有账户时自动打开、不能离开，Settings › Accounts 的 Add account 也能打开。先选登录方式：这个构建配置了的服务商
+各一个按钮（Sign in with Google / Microsoft，在浏览器里登录，见 [OAuth](oauth.md#gui)），和 Sign in with
+password；一个服务商都没有时直接是密码表单。内容在窗口里居中，左上角的返回图标回到上一步，第一步从设置打开时
+回到邮箱（没有账户时没有）。密码表单调用 `MailClient::add_account(.., Verify::Login)`。之后由后台同步做首次同步；密码或服务器填错不会留下账户行或孤立的密钥环条目。账户的登录失效时，侧栏底部
+多一个 Sign in again，在对话框里重新登录。
 
 - 进行中不能取消：`add_account` 一旦开始就会写入，此时离开也撤销不了。
-- 字段怎么读、端口的默认值（与 CLI 相同）和提交的状态在 `catmail_frontend::login`（`AccountValues`、
-  `IdentityValues`、`Submission`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。
+- 字段怎么读、端口的默认值（与 CLI 相同）、提交的状态和登录页的步骤在 `catmail_frontend::login`
+  （`AccountValues`、`IdentityValues`、`Submission`、`SignInPage`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。
 - 登录页和发件身份的表单共用字段；任一字段按 Enter 提交。对话框的外框、按钮和只要一个名字的对话框（文件夹的
   名字、发件身份的名字）在 `form.rs`：提交时转圈，失败留在对话框里说明原因，存好才关。
 

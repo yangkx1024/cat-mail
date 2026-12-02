@@ -320,7 +320,7 @@ pub(super) fn show(activation_token: Option<String>) {
     }));
 }
 
-/// Whether the main window is open, for the main thread too ([`main_window_open`]).
+/// Whether the main window is open, for the main thread too (`main_window_open`).
 static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn set_main(main: Option<WindowRef>) {

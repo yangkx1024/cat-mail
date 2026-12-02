@@ -150,6 +150,20 @@ pub fn spinner(size: f32) -> Svg {
     icon(|| Icon::Spinner, size).bind_rotate(&angle)
 }
 
+/// What is being waited for, after the spinner: "Loading the message…".
+pub fn busy_note(note: impl Into<String>) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(spinner(16.0).text_color(move || theme().muted_foreground))
+        .child(
+            text(note.into())
+                .text_sm()
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
 /// The narrow chevron beside a button that opens a menu of other ways to do what the
 /// button does (`open` shows it): one control with it, as far as hover goes.
 pub fn menu_button(

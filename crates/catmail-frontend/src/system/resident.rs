@@ -165,7 +165,7 @@ impl<T> Quit<T> {
         }
     }
 
-    /// The last window is gone: the app quits, or runs on ([`runs_on`]). While quitting,
+    /// The last window is gone: the app quits, or runs on (`runs_on`). While quitting,
     /// the quit sees to it.
     pub fn last_window_gone(&mut self, keep_running: bool, engine_usable: bool) -> Step<T> {
         if self.state != State::Running {

@@ -1,6 +1,6 @@
 //! The app on the system, around its windows: one app per data directory ([`instance`]),
 //! whether it opens a window and what it does once the last one is gone ([`resident`]),
-//! the tray icon ([`tray`]), the app's icon as a file on Windows ([`app_icon`]),
+//! the tray icon ([`tray`]), the app's icon as a file on Windows (`app_icon`),
 //! opening at login ([`autostart`]), giving the memory the windows used back ([`memory`]),
 //! and updating the Flatpak ([`update`]).
 

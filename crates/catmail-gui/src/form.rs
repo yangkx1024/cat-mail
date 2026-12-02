@@ -147,15 +147,20 @@ pub fn actions(
     busy: impl Fn() -> bool + Copy + 'static,
     submit: impl Fn() + 'static,
 ) -> impl IntoElement {
+    buttons(
+        cancel.map(|cancel| form_button("Cancel", false, busy, move || cancel()).into_element()),
+        Some(form_button(ok, true, busy, submit).into_element()),
+    )
+}
+
+/// A form's buttons, at its end: `other` (going back), then `main`.
+pub fn buttons(other: Option<AnyElement>, main: Option<AnyElement>) -> View {
     view()
         .flex_row()
         .justify_end()
         .gap(px(8.0))
-        .children(
-            cancel
-                .map(|cancel| form_button("Cancel", false, busy, move || cancel()).into_element()),
-        )
-        .child(form_button(ok, true, busy, submit))
+        .children(other)
+        .children(main)
 }
 
 pub fn text_input() -> Input {
@@ -241,11 +246,16 @@ pub fn fact(name: &'static str, value: String) -> View {
 }
 
 pub fn error(submission: Signal<Submission>) -> impl IntoElement {
-    let message = move || submission.with(|s| s.error().map(str::to_owned));
+    error_text(move || submission.with(|s| s.error().map(str::to_owned)))
+}
+
+/// Why a form's last try failed, while `message` says.
+pub fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
+    let message = computed(message);
     when(
-        move || message().is_some(),
+        move || message.with(Option::is_some),
         move || {
-            text(move || message().unwrap_or_default())
+            text(move || message.get().unwrap_or_default())
                 .text_sm()
                 .selectable_text()
                 .text_color(move || theme().destructive)
@@ -278,7 +288,8 @@ pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
     });
 }
 
-fn change<T: Clone + 'static, R>(signal: Signal<T>, f: impl FnOnce(&mut T) -> R) -> R {
+/// `f` of the value, changing it, for what it gives back.
+pub fn change<T: Clone + 'static, R>(signal: Signal<T>, f: impl FnOnce(&mut T) -> R) -> R {
     let mut out = None;
     signal.update(|value| out = Some(f(value)));
     out.expect("`update` runs `f`")

@@ -1,8 +1,9 @@
 //! The login forms without their widgets: the sign-in page (an account) and the form for
 //! another sending address (an identity) take the same fields, read the same way, and
-//! submit the same way.
+//! submit the same way. The sign-in page first asks how to sign in: with a provider in
+//! the browser (OAuth, docs/architecture/oauth.md), or with a password in that form.
 
-use catmail_core::{NewAccount, NewIdentity, SecretString, Security, ServerConfig};
+use catmail_core::{NewAccount, NewIdentity, OAuthProvider, SecretString, Security, ServerConfig};
 
 /// Security choices, in the order the forms show them.
 pub const SECURITY: [(Security, &str); 3] = [
@@ -177,6 +178,195 @@ impl Submission {
     }
 }
 
+/// What the sign-in page shows, and where each step goes: the choice of how to sign in,
+/// then signing in with a provider in the browser, or the password form. The page runs
+/// the requests; this says which, and what to show meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInPage {
+    /// The providers this build signs in to, as buttons.
+    providers: Vec<OAuthProvider>,
+    step: Step,
+    /// Why the last sign-in failed, over the buttons.
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A button for each provider, and one for a password.
+    Choose,
+    /// Signing in to the provider at `url`, in the browser, until it comes back.
+    Browser {
+        provider: OAuthProvider,
+        url: String,
+    },
+    /// Signed in, with the address to send as to choose: several were found, or none.
+    Address(AddressChoice),
+    /// Adding the account: its login checked, then stored.
+    Adding,
+    /// The IMAP and SMTP form.
+    Password,
+}
+
+impl SignInPage {
+    /// The choice, or the password form with no provider to sign in to.
+    pub fn new(providers: Vec<OAuthProvider>) -> Self {
+        let step = if providers.is_empty() {
+            Step::Password
+        } else {
+            Step::Choose
+        };
+        Self {
+            providers,
+            step,
+            error: None,
+        }
+    }
+
+    pub fn providers(&self) -> &[OAuthProvider] {
+        &self.providers
+    }
+
+    pub fn step(&self) -> &Step {
+        &self.step
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether the password form goes back to the choice: there was one.
+    pub fn has_choice(&self) -> bool {
+        !self.providers.is_empty()
+    }
+
+    pub fn with_password(&mut self) {
+        self.go(Step::Password);
+    }
+
+    /// Back to the choice, from the password form or from signing in with a provider
+    /// (cancelled): what was found is dropped.
+    pub fn back(&mut self) {
+        if self.has_choice() {
+            self.go(Step::Choose);
+        }
+    }
+
+    /// Signing in to `provider` in the browser, at `url`, has begun.
+    pub fn in_browser(&mut self, provider: OAuthProvider, url: String) {
+        self.go(Step::Browser { provider, url });
+    }
+
+    /// Signed in as `username`, who can send as `found`: the address to add the account
+    /// with, if there is only that one; else the choice of it.
+    pub fn signed_in(&mut self, username: &str, found: &[String]) -> Option<String> {
+        if let [only] = found {
+            self.go(Step::Adding);
+            return Some(only.clone());
+        }
+        self.go(Step::Address(AddressChoice {
+            username: username.to_owned(),
+            found: found.to_vec(),
+            chosen: (!found.is_empty()).then_some(0),
+        }));
+        None
+    }
+
+    /// Chooses the `n`th address found, or (`None`) another, typed.
+    pub fn choose_address(&mut self, n: Option<usize>) {
+        if let Step::Address(choice) = &mut self.step {
+            choice.chosen = n.filter(|&n| n < choice.found.len());
+        }
+    }
+
+    /// The address chosen, `other` if it is another, to add the account with; or `None`,
+    /// with why shown.
+    pub fn address_chosen(&mut self, other: &str) -> Option<String> {
+        let Step::Address(choice) = &self.step else {
+            return None;
+        };
+        match choice.address(other) {
+            Ok(address) => {
+                self.go(Step::Adding);
+                Some(address)
+            }
+            Err(problem) => {
+                self.error = Some(problem.to_owned());
+                None
+            }
+        }
+    }
+
+    /// Signing in or adding the account failed: the choice again, with why.
+    pub fn failed(&mut self, e: impl std::fmt::Display) {
+        self.step = Step::Choose;
+        self.error = Some(format!("Couldn't sign in: {e}"));
+    }
+
+    fn go(&mut self, step: Step) {
+        self.step = step;
+        self.error = None;
+    }
+}
+
+/// The addresses a signed-in account was found to send as, and the one chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressChoice {
+    username: String,
+    found: Vec<String>,
+    /// The `n`th found; `None` for another, typed.
+    chosen: Option<usize>,
+}
+
+impl AddressChoice {
+    pub fn found(&self) -> &[String] {
+        &self.found
+    }
+
+    pub fn chosen(&self) -> Option<usize> {
+        self.chosen
+    }
+
+    /// Over the choice: what it is for, or why there is none.
+    pub fn note(&self) -> String {
+        let username = &self.username;
+        if self.found.is_empty() {
+            format!("No address {username} sends as was found. Type the one to send as.")
+        } else {
+            format!("{username} can send as these addresses. Choose the one your mail is from.")
+        }
+    }
+
+    fn address(&self, other: &str) -> Result<String, &'static str> {
+        if let Some(n) = self.chosen {
+            return Ok(self.found[n].clone());
+        }
+        let other = other.trim();
+        if other.contains('@') {
+            Ok(other.to_owned())
+        } else {
+            Err("Type the address to send as.")
+        }
+    }
+}
+
+/// A provider's button on the sign-in page.
+pub fn sign_in_with(provider: OAuthProvider) -> String {
+    format!("Sign in with {}", provider.name())
+}
+
+/// While the browser has the provider's page.
+pub fn in_browser(provider: OAuthProvider) -> String {
+    format!(
+        "Continue in your browser: sign in to {} there, and come back.",
+        provider.name()
+    )
+}
+
+/// The dialog that signs an account in again.
+pub fn sign_in_again_title(email: &str) -> String {
+    format!("Sign in to {email} again")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +497,76 @@ mod tests {
                 .is_some_and(|e| e.starts_with("Couldn't sign in: "))
         );
         assert_eq!(submit.ended(Ok::<_, catmail_core::Error>(3)), Some(3));
+    }
+
+    #[test]
+    fn the_page_starts_with_the_choice_unless_there_is_none() {
+        let mut page = SignInPage::new(Vec::new());
+        assert_eq!(page.step(), &Step::Password);
+        page.back();
+        assert_eq!(page.step(), &Step::Password, "nothing to go back to");
+
+        let mut page = SignInPage::new(OAuthProvider::ALL.to_vec());
+        assert_eq!(page.step(), &Step::Choose);
+        page.with_password();
+        page.back();
+        assert_eq!(page.step(), &Step::Choose);
+    }
+
+    #[test]
+    fn one_address_found_adds_the_account_with_it() {
+        let mut page = SignInPage::new(vec![OAuthProvider::Google]);
+        page.in_browser(OAuthProvider::Google, "https://accounts".into());
+        let found = ["alice@gmail.com".to_owned()];
+        assert_eq!(
+            page.signed_in("alice@gmail.com", &found).as_deref(),
+            Some("alice@gmail.com")
+        );
+        assert_eq!(page.step(), &Step::Adding);
+        page.failed("the server said no");
+        assert_eq!(page.step(), &Step::Choose);
+        assert_eq!(page.error(), Some("Couldn't sign in: the server said no"));
+        page.in_browser(OAuthProvider::Google, "https://accounts".into());
+        assert_eq!(page.error(), None, "a new try clears it");
+    }
+
+    #[test]
+    fn several_addresses_found_are_chosen_from() {
+        let mut page = SignInPage::new(vec![OAuthProvider::Microsoft]);
+        let found = ["a@outlook.com".to_owned(), "b@outlook.com".to_owned()];
+        assert_eq!(page.signed_in("a@gmail.com", &found), None);
+        let Step::Address(choice) = page.step() else {
+            panic!("{page:?}");
+        };
+        assert_eq!(choice.chosen(), Some(0), "the first, preselected");
+        assert!(choice.note().starts_with("a@gmail.com can send as"));
+        page.choose_address(Some(1));
+        assert_eq!(page.address_chosen("").as_deref(), Some("b@outlook.com"));
+
+        page.signed_in("a@gmail.com", &found);
+        page.choose_address(None);
+        assert_eq!(page.address_chosen(" nope "), None);
+        assert_eq!(page.error(), Some("Type the address to send as."));
+        assert_eq!(
+            page.address_chosen(" c@outlook.fr ").as_deref(),
+            Some("c@outlook.fr")
+        );
+        assert_eq!(page.step(), &Step::Adding);
+    }
+
+    #[test]
+    fn with_none_found_the_address_is_typed() {
+        let mut page = SignInPage::new(vec![OAuthProvider::Microsoft]);
+        assert_eq!(page.signed_in("a@gmail.com", &[]), None);
+        let Step::Address(choice) = page.step() else {
+            panic!("{page:?}");
+        };
+        assert_eq!(choice.chosen(), None);
+        assert!(choice.note().starts_with("No address a@gmail.com sends as"));
+        page.choose_address(Some(0));
+        assert_eq!(
+            page.address_chosen("a@outlook.com").as_deref(),
+            Some("a@outlook.com")
+        );
     }
 }
