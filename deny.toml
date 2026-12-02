@@ -97,7 +97,4 @@ allow-git = [
     # The unreleased 0.18.0, pinned to a commit in the root Cargo.toml's
     # `[patch.crates-io]`; remove with it once 0.18.0 is on crates.io (#130).
     "https://github.com/djc/imap-proto",
-    # Native Shell, pinned to a commit on main in the root Cargo.toml for fixes past
-    # 0.7.2; remove once a release has them.
-    "https://github.com/longbridge/nsh",
 ]

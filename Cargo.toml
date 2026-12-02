@@ -73,28 +73,23 @@ mime_guess = "2.0.5"
 # Windows, bodies in web views (WebKitGTK, WKWebView, WebView2).
 # Without default features: no JS runtime, sounds (GStreamer on Linux), WebSocket, HTTP or
 # updater; `svg` draws the icons.
-# Pinned to a commit on main for fixes past 0.7.2: the Linux tray's bus name in Flatpak
-# (longbridge/nsh#3681) and its icon following the color scheme (#3685), windows opened
-# dark (#3679), a list scrolled to its start (#3235), nsh-testing without the updater
-# (#3698), logouts asking the app on Windows and Linux (#3669) and web views' URL schemes
-# on Windows (#3748). Back to crates.io (and the repository out of `allow-git` in
-# deny.toml) once a release has them.
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef" }
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef", default-features = false }
-nsh-platform-linux = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef", default-features = false, features = ["webview", "svg"] }
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef", default-features = false, features = ["svg"] }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef", default-features = false, features = ["webview", "svg"] }
+nsh-core = "0.8.0"
+nsh-base = { version = "0.8.0", default-features = false }
+nsh-platform-linux = { version = "0.8.0", default-features = false, features = ["webview", "svg"] }
+nsh-platform-macos = { version = "0.8.0", default-features = false, features = ["svg"] }
+nsh-platform-windows = { version = "0.8.0", default-features = false, features = ["webview", "svg"] }
 # catmail-gui's window tests: its views on an engine without a window, driven as a user
 # would (`nsh_testing::Headless`). Without the JS runtime.
-nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef", default-features = false }
-nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "c1df2c52ecc7d85f9e2091a740fd9ed4250e40ef", default-features = false }
+nsh-engine = { version = "0.8.0", default-features = false }
+nsh-testing = { version = "0.8.0", default-features = false }
 # catmail-gui's AppKit shell: the main thread's futures on the main dispatch queue
-# (async-task), and the event monitor's block (the versions nsh's macOS platform uses).
+# (async-task), and the notification observers' blocks (the versions nsh's macOS platform
+# uses).
 async-task = "4.7.1"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 # AppKit for what nsh hasn't on macOS (the activation policy, the login item, the wake
-# observer, blurring fields). The versions nsh's macOS platform uses.
+# observer). The versions nsh's macOS platform uses.
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",

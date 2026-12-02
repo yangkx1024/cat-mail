@@ -124,10 +124,9 @@ src/
 - **写信窗口** `close_on_press: false`：关闭按钮和 Ctrl+W 先问视图，视图存完再关（`shell::composer_closed`，在根上下一轮
   才关：视图自己正在跑的任务先跑完）。最小尺寸是 nsh 的 `min_size`。
 - **工具包的部分**（`gtk.rs`、`appkit.rs`、`win32.rs`）只剩 nsh 没有的：
-  - Linux：在会话总线上占用 app id（通知的点击，见[后台运行](background.md#单实例与唤起)）、SIGHUP 和 SIGINT、输入框
-    失焦（每个 `gtk::Window` 一个 capture 阶段的手势，`window-added` 时装上）、后来的启动带来的激活令牌（按标题
-    找到主窗口，`set_startup_id`；托盘给的令牌 nsh 自己用）。⚠️ 都从 `gio::Application::default()` 拿 nsh 建的 GTK 对象。
-  - macOS：`run_app` 之前启动 Sparkle、装好 Ctrl+C 的处理、输入框失焦的事件 monitor，并观察
+  - Linux：在会话总线上占用 app id（通知的点击，见[后台运行](background.md#单实例与唤起)）、SIGHUP 和 SIGINT、后来的启动带来的
+    激活令牌（按标题找到主窗口，`set_startup_id`；托盘给的令牌 nsh 自己用）。⚠️ 都从 `gio::Application::default()` 拿 nsh 建的 GTK 对象。
+  - macOS：`run_app` 之前启动 Sparkle、装好 Ctrl+C 的处理，并观察
     `NSApplicationDidFinishLaunchingNotification`（这时启动的 Apple Event 还是当前的，判断是不是登录启动）；常驻时切到
     Accessory，窗口显示时切回 Regular（`resident`、`presented`），`--background` 由 `AppOptions::activation_policy` 一开始
     就是 Accessory。主线程的 future 用 `async-task` 跑在主 dispatch queue 上。
@@ -136,8 +135,8 @@ src/
     `run_app` 之前把应用图标的 `.ico`（`catmail_frontend::system::app_icon`）交给 `AppOptions::icon`（窗口和 toast 的，见[后台运行](background.md#系统通知)）。
     打出来的包里 exe 自己带着图标（`build.rs`，见[打包](packaging.md#构建build-windowssh)），nsh 的窗口就用它，toast 仍用那个文件。
 - ⚠️ **文字大小**的设置现在不生效：nsh 只在嵌入的 `AppView` 上有 `set_font_scale`，`run_app` 不把视图交给应用。
-- **输入框失焦**：在输入框外按下时把焦点从输入框拿走，像浏览器那样，否则作用于邮件的单键（E、X、L）到不了
-  视图。nsh 把焦点留在输入框里，Linux 和 macOS 各用一个事件 monitor 补上（应由 nsh 提供，#248）。
+- **输入框失焦**：在输入框外按下时焦点离开输入框，像浏览器那样，作用于邮件的单键（E、X、L）才到得了视图。
+  nsh 0.8.0 起三个平台都这样（longbridge/nsh#3846），之前 Linux 和 macOS 由外壳各用一个事件 monitor 补上（#248）。
 - **对话框开着时停掉列表的键**：nsh 的窗口键表先于对话框拿到按键，对话框打开时也不把焦点留在里面，所以
   列表的键（E、X、L、Delete / Backspace、Enter、Ctrl+Shift+M / U / L、F2）会作用于对话框后面的邮件，Escape
   也被「关上读信区」拿走、到不了对话框的取消。`form::modal` 和 picker 打开时记一个数（`form::count_as_open`），
@@ -645,7 +644,6 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
   [后台运行](background.md#引擎属于应用不属于窗口)。
 - **拖动分隔条**：三栏的宽度由应用自己记，用 nsh-base 的 `resize_handle`。⚠️ 它的 `h_resizable` 快速来回拖时会丢掉
   拖动结束，之后分隔线错位；所以每次拖动从开始时的宽度算起，丢了结束也不会累积。
-- 输入框失焦（#248），见上文[外壳](#外壳)。
 - **WebKitGTK 按 8 KB 一块读 scheme 的应答**（[WebKit bug 330624](https://bugs.webkit.org/show_bug.cgi?id=330624)）：
   图片多的邮件靠限流缓解（见上文[图片](#图片)），切换仍比 HTTP 加载慢。WebKitGTK 改成按大块读之后，Linux 也可以
   不限流。

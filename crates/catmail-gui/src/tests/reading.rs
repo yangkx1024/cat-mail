@@ -119,6 +119,22 @@ fn archiving_opens_the_next_message() {
 }
 
 #[test]
+fn a_press_outside_the_search_field_gives_the_keys_back_to_the_list() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    app.press_key("mod+f").unwrap();
+    open_message(app, "Quarterly report");
+    // In the search field, E would be typed there.
+    app.press_key("e").unwrap();
+    wait_until("the server archived it", || {
+        mail.on_server("Archive") == ["Quarterly report"]
+    });
+}
+
+#[test]
 fn deleting_from_trash_asks_first() {
     let mail = TestMail::start();
     let (mut desktop, _main) = mail.open();

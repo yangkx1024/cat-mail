@@ -38,9 +38,9 @@ Win32 和 WebView2。它起初是
       - 设置里的文字大小不生效：`set_font_scale` 只在嵌入的 `AppView` 上
       - Windows 的 Ctrl+Q：nsh 只在应用菜单（菜单栏）的 Quit 项上接，又不让应用绑，用 `WH_GETMESSAGE` hook 补
       - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
-        message-only 窗口）：输入框失焦、GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
-      - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、输入框失焦的 monitor 在 nsh 自己的
-        窗口里是否找得到根视图、nsh 的通知）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 和它的点击、窗口的图标）、Linux 的画面
+        message-only 窗口）：GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
+      - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、在输入框外按下时
+        输入框失焦、nsh 的通知）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 和它的点击、窗口的图标）、Linux 的画面
 - [x] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：nsh 做到了（longbridge/nsh#3669，Windows 的
       #3682、Linux 的 #3746），外壳早已对所有平台设了 `QuitRequestOptions::system`，代码没改。Linux 上只在会话管理器
       先问应用时（portal 的 Inhibit monitor、GNOME 的会话管理器，GTK 的 `query-end`）。⚠️ 还没在真的注销上确认过：
@@ -214,8 +214,8 @@ Win32 和 WebView2。它起初是
       安装、重启到新版本，没有主窗口时发系统通知（#406 第 4 步；background.md「更新（Flatpak）」）
 - [x] macOS 后端（AppKit，正文在 WKWebView）：`shell/` 分成共用的部分和两个工具包（`gtk.rs`、`appkit.rs`），窗口、
       退出流程、常驻、设置和主题两边共用。⚠️ AppKit 没有 GLib 那样的主循环 future 执行器，用 `async-task` 在主
-      dispatch queue 上跑；输入框失焦自己用事件 monitor 做（同 Linux）。菜单栏、外观映射抄了 nsh `run_app` 的私有
-      实现（停主循环原来也抄了，现在退出都经过 AppKit 的 `terminate:`，用不着了，#366），失焦两个后端各一份，宜由 nsh 提供（#248）。菜单栏有应用菜单（⌘Q 走退出流程）、Edit、Window（⌘W
+      dispatch queue 上跑。菜单栏、外观映射抄了 nsh `run_app` 的私有
+      实现（停主循环原来也抄了，现在退出都经过 AppKit 的 `terminate:`，用不着了，#366）。菜单栏有应用菜单（⌘Q 走退出流程）、Edit、Window（⌘W
       走窗口的关闭询问），点 Dock 图标唤回主窗口；信号用 `ctrlc`。快捷键提示用 nsh 的 `key_label`
 - [x] macOS 状态栏图标：计数与 Linux 共用（`system/tray/mod.rs`），模板图，未读数写在图标旁和 Dock 角标上。起初是
       frontend 自己的 `NSStatusItem`，现在是 nsh 的托盘，Dock 角标是 nsh 的 `set_badge`

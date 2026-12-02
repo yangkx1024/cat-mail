@@ -1,8 +1,8 @@
 //! The shell's main thread on AppKit (macOS): the main dispatch queue for the main
 //! thread's work (its futures with `async-task`), which nsh's `run_app` drains in
 //! `NSApplication`'s loop, and what AppKit has and nsh's AppKit backend hasn't: whether
-//! the launch was the login's, the press that takes the focus off a text field, Sparkle's
-//! updates, and the Dock icon going while the app runs without a window.
+//! the launch was the login's, Sparkle's updates, and the Dock icon going while the app
+//! runs without a window.
 //!
 //! ⚠️ Not bundled (`cargo run`): the menu bar names the app after its executable, the Dock
 //! shows no icon of its own, and there are no notifications (the system's need a bundle).
@@ -20,12 +20,11 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use nsh_core::desktop::MenuRole;
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{ClassType as _, MainThreadMarker, Message as _};
+use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDidFinishLaunchingNotification,
-    NSEvent, NSEventMask, NSText, NSTextField, NSView, NSVisualEffectView,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 
@@ -42,21 +41,17 @@ static AT_LOGIN: AtomicBool = AtomicBool::new(false);
 static UPDATES: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    /// Kept for as long as the process runs: the presses' monitor.
-    static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
     /// Kept for as long as the process runs: the observer of the launch's end.
     static LAUNCH_END: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
         const { RefCell::new(None) };
 }
 
 /// Before nsh's `run_app`, on the main thread: Sparkle starts, before the menu that
-/// checks for updates; Ctrl+C and the like quit; and the app hears presses and the
-/// launch's end.
+/// checks for updates; Ctrl+C and the like quit; and the app hears the launch's end.
 pub fn launching() {
     let mtm = main_thread();
     UPDATES.store(updater::start(mtm).is_some(), Ordering::SeqCst);
     super::quit_on_ctrlc("SIGINT, SIGTERM or SIGHUP");
-    MONITOR.set(blur_on_press_outside());
     LAUNCH_END.set(Some(hear_launch_end()));
 }
 
@@ -179,82 +174,4 @@ pub fn presented(_activation_token: Option<&str>) {
     if came_back {
         updater::came_back();
     }
-}
-
-/// The app's root view in a window nsh opened, which handles the keys while no field has
-/// the focus: in the window's content view, the container nsh puts it in, the first
-/// subview that isn't a backdrop (a material nsh puts under the root, first; later ones
-/// are development overlays).
-fn root_of(content: &NSView) -> Option<Retained<NSView>> {
-    content
-        .subviews()
-        .iter()
-        .find(|view| !view.isKindOfClass(NSVisualEffectView::class()))
-}
-
-/// A press outside the text field that has the focus takes the focus off it, as in a
-/// browser and as on Linux (`gtk.rs`): nsh leaves it in the field, as desktops do, and
-/// the keys that act on messages (E, X, L) wouldn't reach the view. The view's root
-/// takes it, as when nsh blurs a field. Watches the app's presses for as long as the
-/// monitor returned is kept.
-fn blur_on_press_outside() -> Option<Retained<AnyObject>> {
-    let handler = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
-        // SAFETY: AppKit passes the event it is about to send.
-        blur_outside(unsafe { event.as_ref() });
-        event.as_ptr()
-    });
-    let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
-    // SAFETY: the handler returns the event it was given, which AppKit then sends on.
-    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) }
-}
-
-fn blur_outside(event: &NSEvent) {
-    let mtm = main_thread();
-    let Some(window) = event.window(mtm) else {
-        return;
-    };
-    let Some(focus) = window.firstResponder() else {
-        return;
-    };
-    let Some(focus) = focus.downcast_ref::<NSText>() else {
-        return;
-    };
-    let Some(content) = window.contentView() else {
-        return;
-    };
-    // A single-line field edits in the window's field editor, inside the field; a text
-    // view in its scroll view: either is the field pressed.
-    let field = field_of(focus);
-    let at = event.locationInWindow();
-    // SAFETY: the window retains its views while this runs: nothing changes them.
-    let at = match unsafe { content.superview() } {
-        Some(frame) => frame.convertPoint_fromView(at, None),
-        None => at,
-    };
-    let on_it = content
-        .hitTest(at)
-        .is_some_and(|hit| hit.isDescendantOf(&field));
-    if !on_it && let Some(root) = root_of(&content) {
-        // The window takes it first: nsh's root refuses it while a field edits.
-        window.makeFirstResponder(None);
-        window.makeFirstResponder(Some(&root));
-    }
-}
-
-/// The field `editor` edits: the text field around the field editor, the scroll view
-/// around a text view.
-fn field_of(editor: &NSView) -> Retained<NSView> {
-    // SAFETY: the window retains its views while this runs: nothing changes them.
-    let superview = |view: &NSView| unsafe { view.superview() };
-    let mut view = superview(editor);
-    while let Some(ancestor) = view {
-        if ancestor.isKindOfClass(NSTextField::class()) {
-            return ancestor;
-        }
-        view = superview(&ancestor);
-    }
-    editor
-        .enclosingScrollView()
-        .map(Retained::into_super)
-        .unwrap_or_else(|| editor.retain())
 }

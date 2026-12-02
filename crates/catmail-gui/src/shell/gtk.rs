@@ -1,7 +1,7 @@
 //! The shell's main thread on GTK 4 (Linux): GLib's loop, which nsh's `run_app` runs, for
 //! the main thread's work, and what GTK has and nsh's GTK backend hasn't: the app id owned
-//! on the session bus, SIGHUP and SIGINT, the press that takes the focus off a text field,
-//! and a window taking the focus with an activation token.
+//! on the session bus, SIGHUP and SIGINT, and a window taking the focus with an activation
+//! token.
 
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
 
@@ -9,8 +9,7 @@ use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
 pub fn launching() {}
 
 /// nsh's `run_app` runs its `gtk::Application`, on this thread: the app id is owned on
-/// the session bus, the signals quit as Ctrl+Q does, and every window of the app's takes
-/// the focus off a text field on a press outside it. Once, from the app's root.
+/// the session bus, and the signals quit as Ctrl+Q does. Once, from the app's root.
 pub fn started() {
     let Some(app) = application() else {
         tracing::warn!("no GTK application: nsh's `run_app` runs none");
@@ -18,10 +17,6 @@ pub fn started() {
     };
     own_app_id(app.upcast_ref());
     quit_on_signals();
-    for window in app.windows() {
-        blur_on_press_outside(&window);
-    }
-    app.connect_window_added(|_, window| blur_on_press_outside(window));
 }
 
 /// Only macOS knows whether the launch was the login's.
@@ -101,37 +96,6 @@ fn quit_on_signals() {
             glib::ControlFlow::Continue
         });
     }
-}
-
-/// A press outside the text field that has the focus takes the focus off it, as in a
-/// browser: typing in the search field, then clicking a row, gives the keys back to the
-/// window (E, X, L act on messages only while no field takes them). nsh's backend only
-/// sends a press to the innermost view that handles it, so no view of the app sees them
-/// all; the window does, before its widgets (capture), and leaves the press to them.
-/// ⚠️ nsh should have it (#248).
-fn blur_on_press_outside(window: &gtk::Window) {
-    let press = gtk::GestureClick::new();
-    press.set_button(0);
-    press.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let weak = window.downgrade();
-    press.connect_pressed(move |_, _, x, y| {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let Some(focus) = GtkWindowExt::focus(&window) else {
-            return;
-        };
-        if !(focus.is::<gtk::Text>() || focus.is::<gtk::TextView>()) {
-            return;
-        }
-        let on_it = window
-            .pick(x, y, gtk::PickFlags::DEFAULT)
-            .is_some_and(|picked| picked == focus || picked.is_ancestor(&focus));
-        if !on_it {
-            GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
-        }
-    });
-    window.add_controller(press);
 }
 
 #[cfg(test)]
