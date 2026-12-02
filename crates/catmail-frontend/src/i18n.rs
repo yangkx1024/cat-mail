@@ -172,6 +172,9 @@ impl Locale {
         }
     }
 
+    /// The regions where Chinese without a script is Traditional: `zh-TW` is `zh-Hant`.
+    pub const TRADITIONAL_REGIONS: [&str; 3] = ["TW", "HK", "MO"];
+
     /// Matches a BCP 47 or POSIX locale tag (`"en-US"`, `"zh_TW.UTF-8"`, `"zh-Hans-CN"`,
     /// `"ja-JP"`) to a supported locale.
     pub fn parse_tag(tag: &str) -> Option<Locale> {
@@ -186,8 +189,12 @@ impl Locale {
             "en" => Some(Locale::En),
             "ja" => Some(Locale::Ja),
             "zh" => {
-                let traditional =
-                    subtags.any(|part| matches!(part.as_str(), "hant" | "tw" | "hk" | "mo"));
+                let traditional = subtags.any(|part| {
+                    part == "hant"
+                        || Self::TRADITIONAL_REGIONS
+                            .iter()
+                            .any(|region| part.eq_ignore_ascii_case(region))
+                });
                 Some(if traditional {
                     Locale::ZhHant
                 } else {

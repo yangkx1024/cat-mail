@@ -23,41 +23,13 @@ pub use catmail_mcp::{Access, LOG_FILTER, NewToken, Tier, Token, Tokens, connect
 /// on: shorter than `catmail serve`'s, as someone is waiting on the app.
 const DRAIN: Duration = Duration::from_secs(5);
 
-/// Why the MCP server couldn't listen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FailReason {
-    NoConfigDir,
-    StartThread(String),
-    PortInUse(u16),
-    PortPermissionDenied(u16),
-    PortOther { port: u16, error: String },
-}
-
-impl FailReason {
-    pub fn message(&self) -> Text {
-        match self {
-            FailReason::NoConfigDir => Text::key("settings.agents.no_config_dir"),
-            FailReason::StartThread(error) => {
-                Text::key("error.mcp_start_serving").arg("error", error)
-            }
-            FailReason::PortInUse(port) => Text::key("error.mcp_port_in_use").arg("port", port),
-            FailReason::PortPermissionDenied(port) => {
-                Text::key("error.mcp_port_permission").arg("port", port)
-            }
-            FailReason::PortOther { port, error } => Text::key("error.mcp_port_other")
-                .arg("port", port)
-                .arg("error", error),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// Not listening: turned off, not started yet, or moving to another port.
     Off,
     Listening(SocketAddr),
     /// Why it isn't listening.
-    Failed(FailReason),
+    Failed(Text),
 }
 
 impl Status {
@@ -66,7 +38,7 @@ impl Status {
     pub fn line(&self) -> Text {
         match self {
             Status::Listening(addr) => connect::local_url(addr.port()).into(),
-            Status::Failed(why) => why.message(),
+            Status::Failed(why) => why.clone(),
             Status::Off => Text::key("settings.agents.starting"),
         }
     }
@@ -171,15 +143,14 @@ async fn follow(
     }
 }
 
-fn failed(addr: SocketAddr, e: &io::Error) -> FailReason {
+fn failed(addr: SocketAddr, e: &io::Error) -> Text {
     let port = addr.port();
     match e.kind() {
-        io::ErrorKind::AddrInUse => FailReason::PortInUse(port),
-        io::ErrorKind::PermissionDenied => FailReason::PortPermissionDenied(port),
-        _ => FailReason::PortOther {
-            port,
-            error: e.to_string(),
-        },
+        io::ErrorKind::AddrInUse => Text::key("error.mcp_port_in_use").arg("port", port),
+        io::ErrorKind::PermissionDenied => Text::key("error.mcp_port_permission").arg("port", port),
+        _ => Text::key("error.mcp_port_other")
+            .arg("port", port)
+            .arg("error", e.to_string()),
     }
 }
 
@@ -315,7 +286,7 @@ mod tests {
     }
 
     fn in_use(port: u16) -> Status {
-        Status::Failed(FailReason::PortInUse(port))
+        Status::Failed(Text::key("error.mcp_port_in_use").arg("port", port))
     }
 
     #[test]
@@ -404,7 +375,7 @@ mod tests {
         assert_eq!(Status::Listening(addr).line(), "http://127.0.0.1:9000/mcp");
         assert_eq!(Status::Off.line(), Text::key("settings.agents.starting"));
         assert_eq!(
-            Status::Failed(FailReason::PortInUse(9000)).line(),
+            in_use(9000).line(),
             Text::key("error.mcp_port_in_use").arg("port", 9000u16)
         );
     }

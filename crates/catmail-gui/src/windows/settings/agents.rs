@@ -127,7 +127,7 @@ fn port_field(w: Window) -> impl IntoElement {
                 .child(
                     text_input()
                         .w(px(120.0))
-                        .label(|| SharedString::from(i18n::t("login.port")))
+                        .label(|| i18n::t("login.port"))
                         .default_value(typed.get_untracked())
                         .on_change(move |text: &str| typed.set(text.to_owned()))
                         .on_submit(move |_: &str| take())
@@ -215,10 +215,8 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                 .child(
                     text_input()
                         .flex_1()
-                        .label(|| SharedString::from(i18n::t("settings.agents.token_name")))
-                        .placeholder(|| {
-                            i18n::t("settings.agents.token_name_placeholder").to_owned()
-                        })
+                        .label(|| i18n::t("settings.agents.token_name"))
+                        .placeholder(|| i18n::t("settings.agents.token_name_placeholder"))
                         .value(move || name.get())
                         .on_change(move |text: &str| name.set(text.to_owned()))
                         .on_submit(move |_: &str| add_on_enter()),
@@ -345,7 +343,7 @@ fn token_row(
         )
         .child(icon_button(
             || Icon::Trash,
-            || i18n::t("settings.agents.remove_token").to_owned(),
+            || i18n::t("settings.agents.remove_token"),
             || true,
             Size::Row,
             remove,

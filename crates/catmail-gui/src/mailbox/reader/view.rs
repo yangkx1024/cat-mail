@@ -119,7 +119,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         .child(when(can_edit_labels, move || {
             view().flex_row().child(icon_button(
                 || Icon::Tag,
-                || i18n::t("command.labels").to_owned(),
+                || i18n::t("command.labels"),
                 || true,
                 Size::Bar,
                 move || commands::edit_labels(w),
@@ -139,7 +139,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         }))
         .child(icon_button(
             || Icon::ArrowTopRightOnSquare,
-            || i18n::t("command.open_in_browser").to_owned(),
+            || i18n::t("command.open_in_browser"),
             has_html,
             Size::Bar,
             move || open_in_browser(w),
@@ -147,7 +147,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         .child(separator(Size::Bar))
         .child(icon_button(
             || Icon::ArrowUturnLeft,
-            || i18n::t("command.reply").to_owned(),
+            || i18n::t("command.reply"),
             || true,
             Size::Bar,
             move || compose::reply(w, false),
@@ -157,7 +157,7 @@ fn toolbar(w: Window) -> impl IntoElement {
             move || {
                 icon_button(
                     || Icon::ArrowUturnLeftDouble,
-                    || i18n::t("command.reply_all").to_owned(),
+                    || i18n::t("command.reply_all"),
                     || true,
                     Size::Bar,
                     move || compose::reply(w, true),
@@ -166,13 +166,13 @@ fn toolbar(w: Window) -> impl IntoElement {
         ))
         .child(icon_button(
             || Icon::ArrowUturnRight,
-            || i18n::t("command.forward").to_owned(),
+            || i18n::t("command.forward"),
             || true,
             Size::Bar,
             move || compose::forward(w, false),
         ))
         .child(menu_button(
-            || i18n::t("command.more_ways_to_forward").to_owned(),
+            || i18n::t("command.more_ways_to_forward"),
             Size::Bar,
             move || compose::choose_forward(w),
         ))
@@ -442,12 +442,12 @@ fn attachments(w: Window) -> impl IntoElement {
                     |a| a.id,
                     move |attachment, _| {
                         let image = move || attachment.with(|a| a.mime_type.starts_with("image/"));
-                        let names = move || {
+                        let names = computed(move || {
                             attachment.with(|a| {
                                 let (name, label) = reader::attachment_label(a);
                                 (i18n::text(&name), i18n::text(&label))
                             })
-                        };
+                        });
                         view()
                             .flex_row()
                             .items_center()
@@ -460,8 +460,9 @@ fn attachments(w: Window) -> impl IntoElement {
                             .hover(|s| s.bg(move || theme().accent))
                             .on_press(move || save_attachment(w, attachment.get_untracked()))
                             .tooltip(crate::buttons::tooltip(move || {
-                                let name = names().0;
-                                i18n::tf("reader.save_attachment_tooltip", &[("name", &name)])
+                                names.with(|(name, _)| {
+                                    i18n::tf("reader.save_attachment_tooltip", &[("name", name)])
+                                })
                             }))
                             .child(
                                 icon(
@@ -471,7 +472,7 @@ fn attachments(w: Window) -> impl IntoElement {
                                 .text_color(move || theme().muted_foreground),
                             )
                             .child(
-                                text(move || names().1)
+                                text(move || names.with(|(_, label)| label.clone()))
                                     .text_sm()
                                     .text_color(move || theme().foreground),
                             )

@@ -78,7 +78,7 @@ pub fn pane_open(w: Window) -> bool {
 pub fn back_button(w: Window) -> View {
     icon_button(
         || Icon::ArrowLeft,
-        || i18n::t("common.back").to_owned(),
+        || i18n::t("common.back"),
         || true,
         Size::Bar,
         move || w.local::<Selected>().set(Selected(None)),
@@ -407,8 +407,8 @@ fn search_field(w: Window, search: ElementRef) -> impl IntoElement {
         .child(
             input()
                 .value(move || w.local::<SearchText>().with(|t| t.0.clone()))
-                .label(|| SharedString::from(i18n::t("list.search")))
-                .placeholder(|| i18n::t("list.search").to_owned())
+                .label(|| i18n::t("list.search"))
+                .placeholder(|| i18n::t("list.search"))
                 .on_change(move |text: &str| typed(w, text.to_owned()))
                 .on_focus(move || connect_ahead(w))
                 .element_ref(&search)
@@ -427,7 +427,7 @@ fn search_field(w: Window, search: ElementRef) -> impl IntoElement {
                     .rounded(px(10.0))
                     .text_color(move || theme().muted_foreground)
                     .hover(|s| s.text_color(move || theme().foreground))
-                    .label(|| SharedString::from(i18n::t("list.clear_search")))
+                    .label(|| i18n::t("list.clear_search"))
                     .on_press(move || clear_search_field(w, search))
                     .child(icon(|| Icon::XCircleSolid, 16.0))
             },
@@ -476,7 +476,7 @@ fn check_all(w: Window) -> impl IntoElement {
                         AdaptiveColor::TRANSPARENT
                     }
                 })
-                .label(|| SharedString::from(i18n::t("list.select_all")))
+                .label(|| i18n::t("list.select_all"))
                 .on_press(move || {
                     if all() {
                         w.local::<Checked>().set(Checked::default());
@@ -503,10 +503,8 @@ fn check_all(w: Window) -> impl IntoElement {
                 .px(px(4.0))
                 .rounded(px(6.0))
                 .hover(|s| s.bg(move || theme().accent))
-                .label(|| SharedString::from(i18n::t("list.filter")))
-                .tooltip(crate::buttons::tooltip(|| {
-                    i18n::t("list.filter").to_owned()
-                }))
+                .label(|| i18n::t("list.filter"))
+                .tooltip(crate::buttons::tooltip(|| i18n::t("list.filter")))
                 .on_press(move || {
                     let current = shown.get_untracked();
                     let items = list::FILTERS

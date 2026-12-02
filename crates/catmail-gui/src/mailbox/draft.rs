@@ -44,8 +44,8 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .child(separator(Size::Bar))
         .child(primary_button(
             Icon::PencilSquare,
-            || i18n::t("common.edit").to_owned(),
-            || i18n::t("common.edit").to_owned(),
+            || i18n::t("common.edit"),
+            || i18n::t("common.edit"),
             move || id().is_some(),
             move || {
                 if let Some(id) = untracked(id) {
@@ -56,7 +56,7 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .child(view().flex_1())
         .child(icon_button(
             || Icon::Trash,
-            || i18n::t("draft.delete_button").to_owned(),
+            || i18n::t("draft.delete_button"),
             move || id().is_some(),
             Size::Bar,
             move || {
@@ -153,7 +153,7 @@ fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
             .gap(px(12.0))
             .children(upload_error)
             .child(
-                text(move || i18n::text(&format::subject(Some(&subject))))
+                text(i18n::live(format::subject(Some(&subject))))
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .selectable_text()

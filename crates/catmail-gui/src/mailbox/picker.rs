@@ -216,7 +216,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                                 .child(
                                     icon_button(
                                         || Icon::XMark,
-                                        || i18n::t("common.close").to_owned(),
+                                        || i18n::t("common.close"),
                                         || true,
                                         Size::Row,
                                         move || close_picker(w),
@@ -226,7 +226,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                         )
                         .child(
                             input()
-                                .placeholder(move || i18n::t(placeholder_key).to_owned())
+                                .placeholder(move || i18n::t(placeholder_key))
                                 .auto_focus(true)
                                 .on_change(move |text: &str| {
                                     query.set(text.to_owned());

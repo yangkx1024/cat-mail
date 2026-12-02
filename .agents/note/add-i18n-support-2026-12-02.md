@@ -10,7 +10,7 @@
 ## 决策
 
 - **文案属于 GUI，模型层只给出"说什么"**：`catmail-frontend` 不持有任何语言目录，也不知道当前语言。所有用户可见文案以 `i18n::Text` 返回：`Text::Key(key, args)`（翻译键加 `%{name}` 参数，参数本身也可以是 `Text`，如月份名、文件夹角色）或 `Text::Plain`（主题、人名、服务器返回的错误等原样显示的内容）。前端单元测试断言键与参数，而不是英文字符串。日期与时间也是目录里的模板（`format.time_12h`、`format.day_same_year`、`month.N`、`weekday.*` 等），24 小时制直接给出 `Plain`。
-- **翻译使用 nsh 自带的 i18n**：四份目录 `crates/catmail-gui/locales/{en,zh-Hans,zh-Hant,ja}.json` 由 `include_str!` 编进 `catmail-gui`，在应用根 `nsh_core::i18n::add_translations` 注册；`set_locale` 应用 Settings › General 的选择（以及调试环境变量 `CATMAIL_GUI_LANGUAGE`），`Language::System` 时由 nsh 按系统语言列表选取。nsh 从 `zh-TW` 回退到 `zh`（简体），因此繁体目录另以 `zh-TW` / `zh-HK` / `zh-MO` 登记。
+- **翻译使用 nsh 自带的 i18n**：四份目录 `crates/catmail-gui/locales/{en,zh-Hans,zh-Hant,ja}.json` 由 `include_str!` 编进 `catmail-gui`，通过应用根的 `Root::translations` 交给 nsh；`set_locale` 应用 Settings › General 的选择（以及调试环境变量 `CATMAIL_GUI_LANGUAGE`），`Language::System` 时由 nsh 按系统语言列表选取。nsh 从 `zh-TW` 回退到 `zh`（简体），因此繁体目录另以 `zh-TW` / `zh-HK` / `zh-MO` 登记（这些地区来自 `Locale::TRADITIONAL_REGIONS`，与解析系统语言共用）。
 - **渲染与订阅**：`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样调用 `nsh_core::i18n::translate`，在视图或 `effect` 中读取即订阅语言变化，所有窗口、托盘、macOS 菜单栏（含 nsh 内置菜单项）即时更新；`live(text)` 给视图一个随语言重新渲染的闭包。点击处理、异步任务、对话框与系统通知用不订阅的 `t_now` / `tf_now` / `text_now`。`toast::notify` 与 `toast::report` 直接接受 `Text`。
 - **范围限定在桌面端**：`catmail-cli`、`catmail-core` 与 `catmail-types` 保持英文不变；发信引文行（"On … wrote"）保持原样。
 

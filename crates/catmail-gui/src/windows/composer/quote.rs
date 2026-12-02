@@ -254,14 +254,14 @@ fn bar(w: Window, quote: Rc<Quote>) -> impl IntoElement {
         }))
         .child(icon_button(
             || Icon::PencilSquare,
-            || i18n::t("composer.quote.respond_inline").to_owned(),
+            || i18n::t("composer.quote.respond_inline"),
             move || !ending(w),
             Size::Row,
             move || answer_in(w),
         ))
         .child(icon_button(
             || Icon::XMark,
-            || i18n::t("composer.quote.remove").to_owned(),
+            || i18n::t("composer.quote.remove"),
             move || !ending(w),
             Size::Row,
             move || remove(w),

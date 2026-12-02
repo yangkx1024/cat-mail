@@ -194,8 +194,10 @@ pub fn toasts(w: Window) -> impl IntoElement {
 
 /// `what` failed ("Couldn't load folders"), and why: a notification.
 pub fn report(w: Window, what: impl Into<Text>, error: impl std::fmt::Display) {
-    let what = i18n::text_now(&what.into());
-    tracing::warn!(error = format!("{error:#}"), "{what}");
+    let what = what.into();
+    // Untranslated: the log reads the same in every language.
+    tracing::warn!(error = format!("{error:#}"), "{what:?}");
+    let what = i18n::text_now(&what);
     let text = i18n::tf_now("error.with_detail", &[("what", &what), ("error", &error)]);
     notify(w, Level::Error, text);
 }

@@ -248,7 +248,7 @@ pub fn text_button(
             }
         })
         .hover(|s| s.bg(move || theme().accent))
-        .label(move || SharedString::from(label()))
+        .label(label)
         .on_press(press)
         .child(
             text(label)

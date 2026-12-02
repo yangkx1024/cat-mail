@@ -60,6 +60,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use catmail_core::MailClient;
+use catmail_frontend::i18n::Text;
 use catmail_frontend::mailbox::{Ask, Asks, Destination, Place};
 use catmail_frontend::settings::mcp;
 use catmail_frontend::settings::theme::{DEFAULT_DARK, DEFAULT_LIGHT, Themes};
@@ -227,7 +228,9 @@ fn mcp_settings() -> McpSettings {
 /// the main thread's loop.
 fn serve_agents(client: MailClient) {
     let Some(tokens) = tokens() else {
-        mcp_said(mcp::Status::Failed(mcp::FailReason::NoConfigDir));
+        mcp_said(mcp::Status::Failed(Text::key(
+            "settings.agents.no_config_dir",
+        )));
         return;
     };
     // Before reading them: a change while the host starts isn't missed.
@@ -239,9 +242,8 @@ fn serve_agents(client: MailClient) {
         }
         Err(e) => {
             tracing::error!(error = %e, "couldn't start the MCP server's thread");
-            mcp_said(mcp::Status::Failed(mcp::FailReason::StartThread(
-                e.to_string(),
-            )));
+            let why = Text::key("error.mcp_start_serving").arg("error", e.to_string());
+            mcp_said(mcp::Status::Failed(why));
             return;
         }
     }

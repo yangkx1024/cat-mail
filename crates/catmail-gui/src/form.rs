@@ -193,7 +193,7 @@ pub fn menu_field(
         .rounded(px(8.0))
         .border_1()
         .border_color(move || theme().input)
-        .label(move || SharedString::from(label()))
+        .label(label)
         .on_press(open)
         .child(
             text(chosen)
@@ -220,7 +220,7 @@ pub fn field(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().foreground),
         )
-        .child(input.label(move || SharedString::from(label())))
+        .child(input.label(label))
         .children(help.map(|help| {
             text(help)
                 .text_xs()
@@ -410,9 +410,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
                     // The title names it for screen readers, as it does on screen.
                     .label(i18n::text(&request.title))
                     .default_value(request.name.clone())
-                    .placeholder(move || {
-                        placeholder_key.map(i18n::t).unwrap_or_default().to_owned()
-                    })
+                    .placeholder(move || placeholder_key.map(i18n::t).unwrap_or_default())
                     .selected_range((0, length))
                     .auto_focus(true)
                     .on_change(move |name: &str| value.set(name.to_owned()))

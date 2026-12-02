@@ -1,6 +1,6 @@
 //! The app's text in each of its languages, through nsh's translations.
 //!
-//! The catalogs under `locales/` are given to nsh at startup ([`init`]); nsh shows the
+//! The catalogs under `locales/` are the app root's ([`translations`]); nsh shows the
 //! first of the user's languages it has, or the one chosen in Settings › General
 //! ([`apply`]), and its built-in menus follow. [`t`](fn@t), [`tf`] and [`text`] read the
 //! translation the way nsh's `t!` does: inside a view or `effect` they subscribe, so a
@@ -13,7 +13,7 @@ use std::fmt;
 
 use nsh_core::prelude::*;
 
-pub use catmail_frontend::i18n::{Language, Text, forward_field};
+pub use catmail_frontend::i18n::{Language, Locale, Text, forward_field};
 
 /// The catalogs, by the language tag nsh files them under.
 const CATALOGS: [(&str, &str); 4] = [
@@ -24,10 +24,6 @@ const CATALOGS: [(&str, &str); 4] = [
     ("ja", include_str!("../../locales/ja.json")),
 ];
 
-/// Region tags that mean Traditional Chinese: nsh would fall back from them to `zh`, the
-/// Simplified catalog, so they get the Traditional one under their own tag.
-const TRADITIONAL_REGIONS: [&str; 3] = ["zh-TW", "zh-HK", "zh-MO"];
-
 fn catalogs() -> HashMap<String, HashMap<String, String>> {
     let mut catalogs: HashMap<String, HashMap<String, String>> = CATALOGS
         .into_iter()
@@ -36,17 +32,19 @@ fn catalogs() -> HashMap<String, HashMap<String, String>> {
             (tag.to_owned(), texts)
         })
         .collect();
+    // nsh would fall back from `zh-TW` to `zh`, the Simplified catalog: the regions where
+    // Chinese is Traditional get that one under their own tag.
     let traditional = catalogs["zh-Hant"].clone();
-    for region in TRADITIONAL_REGIONS {
-        catalogs.insert(region.to_owned(), traditional.clone());
+    for region in Locale::TRADITIONAL_REGIONS {
+        catalogs.insert(format!("zh-{region}"), traditional.clone());
     }
     catalogs
 }
 
-/// Gives nsh the app's translations, so its text and nsh's built-in platform menus (About,
+/// The app's translations, for its root: its text and nsh's built-in platform menus (About,
 /// Hide, Quit, Edit, Window) show in the first of the user's languages the app has.
-pub fn init() {
-    nsh_core::i18n::add_translations(catalogs());
+pub fn translations() -> nsh_core::i18n::Translations {
+    nsh_core::i18n::Translations::from_map(catalogs())
 }
 
 /// Applies the user's language setting to nsh, honoring `CATMAIL_GUI_LANGUAGE` when set
@@ -78,13 +76,27 @@ pub fn text(text: &Text) -> String {
     match text {
         Text::Plain(plain) => plain.clone(),
         Text::Key(key, args) => {
-            let values: Vec<String> = args.iter().map(|(_, value)| self::text(value)).collect();
-            let args: Vec<(&str, &dyn fmt::Display)> = args
+            let shown: Vec<_> = args
                 .iter()
-                .zip(&values)
-                .map(|((name, _), value)| (*name, value as &dyn fmt::Display))
+                .map(|(name, value)| (*name, Shown(value)))
+                .collect();
+            let args: Vec<(&str, &dyn fmt::Display)> = shown
+                .iter()
+                .map(|(name, value)| (*name, value as &dyn fmt::Display))
                 .collect();
             tf(key, &args)
+        }
+    }
+}
+
+/// An argument as [`text`] shows it, written straight into the translation.
+struct Shown<'a>(&'a Text);
+
+impl fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Text::Plain(plain) => f.write_str(plain),
+            key => f.write_str(&text(key)),
         }
     }
 }
@@ -146,8 +158,8 @@ mod tests {
     #[test]
     fn traditional_regions_read_the_traditional_catalog() {
         let catalogs = catalogs();
-        for region in TRADITIONAL_REGIONS {
-            assert_eq!(catalogs[region], catalogs["zh-Hant"]);
+        for region in Locale::TRADITIONAL_REGIONS {
+            assert_eq!(catalogs[&format!("zh-{region}")], catalogs["zh-Hant"]);
         }
         assert_ne!(catalogs["zh"], catalogs["zh-Hant"]);
     }

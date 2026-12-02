@@ -596,7 +596,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   `set_theme_overrides` 给每个视图。nsh 读不了的颜色值（手改坏的主题文件）跳过，那个 token 用 nsh 的默认值。
   旗标、头像、徽章、发件箱的警告都用 token，不写死颜色。
 - **跟随系统外观**是 nsh 自带的（Linux 上经 XDG portal）。
-- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）。文案属于 GUI：`catmail-frontend` 只返回 `i18n::Text`（翻译键加参数，或原样显示的文本），不持有目录也不知道当前语言；目录 `crates/catmail-gui/locales/*.json` 用 `include_str!` 编进 `catmail-gui`，在应用根通过 `nsh_core::i18n::add_translations` 登记（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，nsh 否则会回退到简体 `zh`），并用 `set_locale` 应用设置。默认 `Language::System` 由 nsh 按系统语言列表选取，未命中时回退英文；用户也可以在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图与 `effect` 中订阅语言，所有打开的窗口、列表日期分组、托盘菜单与 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即时生效；点击处理、异步任务、对话框与系统通知用不订阅的 `t_now` / `tf_now` / `text_now`。macOS 打包在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
+- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）。文案属于 GUI：`catmail-frontend` 只返回 `i18n::Text`（翻译键加参数，或原样显示的文本），不持有目录也不知道当前语言；目录 `crates/catmail-gui/locales/*.json` 用 `include_str!` 编进 `catmail-gui`，通过应用根的 `Root::translations` 交给 nsh（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，nsh 否则会回退到简体 `zh`），并用 `set_locale` 应用设置。默认 `Language::System` 由 nsh 按系统语言列表选取，未命中时回退英文；用户也可以在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图与 `effect` 中订阅语言，所有打开的窗口、列表日期分组、托盘菜单与 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即时生效；点击处理、异步任务、对话框与系统通知用不订阅的 `t_now` / `tf_now` / `text_now`。macOS 打包在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
 - **远程图片缓存**属于引擎的数据目录，不是偏好：Settings › Reading 显示它占多少，"Clear image cache"清空。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。

@@ -162,7 +162,7 @@ fn settings_dialog(w: Window) -> impl IntoElement {
                     .child(
                         icon_button(
                             || Icon::XMark,
-                            || i18n::t("common.close").to_owned(),
+                            || i18n::t("common.close"),
                             || true,
                             Size::Bar,
                             move || close(w),

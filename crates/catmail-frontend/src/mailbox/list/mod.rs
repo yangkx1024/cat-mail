@@ -233,6 +233,11 @@ pub fn draft_recipients(draft: &DraftSummary) -> Text {
     }
 }
 
+/// Who an outbox entry goes to, for its row.
+pub fn outbox_recipients(entry: &OutboxEntry) -> Text {
+    Text::key("list.to_recipients").arg("recipients", entry.recipients.join(", "))
+}
+
 /// What a screen reader says of a message row; `labels` are the names of its labels.
 pub fn message_label(
     message: &MessageSummary,
@@ -324,6 +329,16 @@ mod tests {
 
     use super::*;
     use crate::fixtures;
+
+    #[test]
+    fn an_outbox_row_says_who_it_goes_to() {
+        let mut entry = fixtures::outbox_entry(1, 1, OutboxStatus::Queued);
+        entry.recipients = vec!["a@example.com".into(), "b@example.com".into()];
+        assert_eq!(
+            outbox_recipients(&entry),
+            Text::key("list.to_recipients").arg("recipients", "a@example.com, b@example.com")
+        );
+    }
 
     fn summary(id: i64, date: Option<i64>) -> MessageSummary {
         MessageSummary {

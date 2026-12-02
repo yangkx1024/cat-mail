@@ -113,7 +113,7 @@ pub fn run(
         },
         ..Default::default()
     };
-    let code = crate::nsh_platform::run_app(AppSource::Rust(Root::of::<Catmail>()), options);
+    let code = crate::nsh_platform::run_app(AppSource::Rust(root()), options);
     finish();
     exit_code(code)
 }
@@ -167,7 +167,6 @@ pub(super) fn Catmail() -> impl IntoElement {
             }
         }
     });
-    crate::shell::i18n::init();
     let mut applied_language = settings().language;
     crate::shell::i18n::apply(applied_language);
     restyle();
@@ -189,10 +188,8 @@ pub(super) fn Catmail() -> impl IntoElement {
             }
         });
     }
-    effect(|| {
-        #[cfg(target_os = "macos")]
-        super::appkit::menu_bar();
-    });
+    #[cfg(target_os = "macos")]
+    effect(super::appkit::menu_bar);
     spawn(async move {
         // The main thread's part first: on Windows it can be asked for things from then
         // on, and on macOS it knows whether the launch was the login's.
@@ -694,10 +691,9 @@ pub(super) fn launch_for_test(parts: Parts) {
     MAIN_OPEN.store(false, Ordering::SeqCst);
 }
 
-/// The app's root, for a test to run.
-#[cfg(test)]
+/// The app's root, with its translations: for `run`, or a test to run.
 pub(super) fn root() -> Root {
-    Root::of::<Catmail>()
+    Root::of::<Catmail>().translations(crate::shell::i18n::translations())
 }
 
 #[cfg(test)]

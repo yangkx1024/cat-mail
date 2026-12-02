@@ -109,7 +109,7 @@ pub fn edit_labels(w: Window) {
         w,
         Picker {
             kind: Picking::Labels(message.id),
-            folders: shown_names(labels),
+            folders: labels,
         },
     );
 }

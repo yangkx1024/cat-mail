@@ -143,17 +143,11 @@ impl AccountFolders {
         self.nodes()
             .filter_map(FolderNode::selectable)
             .map(|folder| {
-                let path = match (folder.role, folder.delimiter) {
-                    (Some(role), _) if self.named_for_role.contains(&folder.id) => {
+                let path = match folder.role {
+                    Some(role) if self.named_for_role.contains(&folder.id) => {
                         i18n::folder_role(role)
                     }
-                    (_, Some(delimiter)) => folder
-                        .name
-                        .split(delimiter)
-                        .collect::<Vec<_>>()
-                        .join(" / ")
-                        .into(),
-                    (_, None) => (&folder.name).into(),
+                    _ => server_path(folder).into(),
                 };
                 (folder, path)
             })
@@ -163,11 +157,11 @@ impl AccountFolders {
     /// The user labels shown, by the name [`paths`](Self::paths) gives them, in sidebar
     /// order. A message shows these of its labels; the system labels are where it is
     /// listed, not what it is about.
-    pub fn user_labels(&self) -> Vec<(FolderId, Text)> {
-        self.paths()
-            .into_iter()
-            .filter(|(folder, _)| folder.is_user_label())
-            .map(|(folder, path)| (folder.id, path))
+    pub fn user_labels(&self) -> Vec<(FolderId, String)> {
+        self.nodes()
+            .filter_map(FolderNode::selectable)
+            .filter(|folder| folder.is_user_label())
+            .map(|folder| (folder.id, server_path(folder)))
             .collect()
     }
 
@@ -311,6 +305,14 @@ fn folder_tree(folders: &[Folder]) -> Vec<FolderNode> {
         }
     }
     roots
+}
+
+/// The folder's path on the server, its levels apart: `Clients / Invoices`.
+fn server_path(folder: &Folder) -> String {
+    match folder.delimiter {
+        Some(delimiter) => folder.name.split(delimiter).collect::<Vec<_>>().join(" / "),
+        None => folder.name.clone(),
+    }
 }
 
 #[cfg(test)]

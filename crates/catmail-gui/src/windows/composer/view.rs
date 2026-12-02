@@ -236,7 +236,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
                 .child(
                     header_input(w, typed.subject, |t, text| t.subject = text)
                         .label(|| i18n::t("field.subject"))
-                        .placeholder(|| i18n::t("field.subject").to_owned()),
+                        .placeholder(|| i18n::t("field.subject")),
                 ),
         )
 }
@@ -308,7 +308,7 @@ fn address_row(
             field_row(label)
                 .child(
                     header_input(w, value, on_change)
-                        .label(move || SharedString::from(label()))
+                        .label(label)
                         .auto_focus(auto_focus)
                         .element_ref(&input_ref),
                 )
@@ -426,14 +426,14 @@ fn footer(w: Window) -> impl IntoElement {
         ))
         .child(icon_button(
             || Icon::PaperClip,
-            || i18n::t("composer.attach_files").to_owned(),
+            || i18n::t("composer.attach_files"),
             move || !ending(w),
             Size::Bar,
             move || attach(w),
         ))
         .child(icon_button(
             || Icon::Photo,
-            || i18n::t("composer.insert_images").to_owned(),
+            || i18n::t("composer.insert_images"),
             move || !ending(w),
             Size::Bar,
             move || insert_images(w),
@@ -472,7 +472,7 @@ fn footer(w: Window) -> impl IntoElement {
         )
         .child(icon_button(
             || Icon::Trash,
-            || i18n::t("composer.discard_draft").to_owned(),
+            || i18n::t("composer.discard_draft"),
             move || !ending(w),
             Size::Bar,
             move || discard(w),

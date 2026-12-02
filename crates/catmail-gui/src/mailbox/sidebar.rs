@@ -263,7 +263,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 .pb(px(8.0))
                 .child(primary_button(
                     Icon::PencilSquare,
-                    || i18n::t("sidebar.compose").to_owned(),
+                    || i18n::t("sidebar.compose"),
                     || i18n::tf("sidebar.compose_hint", &[("shortcut", &key_label("mod+n"))]),
                     move || has_accounts(w),
                     move || compose::new_message(w),
@@ -432,14 +432,7 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
                             let email = group
                                 .with(|g| g.heading.as_ref().map(|h| h.email.clone()))
                                 .unwrap_or_default();
-                            i18n::tf(
-                                if open() {
-                                    "sidebar.collapse"
-                                } else {
-                                    "sidebar.expand"
-                                },
-                                &[("name", &email)],
-                            )
+                            fold_label(open(), &email)
                         },
                         Size::Row,
                         toggle,
@@ -531,21 +524,21 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
         move || {
             fold_button(
                 open,
-                move || {
-                    let label = item.with(|i| i18n::text(&i.label));
-                    i18n::tf(
-                        if open() {
-                            "sidebar.collapse"
-                        } else {
-                            "sidebar.expand"
-                        },
-                        &[("name", &label)],
-                    )
-                },
+                move || fold_label(open(), &item.with(|i| i18n::text(&i.label))),
                 Size::Row,
                 move || toggle_folder(w, &item.with_untracked(|i| i.key.clone())),
             )
             .mr(px(-4.0))
         },
     ))
+}
+
+/// What a fold button does to `name`'s level: collapse it if `open`, else expand it.
+fn fold_label(open: bool, name: &str) -> String {
+    let key = if open {
+        "sidebar.collapse"
+    } else {
+        "sidebar.expand"
+    };
+    i18n::tf(key, &[("name", &name)])
 }

@@ -102,7 +102,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                         .gap(px(2.0))
                         .child(icon_button(
                             || Icon::PencilSquare,
-                            || i18n::t("common.rename").to_owned(),
+                            || i18n::t("common.rename"),
                             || true,
                             Size::Row,
                             move || rename_identity(w, account_id, id),
@@ -129,7 +129,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                         .children((!default).then(|| {
                             icon_button(
                                 || Icon::Trash,
-                                || i18n::t("settings.accounts.remove_address").to_owned(),
+                                || i18n::t("settings.accounts.remove_address"),
                                 || true,
                                 Size::Row,
                                 move || remove_identity(w, account_id, id),
@@ -167,7 +167,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                 // The confirmation says what goes, and that the server keeps it all.
                 .child(icon_button(
                     || Icon::Trash,
-                    || i18n::t("settings.accounts.remove_account").to_owned(),
+                    || i18n::t("settings.accounts.remove_account"),
                     || true,
                     Size::Row,
                     move || remove_account(w, account_id),

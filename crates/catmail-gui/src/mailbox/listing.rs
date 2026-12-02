@@ -171,7 +171,7 @@ fn read(w: Window, fetch: Option<Fetch>) {
         };
         show_loading(w);
         if let Some(e) = error {
-            report(w, crate::shell::i18n::t_now("error.load_list"), e);
+            report(w, crate::shell::i18n::Text::key("error.load_list"), e);
         }
         show_loaded(w, loaded);
     });
@@ -385,10 +385,7 @@ pub fn set_labels(w: Window) {
         let labels = accounts
             .iter()
             .flat_map(|entry| entry.folders.user_labels());
-        // A user's own names, untranslated.
-        labels
-            .map(|(id, name)| (id, crate::shell::i18n::text_now(&name)))
-            .collect()
+        labels.collect()
     });
     if w.local::<LabelNames>().with_untracked(|l| l.0 != names) {
         w.local::<LabelNames>().set(LabelNames(names));

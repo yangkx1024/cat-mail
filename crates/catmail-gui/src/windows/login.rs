@@ -83,13 +83,12 @@ impl LoginFields {
             .child(field(
                 || i18n::t("login.name"),
                 Some(|| i18n::t("login.name_help")),
-                input(self.name).placeholder(|| i18n::t("common.optional").to_owned()),
+                input(self.name).placeholder(|| i18n::t("common.optional")),
             ))
             .child(field(
                 || i18n::t("login.username"),
                 None,
-                input(self.username)
-                    .placeholder(|| i18n::t("login.username_placeholder").to_owned()),
+                input(self.username).placeholder(|| i18n::t("login.username_placeholder")),
             ))
     }
 }
@@ -410,7 +409,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
     let corner = move || {
         icon_button(
             || Icon::ArrowLeft,
-            || i18n::t("common.back").to_owned(),
+            || i18n::t("common.back"),
             move || !submission.with(Submission::busy),
             Size::Bar,
             move || match out.get_untracked() {
@@ -490,7 +489,7 @@ fn ways(flow: Flow) -> impl IntoElement {
         )
         .child(way_button(
             Icon::Key,
-            || i18n::t("login.sign_in_with_password").to_owned(),
+            || i18n::t("login.sign_in_with_password"),
             move || page.update(SignInPage::with_password),
         ))
 }
@@ -587,7 +586,7 @@ fn address_choice(flow: Flow, choice: AddressChoice) -> impl IntoElement {
         view()
             .gap(px(6.0))
             .child(radio(
-                || i18n::t("login.address.another").to_owned(),
+                || i18n::t("login.address.another"),
                 move || chosen().is_none(),
                 move || choose(None),
             ))

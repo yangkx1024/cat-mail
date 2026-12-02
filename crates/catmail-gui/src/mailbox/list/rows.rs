@@ -131,9 +131,11 @@ pub fn item(rows: Rows, at: Position) -> impl IntoElement {
         1 => message_row(rows, item).into_element(),
         2 => draft_row(rows, item).into_element(),
         3 => outbox_row(rows, item).into_element(),
-        _ => text(move || match item.get() {
-            Some(Line::Day(label)) => i18n::text(&label),
-            _ => String::new(),
+        _ => text(move || {
+            item.with(|item| match item {
+                Some(Line::Day(label)) => i18n::text(label),
+                _ => String::new(),
+            })
         })
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
@@ -433,7 +435,7 @@ fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
                 avatar_color(&seed())
             }
         })
-        .label(|| SharedString::from(i18n::t("list.select")))
+        .label(|| i18n::t("list.select"))
         .on_press(move || {
             if let Some(id) = id() {
                 toggle_checked(w, id);
@@ -574,13 +576,10 @@ fn outbox_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                 ),
         )
         .child(
-            text(field(entry, |e| {
-                let recipients = e.recipients.join(", ");
-                i18n::tf("list.to_recipients", &[("recipients", &recipients)])
-            }))
-            .number_of_lines(1)
-            .text_xs()
-            .text_color(move || theme().muted_foreground),
+            text(field(entry, list::outbox_recipients))
+                .number_of_lines(1)
+                .text_xs()
+                .text_color(move || theme().muted_foreground),
         )
         .child(
             view().flex_row().child(

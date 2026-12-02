@@ -203,45 +203,25 @@ pub fn import_title(file_name: &str) -> Text {
     Text::key("settings.appearance.import_failed_title").arg("name", file_name)
 }
 
-/// Why [`read_import`] couldn't read or parse a color scheme file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadImportError {
-    Read(String),
-    TooLarge(u64),
-    Import(ImportError),
-}
-
-impl ReadImportError {
-    pub fn message(&self) -> Text {
-        match self {
-            ReadImportError::Read(error) => {
-                Text::key("theme.import.read_failed").arg("error", error)
-            }
-            ReadImportError::TooLarge(mib) => Text::key("theme.import.too_large").arg("mib", mib),
-            ReadImportError::Import(error) => error.message(),
-        }
-    }
-}
-
 /// The largest file [`read_import`] reads. Theme files that hold dozens of themes stay
 /// in the hundreds of KiB; parsing makes copies, so a file picked by mistake shouldn't be
 /// read whole.
 const MAX_IMPORT_SIZE: u64 = 4 * 1024 * 1024;
 
 /// Reads and parses a color scheme file; not for the UI thread.
-pub fn read_import(path: &Path) -> Result<ImportCandidate, ReadImportError> {
+pub fn read_import(path: &Path) -> Result<ImportCandidate, Text> {
     use std::io::Read as _;
     let file_name = file_name(path);
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_IMPORT_SIZE + 1).read_to_end(&mut bytes))
-        .map_err(|e| ReadImportError::Read(e.to_string()))?;
+        .map_err(|e| Text::key("theme.import.read_failed").arg("error", e.to_string()))?;
     if bytes.len() as u64 > MAX_IMPORT_SIZE {
-        return Err(ReadImportError::TooLarge(MAX_IMPORT_SIZE / (1024 * 1024)));
+        let mib = MAX_IMPORT_SIZE / (1024 * 1024);
+        return Err(Text::key("theme.import.too_large").arg("mib", mib));
     }
-    let contents =
-        String::from_utf8(bytes).map_err(|_| ReadImportError::Import(ImportError::Unrecognized))?;
-    let themes = import(&file_name, &contents).map_err(ReadImportError::Import)?;
+    let contents = String::from_utf8(bytes).map_err(|_| ImportError::Unrecognized.message())?;
+    let themes = import(&file_name, &contents).map_err(|e| e.message())?;
     Ok(ImportCandidate { file_name, themes })
 }
 
@@ -358,8 +338,7 @@ mod tests {
         let Err(e) = read_import(&path) else {
             panic!("imported an oversized file");
         };
-        assert_eq!(e, ReadImportError::TooLarge(4));
-        assert_eq!(e.message().key_of(), Some("theme.import.too_large"));
+        assert_eq!(e, Text::key("theme.import.too_large").arg("mib", 4u64));
     }
 
     #[test]

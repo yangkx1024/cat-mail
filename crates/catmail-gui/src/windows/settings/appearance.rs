@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use catmail_frontend::mailbox::folders::FolderIcon;
 use catmail_frontend::settings::theme::{
-    ImportCandidate, ReadImportError, Rgb, Rgba, Swatch, TerminalPalette, ThemeEntry, file_name,
-    import_title, read_import,
+    ImportCandidate, Rgb, Rgba, Swatch, TerminalPalette, ThemeEntry, file_name, import_title,
+    read_import,
 };
 use catmail_frontend::settings::{Appearance, TEXT_SIZES, text_size_label};
 use nsh_base::theme;
@@ -205,7 +205,7 @@ enum Import {
     Ready(Candidate),
     Failed {
         file_name: String,
-        error: ReadImportError,
+        error: i18n::Text,
     },
 }
 
@@ -385,7 +385,11 @@ fn confirm_import(
 ) {
     import.set(None);
     let Some(dir) = shell::themes_dir() else {
-        notify(w, Level::Error, i18n::t_now("error.import_theme_no_folder"));
+        notify(
+            w,
+            Level::Error,
+            i18n::Text::key("error.import_theme_no_folder"),
+        );
         return;
     };
     let installed = shell::with_themes(|t| t.install(&dir, candidate.themes.clone()));
@@ -411,7 +415,9 @@ fn open_themes_folder(w: Window) {
         notify(
             w,
             Level::Error,
-            i18n::tf_now("error.create_dir", &[("path", &path), ("error", &e)]),
+            i18n::Text::key("error.create_dir")
+                .arg("path", path)
+                .arg("error", e.to_string()),
         );
         return;
     }
@@ -421,7 +427,7 @@ fn open_themes_folder(w: Window) {
             notify(
                 w,
                 Level::Error,
-                i18n::tf_now("error.open_themes_folder", &[("error", &e)]),
+                i18n::Text::key("error.open_themes_folder").arg("error", e.to_string()),
             );
         }
     });
@@ -453,7 +459,7 @@ fn import_pane(
                             .text_color(move || theme().destructive),
                     )
                     .child(
-                        text(move || i18n::text(&error.message()))
+                        text(i18n::live(error))
                             .text_sm()
                             .selectable_text()
                             .text_color(move || theme().foreground),
@@ -469,14 +475,13 @@ fn import_pane(
             .into_element(),
         Import::Ready(Candidate(candidate)) => {
             let confirmed = candidate.clone();
-            let for_title = candidate.clone();
             view()
                 .gap(px(16.0))
                 .child(
                     view()
                         .gap(px(2.0))
                         .child(
-                            text(move || i18n::text(&for_title.title()))
+                            text(i18n::live(candidate.title()))
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().foreground),

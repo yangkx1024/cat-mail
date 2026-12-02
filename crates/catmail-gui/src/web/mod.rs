@@ -270,7 +270,7 @@ fn fetch_ended(w: Window, result: Result<(), String>) {
         notify(
             w,
             Level::Error,
-            i18n::tf_now("error.load_remote_images", &[("error", &error)]),
+            i18n::Text::key("error.load_remote_images").arg("error", error.to_string()),
         );
     }
 }
@@ -329,7 +329,7 @@ pub fn remote_images_button(
         move || {
             icon_button(
                 || Icon::Photo,
-                || i18n::t("command.show_remote_images").to_owned(),
+                || i18n::t("command.show_remote_images"),
                 move || offered() == Some(false),
                 size,
                 press,
