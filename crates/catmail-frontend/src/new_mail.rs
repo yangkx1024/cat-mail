@@ -76,16 +76,29 @@ impl Target {
     }
 }
 
+/// A notification: its text as [`Text`] here, as the language shown once the GUI has
+/// translated it ([`Notice::map`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Notice {
+pub struct Notice<T = Text> {
     /// [`Target::tag`].
     pub tag: String,
     /// Plain text, once shown.
-    pub title: Text,
+    pub title: T,
     /// Plain text. Where it goes to a notification server that reads the body as markup
     /// (the XDG `body-markup` capability, on Linux), the GUI escapes it: passed on as it
     /// is, a subject's `<b>` would be bold, and its `<a href>` a link.
-    pub body: Text,
+    pub body: T,
+}
+
+impl<T> Notice<T> {
+    /// The notice with its title and body made into another form, translated, say.
+    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Notice<U> {
+        Notice {
+            tag: self.tag,
+            title: f(self.title),
+            body: f(self.body),
+        }
+    }
 }
 
 /// What to show for `arrived`, newest first: a notification for each, the newest

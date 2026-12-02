@@ -375,14 +375,22 @@ pub(crate) fn in_app(f: impl FnOnce() + Send + 'static) {
 
 /// [`in_app`], for what `f` gives: `None` if it never ran (the app has stopped). For what
 /// only the app has, such as its text in the language shown (`i18n::text_now`).
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 pub(crate) async fn from_app<R: Send + 'static>(
     f: impl FnOnce() -> R + Send + 'static,
 ) -> Option<R> {
+    asked(in_app, f).await
+}
+
+/// Has `run` run `f` (on its thread), and waits for what it gives: `None` if it never ran.
+async fn asked<R: Send + 'static>(
+    run: impl FnOnce(Job),
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
     let (sent, answer) = oneshot::channel();
-    in_app(move || {
+    run(Box::new(move || {
         let _ = sent.send(f());
-    });
+    }));
     answer.await.ok()
 }
 
@@ -400,11 +408,7 @@ fn app_jobs() -> Option<mpsc::UnboundedReceiver<Job>> {
 /// the toolkit's queue ([`toolkit::invoke`]): from any thread, and in tests on the test's
 /// main thread, where what `f` starts with [`spawn`] has to run.
 async fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
-    let (sent, answer) = oneshot::channel();
-    toolkit::invoke(move || {
-        let _ = sent.send(f());
-    });
-    answer.await.ok()
+    asked(toolkit::invoke, f).await
 }
 
 /// What a test's app starts with, as a launch with no settings file: what the previous

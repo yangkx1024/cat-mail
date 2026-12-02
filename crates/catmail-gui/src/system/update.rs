@@ -14,8 +14,6 @@ use futures_channel::mpsc;
 use futures_util::{Stream, StreamExt as _};
 
 use crate::shell;
-#[cfg(any(target_os = "linux", windows))]
-use crate::shell::i18n;
 
 /// What there is, for the views to follow.
 static UPDATE: Watched<Option<Update>> = Watched::new(None);
@@ -59,13 +57,8 @@ fn remind(notifier: platform::Notifier) {
             if shell::main_window_open() {
                 continue;
             }
-            // In the language shown, which only the app has.
-            let render = move || (i18n::text_now(&title), i18n::text_now(&body));
-            let Some((title, body)) = shell::from_app(render).await else {
-                return;
-            };
-            tracing::info!(title, "told of the update");
-            notifier.show(title, body);
+            tracing::info!(?title, "told of the update");
+            notifier.show(title, body).await;
             told = true;
         }
     });
@@ -135,6 +128,7 @@ mod platform {
 
     use super::ID;
     use crate::shell;
+    use crate::shell::i18n::{self, Text};
 
     /// The action the notification's click runs.
     const SHOW: &str = "show-update";
@@ -151,7 +145,13 @@ mod platform {
             Some(Self(app))
         }
 
-        pub fn show(&self, title: String, body: String) {
+        /// Shows `title` and `body` in the language shown, which only the app has: GLib's
+        /// notifications are the main thread's.
+        pub async fn show(&self, title: Text, body: Text) {
+            let render = move || (i18n::text_now(&title), i18n::text_now(&body));
+            let Some((title, body)) = shell::from_app(render).await else {
+                return;
+            };
             let notification = gio::Notification::new(&title);
             notification.set_body(Some(&body));
             notification.set_default_action(&format!("app.{SHOW}"));
@@ -173,6 +173,7 @@ mod platform {
 
     use super::ID;
     use crate::shell;
+    use crate::shell::i18n::{self, Text};
 
     pub struct Notifier;
 
@@ -181,8 +182,10 @@ mod platform {
             Some(Self)
         }
 
-        pub fn show(&self, title: String, body: String) {
+        /// Shows `title` and `body`, in the language shown: nsh's notifications are the app's.
+        pub async fn show(&self, title: Text, body: Text) {
             shell::in_app(move || {
+                let (title, body) = (i18n::text_now(&title), i18n::text_now(&body));
                 let shown = show_notification(Notification::new(ID, title, body).silent(true));
                 drop(spawn(async {
                     if !shown.await {

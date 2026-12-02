@@ -22,17 +22,6 @@ use self::linux as platform;
 #[cfg(not(target_os = "linux"))]
 use self::nsh as platform;
 
-/// A notification as shown: [`catmail_frontend::new_mail::Notice`] in the language shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shown {
-    /// [`Target::tag`].
-    pub tag: String,
-    /// Plain text.
-    pub title: String,
-    /// Plain text: see `Notice::body` on markup.
-    pub body: String,
-}
-
 thread_local! {
     /// Announced and not yet told about (the engine's thread).
     static ARRIVALS: RefCell<Arrivals> = RefCell::default();
@@ -86,11 +75,7 @@ fn arrived(messages: Vec<MessageId>) {
         };
         // In order: the newest last, on top.
         for notice in notifications(&still_new) {
-            platform::show(Shown {
-                tag: notice.tag,
-                title: crate::shell::i18n::text_now(&notice.title),
-                body: crate::shell::i18n::text_now(&notice.body),
-            });
+            platform::show(notice.map(|text| crate::shell::i18n::text_now(&text)));
         }
     });
 }
@@ -109,6 +94,7 @@ pub(super) fn pressed(id: &str) {
 /// only), Windows' toasts.
 #[cfg(not(target_os = "linux"))]
 mod nsh {
+    use catmail_frontend::new_mail::Notice;
     use nsh_core::notifications::{Notification, NotificationPermission};
 
     use super::*;
@@ -125,7 +111,7 @@ mod nsh {
     }
 
     /// Notifies, in place of the notification with the notice's tag if it still shows.
-    pub fn show(notice: Shown) {
+    pub fn show(notice: Notice<String>) {
         let shown = show_notification(Notification::new(notice.tag, notice.title, notice.body));
         drop(spawn(async {
             if !shown.await {
