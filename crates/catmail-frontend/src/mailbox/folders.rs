@@ -19,7 +19,7 @@ pub enum FolderIcon {
 }
 
 /// A role's place among the folders with a role, which come first under an account in
-/// this order whatever their names and nesting ([`FolderRole::label`] names them). Drafts
+/// this order whatever their names and nesting (the role names them). Drafts
 /// has none: the sidebar's Drafts lists the drafts kept here, of which the server's Drafts
 /// folder holds copies.
 fn role_order(role: FolderRole) -> Option<u8> {
@@ -96,7 +96,6 @@ impl AccountFolders {
             {
                 labelled.push(role);
                 named_for_role.push(folder.id);
-                node.label = role.label().into();
             }
         }
         Self {
@@ -339,6 +338,17 @@ mod tests {
         }
     }
 
+    /// The nodes as the sidebar names them ([`AccountFolders::node_label`]).
+    fn shown(account: &AccountFolders, nodes: &[FolderNode]) -> Vec<(String, Option<i64>)> {
+        nodes
+            .iter()
+            .map(|n| {
+                let label = account.node_label(n).sketch();
+                (label, n.folder.as_ref().map(|f| f.id.0))
+            })
+            .collect()
+    }
+
     fn shape(nodes: &[FolderNode]) -> Vec<(String, Option<i64>, usize)> {
         nodes
             .iter()
@@ -409,10 +419,20 @@ mod tests {
         assert_eq!(
             shape(&account.roles),
             [
-                ("Inbox".into(), Some(1), 1),
-                ("Sent".into(), Some(4), 0),
+                ("INBOX".into(), Some(1), 1),
+                ("已发送".into(), Some(4), 0),
                 ("Junk".into(), Some(8), 0),
                 ("Trash".into(), Some(2), 0),
+            ]
+        );
+        // Named for their role, whatever the server calls them.
+        assert_eq!(
+            shown(&account, &account.roles),
+            [
+                ("[folder.role.inbox]".into(), Some(1)),
+                ("[folder.role.sent]".into(), Some(4)),
+                ("[folder.role.junk]".into(), Some(8)),
+                ("[folder.role.trash]".into(), Some(2)),
             ]
         );
         assert_eq!(
@@ -458,13 +478,13 @@ mod tests {
         ]);
         // The system labels and the locations go by their role, as on any account.
         assert_eq!(
-            shape(&account.roles),
+            shown(&account, &account.roles),
             [
-                ("Inbox".into(), Some(1), 0),
-                ("All Mail".into(), Some(3), 0),
-                ("Important".into(), Some(5), 0),
-                ("Flagged".into(), Some(6), 0),
-                ("Trash".into(), Some(7), 0),
+                ("[folder.role.inbox]".into(), Some(1)),
+                ("[folder.role.all]".into(), Some(3)),
+                ("[folder.role.important]".into(), Some(5)),
+                ("[folder.role.flagged]".into(), Some(6)),
+                ("[folder.role.trash]".into(), Some(7)),
             ]
         );
         assert!(account.others.is_empty(), "{:?}", shape(&account.others));
