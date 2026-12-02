@@ -123,6 +123,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # On every OS: a link to an item only one OS compiles breaks on the others.
+      - name: Rustdoc
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
       # Exports what run.sh prints, so `dovecot` and `submission` in the test run below
       # use the servers. Only here: the tests treat CATMAIL_TESTENV_REQUIRED as set even
       # when empty, so it must not reach the other OSes.

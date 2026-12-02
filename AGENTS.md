@@ -20,6 +20,7 @@ On Linux the toolchain comes from the Nix flake. Run cargo through it:
 ```sh
 nix develop -c cargo test --workspace
 nix develop -c cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" nix develop -c cargo doc --workspace --no-deps
 nix develop -c cargo fmt --all
 nix develop -c cargo deny check   # after changing dependencies
 ```
@@ -30,8 +31,9 @@ The flake has no macOS shell. On macOS run cargo directly (the same commands wit
 `nix develop -c`), with the toolchain `rust-toolchain.toml` names (rustup picks it up) and
 `cargo-deny` installed; the GUI needs nothing else.
 
-Before reporting work as done, `cargo fmt`, `clippy -D warnings` and the full test suite
-must pass. Say so explicitly if any of them could not be run.
+Before reporting work as done, `cargo fmt`, `clippy -D warnings`, `cargo doc` with
+`-D warnings` and the full test suite must pass. Say so explicitly if any of them could
+not be run.
 
 Module structure is checked by [`deslop-please`](https://github.com/deterministic-machines/deslop-please)
 (in the Nix dev shell; on macOS `cargo install deslop-please --version 0.1.6`, with the
@@ -45,8 +47,8 @@ narrower interface could hide them. Don't add new findings to the list. When a f
 removes entries, write it again with `scripts/deslop.sh --update` (every OS's findings,
 merged), not `deslop-please --update-allow`, which would keep only the host's.
 
-CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, macOS and Windows
-for every pull request and for `main`. All code, the desktop app's included, must build
+CI (`.github/workflows/ci.yml`) runs clippy, rustdoc and the tests on Linux, macOS and
+Windows for every pull request and for `main`. All code, the desktop app's included, must build
 and pass on all three: put platform-specific code behind `cfg`, and don't assume Unix
 paths or file semantics in code or tests. `nix.yml`
 checks `flake.nix` formatting (`nix fmt`) and the dev shell. `audit.yml` runs
@@ -154,6 +156,9 @@ are append-only: never modify a released file, add a new one.
 - Unit tests sit next to the code (`#[cfg(test)] mod tests`). A bug fix comes with a test
   that fails without the fix.
 - Match the surrounding code's comment density and naming. Comments explain *why*.
+- A doc comment names an item that only some OSes compile (behind `cfg`) in code style
+  (`` `app_icon` ``), not as an intra-doc link: the link doesn't resolve on the others,
+  and rustdoc fails there.
 - Pin new dependencies in the root `[workspace.dependencies]` and reference them with
   `.workspace = true`.
 - Project documentation (README, `docs/`, notes) is written in Chinese; code, comments,
