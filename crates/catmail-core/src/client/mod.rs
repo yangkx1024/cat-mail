@@ -1274,10 +1274,9 @@ mod tests {
 
     use futures_util::FutureExt as _;
 
-    use super::fixtures::{
-        GatedSecrets, client_with_account, draft_to_b, new_account, open_client,
-    };
+    use super::fixtures::{client_with_account, draft_to_b, new_account, open_client};
     use super::*;
+    use crate::test_support::TestSecrets;
     use crate::{MemorySecrets, SyncSchedule, engine::sleep};
 
     #[test]
@@ -1427,17 +1426,18 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn dropping_the_caller_future_still_emits_the_event() {
         let dir = tempfile::tempdir().unwrap();
-        let (secrets, release) = GatedSecrets::new();
+        let secrets = Arc::new(TestSecrets::default());
         let client = open_client(dir.path(), secrets.clone());
         let mut events = client.subscribe();
 
+        let held = secrets.hold_writes();
         tokio::select! {
             _ = client.add_account(new_account("a@example.com"), "pw".into(), Verify::Skip) => {
-                unreachable!("set() is gated")
+                unreachable!("set() is held up")
             }
-            _ = secrets.entered.notified() => {} // drops the add_account future
+            () = secrets.write_held() => {} // drops the add_account future
         }
-        release.send(()).unwrap();
+        drop(held);
 
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
             .await

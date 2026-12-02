@@ -12,8 +12,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use catmail_core::test_support::{add_synced_account, local_account};
-use catmail_core::{Config, Flags, MailClient, MemorySecrets, MessageId};
+use catmail_core::test_support::{TestSecrets, add_synced_account, client_builder, local_account};
+use catmail_core::{Flags, MailClient, MessageId};
 use catmail_testkit::{FakeImap, FakeMailbox, ServerState};
 use http::{Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
@@ -50,9 +50,8 @@ impl Fixture {
     async fn with_state(state: ServerState, options: ServeOptions) -> Self {
         let fake = FakeImap::start(state).await;
         let dir = tempfile::tempdir().unwrap();
-        let client = MailClient::builder(Config::with_data_dir(dir.path().join("data")))
-            .runtime(tokio::runtime::Handle::current())
-            .secrets(Arc::new(MemorySecrets::default()))
+        let secrets = Arc::new(TestSecrets::default());
+        let client = client_builder(&dir.path().join("data"), secrets)
             .open()
             .unwrap();
         add_account(&client, &fake, "alice").await;

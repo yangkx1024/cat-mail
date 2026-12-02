@@ -430,21 +430,14 @@ async fn get_draft(client: &MailClient, id: i64) -> Result<Draft> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use catmail_core::{Config, MemorySecrets, NewAccount, Security, ServerConfig, Verify};
+    use catmail_core::{NewAccount, Security, ServerConfig, Verify};
     use catmail_testkit::{FakeImap, ServerState};
-    use tokio::runtime::Handle;
 
     use super::*;
-    use crate::test_support::{add_news_identity, synced};
+    use crate::test_support::{add_news_identity, client, synced};
 
     async fn client_with_account(dir: &std::path::Path) -> MailClient {
-        let client = MailClient::builder(Config::with_data_dir(dir))
-            .runtime(Handle::current())
-            .secrets(Arc::new(MemorySecrets::default()))
-            .open()
-            .unwrap();
+        let (client, _) = client(dir);
         let server = |host: &str| ServerConfig {
             host: host.into(),
             port: 993,

@@ -5,27 +5,19 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use catmail_core::test_support::{PERSONAL_TENANT, local_client_secret, local_oauth_setup};
+use catmail_core::test_support::{OAuthFakes, PERSONAL_TENANT, TestSecrets};
 use catmail_core::{
-    AccountAuth, AccountId, Config, DraftBody, DraftContent, Error, ErrorKind, MailClient,
-    MemorySecrets, OAuthGrant, OAuthProvider, OutboxStatus, SecretStore, SecretString, SignIn,
-    Verify,
+    AccountAuth, AccountId, Error, ErrorKind, MailClient, OAuthGrant, OAuthProvider, OutboxStatus,
+    SignIn, Verify,
 };
-use catmail_testkit::{
-    FakeGraph, FakeImap, FakeMailbox, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, browse,
-    form_value,
-};
-use common::{addr, counts};
+use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, browse, form_value};
+use common::{counts, to_bob};
 use tokio::net::TcpStream;
-use tokio::runtime::Handle;
 
 /// The login name in the fake ID token.
-const USER: &str = "alice@example.com";
-/// The access token the fake servers take, and the endpoint hands out.
-const TOKEN: &str = "good-token";
+const USER: &str = OAuthFakes::USER;
 /// Microsoft Graph, in a scope.
 const GRAPH: &str = "graph.microsoft.com";
 /// A token request for Graph.
@@ -34,133 +26,52 @@ fn for_graph(form: &[(String, String)]) -> bool {
 }
 
 struct OAuthEnv {
-    provider: OAuthProvider,
     fake: FakeImap,
     smtp: FakeSmtp,
-    endpoint: FakeTokenEndpoint,
-    /// Microsoft's, taking [`TOKEN`] too.
-    graph: FakeGraph,
+    oauth: OAuthFakes,
     client: MailClient,
-    secrets: Arc<Keyring>,
-    dir: tempfile::TempDir,
+    secrets: Arc<TestSecrets>,
+    _dir: tempfile::TempDir,
 }
 
-/// The keyring, which can hold up writes as one waiting on the user to unlock it does.
-#[derive(Default)]
-struct Keyring {
-    secrets: MemorySecrets,
-    /// Writes, made on a blocking thread, wait while a test holds it.
-    gate: tokio::sync::Mutex<()>,
-    /// Writes begun, and done.
-    writing: AtomicUsize,
-    written: AtomicUsize,
-}
-
-impl Keyring {
-    fn values(&self) -> Vec<String> {
-        self.secrets.values()
-    }
-}
-
-impl SecretStore for Keyring {
-    fn set(&self, key: &str, secret: &SecretString) -> catmail_core::Result<()> {
-        self.writing.fetch_add(1, Ordering::SeqCst);
-        drop(self.gate.blocking_lock());
-        let set = self.secrets.set(key, secret);
-        self.written.fetch_add(1, Ordering::SeqCst);
-        set
-    }
-
-    fn get(&self, key: &str) -> catmail_core::Result<Option<SecretString>> {
-        self.secrets.get(key)
-    }
-
-    fn delete(&self, key: &str) -> catmail_core::Result<()> {
-        self.secrets.delete(key)
-    }
-}
-
-/// Fake servers taking [`TOKEN`] for [`USER`], and a token endpoint behaving as
-/// `provider`'s: Google wants its secret, Microsoft replaces the refresh token with each
-/// refresh.
+/// Fake servers taking [`OAuthFakes::TOKEN`] for [`USER`], with a message in the INBOX
+/// and a Sent folder, and `provider`'s side of signing in ([`OAuthFakes`]).
 async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
-    let mut state = ServerState::new(USER, TOKEN);
-    state.faults.auth_xoauth2 = true;
+    let mut state = OAuthFakes::imap();
     state.inbox().append_simple("hello");
     state
         .mailboxes
         .push(FakeMailbox::new("Sent").with_attribute("\\Sent"));
-    let mut smtp = SmtpState::new(USER, TOKEN);
-    smtp.faults.auth_mechanisms = vec!["XOAUTH2"];
     let fake = FakeImap::start(state).await;
-    let smtp = FakeSmtp::start(smtp).await;
-    let endpoint = FakeTokenEndpoint::start("catmail", local_client_secret(provider)).await;
-    {
-        let mut state = endpoint.state();
-        state.access_token = Some(TOKEN.into());
-        state.rotate = provider == OAuthProvider::Microsoft;
-    }
-    let graph = FakeGraph::start(TOKEN).await;
-    let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(Keyring::default());
+    let smtp = FakeSmtp::start(OAuthFakes::smtp()).await;
+    let oauth = OAuthFakes::start(provider).await;
+    let (client, secrets, dir) =
+        common::client(|b| oauth.sign_in_against(b, fake.port(), smtp.port()));
     OAuthEnv {
-        provider,
-        client: open(&dir, &secrets, provider, &endpoint, &graph, &fake, &smtp),
         fake,
         smtp,
-        endpoint,
-        graph,
+        oauth,
+        client,
         secrets,
-        dir,
+        _dir: dir,
     }
-}
-
-fn open(
-    dir: &tempfile::TempDir,
-    secrets: &Arc<Keyring>,
-    provider: OAuthProvider,
-    endpoint: &FakeTokenEndpoint,
-    graph: &FakeGraph,
-    fake: &FakeImap,
-    smtp: &FakeSmtp,
-) -> MailClient {
-    let setup = local_oauth_setup(
-        provider,
-        endpoint.url(),
-        graph.url(),
-        fake.port(),
-        smtp.port(),
-    );
-    MailClient::builder(Config::with_data_dir(dir.path()))
-        .runtime(Handle::current())
-        .secrets(secrets.clone())
-        .oauth_setup(provider, setup)
-        .open()
-        .unwrap()
 }
 
 impl OAuthEnv {
     /// Closes the client and opens it again: the access token it kept in memory is gone.
     async fn reopen(&mut self) {
-        let closed = self.client.closed();
-        self.client.shut_down();
-        closed.await;
-        self.client = open(
-            &self.dir,
-            &self.secrets,
-            self.provider,
-            &self.endpoint,
-            &self.graph,
-            &self.fake,
-            &self.smtp,
-        );
+        let (oauth, ports) = (&self.oauth, (self.fake.port(), self.smtp.port()));
+        common::reopen(&mut self.client, &self.secrets, |b| {
+            oauth.sign_in_against(b, ports.0, ports.1)
+        })
+        .await;
     }
 
     /// Signs in to add an account.
     async fn sign_in(&self) -> OAuthGrant {
         let sign_in = self
             .client
-            .oauth_sign_in(self.provider, Some(USER.into()))
+            .oauth_sign_in(self.oauth.provider, Some(USER.into()))
             .await
             .unwrap();
         self.approve(sign_in).await
@@ -169,7 +80,7 @@ impl OAuthEnv {
     /// Signs in to `account` again.
     async fn sign_in_again(&self, account: AccountId) -> OAuthGrant {
         let sign_in = self.client.oauth_sign_in_again(account).await.unwrap();
-        assert_eq!(sign_in.provider(), self.provider);
+        assert_eq!(sign_in.provider(), self.oauth.provider);
         self.approve(sign_in).await
     }
 
@@ -180,9 +91,8 @@ impl OAuthEnv {
             "{}",
             sign_in.url()
         );
-        let back = self.endpoint.approve(sign_in.url());
-        let (grant, page) = tokio::join!(sign_in.finish(), browse(&back));
-        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        let approved = self.oauth.endpoint.approve_in_the_browser(sign_in.url());
+        let (grant, ()) = tokio::join!(sign_in.finish(), approved);
         grant.unwrap()
     }
 
@@ -197,7 +107,7 @@ impl OAuthEnv {
 
     /// How many of the endpoint's requests `wanted` takes, by their form.
     fn requests(&self, wanted: impl Fn(&[(String, String)]) -> bool) -> usize {
-        let state = self.endpoint.state();
+        let state = self.oauth.endpoint.state();
         state.requests.iter().filter(|form| wanted(form)).count()
     }
 
@@ -218,7 +128,7 @@ impl OAuthEnv {
     fn new_token(&self, token: &str) {
         self.fake.state().password = token.into();
         self.smtp.state().password = token.into();
-        self.endpoint.state().access_token = Some(token.into());
+        self.oauth.endpoint.state().access_token = Some(token.into());
     }
 
     fn stored_refresh_tokens(&self) -> Vec<String> {
@@ -228,21 +138,10 @@ impl OAuthEnv {
     }
 }
 
-fn message() -> DraftContent {
-    DraftContent {
-        subject: "hi".into(),
-        to: vec![addr("bob@example.com")],
-        cc: Vec::new(),
-        bcc: Vec::new(),
-        body: DraftBody::plain("hello\n"),
-        quote: None,
-    }
-}
-
 async fn send(env: &OAuthEnv, account: AccountId) -> Vec<(OutboxStatus, u32)> {
     let draft = env
         .client
-        .create_draft(account, None, message(), Vec::new())
+        .create_draft(account, None, to_bob("hi", "hello\n"), Vec::new())
         .await
         .unwrap();
     env.client.send_draft(draft.id).await.unwrap();
@@ -297,27 +196,31 @@ async fn pasted_back_instead() {
         .oauth_sign_in(OAuthProvider::Google, None)
         .await
         .unwrap();
-    let back = env.endpoint.approve(sign_in.url());
+    let back = env.oauth.endpoint.approve(sign_in.url());
     let forged = back.replace("state=", "state=x");
     let err = sign_in.paste(&forged).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Invalid, "{err:?}");
     sign_in.paste(&back).unwrap();
     let grant = sign_in.finish().await.unwrap();
     assert_eq!(grant.username(), USER);
-    let form = env.endpoint.state().requests[0].clone();
+    let form = env.oauth.endpoint.state().requests[0].clone();
     assert_eq!(form_value(&form, "client_secret"), Some("not-so-secret"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_refusal_ends_the_sign_in() {
     let env = oauth_env(OAuthProvider::Microsoft).await;
-    let sign_in = env.client.oauth_sign_in(env.provider, None).await.unwrap();
+    let sign_in = env
+        .client
+        .oauth_sign_in(env.oauth.provider, None)
+        .await
+        .unwrap();
     sign_in
-        .paste(&env.endpoint.decline(sign_in.url(), "access_denied"))
+        .paste(&env.oauth.endpoint.decline(sign_in.url(), "access_denied"))
         .unwrap();
     let err = sign_in.finish().await.unwrap_err();
     assert!(err.to_string().contains("access_denied"), "{err}");
-    assert!(env.endpoint.state().requests.is_empty());
+    assert!(env.oauth.endpoint.state().requests.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -328,7 +231,7 @@ async fn the_browser_comes_back_without_a_code() {
         .oauth_sign_in(OAuthProvider::Microsoft, None)
         .await
         .unwrap();
-    let back = env.endpoint.decline(sign_in.url(), "access_denied");
+    let back = env.oauth.endpoint.decline(sign_in.url(), "access_denied");
     let (finished, _) = tokio::join!(sign_in.finish(), browse(&back));
     let err = finished.unwrap_err();
     assert!(matches!(err, Error::OAuth(_)), "{err:?}");
@@ -341,7 +244,7 @@ async fn the_browser_comes_back_without_a_code() {
         .await
         .unwrap();
     // `http://127.0.0.1:<port>/?…`
-    let back = env.endpoint.approve(sign_in.url());
+    let back = env.oauth.endpoint.approve(sign_in.url());
     let port: u16 = back.split([':', '/']).nth(4).unwrap().parse().unwrap();
     drop(sign_in);
     common::eventually("the listener to close", async || {
@@ -360,7 +263,7 @@ async fn a_new_engine_refreshes_once_for_all_that_want_a_token() {
     // A sync and a send at once: each logs in, with one refresh between them.
     let draft = env
         .client
-        .create_draft(account, None, message(), Vec::new())
+        .create_draft(account, None, to_bob("hi", "hello\n"), Vec::new())
         .await
         .unwrap();
     env.client.send_draft(draft.id).await.unwrap();
@@ -374,7 +277,7 @@ async fn a_new_engine_refreshes_once_for_all_that_want_a_token() {
     // Microsoft replaced the refresh token; the new one is what's stored.
     let stored = env.stored_refresh_tokens();
     assert_eq!(stored.len(), 1);
-    let last = env.endpoint.state().requests.last().unwrap().clone();
+    let last = env.oauth.endpoint.state().requests.last().unwrap().clone();
     assert_ne!(form_value(&last, "refresh_token"), Some(stored[0].as_str()));
 
     // And is what the next engine refreshes with: the old one is done with.
@@ -412,7 +315,7 @@ async fn a_token_turned_down_is_refreshed_and_tried_again() {
 async fn an_ended_sign_in_waits_for_signing_in_again() {
     let env = oauth_env(OAuthProvider::Google).await;
     let account = env.add().await;
-    env.endpoint.state().fail = Some((
+    env.oauth.endpoint.state().fail = Some((
         400,
         r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#
             .into(),
@@ -434,7 +337,7 @@ async fn an_ended_sign_in_waits_for_signing_in_again() {
     assert_eq!(err.kind(), ErrorKind::Reauthorize);
     assert_eq!(env.refreshes(), 1);
 
-    env.endpoint.state().fail = None;
+    env.oauth.endpoint.state().fail = None;
     let grant = env.sign_in_again(account).await;
     env.client.reauthorize(account, grant).await.unwrap();
     assert!(env.client.account_status(account).sync.is_none());
@@ -489,15 +392,12 @@ async fn a_removal_waits_for_a_refresh_token_being_stored() {
     env.reopen().await;
 
     // A sync refreshes, and the keyring holds up writing the replaced refresh token.
-    let gate = env.secrets.gate.lock().await;
+    let held = env.secrets.hold_writes();
     let sync = tokio::spawn({
         let client = env.client.clone();
         async move { client.sync_account(account).await }
     });
-    common::eventually("the new refresh token to be written", async || {
-        env.secrets.writing.load(Ordering::SeqCst) > env.secrets.written.load(Ordering::SeqCst)
-    })
-    .await;
+    env.secrets.write_held().await;
     // The removal cancels the sync, and waits for the write rather than for the sync.
     let removal = tokio::spawn({
         let client = env.client.clone();
@@ -508,7 +408,7 @@ async fn a_removal_waits_for_a_refresh_token_being_stored() {
         !removal.is_finished(),
         "removed while the write was under way"
     );
-    drop(gate);
+    drop(held);
     removal.await.unwrap().unwrap();
     assert!(
         env.secrets.values().is_empty(),
@@ -522,14 +422,14 @@ async fn a_removal_stops_a_refresh_under_way() {
     let mut env = oauth_env(OAuthProvider::Microsoft).await;
     let account = env.add().await;
     env.reopen().await;
-    let requests = env.endpoint.state().requests.len();
-    env.endpoint.state().held = true;
+    let requests = env.oauth.endpoint.state().requests.len();
+    env.oauth.endpoint.state().held = true;
     let sync = tokio::spawn({
         let client = env.client.clone();
         async move { client.sync_account(account).await }
     });
     common::eventually("the token to be refreshed", async || {
-        env.endpoint.state().requests.len() > requests
+        env.oauth.endpoint.state().requests.len() > requests
     })
     .await;
     // Not waiting for the token endpoint to answer.
@@ -542,22 +442,22 @@ async fn a_removal_stops_a_refresh_under_way() {
 #[tokio::test(flavor = "multi_thread")]
 async fn finish_given_up_on_while_trading_the_code_can_be_waited_for_again() {
     let env = oauth_env(OAuthProvider::Microsoft).await;
-    env.endpoint.state().held = true;
+    env.oauth.endpoint.state().held = true;
     let sign_in = env
         .client
         .oauth_sign_in(OAuthProvider::Microsoft, None)
         .await
         .unwrap();
-    let back = env.endpoint.approve(sign_in.url());
+    let back = env.oauth.endpoint.approve(sign_in.url());
     let page = tokio::spawn(async move { browse(&back).await });
     common::eventually("the code to be traded", async || {
-        !env.endpoint.state().requests.is_empty()
+        !env.oauth.endpoint.state().requests.is_empty()
     })
     .await;
     // Given up on while the token endpoint holds its answer.
     let finish = tokio::time::timeout(Duration::from_millis(50), sign_in.finish());
     assert!(finish.await.is_err());
-    env.endpoint.release();
+    env.oauth.endpoint.release();
     let grant = sign_in.finish().await.unwrap();
     assert_eq!(grant.username(), USER);
     let exchanges =
@@ -570,11 +470,11 @@ async fn finish_given_up_on_while_trading_the_code_can_be_waited_for_again() {
 async fn signing_in_again_sends_what_waited_for_it() {
     let env = oauth_env(OAuthProvider::Google).await;
     let account = env.add().await;
-    env.endpoint.state().fail = Some((400, r#"{"error":"invalid_grant"}"#.into()));
+    env.oauth.endpoint.state().fail = Some((400, r#"{"error":"invalid_grant"}"#.into()));
     env.new_token("newer-token");
     let draft = env
         .client
-        .create_draft(account, None, message(), Vec::new())
+        .create_draft(account, None, to_bob("hi", "hello\n"), Vec::new())
         .await
         .unwrap();
     env.client.send_draft(draft.id).await.unwrap();
@@ -590,7 +490,7 @@ async fn signing_in_again_sends_what_waited_for_it() {
     let now = || jiff::Timestamp::now().as_second();
     assert!(due().await > now(), "put off");
 
-    env.endpoint.state().fail = None;
+    env.oauth.endpoint.state().fail = None;
     let grant = env.sign_in_again(account).await;
     env.client.reauthorize(account, grant).await.unwrap();
     assert!(due().await <= now(), "due at once");
@@ -599,9 +499,9 @@ async fn signing_in_again_sends_what_waited_for_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_personal_microsoft_account_offers_microsofts_addresses_it_sent_from_first() {
     let mut env = oauth_env(OAuthProvider::Microsoft).await;
-    env.endpoint.state().id_claims =
+    env.oauth.endpoint.state().id_claims =
         format!(r#"{{"preferred_username":"{USER}","name":"Alice","tid":"{PERSONAL_TENANT}"}}"#);
-    env.graph.state().profile_emails = vec![USER.into(), "alice@outlook.com".into()];
+    env.oauth.graph.state().profile_emails = vec![USER.into(), "alice@outlook.com".into()];
     let sent = env.fake.state().mailbox_mut("Sent").append(
         b"From: Al <al@hotmail.com>\r\nTo: b@example.com\r\nSubject: hi\r\n\r\nhi\r\n",
         &[],
@@ -610,7 +510,10 @@ async fn a_personal_microsoft_account_offers_microsofts_addresses_it_sent_from_f
     let grant = env.sign_in().await;
     // The login name is another's: sent through Exchange, it would be taken for spam.
     assert_eq!(grant.addresses(), ["al@hotmail.com", "alice@outlook.com"]);
-    assert_eq!(env.graph.state().requests, ["/beta/me/profile/emails"]);
+    assert_eq!(
+        env.oauth.graph.state().requests,
+        ["/beta/me/profile/emails"]
+    );
     assert_eq!(env.graph_tokens(), 1);
     let flags = env
         .fake
@@ -642,7 +545,7 @@ async fn a_personal_microsoft_account_offers_microsofts_addresses_it_sent_from_f
 async fn a_work_account_offers_its_exchange_addresses() {
     let env = oauth_env(OAuthProvider::Microsoft).await;
     {
-        let mut graph = env.graph.state();
+        let mut graph = env.oauth.graph.state();
         graph.mail = Some("alice@contoso.com".into());
         graph.proxy_addresses = vec![
             "smtp:a@contoso.com".into(),
@@ -661,7 +564,7 @@ async fn a_work_account_offers_its_exchange_addresses() {
         "the login name, then the primary"
     );
     assert_eq!(
-        env.graph.state().requests,
+        env.oauth.graph.state().requests,
         ["/v1.0/me?$select=mail,proxyAddresses"]
     );
 }
@@ -669,7 +572,7 @@ async fn a_work_account_offers_its_exchange_addresses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn signing_in_doesnt_wait_on_graph() {
     let env = oauth_env(OAuthProvider::Microsoft).await;
-    env.graph.state().fail = Some(503);
+    env.oauth.graph.state().fail = Some(503);
     let grant = env.sign_in().await;
     assert_eq!(grant.addresses(), [USER], "the login name alone");
 }
@@ -679,7 +582,7 @@ async fn google_signs_in_as_the_address_it_sends_as() {
     let env = oauth_env(OAuthProvider::Google).await;
     let grant = env.sign_in().await;
     assert_eq!(grant.addresses(), [USER]);
-    assert!(env.graph.state().requests.is_empty());
+    assert!(env.oauth.graph.state().requests.is_empty());
     assert_eq!(env.graph_tokens(), 0);
 }
 
@@ -694,12 +597,12 @@ async fn signing_in_again_doesnt_look_for_addresses() {
     // Sent's latest, by message number: only looking for addresses reads it so.
     let sent_reads = env.fake.state().received("FETCH");
     assert_eq!(sent_reads, 1, "read as the account was added");
-    let (graph_tokens, reads) = (env.graph_tokens(), env.graph.state().requests.len());
+    let (graph_tokens, reads) = (env.graph_tokens(), env.oauth.graph.state().requests.len());
 
     let grant = env.sign_in_again(account).await;
     assert_eq!(grant.addresses(), [USER]);
     assert_eq!(env.graph_tokens(), graph_tokens, "no token for Graph");
-    assert_eq!(env.graph.state().requests.len(), reads);
+    assert_eq!(env.oauth.graph.state().requests.len(), reads);
     assert_eq!(
         env.fake.state().received("UID FETCH"),
         sent_reads,
@@ -736,7 +639,7 @@ async fn signing_in_again_doesnt_look_for_addresses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_sent_had_isnt_lost_to_a_logout_never_answered() {
     let env = oauth_env(OAuthProvider::Microsoft).await;
-    env.graph.state().fail = Some(503);
+    env.oauth.graph.state().fail = Some(503);
     let _logout = {
         let mut fake = env.fake.state();
         fake.mailbox_mut("Sent").append(

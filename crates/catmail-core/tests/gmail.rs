@@ -38,11 +38,7 @@ impl Env {
     /// Sends a message and waits until it is through: sent, and saved to Sent if that
     /// is for us to do.
     async fn send(&self, subject: &str) {
-        let content = catmail_core::DraftContent {
-            subject: subject.into(),
-            to: vec![common::addr("bob@example.com")],
-            ..Default::default()
-        };
+        let content = common::to_bob(subject, "");
         let draft = self
             .client
             .create_draft(self.account, None, content, Vec::new())

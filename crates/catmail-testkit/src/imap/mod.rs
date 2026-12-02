@@ -598,6 +598,14 @@ impl ServerState {
         }
     }
 
+    /// `username`, signing in with XOAUTH2 (AUTH=XOAUTH2) and taking `token` as the one
+    /// valid access token: a provider's server.
+    pub fn xoauth2(username: &str, token: &str) -> Self {
+        let mut state = Self::new(username, token);
+        state.faults.auth_xoauth2 = true;
+        state
+    }
+
     /// A Gmail server, as checked against a real account (`docs/architecture/labels.md`):
     /// All Mail, Trash and Spam hold the messages; INBOX and the other mailboxes are
     /// labels, rebuilt from All Mail's labels before each command, each with UIDs of its

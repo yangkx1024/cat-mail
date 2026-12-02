@@ -11,6 +11,8 @@ catmail-types.workspace = true
 catmail-store.workspace = true
 catmail-html.workspace = true
 catmail-proto.workspace = true
+# For `test-support`'s fakes of a provider's side of signing in.
+catmail-testkit = { workspace = true, optional = true }
 directories.workspace = true
 futures-util.workspace = true
 hex.workspace = true
@@ -28,7 +30,7 @@ uuid.workspace = true
 
 [features]
 # Helpers for tests against local fake servers, and engine inspection (`MailClient::sync_waiting`).
-test-support = []
+test-support = ["dep:catmail-testkit"]
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

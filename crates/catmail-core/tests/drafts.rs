@@ -9,30 +9,21 @@ mod common;
 use std::time::Duration;
 
 use catmail_core::{
-    Address, Draft, DraftBody, DraftChanges, DraftContent, DraftId, ErrorKind, Forwarding,
+    Draft, DraftBody, DraftChanges, DraftContent, DraftId, ErrorKind, Forwarding,
     MailClientBuilder, QuoteHead, ReplayReport, SyncSchedule,
 };
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
 use common::{
     Env, NETEASE_OVER_LIMIT, addr, drain, env, env_built, eventually, large_message, sparse,
-    synced_env,
+    synced_env, to_bob,
 };
 use mail_parser::MessageParser;
 use tokio::sync::Semaphore;
 
 fn content(subject: &str) -> DraftContent {
     DraftContent {
-        subject: subject.into(),
-        to: vec![Address {
-            name: None,
-            email: "bob@example.com".into(),
-        }],
-        bcc: vec![Address {
-            name: None,
-            email: "dave@example.com".into(),
-        }],
-        body: DraftBody::plain("draft text"),
-        ..Default::default()
+        bcc: vec![addr("dave@example.com")],
+        ..to_bob(subject, "draft text")
     }
 }
 
