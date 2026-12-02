@@ -18,7 +18,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::chrome;
-use crate::shell::i18n;
+use crate::shell::i18n::{self, Label};
 use crate::toast;
 
 use super::{
@@ -137,14 +137,14 @@ fn error(w: Window) -> impl IntoElement {
     )
 }
 
-fn field_row(label: impl Fn() -> String + Copy + 'static) -> View {
+fn field_row(label: impl Label) -> View {
     view()
         .flex_row()
         .items_center()
         .h(px(40.0))
         .gap(px(12.0))
         .child(
-            text(label)
+            text(label.into_label())
                 .w(px(64.0))
                 .flex_shrink_0()
                 .text_sm()
@@ -179,14 +179,14 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
         .flex_shrink_0()
         .px(px(20.0))
         .child(
-            field_row(|| i18n::t("field.from"))
+            field_row(i18n::key("field.from"))
                 .border_b_1()
                 .border_color(border)
                 .child(from(w)),
         )
         .child(address_row(
             w,
-            || i18n::t("field.to"),
+            i18n::key("field.to"),
             Field::To,
             typed.to,
             !focus_body,
@@ -214,7 +214,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
             view()
                 .child(address_row(
                     w,
-                    || i18n::t("field.cc"),
+                    i18n::key("field.cc"),
                     Field::Cc,
                     typed.cc,
                     focus == Some(Field::Cc),
@@ -222,7 +222,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
                 ))
                 .child(address_row(
                     w,
-                    || i18n::t("field.bcc"),
+                    i18n::key("field.bcc"),
                     Field::Bcc,
                     typed.bcc,
                     focus == Some(Field::Bcc),
@@ -230,7 +230,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
                 ))
         }))
         .child(
-            field_row(|| i18n::t("field.subject"))
+            field_row(i18n::key("field.subject"))
                 .border_b_1()
                 .border_color(border)
                 .child(
@@ -280,12 +280,13 @@ fn from(w: Window) -> impl IntoElement {
 
 fn address_row(
     w: Window,
-    label: impl Fn() -> String + Copy + 'static,
+    label: impl Label,
     field: Field,
     value: String,
     auto_focus: bool,
     trailing: AnyElement,
 ) -> impl IntoElement {
+    let label = label.into_label();
     let input_ref = element_ref();
     composing(w).borrow_mut().inputs[field_index(field)] = Some(input_ref);
     let error = move || {
@@ -305,7 +306,7 @@ fn address_row(
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            field_row(label)
+            field_row(label.clone())
                 .child(
                     header_input(w, value, on_change)
                         .label(label)
@@ -426,14 +427,14 @@ fn footer(w: Window) -> impl IntoElement {
         ))
         .child(icon_button(
             || Icon::PaperClip,
-            || i18n::t("composer.attach_files"),
+            i18n::key("composer.attach_files"),
             move || !ending(w),
             Size::Bar,
             move || attach(w),
         ))
         .child(icon_button(
             || Icon::Photo,
-            || i18n::t("composer.insert_images"),
+            i18n::key("composer.insert_images"),
             move || !ending(w),
             Size::Bar,
             move || insert_images(w),
@@ -472,7 +473,7 @@ fn footer(w: Window) -> impl IntoElement {
         )
         .child(icon_button(
             || Icon::Trash,
-            || i18n::t("composer.discard_draft"),
+            i18n::key("composer.discard_draft"),
             move || !ending(w),
             Size::Bar,
             move || discard(w),
@@ -576,7 +577,7 @@ fn link_form(w: Window, href: String) -> impl IntoElement {
         move || close_link_dialog(w),
         view()
             .gap(px(12.0))
-            .child(form::title(|| i18n::t("composer.format.link")))
+            .child(form::title(i18n::key("composer.format.link")))
             .child(
                 form::text_input()
                     .label(|| i18n::t("composer.format.link"))
@@ -600,7 +601,7 @@ fn link_form(w: Window, href: String) -> impl IntoElement {
             ))
             .child(form::actions(
                 Some(Rc::new(move || close_link_dialog(w))),
-                || i18n::t("composer.format.link"),
+                i18n::key("composer.format.link"),
                 || false,
                 submit,
             )),

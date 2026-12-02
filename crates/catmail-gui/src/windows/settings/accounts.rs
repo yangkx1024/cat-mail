@@ -30,7 +30,7 @@ pub fn accounts_section(w: Window) -> impl IntoElement {
     };
     view()
         .gap(px(16.0))
-        .child(section_title(|| i18n::t("settings.nav.accounts")))
+        .child(section_title(i18n::key("settings.nav.accounts")))
         .child(view().child(each(
             accounts,
             |entry| entry.account.id,
@@ -46,7 +46,7 @@ pub fn accounts_section(w: Window) -> impl IntoElement {
         )))
         .child(view().flex_row().child(labelled_button(
             Icon::Plus,
-            || i18n::t("settings.accounts.add_account"),
+            i18n::key("settings.accounts.add_account"),
             true,
             || true,
             move || {
@@ -91,7 +91,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                         )
                         .child(help(identity.smtp.host.clone()))
                         .child(view().pt(px(4.0)).child(toggle(
-                            || i18n::t("settings.accounts.server_saves_sent"),
+                            i18n::key("settings.accounts.server_saves_sent"),
                             move || saves_sent,
                             move |on| set_saves_sent(w, id, on),
                         ))),
@@ -102,7 +102,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                         .gap(px(2.0))
                         .child(icon_button(
                             || Icon::PencilSquare,
-                            || i18n::t("common.rename"),
+                            i18n::key("common.rename"),
                             || true,
                             Size::Row,
                             move || rename_identity(w, account_id, id),
@@ -129,7 +129,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                         .children((!default).then(|| {
                             icon_button(
                                 || Icon::Trash,
-                                || i18n::t("settings.accounts.remove_address"),
+                                i18n::key("settings.accounts.remove_address"),
                                 || true,
                                 Size::Row,
                                 move || remove_identity(w, account_id, id),
@@ -167,7 +167,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                 // The confirmation says what goes, and that the server keeps it all.
                 .child(icon_button(
                     || Icon::Trash,
-                    || i18n::t("settings.accounts.remove_account"),
+                    i18n::key("settings.accounts.remove_account"),
                     || true,
                     Size::Row,
                     move || remove_account(w, account_id),
@@ -181,7 +181,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                 .pt(px(4.0))
                 .child(labelled_button(
                     Icon::Plus,
-                    || i18n::t("settings.accounts.add_address"),
+                    i18n::key("settings.accounts.add_address"),
                     false,
                     || true,
                     move || login::add_identity(w, account_id),
@@ -201,7 +201,7 @@ fn remove_account(w: Window, id: AccountId) {
     confirm_then(w, accounts::remove_account(&entry), move || {
         w.spawn(async move {
             if let Err(e) = client().remove_account(id).await {
-                report(w, i18n::Text::key("error.remove_account"), e);
+                report(w, i18n::key("error.remove_account"), e);
             }
         });
     });
@@ -214,7 +214,7 @@ fn remove_identity(w: Window, account: AccountId, id: IdentityId) {
     confirm_then(w, confirm, move || {
         w.spawn(async move {
             if let Err(e) = client().remove_identity(id).await {
-                report(w, i18n::Text::key("error.remove_address"), e);
+                report(w, i18n::key("error.remove_address"), e);
             }
         });
     });
@@ -223,7 +223,7 @@ fn remove_identity(w: Window, account: AccountId, id: IdentityId) {
 fn make_default(w: Window, id: IdentityId) {
     w.spawn(async move {
         if let Err(e) = client().set_default_identity(id).await {
-            report(w, i18n::Text::key("error.make_default_address"), e);
+            report(w, i18n::key("error.make_default_address"), e);
         }
     });
 }
@@ -233,7 +233,7 @@ fn make_default(w: Window, id: IdentityId) {
 fn set_saves_sent(w: Window, id: IdentityId, saves: bool) {
     w.spawn(async move {
         if let Err(e) = client().set_identity_saves_sent(id, Some(saves)).await {
-            report(w, i18n::Text::key("error.change_saves_sent"), e);
+            report(w, i18n::key("error.change_saves_sent"), e);
         }
     });
 }

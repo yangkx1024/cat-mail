@@ -119,7 +119,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         .child(when(can_edit_labels, move || {
             view().flex_row().child(icon_button(
                 || Icon::Tag,
-                || i18n::t("command.labels"),
+                i18n::key("command.labels"),
                 || true,
                 Size::Bar,
                 move || commands::edit_labels(w),
@@ -139,7 +139,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         }))
         .child(icon_button(
             || Icon::ArrowTopRightOnSquare,
-            || i18n::t("command.open_in_browser"),
+            i18n::key("command.open_in_browser"),
             has_html,
             Size::Bar,
             move || open_in_browser(w),
@@ -147,7 +147,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         .child(separator(Size::Bar))
         .child(icon_button(
             || Icon::ArrowUturnLeft,
-            || i18n::t("command.reply"),
+            i18n::key("command.reply"),
             || true,
             Size::Bar,
             move || compose::reply(w, false),
@@ -157,7 +157,7 @@ fn toolbar(w: Window) -> impl IntoElement {
             move || {
                 icon_button(
                     || Icon::ArrowUturnLeftDouble,
-                    || i18n::t("command.reply_all"),
+                    i18n::key("command.reply_all"),
                     || true,
                     Size::Bar,
                     move || compose::reply(w, true),
@@ -166,13 +166,13 @@ fn toolbar(w: Window) -> impl IntoElement {
         ))
         .child(icon_button(
             || Icon::ArrowUturnRight,
-            || i18n::t("command.forward"),
+            i18n::key("command.forward"),
             || true,
             Size::Bar,
             move || compose::forward(w, false),
         ))
         .child(menu_button(
-            || i18n::t("command.more_ways_to_forward"),
+            i18n::key("command.more_ways_to_forward"),
             Size::Bar,
             move || compose::choose_forward(w),
         ))
@@ -394,7 +394,7 @@ fn body(w: Window, sideways: web::Sideways) -> impl IntoElement {
 
 /// Where the body will be, while the message loads (from the server, likely).
 fn loading_message() -> impl IntoElement {
-    busy_note(|| i18n::t("reader.loading"))
+    busy_note(i18n::key("reader.loading"))
 }
 
 /// The page's background, which shows in the web view until the page paints.

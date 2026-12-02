@@ -359,15 +359,11 @@ fn save_attachment(w: Window, attachment: Attachment) {
                 notify(
                     w,
                     Level::Info,
-                    i18n::Text::key("reader.saved_attachment").arg("name", name.to_string()),
+                    i18n::key("reader.saved_attachment").arg("name", name.to_string()),
                 );
             }
             Ok(None) => {}
-            Err(e) => report(
-                w,
-                i18n::Text::key("error.save_attachment").arg("name", &name),
-                e,
-            ),
+            Err(e) => report(w, i18n::key("error.save_attachment").arg("name", &name), e),
         }
     });
 }
@@ -390,7 +386,7 @@ fn open_in_browser(w: Window) {
                     notify(
                         w,
                         Level::Error,
-                        i18n::Text::key("error.open_in_browser").arg("error", e.to_string()),
+                        i18n::key("error.open_in_browser").arg("error", e.to_string()),
                     );
                 }
             }
@@ -399,7 +395,7 @@ fn open_in_browser(w: Window) {
                 notify(
                     w,
                     Level::Error,
-                    i18n::Text::key("error.open_in_browser").arg("error", detail),
+                    i18n::key("error.open_in_browser").arg("error", detail),
                 );
             }
         }

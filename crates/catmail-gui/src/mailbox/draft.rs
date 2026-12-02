@@ -44,8 +44,8 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .child(separator(Size::Bar))
         .child(primary_button(
             Icon::PencilSquare,
-            || i18n::t("common.edit"),
-            || i18n::t("common.edit"),
+            i18n::key("common.edit"),
+            i18n::key("common.edit"),
             move || id().is_some(),
             move || {
                 if let Some(id) = untracked(id) {
@@ -56,7 +56,7 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .child(view().flex_1())
         .child(icon_button(
             || Icon::Trash,
-            || i18n::t("draft.delete_button"),
+            i18n::key("draft.delete_button"),
             move || id().is_some(),
             Size::Bar,
             move || {
@@ -73,7 +73,7 @@ fn confirm_delete(w: Window, id: DraftId, subject: Option<&str>) {
         if answer.await
             && let Err(e) = client().delete_draft(id).await
         {
-            report(w, i18n::Text::key("error.delete_draft"), e);
+            report(w, i18n::key("error.delete_draft"), e);
         }
     });
 }
@@ -89,7 +89,7 @@ fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
     ]
     .into_iter()
     .filter(|(_, list)| !list.is_empty())
-    .map(|(key, list)| fact(move || i18n::t(key), format::addresses(list)).into_element())
+    .map(|(key, list)| fact(i18n::key(key), format::addresses(list)).into_element())
     .collect::<Vec<_>>();
     let upload_error = draft.upload_error.clone().map(|error| {
         view()

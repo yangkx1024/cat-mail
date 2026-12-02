@@ -24,7 +24,7 @@ pub fn open(w: Window, from: ComposeFrom) {
         }
         let opened = from.start(&client()).await;
         if let Err(e) = &opened {
-            report(w, i18n::Text::key("error.start_message"), e);
+            report(w, i18n::key("error.start_message"), e);
         }
         shell::opened(from, opened.ok(), composer::view);
     });

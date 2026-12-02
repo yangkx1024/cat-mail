@@ -18,7 +18,7 @@ use crate::mailbox::list::back_button;
 use crate::mailbox::listing;
 use crate::shell::Window;
 use crate::shell::chrome;
-use crate::shell::i18n::{self, Text};
+use crate::shell::i18n::{self, Label};
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
@@ -44,7 +44,7 @@ fn page(w: Window, entry: OutboxEntry) -> impl IntoElement {
     });
     let lines = facts(&entry, &identities, &clock(w))
         .into_iter()
-        .map(|(name, value)| fact(i18n::live(name), i18n::live(value)).into_element())
+        .map(|(name, value)| fact(name, value).into_element())
         .collect::<Vec<_>>();
     scroll().flex_1().child(
         view()
@@ -72,14 +72,11 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
             Icon::ExclamationTriangle,
             crate::shell::theme::warning,
             title,
-            i18n::live(text),
+            text,
         ),
-        State::Rejected { title, reason } => alert(
-            Icon::XCircle,
-            || theme().destructive,
-            title,
-            move || reason.clone(),
-        ),
+        State::Rejected { title, reason } => {
+            alert(Icon::XCircle, || theme().destructive, title, reason)
+        }
         State::Sending => {
             return text(|| i18n::t("outbox.status.sending"))
                 .text_sm()
@@ -109,11 +106,9 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
         .enumerate()
         .map(|(ix, choice)| {
             // The likeliest choice stands out.
-            text_button(
-                move || i18n::text(&choice.label(status)),
-                ix == 0,
-                move || choose(w, choice, status),
-            )
+            text_button(choice.label(status), ix == 0, move || {
+                choose(w, choice, status)
+            })
             .into_element()
         })
         .collect::<Vec<_>>();
@@ -129,8 +124,8 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
 fn alert(
     which: Icon,
     tone: fn() -> AdaptiveColor,
-    title: Text,
-    about: impl Fn() -> String + 'static,
+    title: impl Label,
+    about: impl Label,
 ) -> AnyElement {
     view()
         .flex_row()
@@ -147,13 +142,13 @@ fn alert(
                 .flex_1()
                 .gap(px(4.0))
                 .child(
-                    text(i18n::live(title))
+                    text(title.into_label())
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tone),
                 )
                 .child(
-                    text(about)
+                    text(about.into_label())
                         .text_sm()
                         .selectable_text()
                         .text_color(move || theme().foreground),

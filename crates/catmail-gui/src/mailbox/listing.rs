@@ -171,7 +171,7 @@ fn read(w: Window, fetch: Option<Fetch>) {
         };
         show_loading(w);
         if let Some(e) = error {
-            report(w, crate::shell::i18n::Text::key("error.load_list"), e);
+            report(w, crate::shell::i18n::key("error.load_list"), e);
         }
         show_loaded(w, loaded);
     });

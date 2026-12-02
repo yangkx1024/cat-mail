@@ -94,7 +94,7 @@ fn rename_folder(w: Window, id: FolderId) {
         ask_name(
             w,
             NameRequest {
-                title: i18n::Text::key("folder.rename_title").arg("name", &name),
+                title: i18n::key("folder.rename_title").arg("name", &name),
                 name,
                 placeholder_key: None,
                 ok_key: "common.rename",

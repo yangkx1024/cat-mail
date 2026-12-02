@@ -78,7 +78,7 @@ pub fn pane_open(w: Window) -> bool {
 pub fn back_button(w: Window) -> View {
     icon_button(
         || Icon::ArrowLeft,
-        || i18n::t("common.back"),
+        i18n::key("common.back"),
         || true,
         Size::Bar,
         move || w.local::<Selected>().set(Selected(None)),

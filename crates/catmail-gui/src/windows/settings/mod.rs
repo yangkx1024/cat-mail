@@ -24,7 +24,7 @@ use crate::form::{self, modal};
 use crate::icons::Icon;
 use crate::shell;
 use crate::shell::Window;
-use crate::shell::i18n::{self, Language};
+use crate::shell::i18n::{self, Label, Language};
 use crate::shell::tasks::off_thread;
 use crate::toast::report;
 
@@ -156,13 +156,13 @@ fn settings_dialog(w: Window) -> impl IntoElement {
                 view()
                     .flex_row()
                     .items_center()
-                    .child(form::title(|| i18n::t("settings.title")).flex_1())
+                    .child(form::title(i18n::key("settings.title")).flex_1())
                     // Taller than the title: it overhangs the row, so the title sits
                     // as far below the dialog's top as the content ends above its bottom.
                     .child(
                         icon_button(
                             || Icon::XMark,
-                            || i18n::t("common.close"),
+                            i18n::key("common.close"),
                             || true,
                             Size::Bar,
                             move || close(w),
@@ -183,20 +183,20 @@ fn settings_dialog(w: Window) -> impl IntoElement {
     )
 }
 
-fn section_title(title: impl IntoReactive<SharedString>) -> Text {
-    text(title)
+fn section_title(title: impl Label) -> Text {
+    text(title.into_label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || theme().foreground)
 }
 
-fn help(text_: impl IntoReactive<SharedString>) -> Text {
-    text(text_)
+fn help(text_: impl Label) -> Text {
+    text(text_.into_label())
         .text_xs()
         .text_color(move || theme().muted_foreground)
 }
 
 fn toggle(
-    label: impl IntoReactive<SharedString>,
+    label: impl Label,
     checked: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(bool) + 'static,
 ) -> SwitchElement {
@@ -208,7 +208,11 @@ fn toggle(
         .gap(px(10.0))
         .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
         .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
-        .child(text(label).text_sm().text_color(move || theme().foreground))
+        .child(
+            text(label.into_label())
+                .text_sm()
+                .text_color(move || theme().foreground),
+        )
 }
 
 /// Language, opening at login, keeping running once its windows are closed, and telling
@@ -217,7 +221,7 @@ fn general(w: Window) -> impl IntoElement {
     let at_login = autostart::available(shell::config_dir().as_deref());
     view()
         .gap(px(16.0))
-        .child(section_title(|| i18n::t("settings.nav.general")))
+        .child(section_title(i18n::key("settings.nav.general")))
         .child(
             view()
                 .flex_row()
@@ -231,7 +235,7 @@ fn general(w: Window) -> impl IntoElement {
                 )
                 .child(
                     form::menu_field(
-                        || i18n::t("settings.general.language"),
+                        i18n::key("settings.general.language"),
                         move || i18n::text(&prefs(w, |s| s.language).label()),
                         move || choose_language(w),
                     )
@@ -240,12 +244,12 @@ fn general(w: Window) -> impl IntoElement {
         )
         .child(when(move || at_login, move || open_at_login(w)))
         .child(toggle(
-            || i18n::t("settings.general.keep_running"),
+            i18n::key("settings.general.keep_running"),
             move || prefs(w, |s| s.keep_running),
             |on| shell::update_settings(|s| s.keep_running = on),
         ))
         .child(toggle(
-            || i18n::t("settings.general.notify_new_mail"),
+            i18n::key("settings.general.notify_new_mail"),
             move || prefs(w, |s| s.notify_new_mail),
             |on| shell::update_settings(|s| s.notify_new_mail = on),
         ))
@@ -279,7 +283,7 @@ fn open_at_login(w: Window) -> impl IntoElement {
         busy.set(false);
     });
     toggle(
-        || i18n::t("settings.general.open_at_login"),
+        i18n::key("settings.general.open_at_login"),
         move || on.get(),
         move |want| {
             on.set(want);
@@ -290,7 +294,7 @@ fn open_at_login(w: Window) -> impl IntoElement {
                 if let Some((now, done)) = off_thread(change).await {
                     on.set(now == State::On);
                     if let Err(e) = done {
-                        report(w, i18n::Text::key("error.change_autostart"), e);
+                        report(w, i18n::key("error.change_autostart"), e);
                     }
                 }
                 busy.set(false);

@@ -2,12 +2,11 @@
 //! primary one, a text one, the separator between groups of them, their tooltip, and the
 //! items of a sidebar's menu (the mailbox's, the settings dialog's).
 
-use std::rc::Rc;
-
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::icons::{Icon, icon};
+use crate::shell::i18n::Label;
 
 /// How big the buttons are: a toolbar's, or a row's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,12 +43,12 @@ pub fn separator(size: Size) -> View {
 /// say. Disabled, it is dimmed and does nothing.
 pub fn icon_button(
     which: impl Fn() -> Icon + 'static,
-    name: impl Fn() -> String + Copy + 'static,
+    name: impl Label,
     enabled: impl Fn() -> bool + Copy + 'static,
     size: Size,
     press: impl Fn() + 'static,
 ) -> View {
-    button_box(name, enabled, enabled, size, press)
+    button_box(name.into_label(), enabled, enabled, size, press)
         .child(icon(which, size.icon_size()).text_color(move || theme().foreground))
 }
 
@@ -57,11 +56,11 @@ pub fn icon_button(
 /// `open`.
 pub fn fold_button(
     open: impl Fn() -> bool + 'static,
-    name: impl Fn() -> String + Copy + 'static,
+    name: impl Label,
     size: Size,
     press: impl Fn() + 'static,
 ) -> View {
-    button_box(name, || true, || true, size, press).child(
+    button_box(name.into_label(), || true, || true, size, press).child(
         crate::motion::chevron(open, size.icon_size()).text_color(move || theme().foreground),
     )
 }
@@ -70,14 +69,18 @@ pub fn fold_button(
 /// does nothing then, but isn't dimmed, the spinner saying why.
 pub fn busy_icon_button(
     which: impl Fn() -> Icon + Copy + 'static,
-    name: impl Fn() -> String + Copy + 'static,
+    name: impl Label,
     enabled: impl Fn() -> bool + Copy + 'static,
     busy: impl Fn() -> bool + Copy + 'static,
     size: Size,
     press: impl Fn() + 'static,
 ) -> View {
     let active = move || enabled() && !busy();
-    button_box(name, active, enabled, size, press).child(busy_glyph(which, busy, size.icon_size()))
+    button_box(name.into_label(), active, enabled, size, press).child(busy_glyph(
+        which,
+        busy,
+        size.icon_size(),
+    ))
 }
 
 /// `which`, `size` points, or the spinner a little smaller in its place while `busy`.
@@ -105,7 +108,7 @@ fn busy_glyph(
 /// An icon button's box, without the icon: it does `press` while `active`, and is dimmed
 /// unless `lit`.
 fn button_box(
-    name: impl Fn() -> String + Copy + 'static,
+    name: impl Fn() -> String + Clone + 'static,
     active: impl Fn() -> bool + Copy + 'static,
     lit: impl Fn() -> bool + 'static,
     size: Size,
@@ -128,7 +131,7 @@ fn button_box(
                 }
             })
         })
-        .label(move || SharedString::from(name()))
+        .label(name.clone())
         .on_press(move || {
             if untracked(active) {
                 press();
@@ -151,14 +154,14 @@ pub fn spinner(size: f32) -> Svg {
 }
 
 /// What is being waited for, after the spinner: "Loading the message…".
-pub fn busy_note(note: impl IntoReactive<SharedString>) -> View {
+pub fn busy_note(note: impl Label) -> View {
     view()
         .flex_row()
         .items_center()
         .gap(px(8.0))
         .child(spinner(16.0).text_color(move || theme().muted_foreground))
         .child(
-            text(note)
+            text(note.into_label())
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
@@ -166,11 +169,8 @@ pub fn busy_note(note: impl IntoReactive<SharedString>) -> View {
 
 /// The narrow chevron beside a button that opens a menu of other ways to do what the
 /// button does (`open` shows it): one control with it, as far as hover goes.
-pub fn menu_button(
-    name: impl Fn() -> String + Copy + 'static,
-    size: Size,
-    open: impl Fn() + 'static,
-) -> View {
+pub fn menu_button(name: impl Label, size: Size, open: impl Fn() + 'static) -> View {
+    let name = name.into_label();
     view()
         .w(px(size.box_size() / 2.0))
         .h(px(size.box_size()))
@@ -179,7 +179,7 @@ pub fn menu_button(
         .items_center()
         .justify_center()
         .hover(|s| s.bg(move || theme().accent))
-        .label(move || SharedString::from(name()))
+        .label(name.clone())
         .on_press(open)
         .tooltip(tooltip(name))
         .child(
@@ -192,13 +192,12 @@ pub fn menu_button(
 /// with an icon and a label.
 pub fn primary_button(
     which: Icon,
-    label: impl Fn() -> String + 'static,
-    hint: impl Fn() -> String + 'static,
+    label: impl Label,
+    hint: impl Label,
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    let label = Rc::new(label);
-    let name = label.clone();
+    let label = label.into_label();
     view()
         .flex_row()
         .items_center()
@@ -210,16 +209,16 @@ pub fn primary_button(
         .rounded(px(17.0))
         .bg(move || theme().primary)
         .opacity(move || if enabled() { 1.0_f32 } else { 0.5 })
-        .label(move || SharedString::from(name()))
+        .label(label.clone())
         .on_press(move || {
             if untracked(enabled) {
                 press();
             }
         })
-        .tooltip(tooltip(hint))
+        .tooltip(tooltip(hint.into_label()))
         .child(icon(move || which, 16.0).text_color(move || theme().primary_foreground))
         .child(
-            text(move || label())
+            text(label)
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().primary_foreground),
@@ -228,11 +227,8 @@ pub fn primary_button(
 
 /// A button that says what it does: outlined when it is the likeliest choice, plain
 /// otherwise.
-pub fn text_button(
-    label: impl Fn() -> String + Copy + 'static,
-    outlined: bool,
-    press: impl Fn() + 'static,
-) -> View {
+pub fn text_button(label: impl Label, outlined: bool, press: impl Fn() + 'static) -> View {
+    let label = label.into_label();
     view()
         .flex_row()
         .items_center()
@@ -248,7 +244,7 @@ pub fn text_button(
             }
         })
         .hover(|s| s.bg(move || theme().accent))
-        .label(label)
+        .label(label.clone())
         .on_press(press)
         .child(
             text(label)
@@ -277,32 +273,27 @@ pub fn tooltip(text_: impl Fn() -> String + 'static) -> AnyElement {
 
 pub fn labelled_button(
     glyph: Icon,
-    label: impl Fn() -> String + Copy + 'static,
+    label: impl Label,
     outlined: bool,
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    labelled_box(
-        move || SharedString::from(label()),
-        outlined,
-        enabled,
-        enabled,
-        press,
-    )
-    .child(icon(move || glyph, 15.0).text_color(move || theme().foreground))
-    .child(label_text(move || SharedString::from(label())))
+    let label = label.into_label();
+    labelled_box(label.clone(), outlined, enabled, enabled, press)
+        .child(icon(move || glyph, 15.0).text_color(move || theme().foreground))
+        .child(label_text(label))
 }
 
 /// A [`labelled_button`] whose icon and label change, which shows the spinner in place of
 /// its icon while `busy`: it does nothing then, but isn't dimmed, the spinner saying why.
 pub fn busy_labelled_button(
     glyph: impl Fn() -> Icon + Copy + 'static,
-    label: impl Fn() -> String + Copy + 'static,
+    label: impl Label,
     busy: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    let label = move || SharedString::from(label());
-    labelled_box(label, true, move || !busy(), || true, press)
+    let label = label.into_label();
+    labelled_box(label.clone(), true, move || !busy(), || true, press)
         .child(busy_glyph(glyph, busy, 15.0))
         .child(label_text(label))
 }
@@ -310,7 +301,7 @@ pub fn busy_labelled_button(
 /// A labelled button's box, without its icon and label: it does `press` while `active`,
 /// and is dimmed unless `lit`.
 fn labelled_box(
-    label: impl Fn() -> SharedString + 'static,
+    label: impl Fn() -> String + 'static,
     outlined: bool,
     active: impl Fn() -> bool + Copy + 'static,
     lit: impl Fn() -> bool + 'static,
@@ -349,7 +340,7 @@ fn labelled_box(
         })
 }
 
-fn label_text(label: impl Fn() -> SharedString + 'static) -> Text {
+fn label_text(label: impl Fn() -> String + 'static) -> Text {
     text(label)
         .text_sm()
         .font_weight(FontWeight::MEDIUM)

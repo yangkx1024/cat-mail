@@ -36,7 +36,7 @@ pub fn reading(w: Window) -> impl IntoElement {
         w.spawn(async move {
             let cleared = client().clear_image_cache().await;
             if let Err(e) = cleared {
-                report(w, i18n::Text::key("error.clear_image_cache"), e);
+                report(w, i18n::key("error.clear_image_cache"), e);
             }
             let measured = client().image_cache_size().await.ok();
             if size.try_set(measured) {
@@ -46,9 +46,9 @@ pub fn reading(w: Window) -> impl IntoElement {
     };
     view()
         .gap(px(16.0))
-        .child(section_title(|| i18n::t("settings.nav.reading")))
+        .child(section_title(i18n::key("settings.nav.reading")))
         .child(toggle(
-            || i18n::t("settings.reading.mark_read_on_open"),
+            i18n::key("settings.reading.mark_read_on_open"),
             move || prefs(w, |s| s.mark_read_on_open),
             |on| shell::update_settings(|s| s.mark_read_on_open = on),
         ))
@@ -73,7 +73,7 @@ pub fn reading(w: Window) -> impl IntoElement {
                 )
                 .child(labelled_button(
                     Icon::Trash,
-                    || i18n::t("settings.reading.clear_cache"),
+                    i18n::key("settings.reading.clear_cache"),
                     true,
                     move || !clearing.get() && size.get().is_some_and(|bytes| bytes > 0),
                     clear,

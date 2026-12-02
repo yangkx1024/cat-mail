@@ -216,7 +216,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                                 .child(
                                     icon_button(
                                         || Icon::XMark,
-                                        || i18n::t("common.close"),
+                                        i18n::key("common.close"),
                                         || true,
                                         Size::Row,
                                         move || close_picker(w),

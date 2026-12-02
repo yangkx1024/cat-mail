@@ -392,7 +392,7 @@ fn pick(w: Window, button: String, to_text: bool) {
                 add_files(w, paths.into_iter().map(NewFile::from).collect(), to_text)
             }
             Ok(None) => {}
-            Err(e) => report(w, i18n::Text::key("error.choose_files"), e),
+            Err(e) => report(w, i18n::key("error.choose_files"), e),
         }
     });
 }
@@ -451,11 +451,7 @@ fn add_files(w: Window, files: Vec<NewFile>, to_text: bool) {
             };
             if let Err(e) = result {
                 failed = true;
-                report(
-                    w,
-                    i18n::Text::key("error.attach_file").arg("name", &name),
-                    e,
-                );
+                report(w, i18n::key("error.attach_file").arg("name", &name), e);
             }
         }
         attached(w, failed);
@@ -474,7 +470,7 @@ fn remove_attachment(w: Window, attachment: DraftAttachmentId) {
             Ok(draft) => w
                 .local::<Attachments>()
                 .set(Attachments::of(&draft.attachments)),
-            Err(e) => report(w, i18n::Text::key("error.remove_attachment"), e),
+            Err(e) => report(w, i18n::key("error.remove_attachment"), e),
         }
         attached(w, failed);
     });

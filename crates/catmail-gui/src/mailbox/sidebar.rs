@@ -32,7 +32,7 @@ use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
 use crate::shell::Window;
-use crate::shell::i18n;
+use crate::shell::i18n::{self, Label};
 use crate::toast::report;
 use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
@@ -75,7 +75,7 @@ pub fn load(w: Window) {
                     show(w, loaded);
                 }
             }
-            Err(e) => report(w, i18n::Text::key("error.load_folders"), e),
+            Err(e) => report(w, i18n::key("error.load_folders"), e),
         }
         if again {
             load(w);
@@ -263,7 +263,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 .pb(px(8.0))
                 .child(primary_button(
                     Icon::PencilSquare,
-                    || i18n::t("sidebar.compose"),
+                    i18n::key("sidebar.compose"),
                     || i18n::tf("sidebar.compose_hint", &[("shortcut", &key_label("mod+n"))]),
                     move || has_accounts(w),
                     move || compose::new_message(w),
@@ -311,15 +311,11 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 .child(when(
                     move || sign_in_again.get().is_some(),
                     move || {
-                        text_button(
-                            || i18n::t("sidebar.sign_in_again"),
-                            true,
-                            move || {
-                                if let Some(account) = sign_in_again.get_untracked() {
-                                    login::sign_in_again(w, account);
-                                }
-                            },
-                        )
+                        text_button(i18n::key("sidebar.sign_in_again"), true, move || {
+                            if let Some(account) = sign_in_again.get_untracked() {
+                                login::sign_in_again(w, account);
+                            }
+                        })
                     },
                 ))
                 .child(update_button(w)),
@@ -347,7 +343,7 @@ fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
             move || group.with(|g| !g.labels.is_empty()),
             move || {
                 view()
-                    .child(title(|| i18n::t("sidebar.labels")))
+                    .child(title(i18n::key("sidebar.labels")))
                     .child(menu(w, move || group.with(|g| g.labels.to_vec())))
             },
         ));
@@ -357,9 +353,9 @@ fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
         .into_element()
 }
 
-fn title(label: impl IntoReactive<SharedString>) -> View {
+fn title(label: impl Label) -> View {
     view().h(px(32.0)).px(px(8.0)).justify_center().child(
-        text(label)
+        text(label.into_label())
             .text_xs()
             .text_color(move || theme().sidebar_foreground.opacity(0.7)),
     )
@@ -395,7 +391,7 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
     };
     view()
         .pt(move || px(if first() { 0.0 } else { 8.0 }))
-        .child(when(first, || title(|| i18n::t("sidebar.accounts"))))
+        .child(when(first, || title(i18n::key("sidebar.accounts"))))
         .child(
             view()
                 .h(px(32.0))

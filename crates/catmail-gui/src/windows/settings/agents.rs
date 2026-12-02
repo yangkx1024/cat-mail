@@ -23,7 +23,7 @@ use crate::form::{confirm_then, error, menu_field, submit, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell;
 use crate::shell::Window;
-use crate::shell::i18n;
+use crate::shell::i18n::{self, Label};
 use crate::shell::tasks::off_thread;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
@@ -37,22 +37,22 @@ pub fn agents(w: Window) -> impl IntoElement {
     let made: Made = signal(None);
     view()
         .gap(px(16.0))
-        .child(section_title(|| i18n::t("settings.nav.agents")))
+        .child(section_title(i18n::key("settings.nav.agents")))
         .child(server(w))
         .child(
-            part(|| i18n::t("settings.agents.tokens")).child(match shell::tokens() {
+            part(i18n::key("settings.agents.tokens")).child(match shell::tokens() {
                 Some(tokens) => tokens_list(w, tokens, made).into_element(),
-                None => help(|| i18n::t("settings.agents.no_config_dir")).into_element(),
+                None => help(i18n::key("settings.agents.no_config_dir")).into_element(),
             }),
         )
-        .child(part(|| i18n::t("settings.agents.connect")).child(connecting(w, made)))
+        .child(part(i18n::key("settings.agents.connect")).child(connecting(w, made)))
 }
 
 /// A part of the section, with its heading: set apart by the space above it, more than
 /// what is inside a part has between its rows.
-fn part(heading: impl IntoReactive<SharedString>) -> View {
+fn part(heading: impl Label) -> View {
     view().gap(px(12.0)).pt(px(8.0)).child(
-        text(heading)
+        text(heading.into_label())
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .text_color(move || theme().foreground),
@@ -73,11 +73,9 @@ fn server(w: Window) -> impl IntoElement {
         .child(
             view()
                 .gap(px(6.0))
-                .child(toggle(
-                    || i18n::t("settings.agents.enable"),
-                    enabled,
-                    |on| shell::update_settings(|s| s.mcp.enabled = on),
-                ))
+                .child(toggle(i18n::key("settings.agents.enable"), enabled, |on| {
+                    shell::update_settings(|s| s.mcp.enabled = on)
+                }))
                 .child(when(enabled, move || status_line(status))),
         )
         .child(port_field(w))
@@ -158,7 +156,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
             spawn(async move {
                 match off_thread(move || tokens.list()).await {
                     Some(Ok(read)) => list.set(read),
-                    Some(Err(e)) => report(w, i18n::Text::key("error.read_tokens"), e),
+                    Some(Err(e)) => report(w, i18n::key("error.read_tokens"), e),
                     None => {}
                 }
             });
@@ -223,7 +221,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                 )
                 .child(labelled_button(
                     Icon::Plus,
-                    || i18n::t("settings.agents.add_token"),
+                    i18n::key("settings.agents.add_token"),
                     true,
                     move || !busy() && !name.with(|n| n.trim().is_empty()),
                     add,
@@ -237,7 +235,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     menu_field(
-                        || i18n::t("settings.agents.tier_label"),
+                        i18n::key("settings.agents.tier_label"),
                         move || i18n::text(&mcp::tier_label(access.with(|a| a.tier))),
                         move || choose_tier(access),
                     )
@@ -245,7 +243,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                 )
                 .child(
                     menu_field(
-                        || i18n::t("settings.nav.accounts"),
+                        i18n::key("settings.nav.accounts"),
                         move || {
                             access.with(|a| i18n::text(&mcp::accounts_label(a.accounts.as_deref())))
                         },
@@ -306,7 +304,7 @@ fn token_row(
             w.spawn(async move {
                 let gone = name.clone();
                 if let Some(Err(e)) = off_thread(move || tokens.remove(&gone)).await {
-                    report(w, i18n::Text::key("error.remove_token"), e);
+                    report(w, i18n::key("error.remove_token"), e);
                     return;
                 }
                 if reads.try_get().is_none() {
@@ -343,7 +341,7 @@ fn token_row(
         )
         .child(icon_button(
             || Icon::Trash,
-            || i18n::t("settings.agents.remove_token"),
+            i18n::key("settings.agents.remove_token"),
             || true,
             Size::Row,
             remove,
@@ -376,7 +374,7 @@ fn made_token(made: Made) -> impl IntoElement {
                 )
                 .child(copy_button(move || untracked(secret))),
         )
-        .child(help(|| i18n::t("settings.agents.bearer_help")))
+        .child(help(i18n::key("settings.agents.bearer_help")))
 }
 
 /// Copies what `text_` gives, and shows it did: a check, for a moment. No check when the
@@ -439,10 +437,10 @@ fn connecting(w: Window, made: Made) -> impl IntoElement {
             .children(connect::examples(&url, token).map(|e| example(e).into_element()))
             .children(
                 secret.is_none().then(|| {
-                    help(|| i18n::t("settings.agents.token_placeholder_help")).into_element()
+                    help(i18n::key("settings.agents.token_placeholder_help")).into_element()
                 }),
             )
-            .child(help(|| i18n::t("settings.agents.remote_note")))
+            .child(help(i18n::key("settings.agents.remote_note")))
             .into_element()
     })
 }
@@ -478,6 +476,6 @@ fn example(example: Example) -> impl IntoElement {
                 ),
         )
         .children(
-            has_codex_note.then(|| help(|| i18n::t("settings.agents.codex_note")).into_element()),
+            has_codex_note.then(|| help(i18n::key("settings.agents.codex_note")).into_element()),
         )
 }

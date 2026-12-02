@@ -254,14 +254,14 @@ fn bar(w: Window, quote: Rc<Quote>) -> impl IntoElement {
         }))
         .child(icon_button(
             || Icon::PencilSquare,
-            || i18n::t("composer.quote.respond_inline"),
+            i18n::key("composer.quote.respond_inline"),
             move || !ending(w),
             Size::Row,
             move || answer_in(w),
         ))
         .child(icon_button(
             || Icon::XMark,
-            || i18n::t("composer.quote.remove"),
+            i18n::key("composer.quote.remove"),
             move || !ending(w),
             Size::Row,
             move || remove(w),
@@ -314,6 +314,6 @@ fn forward_headers(headers: Vec<(ForwardField, String)>) -> View {
     view().gap(px(4.0)).px(px(20.0)).pb(px(8.0)).children(
         headers
             .into_iter()
-            .map(|(field, value)| fact(move || i18n::text(&i18n::forward_field(field)), value)),
+            .map(|(field, value)| fact(i18n::forward_field(field), value)),
     )
 }

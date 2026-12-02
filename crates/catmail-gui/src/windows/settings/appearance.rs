@@ -103,19 +103,19 @@ fn themes_pane(
             view()
                 .flex_row()
                 .items_center()
-                .child(section_title(|| i18n::t("settings.nav.appearance")).flex_1())
+                .child(section_title(i18n::key("settings.nav.appearance")).flex_1())
                 .child(modes),
         )
         .child(
             view()
                 .gap(px(12.0))
-                .child(section_title(|| i18n::t("settings.appearance.light_theme")))
+                .child(section_title(i18n::key("settings.appearance.light_theme")))
                 .child(grid(false)),
         )
         .child(
             view()
                 .gap(px(12.0))
-                .child(section_title(|| i18n::t("settings.appearance.dark_theme")))
+                .child(section_title(i18n::key("settings.appearance.dark_theme")))
                 .child(grid(true)),
         )
         .child(
@@ -127,20 +127,20 @@ fn themes_pane(
                         .gap(px(8.0))
                         .child(labelled_button(
                             Icon::ArrowDownTray,
-                            || i18n::t("settings.appearance.import_theme"),
+                            i18n::key("settings.appearance.import_theme"),
                             true,
                             || true,
                             move || pick_import(w, import),
                         ))
                         .child(labelled_button(
                             Icon::Folder(FolderIcon::Folder),
-                            || i18n::t("settings.appearance.open_themes_folder"),
+                            i18n::key("settings.appearance.open_themes_folder"),
                             false,
                             || shell::themes_dir().is_some(),
                             move || open_themes_folder(w),
                         )),
                 )
-                .child(help(|| i18n::t("settings.appearance.import_help"))),
+                .child(help(i18n::key("settings.appearance.import_help"))),
         )
         .child(
             view()
@@ -154,7 +154,7 @@ fn themes_pane(
                     view()
                         .flex_1()
                         .gap(px(2.0))
-                        .child(section_title(|| i18n::t("settings.appearance.text_size")))
+                        .child(section_title(i18n::key("settings.appearance.text_size")))
                         .child(help(|| {
                             i18n::tf(
                                 "settings.appearance.text_size_help",
@@ -167,8 +167,8 @@ fn themes_pane(
                 )
                 .child(
                     form::menu_field(
-                        || i18n::t("settings.appearance.text_size"),
-                        move || i18n::text(&text_size()),
+                        i18n::key("settings.appearance.text_size"),
+                        text_size(),
                         move || choose_text_size(w),
                     )
                     .w(px(160.0)),
@@ -358,7 +358,7 @@ fn pick_import(w: Window, import: Signal<Option<Import>>) {
             },
             Ok(None) => return,
             Err(e) => {
-                report(w, i18n::Text::key("error.choose_file"), e);
+                report(w, i18n::key("error.choose_file"), e);
                 return;
             }
         };
@@ -385,11 +385,7 @@ fn confirm_import(
 ) {
     import.set(None);
     let Some(dir) = shell::themes_dir() else {
-        notify(
-            w,
-            Level::Error,
-            i18n::Text::key("error.import_theme_no_folder"),
-        );
+        notify(w, Level::Error, i18n::key("error.import_theme_no_folder"));
         return;
     };
     let installed = shell::with_themes(|t| t.install(&dir, candidate.themes.clone()));
@@ -402,7 +398,7 @@ fn confirm_import(
                 choose_theme(name.clone(), dark);
             }
         }
-        Err(e) => report(w, i18n::Text::key("error.import_theme"), i18n::text_now(&e)),
+        Err(e) => report(w, i18n::key("error.import_theme"), i18n::text_now(&e)),
     }
 }
 
@@ -415,7 +411,7 @@ fn open_themes_folder(w: Window) {
         notify(
             w,
             Level::Error,
-            i18n::Text::key("error.create_dir")
+            i18n::key("error.create_dir")
                 .arg("path", path)
                 .arg("error", e.to_string()),
         );
@@ -427,7 +423,7 @@ fn open_themes_folder(w: Window) {
             notify(
                 w,
                 Level::Error,
-                i18n::Text::key("error.open_themes_folder").arg("error", e.to_string()),
+                i18n::key("error.open_themes_folder").arg("error", e.to_string()),
             );
         }
     });
@@ -465,9 +461,9 @@ fn import_pane(
                             .text_color(move || theme().foreground),
                     ),
             )
-            .child(help(|| i18n::t("settings.appearance.importable_formats")))
+            .child(help(i18n::key("settings.appearance.importable_formats")))
             .child(view().flex_row().justify_end().child(form::form_button(
-                || i18n::t("common.ok"),
+                i18n::key("common.ok"),
                 false,
                 || false,
                 move || import.set(None),
@@ -526,7 +522,7 @@ fn import_pane(
                 )
                 .child(form::actions(
                     Some(Rc::new(move || import.set(None))),
-                    || i18n::t("common.import"),
+                    i18n::key("common.import"),
                     || false,
                     move || confirm_import(w, &confirmed, import, themes),
                 ))

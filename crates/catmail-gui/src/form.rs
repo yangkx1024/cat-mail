@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 use crate::buttons::spinner;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
-use crate::shell::i18n;
+use crate::shell::i18n::{self, Label};
 use crate::shell::theme::SelectableText as _;
 
 pub const PADDING: f32 = 24.0;
@@ -80,8 +80,8 @@ pub fn modal(
         )
 }
 
-pub fn title(text_: impl IntoReactive<SharedString>) -> Text {
-    text(text_)
+pub fn title(text_: impl Label) -> Text {
+    text(text_.into_label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || theme().popover_foreground)
 }
@@ -90,7 +90,7 @@ pub fn title(text_: impl IntoReactive<SharedString>) -> Text {
 /// Off while `busy`; the filled one shows macOS's spinner in place of its label then, as
 /// wide as before.
 pub fn form_button(
-    label: impl Fn() -> String + Copy + 'static,
+    label: impl Label,
     primary: bool,
     busy: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
@@ -119,7 +119,7 @@ pub fn form_button(
             }
         })
         .child(
-            text(label)
+            text(label.into_label())
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 // Still there, hidden, while the spinner shows: it keeps the width.
@@ -144,13 +144,13 @@ pub fn form_button(
 
 pub fn actions(
     cancel: Option<Rc<dyn Fn()>>,
-    ok: impl Fn() -> String + Copy + 'static,
+    ok: impl Label,
     busy: impl Fn() -> bool + Copy + 'static,
     submit: impl Fn() + 'static,
 ) -> impl IntoElement {
     buttons(
         cancel.map(|cancel| {
-            form_button(|| i18n::t("common.cancel"), false, busy, move || cancel()).into_element()
+            form_button(i18n::key("common.cancel"), false, busy, move || cancel()).into_element()
         }),
         Some(form_button(ok, true, busy, submit).into_element()),
     )
@@ -179,11 +179,7 @@ pub fn text_input() -> Input {
 
 /// A choice shown as what is chosen, opening a menu of the others (`popup_menu`) when
 /// pressed. `label` names it for screen readers.
-pub fn menu_field(
-    label: impl Fn() -> String + Copy + 'static,
-    chosen: impl Fn() -> String + 'static,
-    open: impl Fn() + 'static,
-) -> View {
+pub fn menu_field(label: impl Label, chosen: impl Label, open: impl Fn() + 'static) -> View {
     view()
         .flex_row()
         .items_center()
@@ -193,10 +189,10 @@ pub fn menu_field(
         .rounded(px(8.0))
         .border_1()
         .border_color(move || theme().input)
-        .label(label)
+        .label(label.into_label())
         .on_press(open)
         .child(
-            text(chosen)
+            text(chosen.into_label())
                 .flex_1()
                 .number_of_lines(1)
                 .text_sm()
@@ -207,22 +203,19 @@ pub fn menu_field(
 
 /// A field with its label above it, which names the input for screen readers too, and
 /// what it is for under it, if that needs saying.
-pub fn field(
-    label: impl Fn() -> String + Copy + 'static,
-    help: Option<fn() -> String>,
-    input: Input,
-) -> View {
+pub fn field(label: impl Label, help: Option<i18n::Text>, input: Input) -> View {
+    let label = label.into_label();
     view()
         .gap(px(6.0))
         .child(
-            text(label)
+            text(label.clone())
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().foreground),
         )
         .child(input.label(label))
         .children(help.map(|help| {
-            text(help)
+            text(i18n::live(help))
                 .text_xs()
                 .text_color(move || theme().muted_foreground)
                 .into_element()
@@ -231,20 +224,20 @@ pub fn field(
 
 /// A fact shown by its name, the name in a column of its own: "To", the addresses (of a
 /// draft, an outbox entry, a forwarded message).
-pub fn fact(name: impl IntoReactive<SharedString>, value: impl IntoReactive<SharedString>) -> View {
+pub fn fact(name: impl Label, value: impl Label) -> View {
     view()
         .flex_row()
         .items_start()
         .gap(px(12.0))
         .child(
-            text(name)
+            text(name.into_label())
                 .w(px(64.0))
                 .flex_shrink_0()
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
         .child(
-            text(value)
+            text(value.into_label())
                 .flex_1()
                 .text_sm()
                 .selectable_text()
@@ -404,7 +397,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
         cancel,
         view()
             .gap(px(12.0))
-            .child(title(i18n::text(&request.title)))
+            .child(title(request.title.clone()))
             .child(
                 text_input()
                     // The title names it for screen readers, as it does on screen.

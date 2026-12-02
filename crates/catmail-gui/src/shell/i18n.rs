@@ -110,6 +110,38 @@ pub fn live(value: Text) -> impl Fn() -> String + Clone + 'static {
     move || text(&value)
 }
 
+/// The translation of `key`, as a [`Text`]: for a widget's [`Label`], or with arguments
+/// added by [`Text::arg`].
+pub const fn key(key: &'static str) -> Text {
+    Text::key(key)
+}
+
+/// What a widget says (a button's label, a field's name): a [`Text`], or what gives the
+/// text, for text that changes. Either is read again whenever the language changes.
+pub trait Label: 'static {
+    /// The text, as the widget reads it.
+    fn into_label(self) -> impl Fn() -> String + Clone + 'static;
+}
+
+impl Label for Text {
+    fn into_label(self) -> impl Fn() -> String + Clone + 'static {
+        live(self)
+    }
+}
+
+/// Text that is shown as it is, in every language: an address, a server's name.
+impl Label for String {
+    fn into_label(self) -> impl Fn() -> String + Clone + 'static {
+        move || self.clone()
+    }
+}
+
+impl<F: Fn() -> String + Clone + 'static> Label for F {
+    fn into_label(self) -> impl Fn() -> String + Clone + 'static {
+        self
+    }
+}
+
 /// [`t`](fn@t) without subscribing.
 pub fn t_now(key: &str) -> String {
     untracked(|| t(key))
