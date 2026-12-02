@@ -25,7 +25,7 @@ pub fn facts(
         .map(|s| s.title)
         .unwrap_or_default();
     [
-        (Text::key("field.to"), entry.recipients.join(", ").into()),
+        (Text::key("field.to"), Text::list(&entry.recipients)),
         (Text::key("field.from"), from.into()),
         (
             Text::key("field.queued"),

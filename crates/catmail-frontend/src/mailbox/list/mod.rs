@@ -212,16 +212,13 @@ pub fn label_names<S: Clone + Ord>(
 }
 
 /// The addresses of whom `message` went to: To, or Cc when it has no To.
-pub fn recipients(message: &MessageSummary) -> String {
+pub fn recipients(message: &MessageSummary) -> Text {
     let to = if message.to.is_empty() {
         &message.cc
     } else {
         &message.to
     };
-    to.iter()
-        .map(|a| a.email.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
+    Text::list(to.iter().map(|a| a.email.as_str()))
 }
 
 pub fn draft_recipients(draft: &DraftSummary) -> Text {
@@ -235,7 +232,7 @@ pub fn draft_recipients(draft: &DraftSummary) -> Text {
 
 /// Who an outbox entry goes to, for its row.
 pub fn outbox_recipients(entry: &OutboxEntry) -> Text {
-    Text::key("list.to_recipients").arg("recipients", entry.recipients.join(", "))
+    Text::key("list.to_recipients").arg("recipients", Text::list(&entry.recipients))
 }
 
 /// What a screen reader says of a message row; `labels` are the names of its labels.
@@ -250,8 +247,8 @@ pub fn message_label(
     let labels = if labels.is_empty() {
         Text::default()
     } else {
-        let names: Vec<_> = labels.iter().map(AsRef::as_ref).collect();
-        Text::key("list.a11y.labels").arg("labels", names.join(", "))
+        let names = Text::list(labels.iter().map(AsRef::as_ref));
+        Text::key("list.a11y.labels").arg("labels", names)
     };
     Text::key("list.a11y.message")
         .arg("sender", format::sender(&message.from))
@@ -336,7 +333,8 @@ mod tests {
         entry.recipients = vec!["a@example.com".into(), "b@example.com".into()];
         assert_eq!(
             outbox_recipients(&entry),
-            Text::key("list.to_recipients").arg("recipients", "a@example.com, b@example.com")
+            Text::key("list.to_recipients")
+                .arg("recipients", Text::list(["a@example.com", "b@example.com"]))
         );
     }
 
@@ -386,9 +384,12 @@ mod tests {
         let mut message = summary(1, None);
         message.to = vec![address("a@example.com"), address("b@example.com")];
         message.cc = vec![address("c@example.com")];
-        assert_eq!(recipients(&message), "a@example.com, b@example.com");
+        assert_eq!(
+            recipients(&message),
+            Text::list(["a@example.com", "b@example.com"])
+        );
         message.to.clear();
-        assert_eq!(recipients(&message), "c@example.com");
+        assert_eq!(recipients(&message), Text::list(["c@example.com"]));
     }
 
     #[test]

@@ -128,7 +128,7 @@ pub fn notifications(arrived: &[MessageSummary]) -> Vec<Notice> {
     vec![Notice {
         tag: target.tag(),
         title: Text::key("notification.new_messages").arg("count", arrived.len()),
-        body: senders.join(", ").into(),
+        body: Text::list(senders),
     }]
 }
 
@@ -211,7 +211,7 @@ mod tests {
             shown[0].title,
             Text::key("notification.new_messages").arg("count", 4usize)
         );
-        assert_eq!(shown[0].body, "Bob, Carol, Dave");
+        assert_eq!(shown[0].body, Text::list(["Bob", "Carol", "Dave"]));
         assert_eq!(
             Target::from_tag(&shown[0].tag),
             Some(Target::Inbox(AccountId(1)))
@@ -237,7 +237,7 @@ mod tests {
             .collect();
         assert_eq!(
             notifications(&many)[0].body,
-            "<A&B 1>, <A&B 2>, <A&B 3>, <A&B 4>"
+            Text::list(["<A&B 1>", "<A&B 2>", "<A&B 3>", "<A&B 4>"])
         );
     }
 

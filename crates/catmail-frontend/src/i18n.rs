@@ -8,12 +8,14 @@ use catmail_core::{FolderRole, ForwardField};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// Something to show the user, in whatever language the GUI shows: a translation key with
-/// the values of its `%{name}` placeholders, or text that is shown as it is (a subject, a
-/// name, a server's error).
+/// the values of its `%{name}` placeholders, text that is shown as it is (a subject, a
+/// name, a server's error), or a list of these, which the language separates
+/// (`list.separator`: `, ` or `、`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Text {
     Plain(String),
     Key(&'static str, Vec<(&'static str, Text)>),
+    List(Vec<Text>),
 }
 
 impl Text {
@@ -31,11 +33,25 @@ impl Text {
         self
     }
 
-    /// The translation key, or `None` for plain text.
+    /// `items` in a list, as the language separates them: `Ann, Bob` or `Ann、Bob`.
+    pub fn list<T: Into<Text>>(items: impl IntoIterator<Item = T>) -> Text {
+        Text::List(items.into_iter().map(Into::into).collect())
+    }
+
+    /// The translation key, or `None` for plain text or a list.
     pub fn key_of(&self) -> Option<&'static str> {
         match self {
             Text::Key(key, _) => Some(key),
-            Text::Plain(_) => None,
+            Text::Plain(_) | Text::List(_) => None,
+        }
+    }
+
+    /// Whether it shows nothing: no text, or an empty list.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Text::Plain(plain) => plain.is_empty(),
+            Text::List(items) => items.iter().all(Text::is_empty),
+            Text::Key(..) => false,
         }
     }
 }
@@ -86,11 +102,17 @@ impl PartialEq<&str> for Text {
 
 #[cfg(test)]
 impl Text {
-    /// How a test reads it: plain text as it is, a key in brackets without its arguments.
+    /// How a test reads it: plain text as it is, a key in brackets without its arguments,
+    /// a list's items after commas.
     pub(crate) fn sketch(&self) -> String {
         match self {
             Text::Plain(plain) => plain.clone(),
             Text::Key(key, _) => format!("[{key}]"),
+            Text::List(items) => items
+                .iter()
+                .map(Text::sketch)
+                .collect::<Vec<_>>()
+                .join(", "),
         }
     }
 }
@@ -324,5 +346,13 @@ mod tests {
         );
         assert_eq!(text.key_of(), Some("a"));
         assert_eq!(Text::from("x").arg("n", 1u32), Text::Plain("x".into()));
+    }
+
+    #[test]
+    fn a_list_is_empty_when_its_items_are() {
+        assert!(Text::list(Vec::<String>::new()).is_empty());
+        assert!(Text::list(["", ""]).is_empty());
+        assert!(!Text::list(["Ann"]).is_empty());
+        assert_eq!(Text::list(["Ann", "Bob"]).sketch(), "Ann, Bob");
     }
 }

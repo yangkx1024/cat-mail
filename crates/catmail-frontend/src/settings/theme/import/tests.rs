@@ -351,7 +351,7 @@ fn errors() {
             &KANAGAWA_KITTY.replace("background #1F1F28\n", "")
         )
         .unwrap_err(),
-        ImportError::Missing("background")
+        ImportError::MissingBackground
     );
     assert_eq!(
         import("a.conf", &KANAGAWA_KITTY.replace("#7E9CD8", "#7E9CZ8")).unwrap_err(),
@@ -363,8 +363,14 @@ fn errors() {
         .map(|l| format!("{l}\n"))
         .collect();
     let error = import("a.conf", &no_blue).unwrap_err();
-    assert_eq!(error, ImportError::MissingAnsi("color 4 (blue)".into()));
-    assert_eq!(error.to_string(), "It doesn't set color 4 (blue).");
+    assert_eq!(error, ImportError::MissingAnsi(vec![4]));
+    let blue = Text::key("theme.import.ansi_color")
+        .arg("n", 4usize)
+        .arg("name", Text::key("theme.color.blue"));
+    assert_eq!(
+        error.message(),
+        Text::key("theme.import.missing_ansi").arg("colors", Text::list([blue]))
+    );
     assert!(matches!(
         import("a.json", "{\"background\": ").unwrap_err(),
         ImportError::Syntax { .. }

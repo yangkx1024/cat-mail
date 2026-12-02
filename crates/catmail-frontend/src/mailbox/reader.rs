@@ -17,8 +17,8 @@ pub struct Header {
     pub sender_email: Option<String>,
     /// What the avatar's color is picked by.
     pub sender_key: String,
-    to_names: String,
-    cc_names: String,
+    to_names: Text,
+    cc_names: Text,
     /// When it was sent, if it says; shown on the user's clock, which can change while the
     /// message is open.
     pub date: Option<i64>,
@@ -65,17 +65,15 @@ impl Header {
         format::subject(self.raw_subject.as_deref())
     }
 
-    /// `To Bob, Carol` and `Cc Dan`, short names only, each there is: shown with ` · `
-    /// between them.
-    pub fn recipients(&self) -> Vec<Text> {
-        let mut parts = Vec::new();
-        if !self.to_names.is_empty() {
-            parts.push(Text::key("reader.to_short").arg("names", &self.to_names));
+    /// `To Bob, Carol · Cc Dan`, short names only, each field there is.
+    pub fn recipients(&self) -> Text {
+        let (to, cc) = (&self.to_names, &self.cc_names);
+        match (to.is_empty(), cc.is_empty()) {
+            (false, false) => Text::key("reader.to_and_cc").arg("to", to).arg("cc", cc),
+            (false, true) => Text::key("reader.to_short").arg("names", to),
+            (true, false) => Text::key("reader.cc_short").arg("names", cc),
+            (true, true) => Text::default(),
         }
-        if !self.cc_names.is_empty() {
-            parts.push(Text::key("reader.cc_short").arg("names", &self.cc_names));
-        }
-        parts
     }
 
     /// What "Details" lists: the addresses in full, then the date, if there is one; each

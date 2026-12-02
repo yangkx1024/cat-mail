@@ -6,10 +6,17 @@ use std::time::Duration;
 use jiff::civil::{Date, Weekday};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 
+use catmail_core::Address;
+
 use crate::i18n::Text;
 
 /// What reads the same as in the CLI.
-pub use catmail_core::display::{addresses, names, sender, size};
+pub use catmail_core::display::{addresses, sender, size};
+
+/// The names alone (addresses where there is no name), in a list: `Bob, Carol`.
+pub fn names<'a>(list: impl IntoIterator<Item = &'a Address>) -> Text {
+    Text::list(list.into_iter().map(catmail_core::display::name))
+}
 
 /// The subject, or a placeholder for none (or only spaces).
 pub fn subject(subject: Option<&str>) -> Text {

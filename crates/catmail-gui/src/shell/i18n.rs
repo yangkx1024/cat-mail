@@ -75,6 +75,10 @@ pub fn t(key: &str) -> String {
 pub fn text(text: &Text) -> String {
     match text {
         Text::Plain(plain) => plain.clone(),
+        Text::List(items) => {
+            let items: Vec<String> = items.iter().map(self::text).collect();
+            items.join(&t("list.separator"))
+        }
         Text::Key(key, args) => {
             let shown: Vec<_> = args
                 .iter()

@@ -169,7 +169,7 @@ pub fn tier_label(tier: Tier) -> Text {
 pub fn accounts_label(accounts: Option<&[String]>) -> Text {
     match accounts {
         None => Text::key("settings.agents.all_accounts"),
-        Some(list) => list.join(", ").into(),
+        Some(list) => Text::list(list),
     }
 }
 
@@ -404,7 +404,7 @@ mod tests {
             token_line(&some, "Today"),
             line(
                 "settings.agents.tier.organize",
-                "a@example.com, b@example.com".into()
+                Text::list(["a@example.com", "b@example.com"])
             )
         );
     }

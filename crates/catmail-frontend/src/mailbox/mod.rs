@@ -406,8 +406,7 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
         }
         // Every address whose server is out of reach.
         (!status.send.is_empty()).then(|| {
-            let from: Vec<_> = status.send.iter().map(|p| p.email.as_str()).collect();
-            let addresses = from.join(", ");
+            let addresses = Text::list(status.send.iter().map(|p| p.email.as_str()));
             ConnectionNote {
                 text: Text::key("connection.cant_send_from").arg("addresses", addresses),
                 sign_in_again: None,
@@ -447,7 +446,7 @@ mod tests {
         let note = connection_note(std::slice::from_ref(&entry)).unwrap();
         assert_eq!(
             note.text(),
-            &Text::key("connection.cant_send_from").arg("addresses", &email)
+            &Text::key("connection.cant_send_from").arg("addresses", Text::list([&email]))
         );
         assert_eq!(note.sign_in_again(), None);
 

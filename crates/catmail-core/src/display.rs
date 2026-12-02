@@ -34,7 +34,8 @@ pub(crate) fn local_date(timestamp: Option<i64>) -> Option<String> {
     )
 }
 
-fn name(address: &Address) -> &str {
+/// The address's name, or the address where there is none.
+pub fn name(address: &Address) -> &str {
     address.name.as_deref().unwrap_or(&address.email)
 }
 
