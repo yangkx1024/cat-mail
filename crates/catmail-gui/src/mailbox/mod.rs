@@ -29,8 +29,7 @@ use nsh_core::prelude::*;
 
 use crate::accounts::{self, Accounts};
 use crate::engine::client;
-use crate::shell::local;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::shell::theme::SelectableText as _;
 use crate::windows::login::{self, SignIn};
 use crate::{form, shell, shell::chrome, toast, windows::settings};
@@ -50,8 +49,8 @@ enum Opening {
 
 /// The main window's view: empty while the engine opens (usually a moment), then the
 /// mailbox, or why there is none.
-pub fn window() -> impl IntoElement {
-    settings::follow();
+pub fn window(w: Window) -> impl IntoElement {
+    settings::follow(w);
     chrome::unified();
     let opening = signal(Opening::Waiting);
     spawn(async move {
@@ -65,10 +64,10 @@ pub fn window() -> impl IntoElement {
         .bg(move || theme().background)
         .child(dynamic(move || match opening.get() {
             Opening::Waiting => chrome::page(view()).into_element(),
-            Opening::Open => mailbox().into_element(),
+            Opening::Open => mailbox(w).into_element(),
             Opening::Failed(reason) => chrome::page(failed(reason)).into_element(),
         }))
-        .child(toast::toasts())
+        .child(toast::toasts(w))
 }
 
 fn failed(reason: String) -> impl IntoElement {
@@ -91,74 +90,78 @@ fn failed(reason: String) -> impl IntoElement {
         )
 }
 
-fn mailbox() -> impl IntoElement {
-    sidebar::load();
+fn mailbox(w: Window) -> impl IntoElement {
+    sidebar::load(w);
     // Those refused while no window was open.
-    commands::report_refused_changes();
-    spawn(watch_events());
+    commands::report_refused_changes(w);
+    spawn(watch_events(w));
     effect(move || {
-        let place = local::<SelectedPlace>().with(|s| s.0);
+        let place = w.local::<SelectedPlace>().with(|s| s.0);
         // Leaving a search for a place: the place's rows, not the results.
         untracked(|| {
-            listing::clear_search();
-            listing::show(place.map(Place::source));
+            listing::clear_search(w);
+            listing::show(w, place.map(Place::source));
         });
     });
-    effect(reader::follow_selection);
+    effect(move || reader::follow_selection(w));
     // The next main window opens where this one was.
-    effect(|| shell::left_at(local::<SelectedPlace>().with(|s| s.0)));
+    effect(move || shell::left_at(w.local::<SelectedPlace>().with(|s| s.0)));
     // The tray's and the notifications': before this mailbox opened, and from now on.
     let (asked, mut asks) = shell::follow_asks();
-    asked.into_iter().for_each(on_ask);
+    for ask in asked {
+        on_ask(w, ask);
+    }
     spawn(async move {
         while let Some(ask) = asks.next().await {
-            on_ask(ask);
+            on_ask(w, ask);
         }
     });
     // No account: the sign-in page, which can't be left.
-    effect(|| {
-        let none = local::<Accounts>().with(|a| a.0.as_ref().is_some_and(Vec::is_empty));
-        if none && untracked(|| local::<SignIn>().get().0.is_none()) {
-            login::add_account(false);
+    effect(move || {
+        let none = w
+            .local::<Accounts>()
+            .with(|a| a.0.as_ref().is_some_and(Vec::is_empty));
+        if none && untracked(|| w.local::<SignIn>().get().0.is_none()) {
+            login::add_account(w, false);
         }
     });
-    compose::bind_keys();
-    settings::bind_keys(true);
-    on_key("mod+shift+n", |_| accounts::sync());
-    on_key("F5", |_| accounts::sync());
-    on_key("mod+f", |_| list::focus_search());
+    compose::bind_keys(w);
+    settings::bind_keys(w, true);
+    on_key("mod+shift+n", move |_| accounts::sync(w));
+    on_key("F5", move |_| accounts::sync(w));
+    on_key("mod+f", move |_| list::focus_search(w));
     // Open at once, for looking at it without a mouse (screenshots).
     if std::env::var_os("CATMAIL_GUI_SETTINGS").is_some() {
-        settings::open();
+        settings::open(w);
     }
     // Escape closes what is open: a dialog first, which takes it then.
-    form::keys_without_dialog(|| {
-        on_key("escape", |_| local::<Selected>().set(Selected(None)));
+    form::keys_without_dialog(w, move || {
+        on_key("escape", move |_| w.local::<Selected>().set(Selected(None)));
     });
     view()
         .flex_1()
-        .child(dynamic(move || match local::<SignIn>().get().0 {
+        .child(dynamic(move || match w.local::<SignIn>().get().0 {
             // Its own bar at the top, with its way out.
-            Some(cancellable) => login::sign_in_page(cancellable).into_element(),
-            None => panes::panes().into_element(),
+            Some(cancellable) => login::sign_in_page(w, cancellable).into_element(),
+            None => panes::panes(w).into_element(),
         }))
-        .child(settings::dialog())
-        .child(login::identity_dialog())
-        .child(login::sign_in_again_dialog())
-        .child(form::name_dialog())
+        .child(settings::dialog(w))
+        .child(login::identity_dialog(w))
+        .child(login::sign_in_again_dialog(w))
+        .child(form::name_dialog(w))
 }
 
-fn on_ask(ask: Ask) {
+fn on_ask(w: Window, ask: Ask) {
     match ask {
-        Ask::GoTo(to) => sidebar::go_to(to),
-        Ask::Compose => sidebar::compose(),
+        Ask::GoTo(to) => sidebar::go_to(w, to),
+        Ask::Compose => sidebar::compose(w),
     }
 }
 
 /// Follows the engine's events (`Refresh::after`): what they change is
 /// read again, a burst of them (a sync sends one per batch of messages) a read per
 /// interval.
-async fn watch_events() {
+async fn watch_events(w: Window) {
     let mut events = client().subscribe();
     loop {
         let event = match events.recv().await {
@@ -166,47 +169,47 @@ async fn watch_events() {
             Err(RecvError::Lagged(_)) => None,
             Err(RecvError::Closed) => return,
         };
-        on_event(event.as_ref());
+        on_event(w, event.as_ref());
     }
 }
 
-fn on_event(event: Option<&Event>) {
+fn on_event(w: Window, event: Option<&Event>) {
     if event.is_none() {
         // Before reading the sidebar again, so the read isn't taken for an old one.
-        sidebar::missed_events();
+        sidebar::missed_events(w);
     }
-    let shown = local::<Listing>().with_untracked(|l| l.source().cloned());
-    let refresh = Refresh::after(event, shown.as_ref(), &sidebar::shown_folders());
-    let refresh = throttle().borrow_mut().ask(refresh);
-    read_again(refresh);
+    let shown = w.local::<Listing>().with_untracked(|l| l.source().cloned());
+    let refresh = Refresh::after(event, shown.as_ref(), &sidebar::shown_folders(w));
+    let refresh = throttle(w).borrow_mut().ask(refresh);
+    read_again(w, refresh);
     match event {
-        Some(&Event::AccountStatusChanged { account }) => sidebar::status_changed(account),
-        Some(&Event::DraftsChanged { account }) => sidebar::count_drafts(account),
+        Some(&Event::AccountStatusChanged { account }) => sidebar::status_changed(w, account),
+        Some(&Event::DraftsChanged { account }) => sidebar::count_drafts(w, account),
         // Missed events may have been some.
-        Some(Event::ChangesRefused { .. }) | None => commands::report_refused_changes(),
+        Some(Event::ChangesRefused { .. }) | None => commands::report_refused_changes(w),
         _ => {}
     }
 }
 
-fn throttle() -> Rc<RefCell<Throttle>> {
-    local::<Throttled>().with_untracked(|t| t.0.clone())
+fn throttle(w: Window) -> Rc<RefCell<Throttle>> {
+    w.local::<Throttled>().with_untracked(|t| t.0.clone())
 }
 
 /// Reads the sidebar or the list again, as [`Throttle::ask`] or [`Throttle::elapsed`]
 /// said, and waits out an interval after that.
-fn read_again(refresh: Refresh) {
+fn read_again(w: Window, refresh: Refresh) {
     if refresh.is_empty() {
         return;
     }
     if refresh.sidebar {
-        sidebar::load();
+        sidebar::load(w);
     }
     if refresh.list {
-        listing::refresh();
+        listing::refresh(w);
     }
-    in_view(async {
+    w.spawn(async move {
         timer(REFRESH_INTERVAL).await;
-        let held = throttle().borrow_mut().elapsed();
-        read_again(held);
+        let held = throttle(w).borrow_mut().elapsed();
+        read_again(w, held);
     });
 }

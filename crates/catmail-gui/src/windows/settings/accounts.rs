@@ -13,31 +13,33 @@ use crate::buttons::{Size, icon_button};
 use crate::engine::client;
 use crate::form::{NameRequest, ask_name, confirm_then};
 use crate::icons::{Icon, icon};
-use crate::shell::local;
-use crate::shell::tasks::in_view;
 use crate::toast::report;
 use crate::windows::login;
 
 use crate::buttons::labelled_button;
 
 use super::{close, help, section_title, toggle};
+use crate::shell::Window;
 use crate::shell::theme::SelectableText as _;
 
-pub fn accounts_section() -> impl IntoElement {
-    let accounts = move || local::<Accounts>().with(|a| a.0.clone().unwrap_or_default());
+pub fn accounts_section(w: Window) -> impl IntoElement {
+    let accounts = move || {
+        w.local::<Accounts>()
+            .with(|a| a.0.clone().unwrap_or_default())
+    };
     view()
         .gap(px(16.0))
         .child(section_title("Accounts"))
         .child(view().child(each(
             accounts,
             |entry| entry.account.id,
-            |entry, _| {
+            move |entry, _| {
                 // Built again when what it shows changes (a name, which address is the
                 // default), not when the account's counts or status do.
                 let shown =
                     computed(move || entry.with(|e| (e.account.clone(), e.identities.clone())));
                 dynamic(move || {
-                    shown.with(|(account, identities)| account_rows(account, identities))
+                    shown.with(|(account, identities)| account_rows(w, account, identities))
                 })
             },
         )))
@@ -46,16 +48,14 @@ pub fn accounts_section() -> impl IntoElement {
             "Add account",
             true,
             || true,
-            || {
-                // The page first: closing the dialog disposes this handler's owner, and
-                // with it the window's state it reads.
-                login::add_account(true);
-                close();
+            move || {
+                login::add_account(w, true);
+                close(w);
             },
         )))
 }
 
-fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
+fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyElement {
     let account_id = account.id;
     let muted = move || theme().muted_foreground;
     let identities = identities
@@ -91,7 +91,7 @@ fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
                         .child(view().pt(px(4.0)).child(toggle(
                             "Server saves to Sent",
                             move || saves_sent,
-                            move |on| set_saves_sent(id, on),
+                            move |on| set_saves_sent(w, id, on),
                         ))),
                 )
                 .child(
@@ -103,7 +103,7 @@ fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
                             || "Rename".to_owned(),
                             || true,
                             Size::Row,
-                            move || rename_identity(account_id, id),
+                            move || rename_identity(w, account_id, id),
                         ))
                         // Filled for the default, which stays so until another is made it.
                         .child(icon_button(
@@ -113,7 +113,7 @@ fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
                             Size::Row,
                             move || {
                                 if !default {
-                                    make_default(id);
+                                    make_default(w, id);
                                 }
                             },
                         ))
@@ -123,7 +123,7 @@ fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
                                 || "Remove address".to_owned(),
                                 || true,
                                 Size::Row,
-                                move || remove_identity(account_id, id),
+                                move || remove_identity(w, account_id, id),
                             )
                             .into_element()
                         })),
@@ -159,7 +159,7 @@ fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
                     || "Remove account".to_owned(),
                     || true,
                     Size::Row,
-                    move || remove_account(account_id),
+                    move || remove_account(w, account_id),
                 )),
         )
         .children(identities)
@@ -173,77 +173,80 @@ fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
                     "Add sending address",
                     false,
                     || true,
-                    move || login::add_identity(account_id),
+                    move || login::add_identity(w, account_id),
                 )),
         )
         .into_element()
 }
 
-fn entry(id: AccountId) -> Option<catmail_frontend::mailbox::AccountEntry> {
-    with_account(id, Clone::clone)
+fn entry(w: Window, id: AccountId) -> Option<catmail_frontend::mailbox::AccountEntry> {
+    with_account(w, id, Clone::clone)
 }
 
-fn remove_account(id: AccountId) {
-    let Some(entry) = entry(id) else {
+fn remove_account(w: Window, id: AccountId) {
+    let Some(entry) = entry(w, id) else {
         return;
     };
-    confirm_then(accounts::remove_account(&entry), move || {
-        in_view(async move {
+    confirm_then(w, accounts::remove_account(&entry), move || {
+        w.spawn(async move {
             if let Err(e) = client().remove_account(id).await {
-                report("Couldn't remove the account", e);
+                report(w, "Couldn't remove the account", e);
             }
         });
     });
 }
 
-fn remove_identity(account: AccountId, id: IdentityId) {
-    let Some(confirm) = entry(account).and_then(|e| accounts::remove_identity(&e, id)) else {
+fn remove_identity(w: Window, account: AccountId, id: IdentityId) {
+    let Some(confirm) = entry(w, account).and_then(|e| accounts::remove_identity(&e, id)) else {
         return;
     };
-    confirm_then(confirm, move || {
-        in_view(async move {
+    confirm_then(w, confirm, move || {
+        w.spawn(async move {
             if let Err(e) = client().remove_identity(id).await {
-                report("Couldn't remove the address", e);
+                report(w, "Couldn't remove the address", e);
             }
         });
     });
 }
 
-fn make_default(id: IdentityId) {
-    in_view(async move {
+fn make_default(w: Window, id: IdentityId) {
+    w.spawn(async move {
         if let Err(e) = client().set_default_identity(id).await {
-            report("Couldn't make the address the default", e);
+            report(w, "Couldn't make the address the default", e);
         }
     });
 }
 
 /// Whether its server saves what it sends to Sent itself, as the user says now: the
 /// guess is not made again.
-fn set_saves_sent(id: IdentityId, saves: bool) {
-    in_view(async move {
+fn set_saves_sent(w: Window, id: IdentityId, saves: bool) {
+    w.spawn(async move {
         if let Err(e) = client().set_identity_saves_sent(id, Some(saves)).await {
-            report("Couldn't change how sent mail is saved", e);
+            report(w, "Couldn't change how sent mail is saved", e);
         }
     });
 }
 
-fn rename_identity(account: AccountId, id: IdentityId) {
-    let Some(entry) = entry(account) else {
+fn rename_identity(w: Window, account: AccountId, id: IdentityId) {
+    let Some(entry) = entry(w, account) else {
         return;
     };
     let Some(identity) = accounts::identity(&entry, id) else {
         return;
     };
-    ask_name(NameRequest {
-        title: accounts::rename_title(identity),
-        // Empty, the address goes alone.
-        name: identity.display_name.clone().unwrap_or_default(),
-        placeholder: Some("Optional"),
-        ok: "Save",
-        what: "change the name",
-        may_be_empty: true,
-        request: Rc::new(move |name| {
-            Box::pin(async move { client().set_identity_name(id, Some(&name)).await.map(drop) })
-        }),
-    });
+    ask_name(
+        w,
+        NameRequest {
+            title: accounts::rename_title(identity),
+            // Empty, the address goes alone.
+            name: identity.display_name.clone().unwrap_or_default(),
+            placeholder: Some("Optional"),
+            ok: "Save",
+            what: "change the name",
+            may_be_empty: true,
+            request: Rc::new(move |name| {
+                Box::pin(async move { client().set_identity_name(id, Some(&name)).await.map(drop) })
+            }),
+        },
+    );
 }

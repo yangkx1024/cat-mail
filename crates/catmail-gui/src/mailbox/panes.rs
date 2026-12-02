@@ -12,7 +12,7 @@ use crate::mailbox::listing::Selected;
 use crate::mailbox::picker::picker;
 use crate::mailbox::sidebar;
 use crate::motion;
-use crate::shell::local;
+use crate::shell::Window;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
@@ -46,8 +46,12 @@ const LIST_WIDTHS: (f32, f32) = (256.0, 640.0);
 /// The handle on a pane's trailing edge, which drags the width `field` picks within
 /// `range`. Each move goes from the width when the drag began, so a drag whose end goes
 /// missing leaves nothing behind: the next starts from what is shown.
-fn edge_handle(field: fn(&mut PaneWidths) -> &mut f32, range: (f32, f32)) -> impl IntoElement {
-    let widths = local::<PaneWidths>();
+fn edge_handle(
+    w: Window,
+    field: fn(&mut PaneWidths) -> &mut f32,
+    range: (f32, f32),
+) -> impl IntoElement {
+    let widths = w.local::<PaneWidths>();
     let from = stored(0.0_f32);
     resize_handle()
         .edge(HandleEdge::Trailing)
@@ -67,11 +71,11 @@ fn edge_handle(field: fn(&mut PaneWidths) -> &mut f32, range: (f32, f32)) -> imp
         })
 }
 
-pub fn panes() -> impl IntoElement {
+pub fn panes(w: Window) -> impl IntoElement {
     // By the kind of row alone: going from one message to the next doesn't make the panes
     // again.
-    let pane = computed(|| {
-        local::<Selected>().with(|s| {
+    let pane = computed(move || {
+        w.local::<Selected>().with(|s| {
             s.0.map(|row| match row {
                 RowId::Message(_) => Pane::Reader,
                 RowId::Draft(_) => Pane::Draft,
@@ -81,8 +85,8 @@ pub fn panes() -> impl IntoElement {
     });
     // Whether the right pane is in, and whether the list is laid out beside it: a row
     // selected changes the list first, then the pane (`list::follow_selection`).
-    let open = list::pane_open;
-    let list_open = list::list_open;
+    let open = move || list::pane_open(w);
+    let list_open = move || list::list_open(w);
     // The pane last open: it stays while it slides out.
     let last = stored(None::<Pane>);
     let shown = computed(move || match pane.get() {
@@ -92,7 +96,7 @@ pub fn panes() -> impl IntoElement {
         }
         None => last.get(),
     });
-    let widths = local::<PaneWidths>();
+    let widths = w.local::<PaneWidths>();
     // Apart, so a drag of one edge restyles only what that width places.
     let sidebar_width = computed(move || widths.with(|w| w.sidebar));
     let list_width = computed(move || widths.with(|w| w.list));
@@ -153,13 +157,13 @@ pub fn panes() -> impl IntoElement {
         // either: nsh shows a native view only with a size, and WebKit loads a page only
         // into one shown. One view whatever pane shows; first, so everything else is
         // drawn over it.
-        .child(right_pane(reader::reader()).on_layout(measure))
+        .child(right_pane(reader::reader(w)).on_layout(measure))
         // The draft's and the outbox entry's, over the reader.
         .child(
             right_pane(view().bg(move || theme().background).child(dynamic(
                 move || match shown.get() {
-                    Some(Pane::Draft) => draft::pane().into_element(),
-                    Some(Pane::Outbox) => outbox::pane().into_element(),
+                    Some(Pane::Draft) => draft::pane(w).into_element(),
+                    Some(Pane::Outbox) => outbox::pane(w).into_element(),
                     Some(Pane::Reader) | None => view().into_element(),
                 },
             )))
@@ -175,8 +179,8 @@ pub fn panes() -> impl IntoElement {
                 .flex_shrink_0()
                 .border_r_1()
                 .border_color(move || theme().border)
-                .child(sidebar::sidebar())
-                .child(edge_handle(|w| &mut w.sidebar, SIDEBAR_WIDTHS)),
+                .child(sidebar::sidebar(w))
+                .child(edge_handle(w, |w| &mut w.sidebar, SIDEBAR_WIDTHS)),
         )
         // The window's width to the list until a row opens; then as wide as it was.
         .child(
@@ -196,10 +200,10 @@ pub fn panes() -> impl IntoElement {
                 .style_when(list_open, |s| {
                     s.border_r_1().border_color(move || theme().border)
                 })
-                .child(list::list_column())
-                .child(when(list_open, || {
-                    edge_handle(|w| &mut w.list, LIST_WIDTHS)
+                .child(list::list_column(w))
+                .child(when(list_open, move || {
+                    edge_handle(w, |w| &mut w.list, LIST_WIDTHS)
                 })),
         )
-        .child(picker())
+        .child(picker(w))
 }

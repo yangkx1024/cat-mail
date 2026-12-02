@@ -2,7 +2,7 @@
 //! ([`app`]) declares the windows (the main window, the composers), runs on with none,
 //! quits, opens and shuts down the engine, and hosts the MCP server for AI agents, which
 //! runs while the engine does. Every window renders from that one nsh engine, on its
-//! thread; what a window keeps for itself is [`local`] to it.
+//! thread; what a window keeps for itself is its [`Window`]'s.
 //!
 //! The parts outside the windows that only the toolkit has run on its main thread, the
 //! platform's UI thread, whose loop runs `run_app` (wakes, updates): what they start runs
@@ -51,7 +51,7 @@ pub(crate) use self::app::in_root;
 #[cfg(any(target_os = "linux", windows))]
 pub use self::app::main_window_open;
 pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
-pub use self::locals::{in_window, local};
+pub use self::locals::{Scope, Window};
 /// Runs a future on the main thread's loop, from the main thread.
 pub use self::toolkit::spawn;
 
@@ -77,7 +77,7 @@ use crate::nsh_platform::Appearance;
 #[derive(Clone, Copy)]
 pub struct Parts {
     /// The main window's view.
-    pub main_window: fn() -> AnyElement,
+    pub main_window: fn(Window) -> AnyElement,
     /// On the main thread, once the toolkit's application runs.
     pub started: fn(),
     /// On the main thread, once the engine is open: what follows it outside the windows.

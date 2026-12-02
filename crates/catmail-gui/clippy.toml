@@ -1,0 +1,7 @@
+# A window's state is read through the `Window` handle its content was given
+# (`src/shell/locals.rs`), never through a context: a context read in a handler finds
+# nothing once the handler's own element is gone, which a press often makes it.
+disallowed-methods = [
+    { path = "nsh_core::element::reactive::use_context", reason = "read the window's state through the `Window` handle the body was given (shell/locals.rs)" },
+    { path = "nsh_core::element::reactive::provide_context", reason = "hand state down as a `Window` or a `Copy` handle, not a context (shell/locals.rs)" },
+]

@@ -3,21 +3,20 @@
 
 use std::time::Duration;
 
+use crate::shell::Window;
 use catmail_frontend::format::{self, Calendar, Clock, Hours};
 use nsh_core::prelude::*;
 
-use crate::shell::{in_window, local};
-
 /// The time zone and 12- or 24-hour time. Reading it subscribes, so the times shown follow
 /// the settings when the user changes them, or travels.
-pub fn clock() -> Clock {
-    clocks().clock.get()
+pub fn clock(w: Window) -> Clock {
+    clocks(w).clock.get()
 }
 
 /// Today in the user's zone. Reading it subscribes, so the days follow the zone and the
 /// date.
-pub fn calendar() -> Calendar {
-    clocks().calendar.get()
+pub fn calendar(w: Window) -> Calendar {
+    clocks(w).calendar.get()
 }
 
 /// The window's clock and calendar, made the first time they are read: one look at the
@@ -35,12 +34,12 @@ struct Shared(Option<Clocks>);
 /// computer sleeps, which can take it past midnight.
 const DAY_CHECK: Duration = Duration::from_secs(10 * 60);
 
-fn clocks() -> Clocks {
-    if let Some(clocks) = local::<Shared>().with_untracked(|s| s.0) {
+fn clocks(w: Window) -> Clocks {
+    if let Some(clocks) = w.local::<Shared>().with_untracked(|s| s.0) {
         return clocks;
     }
     // The window's, as its other state: not the reader's that reads them first.
-    let clocks = in_window(|| {
+    let clocks = w.run(|| {
         let clock = computed(|| {
             let settings = locale_settings();
             let hours = if settings.hour_cycle.twelve_hour() {
@@ -68,6 +67,6 @@ fn clocks() -> Clocks {
         });
         Clocks { clock, calendar }
     });
-    local::<Shared>().set(Shared(Some(clocks)));
+    w.local::<Shared>().set(Shared(Some(clocks)));
     clocks
 }

@@ -1,6 +1,6 @@
 //! Writing: the composer's windows, sending, and keeping what was written.
 
-use super::{TestMail, WAIT, compose, open_message, parse, wait_until};
+use super::{TestMail, WAIT, compose, parse, reopen_draft, reply, wait_until};
 
 #[test]
 fn sends_a_new_message() {
@@ -52,11 +52,8 @@ fn links_the_text_selected() {
 fn replies_to_the_message_open() {
     let mail = TestMail::start();
     let (mut desktop, main) = mail.open();
-    open_message(&mut desktop.app, "Lunch on Friday");
-    desktop.app.press(&main.at("label:Reply")).unwrap();
-    let composer = desktop.window("Re: Lunch on Friday");
+    let composer = reply(&mut desktop, &main);
     let app = &mut desktop.app;
-    app.wait_for_within(&composer.at("label:To"), WAIT).unwrap();
     let to = app
         .screen()
         .input_text(&composer.at("label:To"))
@@ -95,19 +92,9 @@ fn a_closed_composer_keeps_what_was_written() {
     app.type_text(&composer.at("label:Message"), "A few thoughts.")
         .unwrap();
 
-    desktop.close(&composer);
-    desktop.wait_closed(&composer);
-    let app = &mut desktop.app;
-    app.press(&main.at("Drafts")).unwrap();
-    app.wait_for_within(&main.at("Ideas"), WAIT).unwrap();
-    assert!(mail.delivered().is_empty());
-
     // Opened again from the drafts, it holds what was written.
-    app.press(&main.at("Ideas")).unwrap();
-    // The draft's pane slides in as the selection changes, not at once.
-    app.wait_for_within(&main.at("label:Edit"), WAIT).unwrap();
-    app.press(&main.at("Edit")).unwrap();
-    let again = desktop.window("Ideas");
+    let again = reopen_draft(&mut desktop, &main, &composer, "Ideas");
+    assert!(mail.delivered().is_empty());
     let app = &mut desktop.app;
     app.wait_for_within(&again.at("A few thoughts."), WAIT)
         .unwrap();
@@ -145,4 +132,47 @@ fn quitting_saves_what_every_composer_holds() {
         .collect();
     saved.sort();
     assert_eq!(saved, ["First", "Second"]);
+}
+
+#[test]
+fn cc_bcc_shows_the_fields_and_focuses_cc() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let composer = compose(&mut desktop, &main);
+    let app = &mut desktop.app;
+    app.press(&composer.at("Cc, Bcc")).unwrap();
+    app.wait_for_within(&composer.at("label:Cc"), WAIT).unwrap();
+    app.press_key("c").unwrap();
+    assert_eq!(
+        app.screen().input_text(&composer.at("label:Cc")).unwrap(),
+        Some("c")
+    );
+}
+
+/// The quote bar's `button` pressed, the reply opened again: the change was saved, so
+/// the bar doesn't come back.
+fn quote_change_is_kept(button: &str) {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let composer = reply(&mut desktop, &main);
+    let label = format!("label:{button}");
+    let app = &mut desktop.app;
+    app.wait_for_within(&composer.at(&label), WAIT).unwrap();
+    app.press(&composer.at(&label)).unwrap();
+    app.wait_for_gone(&composer.at(&label), WAIT).unwrap();
+    let again = reopen_draft(&mut desktop, &main, &composer, "Re: Lunch on Friday");
+    assert!(
+        !desktop.app.screen().matches(&again.at(&label)).unwrap(),
+        "the draft kept its quote apart"
+    );
+}
+
+#[test]
+fn a_quote_removed_stays_removed() {
+    quote_change_is_kept("Remove quoted text");
+}
+
+#[test]
+fn a_quote_answered_in_stays_in_the_text() {
+    quote_change_is_kept("Respond inline");
 }

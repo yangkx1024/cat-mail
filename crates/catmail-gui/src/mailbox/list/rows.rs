@@ -11,15 +11,16 @@ use crate::buttons::Size;
 use crate::clock::clock;
 use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
-use crate::shell::local;
 
 use super::{AnchorRef, Anchored, edit_selected_draft, list_open};
 use crate::mailbox::listing::{Checked, LabelNames, Selected, ShownIn, open, toggle_checked};
+use crate::shell::Window;
 
 /// What every row reads: the window's state, looked up once for the list rather than each
 /// time a row's binding runs again, and the row the pointer is on.
 #[derive(Clone, Copy)]
 pub struct Rows {
+    w: Window,
     listing: Signal<Listing>,
     selected: Signal<Selected>,
     checked: Signal<Checked>,
@@ -34,15 +35,16 @@ pub struct Rows {
 
 impl Rows {
     /// The list's: in its component.
-    pub fn new() -> Self {
+    pub fn new(w: Window) -> Self {
         Self {
-            listing: local(),
-            selected: local(),
-            checked: local(),
-            anchored: local(),
-            anchor: local(),
-            shown_in: local(),
-            label_names: local(),
+            w,
+            listing: w.local(),
+            selected: w.local(),
+            checked: w.local(),
+            anchored: w.local(),
+            anchor: w.local(),
+            shown_in: w.local(),
+            label_names: w.local(),
             hovered: signal(None),
         }
     }
@@ -97,6 +99,14 @@ impl Rows {
     }
 }
 
+/// What `f` makes of a row's item, nothing while the row has none.
+fn field<T: 'static>(
+    item: Memo<Option<T>>,
+    f: impl Fn(&T) -> String + 'static,
+) -> impl Fn() -> String {
+    move || item.with(|i| i.as_ref().map(&f).unwrap_or_default())
+}
+
 /// What a cell shows: a day's heading or a row. A cell shows other items as the list
 /// scrolls, so which it is follows its position.
 pub fn item(rows: Rows, at: Position) -> impl IntoElement {
@@ -134,6 +144,7 @@ pub(super) const ROW_MARGIN_Y: f32 = 2.0;
 /// A row's box: selected or under the pointer, it has the list's colors behind it; pressed,
 /// it opens.
 fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
+    let w = rows.w;
     // Its id only, not the row: the pointer crossing rows doesn't copy their messages.
     let id = computed(move || {
         item.with(|item| match item {
@@ -176,25 +187,23 @@ fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
         .on_mouse_leave(move |_: &MouseEvent| rows.leave(id()))
         .on_press(move |press: &PressEvent| {
             if let Some(id) = id() {
-                open(id);
+                open(w, id);
                 if press.clicks == 2 {
-                    edit_selected_draft();
+                    edit_selected_draft(w);
                 }
             }
         })
 }
 
 fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
+    let w = rows.w;
     // Only a change of the list's shape makes the row again, not each selection.
-    let list_open = computed(list_open);
+    let list_open = computed(move || list_open(w));
     let message = computed(move || match item.get() {
         Some(Line::Row(Row::Message(m))) => Some(m),
         _ => None,
     });
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
-    let field = move |f: fn(&MessageSummary) -> String| {
-        move || message.with(|m| m.as_ref().map(f).unwrap_or_default())
-    };
     let unread =
         move || message.with(|m| m.as_ref().is_some_and(|m| !m.flags.contains(Flags::SEEN)));
     let weight = move || {
@@ -209,17 +218,19 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         id.is_some() && rows.hovered() == id.map(RowId::Message)
     };
     let who = move || {
-        text(field(|m| format::sender(&m.from).to_owned()))
+        text(field(message, |m| format::sender(&m.from).to_owned()))
             .number_of_lines(1)
             .text_sm()
     };
     let subject = move || {
-        text(field(|m| format::subject(m.subject.as_deref()).to_owned()))
-            .number_of_lines(1)
-            .text_sm()
+        text(field(message, |m| {
+            format::subject(m.subject.as_deref()).to_owned()
+        }))
+        .number_of_lines(1)
+        .text_sm()
     };
     let time = move || {
-        text(field(|m| format::time(m.date, &clock())))
+        text(field(message, move |m| format::time(m.date, &clock(w))))
             .text_xs()
             .flex_shrink_0()
             .text_color(move || theme().muted_foreground)
@@ -230,7 +241,7 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         .label(move || {
             SharedString::from(message.with(|m| {
                 m.as_ref()
-                    .map(|m| list::message_label(m, &rows.label_names(m), &clock()))
+                    .map(|m| list::message_label(m, &rows.label_names(m), &clock(w)))
                     .unwrap_or_default()
             }))
         })
@@ -308,13 +319,14 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                     // The commands, within reach of the pointer: the message isn't open.
                     .child(when(hovered, move || {
                         commands::buttons(
+                            w,
                             move || message.with(|m| m.iter().cloned().collect()),
                             Size::Row,
                         )
                     }))
                     .child(view().flex_1())
                     .child(when(hovered, move || {
-                        text(field(list::recipients))
+                        text(field(message, list::recipients))
                             .number_of_lines(1)
                             .max_w(px(256.0))
                             .text_xs()
@@ -328,8 +340,9 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
 }
 
 /// The names of all the message's user labels, as the reading pane shows them.
-pub fn user_label_names(message: &MessageSummary) -> Vec<String> {
-    local::<LabelNames>().with(|l| list::label_names(&l.0, message, None))
+pub fn user_label_names(w: Window, message: &MessageSummary) -> Vec<String> {
+    w.local::<LabelNames>()
+        .with(|l| list::label_names(&l.0, message, None))
 }
 
 /// What follows the subject: the labels, the paper clip, the flag.
@@ -384,6 +397,7 @@ pub fn avatar_color(seed: &str) -> AdaptiveColor {
 /// The sender's initial on their hue, or a check while the message is checked; pressing
 /// it checks or unchecks the message, not opening it as well.
 fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
+    let w = rows.w;
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
     let checked = move || {
         let id = id();
@@ -414,7 +428,7 @@ fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
         .label("Select")
         .on_press(move || {
             if let Some(id) = id() {
-                toggle_checked(id);
+                toggle_checked(w, id);
             }
         })
         .child(dynamic(move || {
@@ -439,30 +453,32 @@ fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
 }
 
 fn draft_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
+    let w = rows.w;
     // Only a change of the list's shape makes the row again, not each selection.
-    let list_open = computed(list_open);
+    let list_open = computed(move || list_open(w));
     let draft = computed(move || match item.get() {
         Some(Line::Row(Row::Draft(d))) => Some(d),
         _ => None,
     });
-    let field = move |f: fn(&catmail_core::DraftSummary) -> String| {
-        move || draft.with(|d| d.as_deref().map(f).unwrap_or_default())
-    };
     let who = move || {
-        text(field(list::draft_recipients))
+        text(field(draft, |d| list::draft_recipients(d)))
             .number_of_lines(1)
             .text_sm()
     };
     let subject = move || {
-        text(field(|d| format::subject(Some(&d.subject)).to_owned()))
-            .number_of_lines(1)
-            .text_sm()
+        text(field(draft, |d| {
+            format::subject(Some(&d.subject)).to_owned()
+        }))
+        .number_of_lines(1)
+        .text_sm()
     };
     let time = move || {
-        text(field(|d| format::time(Some(d.updated_at), &clock())))
-            .text_xs()
-            .flex_shrink_0()
-            .text_color(move || theme().muted_foreground)
+        text(field(draft, move |d| {
+            format::time(Some(d.updated_at), &clock(w))
+        }))
+        .text_xs()
+        .flex_shrink_0()
+        .text_color(move || theme().muted_foreground)
     };
     let clip = move || {
         when(
@@ -518,13 +534,11 @@ fn draft_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
 }
 
 fn outbox_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
+    let w = rows.w;
     let entry = computed(move || match item.get() {
         Some(Line::Row(Row::Outbox(e))) => Some(e),
         _ => None,
     });
-    let field = move |f: fn(&catmail_core::OutboxEntry) -> String| {
-        move || entry.with(|e| e.as_ref().map(f).unwrap_or_default())
-    };
     let severity = move || entry.with(|e| e.as_ref().and_then(|e| list::outbox_status(e).1));
     row_box(rows, item)
         .px(px(8.0))
@@ -535,31 +549,35 @@ fn outbox_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                 .flex_row()
                 .gap(px(8.0))
                 .child(
-                    text(field(|e| format::subject(Some(&e.subject)).to_owned()))
-                        .number_of_lines(1)
-                        .flex_1()
-                        .text_sm()
-                        .style_when(
-                            move || severity().is_some(),
-                            |s| s.font_weight(FontWeight::BOLD),
-                        )
-                        .text_color(move || theme().foreground),
+                    text(field(entry, |e| {
+                        format::subject(Some(&e.subject)).to_owned()
+                    }))
+                    .number_of_lines(1)
+                    .flex_1()
+                    .text_sm()
+                    .style_when(
+                        move || severity().is_some(),
+                        |s| s.font_weight(FontWeight::BOLD),
+                    )
+                    .text_color(move || theme().foreground),
                 )
                 .child(
-                    text(field(|e| format::time(Some(e.created_at), &clock())))
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground),
+                    text(field(entry, move |e| {
+                        format::time(Some(e.created_at), &clock(w))
+                    }))
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground),
                 ),
         )
         .child(
-            text(field(|e| format!("To {}", e.recipients.join(", "))))
+            text(field(entry, |e| format!("To {}", e.recipients.join(", "))))
                 .number_of_lines(1)
                 .text_xs()
                 .text_color(move || theme().muted_foreground),
         )
         .child(
             view().flex_row().child(
-                text(field(|e| list::outbox_status(e).0.to_owned()))
+                text(field(entry, |e| list::outbox_status(e).0.to_owned()))
                     .px(px(6.0))
                     .rounded(px(4.0))
                     .text_xs()

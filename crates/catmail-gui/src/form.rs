@@ -14,8 +14,7 @@ use nsh_core::prelude::*;
 
 use crate::buttons::spinner;
 use crate::icons::{Icon, icon};
-use crate::shell::local;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::shell::theme::SelectableText as _;
 
 pub const PADDING: f32 = 24.0;
@@ -25,8 +24,8 @@ pub const PADDING: f32 = 24.0;
 struct OpenDialogs(u32);
 
 /// Counts the dialog being built as open over the window until it is gone.
-pub fn count_as_open() {
-    let open = local::<OpenDialogs>();
+pub fn count_as_open(w: Window) {
+    let open = w.local::<OpenDialogs>();
     open.update(|o| o.0 += 1);
     // Not once the window is gone, with the dialog open: its state went first.
     cleanup(move || {
@@ -39,9 +38,9 @@ pub fn count_as_open() {
 /// Binds the keys `bind` binds while no dialog is open over the window. The window's
 /// keys come before a dialog's and the focus isn't kept in it: bound all along, the
 /// list's would act on the messages behind a dialog, and Escape wouldn't reach it.
-pub fn keys_without_dialog(bind: impl Fn() + 'static) {
+pub fn keys_without_dialog(w: Window, bind: impl Fn() + 'static) {
     effect(move || {
-        if local::<OpenDialogs>().with(|o| o.0 == 0) {
+        if w.local::<OpenDialogs>().with(|o| o.0 == 0) {
             untracked(&bind);
         }
     });
@@ -51,11 +50,12 @@ pub fn keys_without_dialog(bind: impl Fn() + 'static) {
 /// does (a press on the dimmed window does nothing: nsh leaves a backdrop the app draws
 /// to the app).
 pub fn modal(
+    w: Window,
     width: f32,
     cancel: impl Fn() + 'static,
     content: impl IntoElement,
 ) -> impl IntoElement {
-    count_as_open();
+    count_as_open(w);
     dialog()
         .animation(ModalAnimation::Fade)
         .on_cancel(cancel)
@@ -269,6 +269,7 @@ pub fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoEl
 /// (a section of Settings, closed) is gone when the request ends: nothing is shown, and
 /// `done` doesn't run.
 pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
+    w: Window,
     submission: Signal<Submission>,
     request: Result<LocalBoxFuture<'static, Result<T, E>>, &'static str>,
     done: impl FnOnce(T) + 'static,
@@ -276,7 +277,7 @@ pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
     let Some(request) = change(submission, |s| s.begin(request)) else {
         return;
     };
-    in_view(async move {
+    w.spawn(async move {
         let result = request.await;
         // Its signals went with the form.
         if submission.try_get().is_none() {
@@ -312,9 +313,9 @@ pub fn confirmed(confirm: Confirm) -> impl Future<Output = bool> {
 }
 
 /// Asks first, then does `go`: what can't be undone.
-pub fn confirm_then(confirm: Confirm, go: impl FnOnce() + 'static) {
+pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
     let answer = confirmed(confirm);
-    in_view(async move {
+    w.spawn(async move {
         if answer.await {
             go();
         }
@@ -341,28 +342,28 @@ pub struct NameRequest {
 #[derive(Clone, Default)]
 struct NameDialog(Option<NameRequest>);
 
-pub fn ask_name(request: NameRequest) {
-    local::<NameDialog>().set(NameDialog(Some(request)));
+pub fn ask_name(w: Window, request: NameRequest) {
+    w.local::<NameDialog>().set(NameDialog(Some(request)));
 }
 
-pub fn asking_name() -> bool {
-    local::<NameDialog>().with_untracked(|n| n.0.is_some())
+pub fn asking_name(w: Window) -> bool {
+    w.local::<NameDialog>().with_untracked(|n| n.0.is_some())
 }
 
-fn close_name_dialog() {
-    local::<NameDialog>().set(NameDialog(None));
+fn close_name_dialog(w: Window) {
+    w.local::<NameDialog>().set(NameDialog(None));
 }
 
 /// The name dialog, while one is asked for: it stays open until the engine has made the
 /// change (on the server, which it does at once), and says why if it couldn't.
-pub fn name_dialog() -> impl IntoElement {
-    dynamic(move || match local::<NameDialog>().get().0 {
-        Some(request) => name_form(request).into_element(),
+pub fn name_dialog(w: Window) -> impl IntoElement {
+    dynamic(move || match w.local::<NameDialog>().get().0 {
+        Some(request) => name_form(w, request).into_element(),
         None => view().into_element(),
     })
 }
 
-fn name_form(request: NameRequest) -> impl IntoElement {
+fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let value = signal(request.name.clone());
     let submission = signal(Submission::new(request.what));
     let busy = move || submission.with(Submission::busy);
@@ -372,17 +373,18 @@ fn name_form(request: NameRequest) -> impl IntoElement {
         if !may_be_empty && name.trim().is_empty() {
             return;
         }
-        submit(submission, Ok(ask(name)), |()| close_name_dialog());
+        submit(w, submission, Ok(ask(name)), move |()| close_name_dialog(w));
     };
     let submit_ = Rc::new(submit_);
     let on_enter = submit_.clone();
     let cancel = move || {
         if !untracked(busy) {
-            close_name_dialog();
+            close_name_dialog(w);
         }
     };
     let length = request.name.chars().count() as u32;
     modal(
+        w,
         400.0,
         cancel,
         view()
@@ -435,20 +437,14 @@ mod tests {
     fn keys_unbind_while_any_dialog_is_open() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
-        let (_window, in_window) = create_root(|| {
-            crate::shell::locals::provide();
-            keys_without_dialog(bind);
-            crate::shell::locals::sharing()
+        let (_window, w) = create_root(|| {
+            let w = Window::for_test();
+            keys_without_dialog(w, bind);
+            w
         });
         assert!(bound());
 
-        let dialog = || {
-            let in_window = in_window.clone();
-            create_root(move || {
-                in_window();
-                count_as_open();
-            })
-        };
+        let dialog = || create_root(move || count_as_open(w));
         let (settings, ()) = dialog();
         assert!(!bound(), "bound behind the dialog");
         let (picker, ()) = dialog();

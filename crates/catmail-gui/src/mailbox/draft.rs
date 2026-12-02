@@ -17,29 +17,29 @@ use crate::icons::{Icon, icon};
 use crate::mailbox::compose;
 use crate::mailbox::list::back_button;
 use crate::mailbox::listing;
+use crate::shell::Window;
 use crate::shell::chrome;
-use crate::shell::tasks::in_view;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
 /// The pane, while a draft is selected.
-pub fn pane() -> impl IntoElement {
-    let draft = computed(listing::selected_draft);
+pub fn pane(w: Window) -> impl IntoElement {
+    let draft = computed(move || listing::selected_draft(w));
     view()
         .flex_1()
         .min_w(px(0.0))
-        .child(toolbar(draft))
+        .child(toolbar(w, draft))
         .child(dynamic(move || match draft.get() {
             Some(draft) => page(draft).into_element(),
             None => view().flex_1().into_element(),
         }))
 }
 
-fn toolbar(draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement {
+fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement {
     let id = move || draft.with(|d| d.as_ref().map(|d| d.id));
     chrome::toolbar()
         .gap(px(2.0))
-        .child(back_button())
+        .child(back_button(w))
         .child(separator(Size::Bar))
         .child(primary_button(
             Icon::PencilSquare,
@@ -48,7 +48,7 @@ fn toolbar(draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement {
             move || id().is_some(),
             move || {
                 if let Some(id) = untracked(id) {
-                    compose::open(ComposeFrom::Draft(id));
+                    compose::open(w, ComposeFrom::Draft(id));
                 }
             },
         ))
@@ -60,19 +60,19 @@ fn toolbar(draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement {
             Size::Bar,
             move || {
                 if let Some(draft) = draft.get_untracked() {
-                    confirm_delete(draft.id, Some(&draft.subject));
+                    confirm_delete(w, draft.id, Some(&draft.subject));
                 }
             },
         ))
 }
 
-fn confirm_delete(id: DraftId, subject: Option<&str>) {
+fn confirm_delete(w: Window, id: DraftId, subject: Option<&str>) {
     let answer = confirmed(draft_deletion(subject));
-    in_view(async move {
+    w.spawn(async move {
         if answer.await
             && let Err(e) = client().delete_draft(id).await
         {
-            report("Couldn't delete the draft", e);
+            report(w, "Couldn't delete the draft", e);
         }
     });
 }

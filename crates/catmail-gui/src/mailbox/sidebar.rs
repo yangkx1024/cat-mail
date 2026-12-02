@@ -31,8 +31,7 @@ use crate::mailbox::folder_commands::{folder_menu, rename_selected};
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
-use crate::shell::local;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::toast::report;
 use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
@@ -41,30 +40,30 @@ use crate::{form, shell::chrome, windows::settings};
 #[derive(Clone, Default)]
 struct Reads(Rc<RefCell<SidebarModel>>);
 
-fn reads() -> Rc<RefCell<SidebarModel>> {
-    local::<Reads>().with_untracked(|r| r.0.clone())
+fn reads(w: Window) -> Rc<RefCell<SidebarModel>> {
+    w.local::<Reads>().with_untracked(|r| r.0.clone())
 }
 
 /// Events were missed, a `DraftsChanged` among them maybe. Call it before reading the
 /// sidebar again (`SidebarModel::missed_events`).
-pub fn missed_events() {
-    reads().borrow_mut().missed_events();
+pub fn missed_events(w: Window) {
+    reads(w).borrow_mut().missed_events();
 }
 
 /// Reads the accounts, their folders, drafts and outbox again (one read at a time; one
 /// asked for meanwhile follows it).
-pub fn load() {
-    let reads = reads();
+pub fn load(w: Window) {
+    let reads = reads(w);
     let Some(read) = reads.borrow_mut().start_read() else {
         return;
     };
-    in_view(async move {
+    w.spawn(async move {
         let loaded = client().overview().await;
         let again = reads.borrow_mut().finish_read();
         match loaded {
             Ok(overviews) => {
-                let place = local::<SelectedPlace>().with_untracked(|p| p.0);
-                let loaded = local::<Accounts>().with_untracked(|shown| {
+                let place = w.local::<SelectedPlace>().with_untracked(|p| p.0);
+                let loaded = w.local::<Accounts>().with_untracked(|shown| {
                     let status = |id| client().account_status(id);
                     let shown = shown.0.as_deref();
                     reads
@@ -72,81 +71,81 @@ pub fn load() {
                         .loaded(read, overviews, status, shown, place)
                 });
                 if let Some(loaded) = loaded {
-                    show(loaded);
+                    show(w, loaded);
                 }
             }
-            Err(e) => report("Couldn't load folders", e),
+            Err(e) => report(w, "Couldn't load folders", e),
         }
         if again {
-            load();
+            load(w);
         }
     });
 }
 
-fn show(loaded: Loaded) {
-    local::<Accounts>().set(Accounts(Some(loaded.accounts)));
-    listing::set_labels();
+fn show(w: Window, loaded: Loaded) {
+    w.local::<Accounts>().set(Accounts(Some(loaded.accounts)));
+    listing::set_labels(w);
     match loaded.selection {
         Selection::Keep => {}
-        Selection::KeepAndRefresh => listing::refresh(),
-        Selection::Go(place) => select(place),
+        Selection::KeepAndRefresh => listing::refresh(w),
+        Selection::Go(place) => select(w, place),
     }
     if let Some(message) = loaded.reveal {
-        listing::reveal(message);
+        listing::reveal(w, message);
     }
     if loaded.compose {
-        compose::new_message();
+        compose::new_message(w);
     }
 }
 
 /// Goes to `to` if it is there, once the folders are read: where the main window was
 /// when it closed, or what a notification was about, which opens its message once the
 /// list has it.
-pub fn go_to(to: Destination) {
-    let Some((place, message)) = with_accounts(|a| reads().borrow_mut().go_to(to, a)) else {
+pub fn go_to(w: Window, to: Destination) {
+    let Some((place, message)) = with_accounts(w, |a| reads(w).borrow_mut().go_to(to, a)) else {
         return;
     };
-    select(Some(place));
+    select(w, Some(place));
     if let Some(message) = message {
-        listing::reveal(message);
+        listing::reveal(w, message);
     }
 }
 
 /// A new message, from the account shown, once the folders are read.
-pub fn compose() {
-    if reads().borrow_mut().compose() {
-        compose::new_message();
+pub fn compose(w: Window) {
+    if reads(w).borrow_mut().compose() {
+        compose::new_message(w);
     }
 }
 
 /// Every pause in typing saves a draft: only the account's draft count can have changed,
 /// so only that is read again.
-pub fn count_drafts(account: AccountId) {
-    let change = reads().borrow_mut().drafts_changed(account);
-    in_view(async move {
+pub fn count_drafts(w: Window, account: AccountId) {
+    let change = reads(w).borrow_mut().drafts_changed(account);
+    w.spawn(async move {
         let counted = client().count_drafts(account).await;
-        if !reads().borrow().is_latest_count(account, change) {
+        if !reads(w).borrow().is_latest_count(account, change) {
             return; // A later count is on its way.
         }
         match counted {
-            Ok(drafts) => update_account(account, |entry| entry.drafts = drafts),
+            Ok(drafts) => update_account(w, account, |entry| entry.drafts = drafts),
             // No later count would put it right: the sidebar's read counts the drafts
             // too, and says so if it fails as well.
             Err(e) => {
                 tracing::warn!(%account, error = %e, "couldn't count the drafts");
-                load();
+                load(w);
             }
         }
     });
 }
 
-pub fn status_changed(account: AccountId) {
+pub fn status_changed(w: Window, account: AccountId) {
     let status = client().account_status(account);
-    update_account(account, |entry| entry.status = status);
+    update_account(w, account, |entry| entry.status = status);
 }
 
-fn update_account(account: AccountId, change: impl FnOnce(&mut AccountEntry)) {
-    let accounts = local::<Accounts>();
+fn update_account(w: Window, account: AccountId, change: impl FnOnce(&mut AccountEntry)) {
+    let accounts = w.local::<Accounts>();
     let shown = |a: &Accounts| {
         a.0.iter()
             .flatten()
@@ -174,25 +173,27 @@ fn update_account(account: AccountId, change: impl FnOnce(&mut AccountEntry)) {
 
 /// Selects `place`, unfolding its account, and syncs the folders it shows that weren't
 /// synced lately: background sync keeps only INBOX current.
-pub fn select(place: Option<Place>) {
-    let selected = local::<SelectedPlace>();
+pub fn select(w: Window, place: Option<Place>) {
+    let selected = w.local::<SelectedPlace>();
     if selected.with_untracked(|p| p.0) == place && place.is_some() {
         // Back from a search to the place it was made in: nothing follows the selection,
         // which didn't change.
-        if matches!(listing::source(), Some(Source::Search(_))) {
-            listing::clear_search();
-            listing::show(place.map(Place::source));
+        if matches!(listing::source(w), Some(Source::Search(_))) {
+            listing::clear_search(w);
+            listing::show(w, place.map(Place::source));
         }
         return;
     }
-    let account = local::<Accounts>()
+    let account = w
+        .local::<Accounts>()
         .with_untracked(|a| Some(place?.account_in(a.0.as_deref()?)?.account.id));
     if let Some(account) = account {
-        local::<Folds>().update(|f| f.set_account_open(account, true));
+        w.local::<Folds>()
+            .update(|f| f.set_account_open(account, true));
     }
     selected.set(SelectedPlace(place));
-    for folder in shown_folders() {
-        in_view(async move {
+    for folder in shown_folders(w) {
+        w.spawn(async move {
             let error = match client().sync_folder(folder, SYNC_ON_OPEN_AFTER).await {
                 Ok(report) => report.and_then(|r| r.error).map(|e| e.message),
                 Err(e) => Some(e.to_string()),
@@ -206,33 +207,41 @@ pub fn select(place: Option<Place>) {
 
 /// The folders whose messages the selected place lists: one, or for All Inboxes each
 /// account's INBOX; none for the drafts and the outbox. Untracked.
-pub fn shown_folders() -> Vec<FolderId> {
-    let place = local::<SelectedPlace>().with_untracked(|p| p.0);
+pub fn shown_folders(w: Window) -> Vec<FolderId> {
+    let place = w.local::<SelectedPlace>().with_untracked(|p| p.0);
     let Some(place) = place else {
         return Vec::new();
     };
-    with_accounts(|accounts| place.folders(accounts).iter().map(|f| f.id).collect())
+    with_accounts(w, |accounts| {
+        place.folders(accounts).iter().map(|f| f.id).collect()
+    })
 }
 
-fn toggle_folder(key: &str) {
-    local::<Folds>().update(|f| f.toggle_folder(key));
+fn toggle_folder(w: Window, key: &str) {
+    w.local::<Folds>().update(|f| f.toggle_folder(key));
 }
 
-pub fn sidebar() -> impl IntoElement {
+pub fn sidebar(w: Window) -> impl IntoElement {
     // `CATMAIL_GUI_UNFOLD` set opens every account, for looking at the places without a
     // mouse (screenshots).
     if std::env::var_os("CATMAIL_GUI_UNFOLD").is_some() {
-        local::<Folds>().update(|f| f.unfold_all = true);
+        w.local::<Folds>().update(|f| f.unfold_all = true);
     }
     let groups = computed(move || {
-        local::<Folds>().with(|folds| local::<Accounts>().with(|a| sidebar_groups(a.list(), folds)))
+        w.local::<Folds>().with(|folds| {
+            w.local::<Accounts>()
+                .with(|a| sidebar_groups(a.list(), folds))
+        })
     });
-    let note = computed(move || local::<Accounts>().with(|a| mailbox::connection_note(a.list())));
+    let note = computed(move || {
+        w.local::<Accounts>()
+            .with(|a| mailbox::connection_note(a.list()))
+    });
     let text_of_note =
         move || note.with(|n| n.as_ref().map(|n| n.text().to_owned()).unwrap_or_default());
     let sign_in_again =
         computed(move || note.with(|n| n.as_ref().and_then(ConnectionNote::sign_in_again)));
-    form::keys_without_dialog(|| on_key("F2", move |_| rename_selected()));
+    form::keys_without_dialog(w, move || on_key("F2", move |_| rename_selected(w)));
     // As wide as the pane it is in, which the user drags.
     view()
         .flex_1()
@@ -255,8 +264,8 @@ pub fn sidebar() -> impl IntoElement {
                     Icon::PencilSquare,
                     || "Compose".to_owned(),
                     || format!("Compose ({})", key_label("mod+n")),
-                    has_accounts,
-                    compose::new_message,
+                    move || has_accounts(w),
+                    move || compose::new_message(w),
                 )),
         )
         .child(
@@ -265,7 +274,7 @@ pub fn sidebar() -> impl IntoElement {
                 .child(view().px(px(12.0)).py(px(12.0)).child(each(
                     move || groups.get(),
                     |group| group.key.clone(),
-                    group,
+                    move |g, _| group(w, g),
                 ))),
         )
         .child(
@@ -280,7 +289,7 @@ pub fn sidebar() -> impl IntoElement {
                     || format!("Settings ({})", key_label("mod+,")),
                     || true,
                     Size::Bar,
-                    settings::open,
+                    move || settings::open(w),
                 ))
                 .child(
                     text(text_of_note)
@@ -298,26 +307,26 @@ pub fn sidebar() -> impl IntoElement {
                     move || {
                         text_button("Sign in again", true, move || {
                             if let Some(account) = sign_in_again.get_untracked() {
-                                login::sign_in_again(account);
+                                login::sign_in_again(w, account);
                             }
                         })
                     },
                 ))
-                .child(update_button()),
+                .child(update_button(w)),
         )
 }
 
 /// A group: an account's address 8 below the places above (the first has
 /// the section's title over it instead), its places 8 below it. Folding the account
 /// closes them up under the address; what follows moves up with them.
-fn group(group: ReadSignal<Group>, _ix: ReadSignal<usize>) -> AnyElement {
+fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
     let headed = group.with_untracked(|g| g.heading.is_some());
     let open = move || group.with(|g| g.heading.as_ref().is_none_or(|h| h.open));
     let places = view()
         .child(when(
             move || group.with(|g| !g.items.is_empty()),
             move || {
-                menu(move || group.with(|g| g.items.to_vec())).pt(px(if headed {
+                menu(w, move || group.with(|g| g.items.to_vec())).pt(px(if headed {
                     8.0
                 } else {
                     0.0
@@ -329,11 +338,11 @@ fn group(group: ReadSignal<Group>, _ix: ReadSignal<usize>) -> AnyElement {
             move || {
                 view()
                     .child(title("Labels"))
-                    .child(menu(move || group.with(|g| g.labels.to_vec())))
+                    .child(menu(w, move || group.with(|g| g.labels.to_vec())))
             },
         ));
     motion::fold(open)
-        .child(when(move || headed, move || heading(group)))
+        .child(when(move || headed, move || heading(w, group)))
         .content(places)
         .into_element()
 }
@@ -346,13 +355,15 @@ fn title(label: &'static str) -> View {
     )
 }
 
-fn menu(items: impl Fn() -> Vec<Item> + 'static) -> View {
-    view()
-        .gap(px(8.0))
-        .child(each(items, |item| item.key.clone(), menu_entry))
+fn menu(w: Window, items: impl Fn() -> Vec<Item> + 'static) -> View {
+    view().gap(px(8.0)).child(each(
+        items,
+        |item| item.key.clone(),
+        move |item, _| menu_entry(w, item),
+    ))
 }
 
-fn heading(group: ReadSignal<Group>) -> View {
+fn heading(w: Window, group: ReadSignal<Group>) -> View {
     let heading =
         move |f: fn(&Heading) -> bool| move || group.with(|g| g.heading.as_ref().is_some_and(f));
     let account = move || group.with(|g| g.heading.as_ref().map(|h| h.account));
@@ -362,7 +373,8 @@ fn heading(group: ReadSignal<Group>) -> View {
     let toggle = move || {
         if let Some(account) = account() {
             let open = !open();
-            local::<Folds>().update(|f| f.set_account_open(account, open));
+            w.local::<Folds>()
+                .update(|f| f.set_account_open(account, open));
         }
     };
     view()
@@ -382,7 +394,7 @@ fn heading(group: ReadSignal<Group>) -> View {
                 .on_press(toggle)
                 .on_context_menu(move |_: &ContextMenuEvent| {
                     if let Some(account) = account() {
-                        folder_menu(account, None);
+                        folder_menu(w, account, None);
                     }
                 })
                 .child(
@@ -429,7 +441,7 @@ fn heading(group: ReadSignal<Group>) -> View {
 
 /// An item and, while it is open, its subfolders: 4 apart in a list with a line down
 /// its left, which close up under it as it folds.
-fn menu_entry(item: ReadSignal<Item>, _ix: ReadSignal<usize>) -> AnyElement {
+fn menu_entry(w: Window, item: ReadSignal<Item>) -> AnyElement {
     let subfolders = when(
         move || item.with(|i| !i.children.is_empty()),
         move || {
@@ -443,21 +455,21 @@ fn menu_entry(item: ReadSignal<Item>, _ix: ReadSignal<usize>) -> AnyElement {
                 .child(each(
                     move || item.with(|i| i.children.to_vec()),
                     |item| item.key.clone(),
-                    menu_entry,
+                    move |item, _| menu_entry(w, item),
                 ))
         },
     );
     motion::fold(move || item.with(|i| i.open == Some(true)))
-        .child(place_row(item))
+        .child(place_row(w, item))
         .content(subfolders)
         .into_element()
 }
 
-fn place_row(item: ReadSignal<Item>) -> View {
+fn place_row(w: Window, item: ReadSignal<Item>) -> View {
     let place = move || item.with(|i| i.place);
     let selected = move || {
         let place = place();
-        place.is_some() && local::<SelectedPlace>().with(|p| p.0) == place
+        place.is_some() && w.local::<SelectedPlace>().with(|p| p.0) == place
     };
     let open = move || item.with(|i| i.open == Some(true));
     menu_item(
@@ -468,17 +480,17 @@ fn place_row(item: ReadSignal<Item>) -> View {
     // A press selects the folder; a double press folds it too, as its chevron does.
     .on_press(move |press: &PressEvent| {
         if let Some(place) = place() {
-            select(Some(place));
+            select(w, Some(place));
         }
         if press.clicks == 2 && item.with_untracked(|i| i.open.is_some()) {
-            toggle_folder(&item.with_untracked(|i| i.key.clone()));
+            toggle_folder(w, &item.with_untracked(|i| i.key.clone()));
         }
     })
     .on_context_menu(move |_: &ContextMenuEvent| {
         let (account, folder) = item.with(|i| (i.account, i.folder));
         // Drafts, the outbox and All Inboxes aren't folders to make in or change.
         if let (Some(account), Some(folder)) = (account, folder) {
-            folder_menu(account, Some(folder));
+            folder_menu(w, account, Some(folder));
         }
     })
     .child(when(
@@ -509,7 +521,7 @@ fn place_row(item: ReadSignal<Item>) -> View {
                     }
                 },
                 Size::Row,
-                move || toggle_folder(&item.with_untracked(|i| i.key.clone())),
+                move || toggle_folder(w, &item.with_untracked(|i| i.key.clone())),
             )
             .mr(px(-4.0))
         },

@@ -22,7 +22,7 @@ use crate::buttons::{Size, icon_button, menu_item};
 use crate::form::{self, modal};
 use crate::icons::Icon;
 use crate::shell;
-use crate::shell::local;
+use crate::shell::Window;
 use crate::shell::tasks::off_thread;
 use crate::toast::report;
 
@@ -34,26 +34,26 @@ pub struct Prefs(pub Settings);
 
 /// Follows the settings in this window, for what shows them (the app's root sets the
 /// appearance). For every window's root.
-pub fn follow() {
+pub fn follow(w: Window) {
     // Read and followed at once: a change from another window meanwhile isn't missed.
     let (now, mut changes) = shell::follow_settings();
-    local::<Prefs>().set(Prefs(now));
+    w.local::<Prefs>().set(Prefs(now));
     spawn(async move {
         while let Some(settings) = changes.next().await {
-            local::<Prefs>().set(Prefs(settings));
+            w.local::<Prefs>().set(Prefs(settings));
         }
     });
 }
 
-fn prefs<R>(f: impl FnOnce(&Settings) -> R) -> R {
-    local::<Prefs>().with(|p| f(&p.0))
+fn prefs<R>(w: Window, f: impl FnOnce(&Settings) -> R) -> R {
+    w.local::<Prefs>().with(|p| f(&p.0))
 }
 
 /// Ctrl + and Ctrl − change the text size anywhere, Ctrl 0 puts it back;
 /// in the mailbox, Ctrl+, opens the dialog.
-pub fn bind_keys(mailbox: bool) {
+pub fn bind_keys(w: Window, mailbox: bool) {
     if mailbox {
-        on_key("mod+,", |_| open());
+        on_key("mod+,", move |_| open(w));
     }
     for key in ["mod+=", "mod+plus", "mod+shift+="] {
         on_key(key, |_| step_text_size(1));
@@ -71,12 +71,12 @@ fn step_text_size(step: isize) {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct SettingsOpen(bool);
 
-pub fn open() {
-    local::<SettingsOpen>().set(SettingsOpen(true));
+pub fn open(w: Window) {
+    w.local::<SettingsOpen>().set(SettingsOpen(true));
 }
 
-pub fn close() {
-    local::<SettingsOpen>().set(SettingsOpen(false));
+pub fn close(w: Window) {
+    w.local::<SettingsOpen>().set(SettingsOpen(false));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,11 +98,14 @@ impl Section {
     ];
 }
 
-pub fn dialog() -> impl IntoElement {
-    when(move || local::<SettingsOpen>().get().0, settings_dialog)
+pub fn dialog(w: Window) -> impl IntoElement {
+    when(
+        move || w.local::<SettingsOpen>().get().0,
+        move || settings_dialog(w),
+    )
 }
 
-fn settings_dialog() -> impl IntoElement {
+fn settings_dialog(w: Window) -> impl IntoElement {
     // `CATMAIL_GUI_SETTINGS=appearance` (or `accounts`, `reading`, `agents`) shows that section
     // first, for looking at it without a mouse (screenshots).
     let first = match std::env::var("CATMAIL_GUI_SETTINGS").as_deref() {
@@ -134,16 +137,17 @@ fn settings_dialog() -> impl IntoElement {
     let content = dynamic(move || {
         let which = section.get();
         untracked(|| match which {
-            Section::General => general().into_element(),
-            Section::Appearance => appearance::appearance().into_element(),
-            Section::Accounts => accounts_section().into_element(),
-            Section::Reading => reading::reading().into_element(),
-            Section::Agents => agents::agents().into_element(),
+            Section::General => general(w).into_element(),
+            Section::Appearance => appearance::appearance(w).into_element(),
+            Section::Accounts => accounts_section(w).into_element(),
+            Section::Reading => reading::reading(w).into_element(),
+            Section::Agents => agents::agents(w).into_element(),
         })
     });
     modal(
+        w,
         800.0,
-        close,
+        move || close(w),
         view()
             .gap(px(16.0))
             .child(
@@ -159,7 +163,7 @@ fn settings_dialog() -> impl IntoElement {
                             || "Close".to_owned(),
                             || true,
                             Size::Bar,
-                            close,
+                            move || close(w),
                         )
                         .my(px(-8.0)),
                     ),
@@ -207,20 +211,20 @@ fn toggle(
 
 /// Whether the app opens at login, keeps running once its windows are closed, and tells
 /// about new mail.
-fn general() -> impl IntoElement {
+fn general(w: Window) -> impl IntoElement {
     let at_login = autostart::available(shell::config_dir().as_deref());
     view()
         .gap(px(16.0))
         .child(section_title("General"))
-        .child(when(move || at_login, open_at_login))
+        .child(when(move || at_login, move || open_at_login(w)))
         .child(toggle(
             "Keep running after the window is closed",
-            move || prefs(|s| s.keep_running),
+            move || prefs(w, |s| s.keep_running),
             |on| shell::update_settings(|s| s.keep_running = on),
         ))
         .child(toggle(
             "Notify about new mail",
-            move || prefs(|s| s.notify_new_mail),
+            move || prefs(w, |s| s.notify_new_mail),
             |on| shell::update_settings(|s| s.notify_new_mail = on),
         ))
 }
@@ -229,7 +233,7 @@ fn general() -> impl IntoElement {
 /// changed it since. The switch takes no presses while the system answers: its answer
 /// can't be foretold (it may need approval), and two presses could finish in either
 /// order.
-fn open_at_login() -> impl IntoElement {
+fn open_at_login(w: Window) -> impl IntoElement {
     let config = shell::config_dir();
     let on = signal(false);
     let busy = signal(true);
@@ -252,7 +256,7 @@ fn open_at_login() -> impl IntoElement {
                 if let Some((now, done)) = off_thread(change).await {
                     on.set(now == State::On);
                     if let Err(e) = done {
-                        report("Couldn't change opening at login", e);
+                        report(w, "Couldn't change opening at login", e);
                     }
                 }
                 busy.set(false);

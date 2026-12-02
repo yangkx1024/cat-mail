@@ -24,8 +24,9 @@ use crate::buttons::{Size, busy_note, icon_button};
 use crate::engine::client;
 use crate::form::{self, change, field, modal, text_input};
 use crate::icons::{Icon, icon};
+use crate::shell::chrome;
 use crate::shell::theme::SelectableText as _;
-use crate::shell::{chrome, local};
+use crate::shell::{Scope, Window};
 
 #[derive(Clone, Copy)]
 struct LoginFields {
@@ -240,35 +241,37 @@ fn radio(
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct SignIn(pub Option<bool>);
 
-pub fn add_account(cancellable: bool) {
-    local::<SignIn>().set(SignIn(Some(cancellable)));
+pub fn add_account(w: Window, cancellable: bool) {
+    w.local::<SignIn>().set(SignIn(Some(cancellable)));
 }
 
-fn leave_sign_in_page() {
-    local::<SignIn>().set(SignIn(None));
+fn leave_sign_in_page(w: Window) {
+    w.local::<SignIn>().set(SignIn(None));
 }
 
 /// Signing in with a provider, from the page: its model, and the work it runs.
 #[derive(Clone, Copy)]
 struct Flow {
+    w: Window,
     page: Signal<SignInPage>,
     /// The browser waited for, or the account being added.
     running: Stored<Option<Spawned<()>>>,
     /// What signing in handed out, while the address to send as is chosen.
     grant: Stored<Option<OAuthGrant>>,
-    /// The page's owner, which the work runs under: leaving the page stops it (the
-    /// engine stops waiting for the browser), while a step's buttons, which go with the
-    /// step they change, don't.
-    owner: Stored<Owner>,
+    /// The page's, which the work runs in: leaving the page stops it (the engine stops
+    /// waiting for the browser), while a step's buttons, which go with the step they
+    /// change, don't.
+    scope: Scope,
 }
 
 impl Flow {
-    fn new() -> Self {
+    fn new(w: Window) -> Self {
         Self {
+            w,
             page: signal(SignInPage::new(client().oauth_providers())),
             running: stored(None),
             grant: stored(None),
-            owner: stored(Owner::current()),
+            scope: Scope::current(),
         }
     }
 
@@ -320,7 +323,7 @@ impl Flow {
             .await
         {
             // Background sync syncs it, as one added with a password.
-            Ok(_) => leave_sign_in_page(),
+            Ok(_) => leave_sign_in_page(self.w),
             Err(e) => self.failed(e),
         }
     }
@@ -338,7 +341,7 @@ impl Flow {
 
     fn run(self, work: impl Future<Output = ()> + 'static) {
         self.stop();
-        let task = self.owner.with(|owner| owner.run(|| spawn(work)));
+        let task = self.scope.spawn(work);
         self.running.with(|r| *r = Some(task));
     }
 
@@ -368,8 +371,8 @@ enum Out {
     Leave,
 }
 
-pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
-    let flow = Flow::new();
+pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
+    let flow = Flow::new(w);
     let page = flow.page();
     // A step's view is built again only when the step changes, not when the address
     // chosen does, say.
@@ -396,7 +399,7 @@ pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
             Size::Bar,
             move || match out.get_untracked() {
                 Some(Out::Back) => flow.back(),
-                Some(Out::Leave) => leave_sign_in_page(),
+                Some(Out::Leave) => leave_sign_in_page(w),
                 None => {}
             },
         )
@@ -435,7 +438,7 @@ pub fn sign_in_page(cancellable: bool) -> impl IntoElement {
                                         .items_center()
                                         .child(busy_note("Signing in to the mail servers…"))
                                         .into_element(),
-                                    Step::Password => password_form(submission).into_element(),
+                                    Step::Password => password_form(w, submission).into_element(),
                                 }
                             })),
                     ),
@@ -604,7 +607,7 @@ fn main_button(button: impl IntoElement) -> View {
 }
 
 /// The IMAP and SMTP form; `submission` its request.
-fn password_form(submission: Signal<Submission>) -> impl IntoElement {
+fn password_form(w: Window, submission: Signal<Submission>) -> impl IntoElement {
     let login = LoginFields::new(None);
     let imap = ServerFields::new(
         "Incoming mail (IMAP)",
@@ -630,7 +633,7 @@ fn password_form(submission: Signal<Submission>) -> impl IntoElement {
         });
         // Background sync syncs it: its folders and messages appear through the engine's
         // events, and how that goes in its status.
-        form::submit(submission, request, |_| leave_sign_in_page());
+        form::submit(w, submission, request, move |_| leave_sign_in_page(w));
     });
     let submit = sign_in.clone();
     view()
@@ -648,25 +651,26 @@ fn password_form(submission: Signal<Submission>) -> impl IntoElement {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct AddIdentity(Option<AccountId>);
 
-pub fn add_identity(account: AccountId) {
-    local::<AddIdentity>().set(AddIdentity(Some(account)));
+pub fn add_identity(w: Window, account: AccountId) {
+    w.local::<AddIdentity>().set(AddIdentity(Some(account)));
 }
 
-fn close_identity_form() {
-    local::<AddIdentity>().set(AddIdentity(None));
+fn close_identity_form(w: Window) {
+    w.local::<AddIdentity>().set(AddIdentity(None));
 }
 
 /// The form, over Settings, while it is open. The login is tried before the address is
 /// stored, as for an account; once it is, the form closes and the address is listed with
 /// the account when the sidebar reads it again.
-pub fn identity_dialog() -> impl IntoElement {
+pub fn identity_dialog(w: Window) -> impl IntoElement {
     dynamic(move || {
-        let Some(account) = local::<AddIdentity>().get().0 else {
+        let Some(account) = w.local::<AddIdentity>().get().0 else {
             return view().into_element();
         };
-        let entry = with_account(account, Clone::clone);
+        let entry = with_account(w, account, Clone::clone);
         match entry {
             Some(entry) => identity_form(
+                w,
                 account,
                 accounts::new_identity_title(&entry),
                 accounts::new_identity_name(&entry),
@@ -677,7 +681,12 @@ pub fn identity_dialog() -> impl IntoElement {
     })
 }
 
-fn identity_form(account: AccountId, title: String, name: Option<String>) -> impl IntoElement {
+fn identity_form(
+    w: Window,
+    account: AccountId,
+    title: String,
+    name: Option<String>,
+) -> impl IntoElement {
     let login = LoginFields::new(name);
     let smtp = ServerFields::new(
         "Outgoing mail (SMTP)",
@@ -699,15 +708,16 @@ fn identity_form(account: AccountId, title: String, name: Option<String>) -> imp
                     .await
             }) as futures_util::future::LocalBoxFuture<'static, _>
         });
-        form::submit(submission, request, |_| close_identity_form());
+        form::submit(w, submission, request, move |_| close_identity_form(w));
     });
     let cancel = move || {
         if !untracked(busy) {
-            close_identity_form();
+            close_identity_form(w);
         }
     };
     let submit = add.clone();
     modal(
+        w,
         512.0,
         cancel,
         view()
@@ -737,25 +747,25 @@ struct SignInAgain(Option<AccountId>);
 
 /// Signs `account` in to its provider again, in the browser, from a dialog that waits
 /// for it: its sign-in ended (`ServerProblem::needs_sign_in`).
-pub fn sign_in_again(account: AccountId) {
-    local::<SignInAgain>().set(SignInAgain(Some(account)));
+pub fn sign_in_again(w: Window, account: AccountId) {
+    w.local::<SignInAgain>().set(SignInAgain(Some(account)));
 }
 
-fn close_sign_in_again() {
-    local::<SignInAgain>().set(SignInAgain(None));
+fn close_sign_in_again(w: Window) {
+    w.local::<SignInAgain>().set(SignInAgain(None));
 }
 
-pub fn sign_in_again_dialog() -> impl IntoElement {
+pub fn sign_in_again_dialog(w: Window) -> impl IntoElement {
     dynamic(move || {
-        let Some(account) = local::<SignInAgain>().get().0 else {
+        let Some(account) = w.local::<SignInAgain>().get().0 else {
             return view().into_element();
         };
-        let found = with_account(account, |entry| {
+        let found = with_account(w, account, |entry| {
             (entry.account.email.clone(), entry.account.auth)
         });
         match found {
             Some((email, AccountAuth::OAuth(provider))) => {
-                again_form(account, email, provider).into_element()
+                again_form(w, account, email, provider).into_element()
             }
             _ => view().into_element(),
         }
@@ -764,10 +774,15 @@ pub fn sign_in_again_dialog() -> impl IntoElement {
 
 /// Opens the provider's page at once, and waits; failing, says why and can try again.
 /// Cancel, closing the dialog, stops waiting: the work is the dialog's.
-fn again_form(account: AccountId, email: String, provider: OAuthProvider) -> impl IntoElement {
+fn again_form(
+    w: Window,
+    account: AccountId,
+    email: String,
+    provider: OAuthProvider,
+) -> impl IntoElement {
     let submission = signal(Submission::new("sign in"));
     let busy = move || submission.with(Submission::busy);
-    let dialog = stored(Owner::current());
+    let dialog = Scope::current();
     let start = move || {
         if change(submission, |s| s.begin(Ok(()))).is_none() {
             return;
@@ -775,15 +790,16 @@ fn again_form(account: AccountId, email: String, provider: OAuthProvider) -> imp
         let work = async move {
             let result = signed_in_again(account).await;
             if change(submission, |s| s.ended(result)).is_some() {
-                close_sign_in_again();
+                close_sign_in_again(w);
             }
         };
-        drop(dialog.with(|dialog| dialog.run(|| spawn(work))));
+        dialog.spawn(work);
     };
     start();
     modal(
+        w,
         448.0,
-        close_sign_in_again,
+        move || close_sign_in_again(w),
         view()
             .gap(px(20.0))
             .child(form::title(login::sign_in_again_title(&email)))
@@ -791,7 +807,7 @@ fn again_form(account: AccountId, email: String, provider: OAuthProvider) -> imp
             .child(form::error(submission))
             .child(form::buttons(
                 Some(
-                    form::form_button("Cancel", false, || false, close_sign_in_again)
+                    form::form_button("Cancel", false, || false, move || close_sign_in_again(w))
                         .into_element(),
                 ),
                 Some(form::form_button("Sign in", true, busy, start).into_element()),

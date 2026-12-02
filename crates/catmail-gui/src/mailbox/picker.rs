@@ -17,7 +17,7 @@ use crate::buttons::{Size, icon_button};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::mailbox::listing;
-use crate::shell::local;
+use crate::shell::Window;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picking {
@@ -36,23 +36,25 @@ pub struct Picker {
 #[derive(Clone, Default)]
 struct OpenPicker(Option<Picker>);
 
-pub fn open_picker(picker: Picker) {
-    local::<OpenPicker>().set(OpenPicker(Some(picker)));
+pub fn open_picker(w: Window, picker: Picker) {
+    w.local::<OpenPicker>().set(OpenPicker(Some(picker)));
 }
 
-fn close_picker() {
-    local::<OpenPicker>().set(OpenPicker(None));
+fn close_picker(w: Window) {
+    w.local::<OpenPicker>().set(OpenPicker(None));
 }
 
 /// The picker, while one is open: filtered as you type, Enter or a click picks.
-pub fn picker() -> impl IntoElement {
-    dynamic(move || match local::<OpenPicker>().with(|p| p.0.clone()) {
-        Some(picker) => picker_dialog(picker).into_element(),
-        None => view().into_element(),
-    })
+pub fn picker(w: Window) -> impl IntoElement {
+    dynamic(
+        move || match w.local::<OpenPicker>().with(|p| p.0.clone()) {
+            Some(picker) => picker_dialog(w, picker).into_element(),
+            None => view().into_element(),
+        },
+    )
 }
 
-fn picker_dialog(picker: Picker) -> impl IntoElement {
+fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
     let Picker { kind, folders } = picker;
     let labels = match &kind {
         Picking::Labels(id) => Some(*id),
@@ -62,8 +64,8 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
         // Closes once the message isn't the one selected (in a label, taking it off the
         // label opens the next): it would change another.
         effect(move || {
-            if listing::selected_id() != Some(id) {
-                untracked(close_picker);
+            if listing::selected_id(w) != Some(id) {
+                untracked(move || close_picker(w));
             }
         });
     }
@@ -71,7 +73,7 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
     // elsewhere, shows too.
     let checked = computed(move || -> HashSet<FolderId> {
         match labels {
-            Some(id) => listing::message(id)
+            Some(id) => listing::message(w, id)
                 .map(|m| m.labels.into_iter().collect())
                 .unwrap_or_default(),
             None => HashSet::new(),
@@ -94,13 +96,11 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
     let pick = {
         let kind = kind.clone();
         move |folder: FolderId| match &*kind {
-            // Closing last: it disposes this handler's owner, and with it the window's
-            // state the move reads.
             Picking::Move(messages) => {
-                move_to(messages, folder);
-                close_picker();
+                move_to(w, messages, folder);
+                close_picker(w);
             }
-            Picking::Labels(id) => toggle_label(*id, folder),
+            Picking::Labels(id) => toggle_label(w, *id, folder),
         }
     };
     let pick = std::rc::Rc::new(pick);
@@ -180,10 +180,10 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
                 icon(|| Icon::Check, 16.0).text_color(move || theme().primary)
             }))
     };
-    form::count_as_open();
+    form::count_as_open(w);
     nsh_base::dialog()
         .animation(ModalAnimation::Fade)
-        .on_cancel(close_picker)
+        .on_cancel(move || close_picker(w))
         .child(
             view()
                 .flex_1()
@@ -218,7 +218,7 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
                                         || "Close".to_owned(),
                                         || true,
                                         Size::Row,
-                                        close_picker,
+                                        move || close_picker(w),
                                     )
                                     .my(px(-4.0)),
                                 ),
@@ -260,18 +260,19 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
 }
 
 /// Moves those of the messages, all of one account, that moving to `to` changes.
-fn move_to(messages: &[MessageSummary], to: FolderId) {
-    let source = listing::source();
-    listing::run_change(with_accounts(|a| {
-        commands::movable(messages, a, source.as_ref(), to)
-    }));
+fn move_to(w: Window, messages: &[MessageSummary], to: FolderId) {
+    let source = listing::source(w);
+    listing::run_change(
+        w,
+        with_accounts(w, |a| commands::movable(messages, a, source.as_ref(), to)),
+    );
 }
 
 /// Adds `label` to the message, the selected one, or takes it off, as it has it now.
 /// Off the label it is listed in, it leaves the list: on to the next one.
-fn toggle_label(id: MessageId, label: FolderId) {
-    let Some(message) = listing::selected_message().filter(|m| m.id == id) else {
+fn toggle_label(w: Window, id: MessageId, label: FolderId) {
+    let Some(message) = listing::selected_message(w).filter(|m| m.id == id) else {
         return;
     };
-    listing::run_change(commands::label_change(&message, label));
+    listing::run_change(w, commands::label_change(&message, label));
 }

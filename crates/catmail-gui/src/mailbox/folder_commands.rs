@@ -11,14 +11,13 @@ use crate::accounts::{Accounts, with_account};
 use crate::engine::client;
 use crate::form::{NameRequest, ask_name, asking_name, confirmed};
 use crate::mailbox::listing::SelectedPlace;
-use crate::shell::local;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::toast::report;
 
 /// The context menu of a folder (`None`: of the account's heading), with
 /// [`AccountEntry::folder_menu_entries`]. One left with nothing doesn't open.
-pub fn folder_menu(account: AccountId, folder: Option<FolderId>) {
-    let items = with_account(account, |entry| {
+pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
+    let items = with_account(w, account, |entry| {
         let mut items = Vec::new();
         for menu_entry in entry.folder_menu_entries(folder) {
             // Left out where it would come first.
@@ -27,7 +26,7 @@ pub fn folder_menu(account: AccountId, folder: Option<FolderId>) {
             }
             items.push(
                 MenuItem::new(entry.folder_menu_label(menu_entry))
-                    .on_select(move || run(account, menu_entry)),
+                    .on_select(move || run(w, account, menu_entry)),
             );
         }
         items
@@ -38,17 +37,21 @@ pub fn folder_menu(account: AccountId, folder: Option<FolderId>) {
     }
 }
 
-fn run(account: AccountId, entry: FolderMenuEntry) {
+fn run(w: Window, account: AccountId, entry: FolderMenuEntry) {
     match entry {
-        FolderMenuEntry::New(parent) => new_folder(account, parent),
-        FolderMenuEntry::Rename(id) => rename_folder(id),
-        FolderMenuEntry::Delete(id) => delete_folder(id),
+        FolderMenuEntry::New(parent) => new_folder(w, account, parent),
+        FolderMenuEntry::Rename(id) => rename_folder(w, id),
+        FolderMenuEntry::Delete(id) => delete_folder(w, id),
     }
 }
 
 /// The account the folder (a level that holds no messages too) is in.
-fn with_entry<R>(folder: FolderId, f: impl FnOnce(&AccountEntry) -> Option<R>) -> Option<R> {
-    local::<Accounts>().with_untracked(|a| {
+fn with_entry<R>(
+    w: Window,
+    folder: FolderId,
+    f: impl FnOnce(&AccountEntry) -> Option<R>,
+) -> Option<R> {
+    w.local::<Accounts>().with_untracked(|a| {
         let entry =
             a.0.as_ref()?
                 .iter()
@@ -57,70 +60,76 @@ fn with_entry<R>(folder: FolderId, f: impl FnOnce(&AccountEntry) -> Option<R>) -
     })
 }
 
-fn new_folder(account: AccountId, parent: Option<FolderId>) {
-    let title = with_account(account, |entry| entry.new_folder_title(parent));
+fn new_folder(w: Window, account: AccountId, parent: Option<FolderId>) {
+    let title = with_account(w, account, |entry| entry.new_folder_title(parent));
     if let Some(title) = title {
-        ask_name(NameRequest {
-            title,
-            name: String::new(),
-            placeholder: None,
-            ok: "Create",
-            what: "create it",
-            may_be_empty: false,
-            request: Rc::new(move |name| {
-                Box::pin(async move {
-                    client()
-                        .create_folder(account, parent, &name)
-                        .await
-                        .map(drop)
-                })
-            }),
-        });
+        ask_name(
+            w,
+            NameRequest {
+                title,
+                name: String::new(),
+                placeholder: None,
+                ok: "Create",
+                what: "create it",
+                may_be_empty: false,
+                request: Rc::new(move |name| {
+                    Box::pin(async move {
+                        client()
+                            .create_folder(account, parent, &name)
+                            .await
+                            .map(drop)
+                    })
+                }),
+            },
+        );
     }
 }
 
-fn rename_folder(id: FolderId) {
-    let name = with_entry(id, |entry| {
+fn rename_folder(w: Window, id: FolderId) {
+    let name = with_entry(w, id, |entry| {
         Some(entry.changeable_folder(id)?.leaf_name().to_owned())
     });
     if let Some(name) = name {
-        ask_name(NameRequest {
-            title: format!("Rename “{name}”"),
-            name,
-            placeholder: None,
-            ok: "Rename",
-            what: "rename it",
-            may_be_empty: false,
-            request: Rc::new(move |name| {
-                Box::pin(async move { client().rename_folder(id, &name).await.map(drop) })
-            }),
-        });
+        ask_name(
+            w,
+            NameRequest {
+                title: format!("Rename “{name}”"),
+                name,
+                placeholder: None,
+                ok: "Rename",
+                what: "rename it",
+                may_be_empty: false,
+                request: Rc::new(move |name| {
+                    Box::pin(async move { client().rename_folder(id, &name).await.map(drop) })
+                }),
+            },
+        );
     }
 }
 
 /// F2: renames the folder the sidebar has selected, if the user may.
-pub fn rename_selected() {
-    if asking_name() {
+pub fn rename_selected(w: Window) {
+    if asking_name(w) {
         return;
     }
-    if let Some(Place::Folder(id)) = local::<SelectedPlace>().with_untracked(|p| p.0) {
-        rename_folder(id);
+    if let Some(Place::Folder(id)) = w.local::<SelectedPlace>().with_untracked(|p| p.0) {
+        rename_folder(w, id);
     }
 }
 
 /// Deletes the folder, the folders in it and their messages once the user confirms: it
 /// can't be undone. A Gmail label only comes off its messages.
-fn delete_folder(id: FolderId) {
-    let Some(deletion) = with_entry(id, |entry| entry.folder_deletion(id)) else {
+fn delete_folder(w: Window, id: FolderId) {
+    let Some(deletion) = with_entry(w, id, |entry| entry.folder_deletion(id)) else {
         return;
     };
     let answer = confirmed(deletion.confirm);
-    in_view(async move {
+    w.spawn(async move {
         if !answer.await {
             return;
         }
         if let Err(e) = client().delete_folder(id).await {
-            report(&format!("Couldn't {}", deletion.what), e);
+            report(w, &format!("Couldn't {}", deletion.what), e);
         }
     });
 }
