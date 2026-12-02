@@ -101,7 +101,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     let builder = builder.resident();
     let hidden = std::env::args_os().skip(1).any(|arg| arg == "--background");
     let parts = shell::Parts {
-        main_window: || nsh_core::prelude::IntoElement::into_element(mailbox::window()),
+        main_window: |w| nsh_core::prelude::IntoElement::into_element(mailbox::window(w)),
         // On the UI thread, nsh's, as soon as it runs. Updates are watched with the engine
         // open or not.
         started: || {

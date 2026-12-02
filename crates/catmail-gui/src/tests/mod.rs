@@ -214,7 +214,9 @@ impl TestMail {
         // The main window and what a notification's press does; nothing outside the windows
         // follows the engine.
         let parts = crate::shell::Parts {
-            main_window: || nsh_core::prelude::IntoElement::into_element(crate::mailbox::window()),
+            main_window: |w| {
+                nsh_core::prelude::IntoElement::into_element(crate::mailbox::window(w))
+            },
             started: || {},
             engine_opened: || {},
             engine_opened_in_app: || {},
@@ -311,4 +313,40 @@ pub fn compose(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
         .wait_for_within(&composer.at("label:To"), WAIT)
         .unwrap();
     composer
+}
+
+/// A reply to "Lunch on Friday", opened from the reader.
+pub fn reply(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
+    open_message(&mut desktop.app, "Lunch on Friday");
+    desktop.app.press(&main.at("label:Reply")).unwrap();
+    let composer = desktop.window("Re: Lunch on Friday");
+    desktop
+        .app
+        .wait_for_within(&composer.at("label:To"), WAIT)
+        .unwrap();
+    composer
+}
+
+/// `composer` closed, and its draft `subject` opened again from Drafts.
+pub fn reopen_draft(
+    desktop: &mut Desktop,
+    main: &TestWindow,
+    composer: &TestWindow,
+    subject: &str,
+) -> TestWindow {
+    desktop.close(composer);
+    desktop.wait_closed(composer);
+    let app = &mut desktop.app;
+    app.press(&main.at("Drafts")).unwrap();
+    app.wait_for_within(&main.at(subject), WAIT).unwrap();
+    app.press(&main.at(subject)).unwrap();
+    // The draft's pane slides in as the selection changes, not at once.
+    app.wait_for_within(&main.at("label:Edit"), WAIT).unwrap();
+    app.press(&main.at("Edit")).unwrap();
+    let again = desktop.window(subject);
+    desktop
+        .app
+        .wait_for_within(&again.at("label:Send"), WAIT)
+        .unwrap();
+    again
 }

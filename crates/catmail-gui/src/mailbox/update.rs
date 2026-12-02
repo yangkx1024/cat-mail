@@ -8,16 +8,17 @@ use nsh_core::prelude::*;
 
 use crate::buttons::busy_labelled_button;
 use crate::icons::Icon;
+use crate::shell::Window;
 use crate::system::update;
 use crate::toast::{Level, notify};
 
-pub fn update_button() -> impl IntoElement {
+pub fn update_button(w: Window) -> impl IntoElement {
     let (now, mut changes) = update::follow();
     let shown = signal(now);
     spawn(async move {
         while let Some(now) = changes.next().await {
             if let Some(Update::Failed(why)) = &now {
-                notify(Level::Error, why.to_string());
+                notify(w, Level::Error, why.to_string());
             }
             shown.set(now);
         }
@@ -42,7 +43,7 @@ pub fn update_button() -> impl IntoElement {
                 move || {
                     if restart.get_untracked() {
                         if let Err(why) = update::restart() {
-                            notify(Level::Error, why.to_string());
+                            notify(w, Level::Error, why.to_string());
                         }
                     } else {
                         update::install();

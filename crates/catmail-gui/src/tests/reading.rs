@@ -234,3 +234,46 @@ fn shows_the_remote_images_asked_for() {
     // still shown.
     app.wait_for_gone("label:Show remote images", WAIT).unwrap();
 }
+
+/// The heading's buttons go with the last message checked, while their press runs.
+#[test]
+fn archives_the_messages_checked_from_the_heading() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    app.press("label:Select >> nth=0").unwrap();
+    app.press("label:Select >> nth=1").unwrap();
+    app.press("label:Archive").unwrap();
+    wait_until("the server archived them", || {
+        mail.on_server("Archive").len() == 2
+    });
+}
+
+#[test]
+fn deletes_the_messages_checked_from_the_heading() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    app.press("label:Select >> nth=0").unwrap();
+    app.press("label:Delete").unwrap();
+    wait_until("the server has it in Trash", || {
+        mail.on_server("Trash").len() == 1
+    });
+}
+
+#[test]
+fn clearing_the_search_shows_the_place_again() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    app.type_text("label:Search", "Quarterly").unwrap();
+    app.wait_for_gone("Lunch on Friday", WAIT).unwrap();
+    app.press("label:Clear search").unwrap();
+    app.wait_for_within("Lunch on Friday", WAIT).unwrap();
+}

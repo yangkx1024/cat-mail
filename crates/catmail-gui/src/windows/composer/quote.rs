@@ -17,11 +17,11 @@ use nsh_core::prelude::*;
 use crate::buttons::{Size, fold_button, icon_button};
 use crate::form::fact;
 use crate::icons::Icon;
-use crate::shell::local;
+use crate::shell::Window;
 use crate::shell::tasks::off_thread;
 use crate::web;
 
-use super::{changed, ending, in_window, rich, text_changed};
+use super::{changed, ending, rich, text_changed};
 
 #[derive(Clone, Default)]
 struct Quoting {
@@ -38,7 +38,7 @@ struct Quoting {
     remote: RemoteImages,
 }
 
-pub(super) fn start(opening: &Opening) {
+pub(super) fn start(w: Window, opening: &Opening) {
     let quote = opening.draft.content.quote.clone().map(Rc::new);
     let shown = quote
         .as_ref()
@@ -55,7 +55,7 @@ pub(super) fn start(opening: &Opening) {
             Some((id.clone(), path.to_path_buf(), a.mime_type.clone()))
         })
         .collect();
-    local::<Quoting>().set(Quoting {
+    w.local::<Quoting>().set(Quoting {
         quote,
         images,
         ..Quoting::default()
@@ -63,12 +63,12 @@ pub(super) fn start(opening: &Opening) {
 }
 
 /// The draft keeps its quote: it hasn't been taken out.
-pub(super) fn quoted() -> bool {
-    local::<Quoting>().with_untracked(|q| q.quote.is_some())
+pub(super) fn quoted(w: Window) -> bool {
+    w.local::<Quoting>().with_untracked(|q| q.quote.is_some())
 }
 
-fn toggle() {
-    local::<Quoting>().update(|q| {
+fn toggle(w: Window) {
+    w.local::<Quoting>().update(|q| {
         q.expanded = !q.expanded;
         q.made |= q.expanded;
     });
@@ -76,34 +76,34 @@ fn toggle() {
 
 /// Takes the quote out of the draft, saved like a change of the text. Its images go once
 /// the window closes, as those taken out of the text do.
-fn remove() {
-    if untracked(ending) {
+fn remove(w: Window) {
+    if untracked(move || ending(w)) {
         return;
     }
-    local::<Quoting>().update(|q| q.quote = None);
-    changed();
+    w.local::<Quoting>().update(|q| q.quote = None);
+    changed(w);
 }
 
 /// Moves the quote into the text, at its end, for the user to answer in; saved, with the
 /// quote out, in one change.
-fn answer_in() {
-    if untracked(ending) {
+fn answer_in(w: Window) {
+    if untracked(move || ending(w)) {
         return;
     }
-    let Some(quote) = local::<Quoting>().with_untracked(|q| q.quote.clone()) else {
+    let Some(quote) = w.local::<Quoting>().with_untracked(|q| q.quote.clone()) else {
         return;
     };
-    let rich = rich();
+    let rich = rich(w);
     rich.answer_in(&quote);
-    local::<Quoting>().update(|q| q.quote = None);
-    text_changed();
+    w.local::<Quoting>().update(|q| q.quote = None);
+    text_changed(w);
     rich.focus();
 }
 
 /// The message's page in the appearance `dark`, and whether it is dark; its images go
 /// to it as they come.
-fn make_page(quote: &Quote, dark: bool) -> (Rc<str>, bool) {
-    let made = web::with_pages(|p| {
+fn make_page(w: Window, quote: &Quote, dark: bool) -> (Rc<str>, bool) {
+    let made = web::with_pages(w, |p| {
         p.page(
             quote.html.as_deref(),
             Some(&quote.text),
@@ -112,26 +112,27 @@ fn make_page(quote: &Quote, dark: bool) -> (Rc<str>, bool) {
     });
     let remote = made.remote_urls;
     // Made again in another appearance: a fetch on its way goes on.
-    local::<Quoting>().update(|q| q.remote.again(remote.clone()));
-    load_images();
-    in_window(async move {
-        web::add_remote_images(Quoted, web::cached_remote_images(remote).await);
+    w.local::<Quoting>()
+        .update(|q| q.remote.again(remote.clone()));
+    load_images(w);
+    w.spawn(async move {
+        web::add_remote_images(Quoted(w), web::cached_remote_images(remote).await);
     });
     (made.html.into(), made.dark)
 }
 
 /// Puts the quote's images in its page, those not there yet: read from their files.
-fn load_images() {
-    let images: Vec<_> = local::<Quoting>().with_untracked(|q| {
+fn load_images(w: Window) {
+    let images: Vec<_> = w.local::<Quoting>().with_untracked(|q| {
         (q.images.iter())
-            .filter(|(id, ..)| !web::with_pages(|p| p.has_inline(id)))
+            .filter(|(id, ..)| !web::with_pages(w, |p| p.has_inline(id)))
             .cloned()
             .collect()
     });
     if images.is_empty() {
         return;
     }
-    in_window(async move {
+    w.spawn(async move {
         let read = off_thread(move || {
             images
                 .into_iter()
@@ -146,63 +147,76 @@ fn load_images() {
                 .collect::<Vec<_>>()
         });
         for (id, image) in read.await.unwrap_or_default() {
-            web::add_inline(id, image);
+            web::add_inline(w, id, image);
         }
     });
 }
 
 /// Fetches the remote images of the message quoted, because the user asked (`web`).
-fn show_remote_images() {
+fn show_remote_images(w: Window) {
     // Runs on until the window closes.
-    let _ = web::show_remote_images(Quoted);
+    let _ = web::show_remote_images(Quoted(w));
 }
 
-/// The remote images of the message quoted, while the draft has the quote.
+/// The remote images of the message quoted, while the window's draft has the quote.
 #[derive(Clone, Copy)]
-struct Quoted;
+struct Quoted(Window);
 
 impl web::RemoteImagesAt for Quoted {
+    fn window(self) -> Window {
+        self.0
+    }
+
     fn wanted(self) -> bool {
-        quoted()
+        quoted(self.0)
     }
 
     fn update<T>(self, f: impl FnOnce(&mut RemoteImages) -> T) -> Option<T> {
         let mut f = Some(f);
         let mut out = None;
-        local::<Quoting>().update(|q| out = f.take().map(|f| f(&mut q.remote)));
+        self.0
+            .local::<Quoting>()
+            .update(|q| out = f.take().map(|f| f(&mut q.remote)));
         out
     }
 }
 
 /// Under the text, while the draft has a quote: its bar, and the message once shown,
 /// which shares the window's height with the text.
-pub(super) fn quote() -> impl IntoElement {
-    when(|| local::<Quoting>().with(|q| q.quote.is_some()), section)
+pub(super) fn quote(w: Window) -> impl IntoElement {
+    when(
+        move || w.local::<Quoting>().with(|q| q.quote.is_some()),
+        move || section(w),
+    )
 }
 
-fn expanded() -> bool {
-    local::<Quoting>().with(|q| q.expanded)
+fn expanded(w: Window) -> bool {
+    w.local::<Quoting>().with(|q| q.expanded)
 }
 
-fn section() -> View {
+fn section(w: Window) -> View {
     // The quote stays as it is while this is shown: taken out, this goes.
-    let quote = local::<Quoting>()
+    let quote = w
+        .local::<Quoting>()
         .with_untracked(|q| q.quote.clone())
         .expect("shown with a quote");
     view()
         .flex_shrink_0()
         .border_t_1()
         .border_color(move || theme().border)
-        .style_when(expanded, |s| s.flex_1().min_h(px(0.0)))
-        .child(bar(quote_heading(&quote)))
+        .style_when(move || expanded(w), |s| s.flex_1().min_h(px(0.0)))
+        .child(bar(w, quote_heading(&quote)))
         .child(when(
-            || local::<Quoting>().with(|q| q.made),
-            move || message(quote.clone()),
+            move || w.local::<Quoting>().with(|q| q.made),
+            move || message(w, quote.clone()),
         ))
 }
 
-fn bar(heading: String) -> impl IntoElement {
-    let offered = move || local::<Quoting>().with(|q| q.remote.offered().filter(|_| q.expanded));
+fn bar(w: Window, heading: String) -> impl IntoElement {
+    let offered = move || {
+        w.local::<Quoting>()
+            .with(|q| q.remote.offered().filter(|_| q.expanded))
+    };
     view()
         .flex_row()
         .items_center()
@@ -213,9 +227,9 @@ fn bar(heading: String) -> impl IntoElement {
         .pr(px(16.0))
         .gap(px(4.0))
         .child(fold_button(
-            expanded,
-            || {
-                if expanded() {
+            move || expanded(w),
+            move || {
+                if expanded(w) {
                     "Hide quoted text"
                 } else {
                     "Show quoted text"
@@ -223,7 +237,7 @@ fn bar(heading: String) -> impl IntoElement {
                 .to_owned()
             },
             Size::Row,
-            toggle,
+            move || toggle(w),
         ))
         .child(
             text(heading)
@@ -232,32 +246,30 @@ fn bar(heading: String) -> impl IntoElement {
                 .min_w(px(0.0))
                 .text_sm()
                 .text_color(move || theme().muted_foreground)
-                .on_press(toggle),
+                .on_press(move || toggle(w)),
         )
-        .child(web::remote_images_button(
-            offered,
-            Size::Row,
-            show_remote_images,
-        ))
+        .child(web::remote_images_button(offered, Size::Row, move || {
+            show_remote_images(w)
+        }))
         .child(icon_button(
             || Icon::PencilSquare,
             || "Respond inline".to_owned(),
-            move || !ending(),
+            move || !ending(w),
             Size::Row,
-            answer_in,
+            move || answer_in(w),
         ))
         .child(icon_button(
             || Icon::XMark,
             || "Remove quoted text".to_owned(),
-            move || !ending(),
+            move || !ending(w),
             Size::Row,
-            remove,
+            move || remove(w),
         ))
 }
 
 /// The message quoted, as the reader shows it, a forward's headers over it; hidden while
 /// the bar is folded.
-fn message(quote: Rc<Quote>) -> impl IntoElement {
+fn message(w: Window, quote: Rc<Quote>) -> impl IntoElement {
     let page = signal((Rc::<str>::from(""), false));
     let height = signal(0.0_f32);
     let headers = match &quote.head {
@@ -266,10 +278,11 @@ fn message(quote: Rc<Quote>) -> impl IntoElement {
     };
     effect(move || {
         let dark = dark();
-        page.set(untracked(|| make_page(&quote, dark)));
+        page.set(untracked(|| make_page(w, &quote, dark)));
     });
     let sideways = web::Sideways::new();
     let web = web::web_view(
+        w,
         move || page.with(|p| p.0.clone()),
         move |h| height.set(h),
         |_| {},
@@ -280,7 +293,7 @@ fn message(quote: Rc<Quote>) -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .style_when(move || !expanded(), |s| s.hidden())
+        .style_when(move || !expanded(w), |s| s.hidden())
         .children(headers.map(forward_headers))
         // The page pads itself, a little less than the text is; its sideways bar is at
         // the bottom of the scroll view.

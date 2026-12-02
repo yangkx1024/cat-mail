@@ -7,14 +7,14 @@ use nsh_core::prelude::*;
 use crate::engine::client;
 use crate::icons::Icon;
 use crate::shell;
-use crate::shell::tasks::in_view;
 use crate::toast::report;
 
 use crate::buttons::labelled_button;
 
 use super::{help, prefs, section_title, toggle};
+use crate::shell::Window;
 
-pub fn reading() -> impl IntoElement {
+pub fn reading(w: Window) -> impl IntoElement {
     // Measured each time the section shows: the cache grows as messages show their
     // remote images.
     // The section's: it stops when the section goes, with what shows the size.
@@ -32,10 +32,10 @@ pub fn reading() -> impl IntoElement {
         }
         clearing.set(true);
         // Cleared even if the section goes meanwhile; only what it shows goes with it.
-        in_view(async move {
+        w.spawn(async move {
             let cleared = client().clear_image_cache().await;
             if let Err(e) = cleared {
-                report("Couldn't clear the image cache", e);
+                report(w, "Couldn't clear the image cache", e);
             }
             let measured = client().image_cache_size().await.ok();
             if size.try_set(measured) {
@@ -48,7 +48,7 @@ pub fn reading() -> impl IntoElement {
         .child(section_title("Reading"))
         .child(toggle(
             "Mark messages as read when opened",
-            move || prefs(|s| s.mark_read_on_open),
+            move || prefs(w, |s| s.mark_read_on_open),
             |on| shell::update_settings(|s| s.mark_read_on_open = on),
         ))
         .child(

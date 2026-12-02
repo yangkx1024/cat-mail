@@ -10,65 +10,67 @@ use crate::accounts::with_accounts;
 use crate::engine::client;
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::shell;
-use crate::shell::local;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::toast::report;
 use crate::windows::composer;
 
 /// Opens a composer window for `from`, from the mailbox. The draft is made (or read)
 /// first; failures are reported in the mailbox.
-pub fn open(from: ComposeFrom) {
-    in_view(async move {
+pub fn open(w: Window, from: ComposeFrom) {
+    w.spawn(async move {
         if !shell::begin_opening(from) {
             return;
         }
         let opened = from.start(&client()).await;
         if let Err(e) = &opened {
-            report("Couldn't start the message", e);
+            report(w, "Couldn't start the message", e);
         }
         shell::opened(from, opened.ok(), composer::view);
     });
 }
 
 /// A new message, from the account of the place shown (or else the first).
-pub fn new_message() {
-    let place = local::<SelectedPlace>().with_untracked(|p| p.0);
-    let account = with_accounts(|accounts| new_message_account(place, accounts));
+pub fn new_message(w: Window) {
+    let place = w.local::<SelectedPlace>().with_untracked(|p| p.0);
+    let account = with_accounts(w, |accounts| new_message_account(place, accounts));
     if let Some(account) = account {
-        open(ComposeFrom::New(account));
+        open(w, ComposeFrom::New(account));
     }
 }
 
 /// A reply to the message open, to its sender or to everyone it went to.
-pub fn reply(all: bool) {
-    if let Some(message) = untracked(listing::selected_id) {
-        open(ComposeFrom::Reply { message, all });
+pub fn reply(w: Window, all: bool) {
+    if let Some(message) = untracked(move || listing::selected_id(w)) {
+        open(w, ComposeFrom::Reply { message, all });
     }
 }
 
 /// A forward of the message open: quoting it, or with `as_attachment` attaching it
 /// whole.
-pub fn forward(as_attachment: bool) {
-    if let Some(message) = untracked(listing::selected_id) {
-        open(ComposeFrom::Forward {
-            message,
-            as_attachment,
-        });
+pub fn forward(w: Window, as_attachment: bool) {
+    if let Some(message) = untracked(move || listing::selected_id(w)) {
+        open(
+            w,
+            ComposeFrom::Forward {
+                message,
+                as_attachment,
+            },
+        );
     }
 }
 
-pub fn choose_forward() {
+pub fn choose_forward(w: Window) {
     let items = vec![
-        MenuItem::new("Forward").on_select(|| forward(false)),
-        MenuItem::new("Forward as attachment").on_select(|| forward(true)),
+        MenuItem::new("Forward").on_select(move || forward(w, false)),
+        MenuItem::new("Forward as attachment").on_select(move || forward(w, true)),
     ];
     // Nothing waits on it closing.
     drop(popup_menu(items));
 }
 
-pub fn bind_keys() {
-    on_key("mod+n", |_| new_message());
-    on_key("mod+r", |_| reply(false));
-    on_key("mod+shift+r", |_| reply(true));
-    on_key("mod+shift+f", |_| forward(false));
+pub fn bind_keys(w: Window) {
+    on_key("mod+n", move |_| new_message(w));
+    on_key("mod+r", move |_| reply(w, false));
+    on_key("mod+shift+r", move |_| reply(w, true));
+    on_key("mod+shift+f", move |_| forward(w, false));
 }

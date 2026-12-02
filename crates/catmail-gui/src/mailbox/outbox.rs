@@ -16,32 +16,32 @@ use crate::form::fact;
 use crate::icons::{Icon, icon};
 use crate::mailbox::list::back_button;
 use crate::mailbox::listing;
+use crate::shell::Window;
 use crate::shell::chrome;
-use crate::shell::tasks::in_view;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
 /// The pane, while an outbox entry is selected.
-pub fn pane() -> impl IntoElement {
-    let entry = computed(listing::selected_outbox);
+pub fn pane(w: Window) -> impl IntoElement {
+    let entry = computed(move || listing::selected_outbox(w));
     view()
         .flex_1()
         .min_w(px(0.0))
-        .child(chrome::toolbar().child(back_button()))
+        .child(chrome::toolbar().child(back_button(w)))
         .child(dynamic(move || match entry.get() {
-            Some(entry) => page(entry).into_element(),
+            Some(entry) => page(w, entry).into_element(),
             None => view().flex_1().into_element(),
         }))
 }
 
-fn page(entry: OutboxEntry) -> impl IntoElement {
-    let identities: Vec<_> = with_accounts(|accounts| {
+fn page(w: Window, entry: OutboxEntry) -> impl IntoElement {
+    let identities: Vec<_> = with_accounts(w, |accounts| {
         accounts
             .iter()
             .flat_map(|a| a.identities.iter().cloned())
             .collect()
     });
-    let lines = facts(&entry, &identities, &clock())
+    let lines = facts(&entry, &identities, &clock(w))
         .into_iter()
         .map(|(name, value)| fact(name, value).into_element())
         .collect::<Vec<_>>();
@@ -59,12 +59,12 @@ fn page(entry: OutboxEntry) -> impl IntoElement {
                     .text_color(move || theme().foreground),
             )
             .child(view().gap(px(4.0)).children(lines))
-            .child(state(&entry)),
+            .child(state(w, &entry)),
     )
 }
 
 /// What happened to the entry, and the choices it leaves.
-fn state(entry: &OutboxEntry) -> impl IntoElement {
+fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
     let muted = move || theme().muted_foreground;
     let state = match State::of(entry) {
         State::Unknown { title, text } => alert(
@@ -99,7 +99,7 @@ fn state(entry: &OutboxEntry) -> impl IntoElement {
         .map(|(ix, choice)| {
             // The likeliest choice stands out.
             text_button(choice.label(status), ix == 0, move || {
-                choose(choice, status)
+                choose(w, choice, status)
             })
             .into_element()
         })
@@ -150,23 +150,23 @@ fn alert(
 }
 
 /// Does what the user chose; sending again what may have arrived asks first.
-fn choose(choice: Choice, status: OutboxStatus) {
+fn choose(w: Window, choice: Choice, status: OutboxStatus) {
     let Some(confirm) = choice.confirm(status) else {
-        run(choice);
+        run(w, choice);
         return;
     };
     let answer = confirmed(confirm);
-    in_view(async move {
+    w.spawn(async move {
         if answer.await {
-            run(choice);
+            run(w, choice);
         }
     });
 }
 
-fn run(choice: Choice) {
-    in_view(async move {
+fn run(w: Window, choice: Choice) {
+    w.spawn(async move {
         if let Err(e) = choice.run(&client()).await {
-            report(&format!("Couldn't {}", choice.what()), e);
+            report(w, &format!("Couldn't {}", choice.what()), e);
         }
     });
 }

@@ -30,9 +30,8 @@ use crate::mailbox::listing::{
     filter, keyed, load_more, settle, toggle_checked, typed,
 };
 use crate::motion;
+use crate::shell::Window;
 use crate::shell::chrome;
-use crate::shell::local;
-use crate::shell::tasks::in_view;
 
 use rows::{ROW_MARGIN_Y, Rows, item};
 pub use rows::{avatar_color, user_label_names};
@@ -58,45 +57,45 @@ pub(super) struct AnchorRef(pub(super) Option<ElementRef>);
 #[derive(Clone, Default)]
 struct SearchRef(Option<ElementRef>);
 
-pub fn focus_search() {
-    if let Some(search) = local::<SearchRef>().with_untracked(|r| r.0) {
+pub fn focus_search(w: Window) {
+    if let Some(search) = w.local::<SearchRef>().with_untracked(|r| r.0) {
         search.focus();
     }
 }
 
 /// Whether the list is laid out beside the right pane ([`ListOpen`]).
-pub fn list_open() -> bool {
-    local::<ListOpen>().get().0
+pub fn list_open(w: Window) -> bool {
+    w.local::<ListOpen>().get().0
 }
 
 /// Whether the right pane is in ([`PaneOpen`]).
-pub fn pane_open() -> bool {
-    local::<PaneOpen>().get().0
+pub fn pane_open(w: Window) -> bool {
+    w.local::<PaneOpen>().get().0
 }
 
 /// The right pane's first button, which closes it: the selection goes.
-pub fn back_button() -> View {
+pub fn back_button(w: Window) -> View {
     icon_button(
         || Icon::ArrowLeft,
         || "Back".to_owned(),
         || true,
         Size::Bar,
-        || local::<Selected>().set(Selected(None)),
+        move || w.local::<Selected>().set(Selected(None)),
     )
 }
 
 /// A draft opens in its window: on Enter, or a second click on its row.
-fn edit_selected_draft() {
-    if let Some(RowId::Draft(id)) = local::<Selected>().with_untracked(|s| s.0) {
-        super::compose::open(ComposeFrom::Draft(id));
+fn edit_selected_draft(w: Window) {
+    if let Some(RowId::Draft(id)) = w.local::<Selected>().with_untracked(|s| s.0) {
+        super::compose::open(w, ComposeFrom::Draft(id));
     }
 }
 
 /// The search field took the focus: logs in to the servers a search asks, for the first
 /// one not to wait for the login (`MailClient::connect_for_search`). An account already
 /// connected, or that a search wouldn't ask, is left alone.
-fn connect_ahead() {
-    in_view(async {
+fn connect_ahead(w: Window) {
+    w.spawn(async {
         if let Err(e) = client().connect_for_search(None).await {
             tracing::warn!(error = %e, "couldn't connect ahead of a search");
         }
@@ -105,14 +104,14 @@ fn connect_ahead() {
 
 /// The search field's clear button: nothing typed, and the place selected shown again
 /// now rather than after a pause; the keys go back to the list.
-fn clear_search_field(search: ElementRef) {
-    settle(clear_search(), "");
+fn clear_search_field(w: Window, search: ElementRef) {
+    settle(w, clear_search(w), "");
     search.blur();
 }
 
 /// The keys of the commands on messages: on those checked, or else
 /// the selected one.
-fn bind_command_keys() {
+fn bind_command_keys(w: Window) {
     let keys = [
         ("e", MessageCommand::Archive),
         ("delete", MessageCommand::Delete),
@@ -122,37 +121,37 @@ fn bind_command_keys() {
         ("mod+shift+l", MessageCommand::ToggleFlag),
     ];
     for (key, command) in keys {
-        on_key(key, move |_| commands::run(command, keyed()));
+        on_key(key, move |_| commands::run(w, command, keyed(w)));
     }
     // Gmail's key for them.
-    on_key("l", |_| commands::edit_labels());
+    on_key("l", move |_| commands::edit_labels(w));
 }
 
 /// X, as Gmail's: checks the selected message, or unchecks it.
-fn toggle_selected() {
-    if let Some(RowId::Message(id)) = local::<Selected>().with_untracked(|s| s.0) {
-        toggle_checked(id);
+fn toggle_selected(w: Window) {
+    if let Some(RowId::Message(id)) = w.local::<Selected>().with_untracked(|s| s.0) {
+        toggle_checked(w, id);
     }
 }
 
-pub fn list_column() -> impl IntoElement {
+pub fn list_column(w: Window) -> impl IntoElement {
     let list = element_ref();
-    local::<ListRef>().set(ListRef(Some(list)));
-    form::keys_without_dialog(|| {
-        on_key("x", move |_| toggle_selected());
-        on_key("enter", move |_| edit_selected_draft());
-        bind_command_keys();
+    w.local::<ListRef>().set(ListRef(Some(list)));
+    form::keys_without_dialog(w, move || {
+        on_key("x", move |_| toggle_selected(w));
+        on_key("enter", move |_| edit_selected_draft(w));
+        bind_command_keys(w);
     });
-    follow_the_calendar();
-    follow_selection(list);
-    view().flex_1().min_w(px(0.0)).child(header()).child(
-        virtual_list(move || local::<Listing>().with(Listing::len), {
-            let rows = Rows::new();
+    follow_the_calendar(w);
+    follow_selection(w, list);
+    view().flex_1().min_w(px(0.0)).child(header(w)).child(
+        virtual_list(move || w.local::<Listing>().with(Listing::len), {
+            let rows = Rows::new(w);
             move |at| item(rows, at)
         })
         .content_padding_x(px(12.0))
-        .keys(move || local::<Listing>().with(Listing::keys))
-        .on_load_more(load_more)
+        .keys(move || w.local::<Listing>().with(Listing::keys))
+        .on_load_more(move || load_more(w))
         .empty(
             view()
                 .flex_1()
@@ -162,10 +161,10 @@ pub fn list_column() -> impl IntoElement {
                 .child(
                     text(move || {
                         // Nothing while the first page is on its way.
-                        if local::<Loading>().get().0 {
+                        if w.local::<Loading>().get().0 {
                             String::new()
                         } else {
-                            local::<Listing>()
+                            w.local::<Listing>()
                                 .with(|l| list::empty_text(l.source(), l.filter()))
                                 .to_owned()
                         }
@@ -202,14 +201,14 @@ const ROOM_TO_GROW: f32 = 40.0;
 /// after it is made): its top stays there, or, near the viewport's bottom, its bottom, so
 /// that it grows upwards and stays in sight. A row partly out of sight comes into it; one
 /// opened with no view (far down the list) comes to the middle of the viewport.
-fn follow_selection(list: ElementRef) {
+fn follow_selection(w: Window, list: ElementRef) {
     let anchor = element_ref();
-    local::<AnchorRef>().set(AnchorRef(Some(anchor)));
+    w.local::<AnchorRef>().set(AnchorRef(Some(anchor)));
     let last_selected = stored(None::<RowId>);
     // Which toggle is under way: one toggled back before it lands drops it.
     let toggles = stored(0_u64);
     effect(move || {
-        let selected = local::<Selected>().with(|s| s.0);
+        let selected = w.local::<Selected>().with(|s| s.0);
         let before = last_selected.replace(selected);
         let open = selected.is_some();
         if open == before.is_some() {
@@ -223,19 +222,19 @@ fn follow_selection(list: ElementRef) {
         toggles.replace(toggle);
         let current = move || toggles.get() == toggle;
         // From the toggle until the commit that switches the list has gone.
-        motion::still_rows(true);
-        local::<Anchored>().set(Anchored(Some(row)));
+        motion::still_rows(w, true);
+        w.local::<Anchored>().set(Anchored(Some(row)));
         // The view's, not this effect's: the effect runs again at each selection (a second
         // click, Escape pressed twice), which would cancel the switch halfway, leaving the
         // pane out or the list narrow. A toggle back drops it instead (`current`).
-        in_view(async move {
+        w.spawn(async move {
             if open {
                 // The view in the row, made with this turn's commit, is laid out in the
                 // next.
                 next_frame().await;
             } else {
                 // The pane out first, the list keeping its shape beside it.
-                local::<PaneOpen>().set(PaneOpen(false));
+                w.local::<PaneOpen>().set(PaneOpen(false));
                 motion::glide_over().await;
             }
             // Both asked for at once: answered from the same commit's layout.
@@ -244,8 +243,8 @@ fn follow_selection(list: ElementRef) {
             if !current() {
                 return;
             }
-            let ix = local::<Listing>().with_untracked(|l| l.line_of(row));
-            local::<ListOpen>().set(ListOpen(open));
+            let ix = w.local::<Listing>().with_untracked(|l| l.line_of(row));
+            w.local::<ListOpen>().set(ListOpen(open));
             let place = ix.and_then(|ix| {
                 let (position, offset) = match (at, of) {
                     (Some(at), Some(of)) => {
@@ -278,10 +277,10 @@ fn follow_selection(list: ElementRef) {
             if !current() {
                 return;
             }
-            motion::still_rows(false);
+            motion::still_rows(w, false);
             if open {
                 // Then the pane in, beside the list in its new shape.
-                local::<PaneOpen>().set(PaneOpen(true));
+                w.local::<PaneOpen>().set(PaneOpen(true));
             }
         });
     });
@@ -289,19 +288,22 @@ fn follow_selection(list: ElementRef) {
 
 /// Puts the rows under the days of the user's zone again when it changes, and when a day
 /// is over there: what was Today is Yesterday.
-fn follow_the_calendar() {
+fn follow_the_calendar(w: Window) {
     effect(move || {
-        let calendar = clock::calendar();
-        if !local::<Listing>().with_untracked(|l| l.grouped_by(&calendar)) {
-            local::<Listing>().update(|l| l.regroup(&calendar));
+        let calendar = clock::calendar(w);
+        if !w
+            .local::<Listing>()
+            .with_untracked(|l| l.grouped_by(&calendar))
+        {
+            w.local::<Listing>().update(|l| l.regroup(&calendar));
         }
     });
 }
 
-fn sync_button() -> impl IntoElement {
+fn sync_button(w: Window) -> impl IntoElement {
     // Only when it starts or stops: the accounts are read again many times meanwhile, and
     // starting the spinner again each time would jerk it back.
-    let syncing = computed(accounts::syncing);
+    let syncing = computed(move || accounts::syncing(w));
     crate::buttons::busy_icon_button(
         || Icon::ArrowPath,
         move || {
@@ -311,18 +313,18 @@ fn sync_button() -> impl IntoElement {
                 "Sync now".to_owned()
             }
         },
-        accounts::has_accounts,
+        move || accounts::has_accounts(w),
         move || syncing.get(),
         Size::Bar,
-        accounts::sync,
+        move || accounts::sync(w),
     )
 }
 
-fn header() -> impl IntoElement {
+fn header(w: Window) -> impl IntoElement {
     let title = computed(move || {
-        let source = local::<Listing>().with(|l| l.source().cloned());
-        let place = local::<SelectedPlace>().with(|p| p.0);
-        local::<Accounts>().with(|a| {
+        let source = w.local::<Listing>().with(|l| l.source().cloned());
+        let place = w.local::<SelectedPlace>().with(|p| p.0);
+        w.local::<Accounts>().with(|a| {
             let accounts = a.list();
             (
                 mailbox::list_title(source.as_ref(), place, accounts),
@@ -330,10 +332,12 @@ fn header() -> impl IntoElement {
             )
         })
     });
-    let lists_messages =
-        move || local::<Listing>().with(|l| l.source().is_some_and(Source::lists_messages));
+    let lists_messages = move || {
+        w.local::<Listing>()
+            .with(|l| l.source().is_some_and(Source::lists_messages))
+    };
     let search = element_ref();
-    local::<SearchRef>().set(SearchRef(Some(search)));
+    w.local::<SearchRef>().set(SearchRef(Some(search)));
     view()
         .px(px(12.0))
         .pb(px(8.0))
@@ -345,8 +349,8 @@ fn header() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(sync_button())
-                .child(search_field(search)),
+                .child(sync_button(w))
+                .child(search_field(w, search)),
         )
         .child(
             // As tall as the commands that take the note's place, so checking a message
@@ -359,7 +363,7 @@ fn header() -> impl IntoElement {
                 .h(px(Size::Bar.box_size()))
                 .pl(px(8.0))
                 .pr(px(4.0))
-                .child(when(lists_messages, check_all))
+                .child(when(lists_messages, move || check_all(w)))
                 .child(
                     text(move || title.with(|t| t.0.clone()))
                         .number_of_lines(1)
@@ -370,8 +374,8 @@ fn header() -> impl IntoElement {
                 )
                 .child(dynamic(move || {
                     // The commands on the messages checked take the note's place.
-                    if has_checked() {
-                        commands::buttons(checked_messages, Size::Bar).into_element()
+                    if has_checked(w) {
+                        commands::buttons(w, move || checked_messages(w), Size::Bar).into_element()
                     } else {
                         text(move || title.with(|t| t.1.clone().unwrap_or_default()))
                             .text_xs()
@@ -383,7 +387,7 @@ fn header() -> impl IntoElement {
 }
 
 /// The search field, round as "Compose" across from it.
-fn search_field(search: ElementRef) -> impl IntoElement {
+fn search_field(w: Window, search: ElementRef) -> impl IntoElement {
     view()
         .flex_1()
         .flex_row()
@@ -397,11 +401,11 @@ fn search_field(search: ElementRef) -> impl IntoElement {
         .child(icon(|| Icon::MagnifyingGlass, 16.0).text_color(move || theme().muted_foreground))
         .child(
             input()
-                .value(move || local::<SearchText>().with(|t| t.0.clone()))
+                .value(move || w.local::<SearchText>().with(|t| t.0.clone()))
                 .label("Search")
                 .placeholder("Search".to_owned())
-                .on_change(move |text: &str| typed(text.to_owned()))
-                .on_focus(connect_ahead)
+                .on_change(move |text: &str| typed(w, text.to_owned()))
+                .on_focus(move || connect_ahead(w))
                 .element_ref(&search)
                 .flex_1()
                 .text_sm()
@@ -409,7 +413,7 @@ fn search_field(search: ElementRef) -> impl IntoElement {
         )
         // As AppKit's search field: only with something typed.
         .child(when(
-            move || local::<SearchText>().with(|t| !t.0.is_empty()),
+            move || w.local::<SearchText>().with(|t| !t.0.is_empty()),
             move || {
                 view()
                     .flex_shrink_0()
@@ -419,26 +423,26 @@ fn search_field(search: ElementRef) -> impl IntoElement {
                     .text_color(move || theme().muted_foreground)
                     .hover(|s| s.text_color(move || theme().foreground))
                     .label("Clear search")
-                    .on_press(move || clear_search_field(search))
+                    .on_press(move || clear_search_field(w, search))
                     .child(icon(|| Icon::XCircleSolid, 16.0))
             },
         ))
 }
 
-fn has_checked() -> bool {
-    local::<Checked>().with(|c| !c.0.is_empty())
+fn has_checked(w: Window) -> bool {
+    w.local::<Checked>().with(|c| !c.0.is_empty())
 }
 
 /// Checks every message listed, or none; beside it, the menu of the list's views: only
 /// those read, flagged and so on.
-fn check_all() -> impl IntoElement {
+fn check_all(w: Window) -> impl IntoElement {
     let counts = computed(move || {
-        let listed = local::<Listing>().with(|l| l.messages().count());
-        let checked = local::<Checked>().with(|c| c.0.len());
+        let listed = w.local::<Listing>().with(|l| l.messages().count());
+        let checked = w.local::<Checked>().with(|c| c.0.len());
         (listed, checked)
     });
     let all = move || counts.with(|&(listed, checked)| checked > 0 && checked == listed);
-    let shown = computed(move || local::<Listing>().with(Listing::filter));
+    let shown = computed(move || w.local::<Listing>().with(Listing::filter));
     let filtered = move || shown.get() != FlagFilter::All;
     view()
         .flex_row()
@@ -470,12 +474,13 @@ fn check_all() -> impl IntoElement {
                 .label("Select all")
                 .on_press(move || {
                     if all() {
-                        local::<Checked>().set(Checked::default());
+                        w.local::<Checked>().set(Checked::default());
                     } else {
                         // Those the filter shows, of the pages read.
-                        let listed = local::<Listing>()
+                        let listed = w
+                            .local::<Listing>()
                             .with_untracked(|l| l.messages().map(|m| m.id).collect());
-                        local::<Checked>().set(Checked(listed));
+                        w.local::<Checked>().set(Checked(listed));
                     }
                 })
                 .child(when(all, || {
@@ -504,7 +509,7 @@ fn check_all() -> impl IntoElement {
                                 .checked(which == current)
                                 .on_select(move || {
                                     if which != current {
-                                        filter(which);
+                                        filter(w, which);
                                     }
                                 })
                         })

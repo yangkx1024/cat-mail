@@ -8,7 +8,7 @@ use nsh_core::element::{LayoutAnimation, LayoutCurve, LayoutTransition};
 use nsh_core::prelude::*;
 
 use crate::icons::{Icon, icon};
-use crate::shell::local;
+use crate::shell::Window;
 
 /// Moving into place: rows sliding, a chevron turning.
 const BASE_MS: f32 = 240.0;
@@ -45,8 +45,8 @@ struct RowsStill(bool);
 /// that commit would animate the change too, under the scroll, which nsh doesn't move the
 /// rows along with (`list::follow_selection`): the list was left scrolled past its start.
 /// The commits around it may glide as usual, the pane's too ([`glide_when`]).
-pub fn still_rows(still: bool) {
-    local::<RowsStill>().set(RowsStill(still));
+pub fn still_rows(w: Window, still: bool) {
+    w.local::<RowsStill>().set(RowsStill(still));
 }
 
 /// The rows of a list change in the next commit (messages arriving, going away): the
@@ -54,8 +54,8 @@ pub fn still_rows(still: bool) {
 /// go fade out. A glide asked for later in the same turn ([`glide_when`]) takes its
 /// place: nsh animates a commit with the last one. Nothing while [`still_rows`] holds
 /// them.
-pub fn glide_rows() {
-    if reduce_motion() || local::<RowsStill>().get_untracked().0 {
+pub fn glide_rows(w: Window) {
+    if reduce_motion() || w.local::<RowsStill>().get_untracked().0 {
         return;
     }
     animate_layout(LayoutAnimation {

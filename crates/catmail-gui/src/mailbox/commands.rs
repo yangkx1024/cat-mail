@@ -12,72 +12,70 @@ use nsh_core::prelude::*;
 use crate::accounts::{Accounts, with_account, with_accounts};
 use crate::buttons::{Size, icon_button, separator};
 use crate::engine::client;
-use crate::form::confirmed;
+use crate::form;
 use crate::icons::Icon;
 use crate::mailbox::listing;
 use crate::mailbox::picker::{Picker, Picking, open_picker};
-use crate::shell::local;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::toast::{Level, notify};
 
 /// What the commands do to the messages, for their buttons. Tracked: the buttons follow
 /// the accounts' folders.
-pub fn applies(messages: &[MessageSummary]) -> Applies {
-    local::<Accounts>().with(|a| Applies::of(messages, a.list()))
+pub fn applies(w: Window, messages: &[MessageSummary]) -> Applies {
+    w.local::<Accounts>()
+        .with(|a| Applies::of(messages, a.list()))
 }
 
-pub fn run(command: MessageCommand, messages: Vec<MessageSummary>) {
+pub fn run(w: Window, command: MessageCommand, messages: Vec<MessageSummary>) {
     if messages.is_empty() {
         return;
     }
     match command {
         MessageCommand::Archive => {
-            listing::run_change(with_accounts(|a| commands::archivable(&messages, a)));
+            listing::run_change(w, with_accounts(w, |a| commands::archivable(&messages, a)));
         }
-        MessageCommand::Delete => delete(&messages),
-        MessageCommand::Move => move_to_folder(messages),
+        MessageCommand::Delete => delete(w, &messages),
+        MessageCommand::Move => move_to_folder(w, messages),
         MessageCommand::ToggleRead => {
-            listing::run_change(commands::toggled(&messages, Flags::SEEN))
+            listing::run_change(w, commands::toggled(&messages, Flags::SEEN))
         }
         MessageCommand::ToggleFlag => {
-            listing::run_change(commands::toggled(&messages, Flags::FLAGGED))
+            listing::run_change(w, commands::toggled(&messages, Flags::FLAGGED))
         }
     }
 }
 
 /// Each to Trash, or for good from Trash or without one, as the engine will: one change.
 /// A message deleted for good can't be brought back, so that asks first.
-fn delete(messages: &[MessageSummary]) {
-    let Deletion { change, confirm } = with_accounts(|a| commands::deletion(messages, a));
+fn delete(w: Window, messages: &[MessageSummary]) {
+    let Deletion { change, confirm } = with_accounts(w, |a| commands::deletion(messages, a));
     // Something goes for good: there is something to delete.
     let Some(confirm) = confirm else {
-        return listing::run_change(change);
+        return listing::run_change(w, change);
     };
-    let answer = confirmed(confirm);
-    in_view(async move {
-        if answer.await {
-            listing::run_change(change);
-        }
-    });
+    form::confirm_then(w, confirm, move || listing::run_change(w, change));
 }
 
 /// Asks where to move the messages, all of one account: to the folders moving any of
 /// them to changes.
-fn move_to_folder(messages: Vec<MessageSummary>) {
-    let source = listing::source();
-    let folders = with_accounts(|a| commands::move_targets(&messages, a, source.as_ref()));
+fn move_to_folder(w: Window, messages: Vec<MessageSummary>) {
+    let source = listing::source(w);
+    let folders = with_accounts(w, |a| commands::move_targets(&messages, a, source.as_ref()));
     let Some(folders) = folders else {
         return;
     };
-    open_picker(Picker {
-        kind: Picking::Move(messages),
-        folders,
-    });
+    open_picker(
+        w,
+        Picker {
+            kind: Picking::Move(messages),
+            folders,
+        },
+    );
 }
 
 /// The message's account, if it has labels to edit: on Gmail.
-pub fn can_edit_labels(message: &MessageSummary) -> bool {
-    local::<Accounts>().with(|a| {
+pub fn can_edit_labels(w: Window, message: &MessageSummary) -> bool {
+    w.local::<Accounts>().with(|a| {
         a.0.iter()
             .flatten()
             .any(|e| e.account.id == message.account_id && e.has_labels())
@@ -87,36 +85,44 @@ pub fn can_edit_labels(message: &MessageSummary) -> bool {
 /// Opens "Labels" for the selected message, which changes them as they are picked. Its
 /// checks are the message's labels as the list has them, and it closes once the message
 /// is no longer the one selected.
-pub fn edit_labels() {
-    let Some(message) = listing::selected_message() else {
+pub fn edit_labels(w: Window) {
+    let Some(message) = listing::selected_message(w) else {
         return;
     };
-    let labels = with_account(message.account_id, |e| {
+    let labels = with_account(w, message.account_id, |e| {
         e.has_labels().then(|| e.folders.user_labels())
     })
     .flatten();
     let Some(labels) = labels else {
         return;
     };
-    open_picker(Picker {
-        kind: Picking::Labels(message.id),
-        folders: labels,
-    });
+    open_picker(
+        w,
+        Picker {
+            kind: Picking::Labels(message.id),
+            folders: labels,
+        },
+    );
 }
 
 /// The server refused changes, which the engine undid: says so, once per change, and
 /// forgets them. One check at a time, and one more if asked meanwhile.
-pub fn report_refused_changes() {
-    if !local::<RefusedCheck>().with_untracked(|c| c.0.borrow_mut().start()) {
+pub fn report_refused_changes(w: Window) {
+    if !w
+        .local::<RefusedCheck>()
+        .with_untracked(|c| c.0.borrow_mut().start())
+    {
         return;
     }
-    in_view(async {
+    w.spawn(async move {
         let refused = client().dismiss_settled(None).await.unwrap_or_default();
         for op in &refused {
-            notify(Level::Warning, commands::refused_change(op));
+            notify(w, Level::Warning, commands::refused_change(op));
         }
-        if local::<RefusedCheck>().with_untracked(|c| c.0.borrow_mut().finish()) {
-            report_refused_changes();
+        if w.local::<RefusedCheck>()
+            .with_untracked(|c| c.0.borrow_mut().finish())
+        {
+            report_refused_changes(w);
         }
     });
 }
@@ -140,24 +146,26 @@ fn command_icon(command: MessageCommand, flags: Flags) -> Icon {
 /// The commands' buttons, in their two groups: where the messages are, and their marks.
 /// `messages` gives those they act on; the buttons follow what the commands do to them.
 pub fn buttons(
+    w: Window,
     messages: impl Fn() -> Vec<MessageSummary> + Copy + 'static,
     size: Size,
 ) -> impl IntoElement {
-    let applies = computed(move || applies(&messages()));
+    let applies = computed(move || applies(w, &messages()));
     view()
         .flex_row()
         .items_center()
         .flex_shrink_0()
         .gap(px(2.0))
-        .child(group(&MessageCommand::PLACE, messages, applies, size))
+        .child(group(w, &MessageCommand::PLACE, messages, applies, size))
         .child(separator(size))
-        .child(group(&MessageCommand::MARKS, messages, applies, size))
+        .child(group(w, &MessageCommand::MARKS, messages, applies, size))
 }
 
 /// The buttons of one group of `commands`, as [`buttons`] has them: a toolbar puts
 /// buttons of its own between the groups. `applies` is what the commands do to `messages`
 /// ([`applies`]), one for a toolbar's groups.
 pub fn group(
+    w: Window,
     commands: &[MessageCommand],
     messages: impl Fn() -> Vec<MessageSummary> + Copy + 'static,
     applies: Memo<Applies>,
@@ -170,7 +178,7 @@ pub fn group(
             move || command.label(flags()).to_owned(),
             move || applies.with(|a| a.enables(command)),
             size,
-            move || run(command, untracked(messages)),
+            move || run(w, command, untracked(messages)),
         )
     };
     view()

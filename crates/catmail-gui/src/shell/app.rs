@@ -368,25 +368,29 @@ fn main_window() -> Option<WindowRef> {
                 content(
                     MAIN_WINDOW,
                     || nsh_core::element::desktop::current_window().close(),
-                    || (parts().main_window)(),
+                    |w| (parts().main_window)(w),
                 )
             }),
     )
     .inspect(|_| opened_for_test(MAIN_WINDOW, APP_NAME))
 }
 
-/// A window's content: `view`, with the window's own state ([`super::local`]), under the
+/// A window's content: `view`, given the window's own state ([`super::Window`]), under the
 /// window's id (what a test finds it by). Ctrl+W `close`s it on Windows; GTK's is nsh's,
 /// AppKit's Command-W the menu's.
 #[cfg_attr(not(windows), allow(unused_variables))]
-fn content(id: &str, close: impl Fn() + 'static, view: impl FnOnce() -> AnyElement) -> AnyElement {
-    super::locals::provide();
+fn content(
+    id: &str,
+    close: impl Fn() + 'static,
+    view: impl FnOnce(super::Window) -> AnyElement,
+) -> AnyElement {
+    let w = super::Window::new();
     #[cfg(windows)]
     on_key("mod+w", move |_| close());
     nsh_core::element::view()
         .flex_1()
         .test_id(id)
-        .child(view())
+        .child(view(w))
         .into_element()
 }
 
@@ -419,7 +423,7 @@ pub fn begin_opening(from: ComposeFrom) -> bool {
 
 /// A composer window's view: on the opening's draft, asked to close through the
 /// receiver (its close button, Ctrl+W, quitting).
-pub type ComposerView = fn(Opening, mpsc::UnboundedReceiver<()>) -> AnyElement;
+pub type ComposerView = fn(super::Window, Opening, mpsc::UnboundedReceiver<()>) -> AnyElement;
 
 /// `from`'s draft was made or read (or couldn't be, `None`): opens a window on it, or
 /// brings forward the one it has (a reply or forward made it, and it was opened from the
@@ -466,8 +470,8 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
                 content(
                     &content_id,
                     move || ask_to_close(&ask, id),
-                    || match start.borrow_mut().take() {
-                        Some((opening, close_requests)) => view(opening, close_requests),
+                    |w| match start.borrow_mut().take() {
+                        Some((opening, close_requests)) => view(w, opening, close_requests),
                         None => nsh_core::element::view().into_element(),
                     },
                 )

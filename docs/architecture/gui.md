@@ -50,8 +50,8 @@ src/
   engine.rs        引擎：属于应用，不属于窗口；打开中、已打开、失败、已关闭
   accounts.rs      主窗口读到的账户（文件夹、发件身份、状态）和 Sync：侧栏、列表、命令、设置、登录页共用
   shell/           外壳：mod.rs 设置与主题、托盘和通知的请求、MCP 服务；app.rs run_app 的根：窗口、常驻与退出；
-                   locals.rs 窗口自己的状态；gtk.rs、appkit.rs、win32.rs 工具包的主线程，headless.rs 测试里的
-    tasks.rs       视图开始的工作归谁（随窗口结束），另起线程的工作
+                   locals.rs 窗口自己的状态（`Window` 句柄）；gtk.rs、appkit.rs、win32.rs 工具包的主线程，headless.rs 测试里的
+    tasks.rs       另起线程的工作
     theme.rs       主题映射到 nsh（shadcn）的 token
     chrome.rs      窗口顶部：macOS 的一体式主窗口、写信窗口的标题栏、各栏顶部的工具栏
   mailbox/         主窗口
@@ -105,9 +105,15 @@ src/
   nsh 的 `run_on_main_thread` 请主线程做事。两者有意并存：nsh 的只能在引擎线程上调、等这一轮提交之后才跑，宿主没有
   自己的主线程时（无头测试）就在引擎线程上跑；`shell::on_main` 走工具包的队列，哪个线程都能调，测试里落到测试的
   主线程上，要在那里 `shell::spawn` 的（`engine_opened`、MCP 服务）只能用它。
-- **窗口自己的状态**：所有窗口共用一个引擎，nsh 的 `global` 是整个应用一份。视图的状态用 `shell::local`：窗口内容的
-  context 里一个类型一个 signal，随窗口的内容销毁。写信窗口之间、写信窗口和主窗口之间不串（字段、通知、开着的对话框
-  的计数），主窗口关了再开也从头开始，和以前一个窗口一个引擎时一样。
+- **窗口自己的状态**：所有窗口共用一个引擎，nsh 的 `global` 是整个应用一份。视图的状态放在 `shell::Window` 里：外壳
+  做窗口内容时造一个，一个类型一个 signal（`w.local::<T>()`），随窗口的内容销毁。写信窗口之间、写信窗口和主窗口之间
+  不串（字段、通知、开着的对话框的计数），主窗口关了再开也从头开始，和以前一个窗口一个引擎时一样。`Window` 是 `Copy`
+  的句柄，作为参数一路传给要读窗口状态的函数，处理函数和任务都捕获它，不在读的地方查 context：处理函数在它被创建时的
+  owner 下运行，一次点击拿掉了自己的按钮（取消最后一个勾选，列表标题的命令随之消失）就销毁了这个 owner，之后的
+  `use_context` 什么也找不到。这是 nsh 的规则（不在事件处理函数和定时器里读 context），crate 的 `clippy.toml` 禁用了
+  `use_context` / `provide_context`。处理函数里要比它的元素活得久的任务用 `w.spawn`（窗口内容的 owner），
+  或在更窄的 `shell::Scope` 里跑（登录页、重新登录对话框的：离开页面、关掉对话框就停），不用直接的 `spawn`：
+  后者属于处理函数的 owner，一次拿掉自己元素的点击会让它当场被销毁。
 - **引擎**由应用持有（`engine.rs`）：根在引擎线程上 `open_async`，视图用 `engine::opened` 等它；打不开时窗口显示原因。
   门面的 future 在 nsh 的任务里 await，工作在引擎自己的 runtime 上做。
 - **退出**：`QuitMode::Explicit`，最后一个窗口关掉后由应用决定退出还是常驻。用户的退出（Ctrl+Q、macOS 的应用菜单和
@@ -163,8 +169,8 @@ src/
 
 ## 状态与事件
 
-状态是窗口自己的（`shell::local`：每种类型一个 signal，每个窗口一份，见[外壳](#外壳)）。窗口里起的任务都属于
-这个窗口（`tasks::in_view`，用窗口内容的 owner）：一行的点击开始的工作比这一行活得久，随窗口一起结束。列表的
+状态是窗口自己的（`shell::Window`：每种类型一个 signal，每个窗口一份，见[外壳](#外壳)）。窗口里起的任务都属于
+这个窗口（`Window::spawn`，用窗口内容的 owner）：一行的点击开始的工作比这一行活得久，随窗口一起结束。列表的
 行把要读的窗口状态在列表里取一次（`list::rows::Rows`），指针所在的行是列表自己的 signal，不是窗口的。选中文件夹或邮件经
 `effect` 起任务，选中变了，effect 重新运行，还在加载的旧任务随之取消。
 

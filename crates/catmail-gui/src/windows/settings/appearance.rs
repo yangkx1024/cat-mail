@@ -20,7 +20,8 @@ use nsh_core::prelude::*;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell;
-use crate::shell::tasks::{in_view, off_thread};
+use crate::shell::Window;
+use crate::shell::tasks::off_thread;
 use crate::toast::{Level, notify, report};
 
 use crate::buttons::labelled_button;
@@ -28,17 +29,18 @@ use crate::buttons::labelled_button;
 use super::{help, prefs, section_title};
 use crate::shell::theme::SelectableText as _;
 
-pub fn appearance() -> impl IntoElement {
+pub fn appearance(w: Window) -> impl IntoElement {
     let import = signal(None::<Import>);
     // The themes on offer, read again once one is imported.
     let themes = signal(shell::with_themes(|t| t.entries().to_vec()));
     dynamic(move || match import.get() {
-        Some(pending) => import_pane(pending, import, themes).into_element(),
-        None => themes_pane(import, themes).into_element(),
+        Some(pending) => import_pane(w, pending, import, themes).into_element(),
+        None => themes_pane(w, import, themes).into_element(),
     })
 }
 
 fn themes_pane(
+    w: Window,
     import: Signal<Option<Import>>,
     themes: Signal<Vec<ThemeEntry>>,
 ) -> impl IntoElement {
@@ -53,7 +55,7 @@ fn themes_pane(
                 Appearance::Light => Icon::Sun,
                 Appearance::Dark => Icon::Moon,
             };
-            let selected = move || prefs(|s| s.appearance == mode);
+            let selected = move || prefs(w, |s| s.appearance == mode);
             view()
                 .flex_row()
                 .items_center()
@@ -89,11 +91,11 @@ fn themes_pane(
                 })
             },
             |entry| entry.name().to_owned(),
-            move |entry, _| theme_card(entry.get_untracked(), dark),
+            move |entry, _| theme_card(w, entry.get_untracked(), dark),
         ))
     };
     let text_size = move || {
-        prefs(|s| {
+        prefs(w, |s| {
             TEXT_SIZES
                 .iter()
                 .find(|(size, _)| *size == s.text_size)
@@ -134,14 +136,14 @@ fn themes_pane(
                             "Import theme",
                             true,
                             || true,
-                            move || pick_import(import),
+                            move || pick_import(w, import),
                         ))
                         .child(labelled_button(
                             Icon::Folder(FolderIcon::Folder),
                             "Open themes folder",
                             false,
                             || shell::themes_dir().is_some(),
-                            open_themes_folder,
+                            move || open_themes_folder(w),
                         )),
                 )
                 .child(help(IMPORT_HELP.to_owned())),
@@ -169,15 +171,15 @@ fn themes_pane(
                     form::menu_field(
                         "Text size",
                         move || text_size().to_owned(),
-                        choose_text_size,
+                        move || choose_text_size(w),
                     )
                     .w(px(160.0)),
                 ),
         )
 }
 
-fn choose_text_size() {
-    let current = untracked(|| prefs(|s| s.text_size));
+fn choose_text_size(w: Window) {
+    let current = untracked(|| prefs(w, |s| s.text_size));
     let items = TEXT_SIZES
         .iter()
         .map(|&(size, label)| {
@@ -223,14 +225,14 @@ fn color(color: Rgba) -> Hsla {
     Color::rgba(r, g, b, color.alpha).into()
 }
 
-fn theme_card(entry: ThemeEntry, dark: bool) -> AnyElement {
+fn theme_card(w: Window, entry: ThemeEntry, dark: bool) -> AnyElement {
     let swatch = Swatch::of(&entry.config);
     let hues = swatch.hues.map(color).into_iter();
     let name = entry.name().to_owned();
     let chosen = name.clone();
     let selected = move || {
         let name = chosen.clone();
-        prefs(move |s| {
+        prefs(w, move |s| {
             if dark {
                 s.dark_theme == name
             } else {
@@ -343,9 +345,9 @@ fn theme_card(entry: ThemeEntry, dark: bool) -> AnyElement {
         .into_element()
 }
 
-fn pick_import(import: Signal<Option<Import>>) {
+fn pick_import(w: Window, import: Signal<Option<Import>>) {
     let picked = nsh_core::element::pick_paths(OpenDialog::files().button_label("Import"));
-    in_view(async move {
+    w.spawn(async move {
         let path = match picked.await {
             Ok(Some(paths)) => match paths.into_iter().next() {
                 Some(path) => path,
@@ -353,7 +355,7 @@ fn pick_import(import: Signal<Option<Import>>) {
             },
             Ok(None) => return,
             Err(e) => {
-                report("Couldn't choose a file", e);
+                report(w, "Couldn't choose a file", e);
                 return;
             }
         };
@@ -373,6 +375,7 @@ fn pick_import(import: Signal<Option<Import>>) {
 }
 
 fn confirm_import(
+    w: Window,
     candidate: &ImportCandidate,
     import: Signal<Option<Import>>,
     themes: Signal<Vec<ThemeEntry>>,
@@ -380,6 +383,7 @@ fn confirm_import(
     import.set(None);
     let Some(dir) = shell::themes_dir() else {
         notify(
+            w,
             Level::Error,
             "Couldn't import the theme: there is no folder to keep themes in.",
         );
@@ -395,25 +399,27 @@ fn confirm_import(
                 choose_theme(name.clone(), dark);
             }
         }
-        Err(e) => report("Couldn't import the theme", e),
+        Err(e) => report(w, "Couldn't import the theme", e),
     }
 }
 
-fn open_themes_folder() {
+fn open_themes_folder(w: Window) {
     let Some(dir) = shell::themes_dir() else {
         return;
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         notify(
+            w,
             Level::Error,
             format!("Couldn't create {}: {e}", dir.display()),
         );
         return;
     }
     let opened = open_path(dir);
-    in_view(async move {
+    w.spawn(async move {
         if let Err(e) = opened.await {
             notify(
+                w,
                 Level::Error,
                 format!("Couldn't open the themes folder: {e}"),
             );
@@ -424,6 +430,7 @@ fn open_themes_folder() {
 /// The import waiting to be confirmed, in place of the theme lists: a dialog over the
 /// dialog would stack overlays.
 fn import_pane(
+    w: Window,
     pending: Import,
     import: Signal<Option<Import>>,
     themes: Signal<Vec<ThemeEntry>>,
@@ -511,7 +518,7 @@ fn import_pane(
                     Some(Rc::new(move || import.set(None))),
                     "Import",
                     || false,
-                    move || confirm_import(&confirmed, import, themes),
+                    move || confirm_import(w, &confirmed, import, themes),
                 ))
                 .into_element()
         }

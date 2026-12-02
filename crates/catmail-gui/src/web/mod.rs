@@ -20,13 +20,12 @@ use nsh_base::theme;
 use nsh_core::element::{Spawned, WebView};
 use nsh_core::prelude::*;
 
-use crate::shell::{in_window, local};
 use nsh_core::web_resource::{WebResource, WebResourceRequest};
 
 use crate::buttons::{Size, icon_button};
 use crate::engine::client;
 use crate::icons::Icon;
-use crate::shell::tasks::in_view;
+use crate::shell::Window;
 use crate::toast::{Level, notify};
 
 mod sideways;
@@ -97,19 +96,19 @@ impl Default for Shared {
     }
 }
 
-fn body() -> Rc<RefCell<Body>> {
-    local::<Shared>().with_untracked(|b| b.0.clone())
+fn body(w: Window) -> Rc<RefCell<Body>> {
+    w.local::<Shared>().with_untracked(|b| b.0.clone())
 }
 
 /// The view's pages: to make the next, or ask what the one shown has.
-pub fn with_pages<T>(f: impl FnOnce(&mut BodyPages<WebResourceRequest>) -> T) -> T {
-    f(&mut body().borrow_mut().pages)
+pub fn with_pages<T>(w: Window, f: impl FnOnce(&mut BodyPages<WebResourceRequest>) -> T) -> T {
+    f(&mut body(w).borrow_mut().pages)
 }
 
 /// Whether what page `number` says is the page shown's: what other pages say, late, is
 /// ignored.
-fn is_shown(number: u64) -> bool {
-    with_pages(|p| p.is_shown(number))
+fn is_shown(w: Window, number: u64) -> bool {
+    with_pages(w, |p| p.is_shown(number))
 }
 
 /// The web view of the pages `page` gives, one after another. It says how tall the page
@@ -118,6 +117,7 @@ fn is_shown(number: u64) -> bool {
 /// links clicked in it open in the system's browser. Its element ref is `sideways`'s: one
 /// set on it after would take the bar's place.
 pub fn web_view(
+    w: Window,
     page: impl Fn() -> Rc<str> + 'static,
     height: impl Fn(f32) + 'static,
     painted: impl Fn(f32) + 'static,
@@ -128,7 +128,7 @@ pub fn web_view(
     let (requests, mut requested) = futures_channel::mpsc::unbounded();
     spawn(async move {
         while let Some(request) = requested.next().await {
-            serve_image(request);
+            serve_image(w, request);
         }
     });
     // Whatever leads the view away from its page (WebKit's own menus and drops, which
@@ -179,16 +179,16 @@ pub fn web_view(
             let _ = requests.unbounded_send(request);
         })
         .on_message(move |message: &str| match FromPage::parse(message) {
-            Some(FromPage::Loaded(url)) => image_loaded(url),
-            Some(FromPage::Painted(number, at)) if is_shown(number) => {
+            Some(FromPage::Loaded(url)) => image_loaded(w, url),
+            Some(FromPage::Painted(number, at)) if is_shown(w, number) => {
                 stays.borrow_mut().on_page();
                 painted(at);
             }
-            Some(FromPage::Height(number, h)) if is_shown(number) => {
+            Some(FromPage::Height(number, h)) if is_shown(w, number) => {
                 stays.borrow_mut().on_page();
                 height(h);
             }
-            Some(FromPage::Sideways(number, at)) if is_shown(number) => sideways.said(at),
+            Some(FromPage::Sideways(number, at)) if is_shown(w, number) => sideways.said(at),
             Some(FromPage::Open(url)) if is_openable_link(url) => {
                 spawn(open_url(url.to_owned()));
             }
@@ -197,18 +197,18 @@ pub fn web_view(
 }
 
 /// An inline part of the message shown has loaded: in its page from now on.
-pub fn add_inline(content_id: String, image: Image) {
-    let answers = with_pages(|p| p.add_inline(content_id, image));
-    answer(answers);
+pub fn add_inline(w: Window, content_id: String, image: Image) {
+    let answers = with_pages(w, |p| p.add_inline(content_id, image));
+    answer(w, answers);
 }
 
 /// Remote images of the message shown came (fetched, or from the cache).
-fn add_remote(images: Vec<(String, RemoteImage)>) {
+fn add_remote(w: Window, images: Vec<(String, RemoteImage)>) {
     if images.is_empty() {
         return;
     }
-    let answers = with_pages(|p| p.add_remote(images));
-    answer(answers);
+    let answers = with_pages(w, |p| p.add_remote(images));
+    answer(w, answers);
 }
 
 /// What came of remote images: each one, or why it couldn't be had
@@ -264,9 +264,10 @@ async fn fetch_remote_images(urls: Vec<String>, mut add: impl FnMut(Fetched) -> 
 
 /// The fetch the user asked for is over (`RemoteImages::ended`): says why, if none could
 /// be had.
-fn fetch_ended(result: Result<(), String>) {
+fn fetch_ended(w: Window, result: Result<(), String>) {
     if let Err(error) = result {
         notify(
+            w,
             Level::Error,
             format!("Couldn't load remote images: {error}"),
         );
@@ -276,6 +277,8 @@ fn fetch_ended(result: Result<(), String>) {
 /// Where a view keeps the [`RemoteImages`] of the page it shows: the reading pane's of
 /// the message open, a composer's of its quote.
 pub trait RemoteImagesAt: Copy + 'static {
+    /// The window the page is in.
+    fn window(self) -> Window;
     /// Whether the page they are for is still shown.
     fn wanted(self) -> bool;
     /// Runs `f` on them; none if it couldn't.
@@ -289,14 +292,12 @@ pub trait RemoteImagesAt: Copy + 'static {
 /// the images comes, while the task still has them to show.
 pub fn show_remote_images(at: impl RemoteImagesAt) -> Option<Spawned<()>> {
     let urls = at.update(RemoteImages::start).flatten()?;
-    Some(in_window(|| {
-        spawn(async move {
-            if fetch_remote_images(urls, |fetched| add_remote_images(at, fetched)).await
-                && let Some(result) = at.update(RemoteImages::ended)
-            {
-                fetch_ended(result);
-            }
-        })
+    Some(at.window().spawn(async move {
+        if fetch_remote_images(urls, |fetched| add_remote_images(at, fetched)).await
+            && let Some(result) = at.update(RemoteImages::ended)
+        {
+            fetch_ended(at.window(), result);
+        }
     }))
 }
 
@@ -308,7 +309,10 @@ pub fn add_remote_images(at: impl RemoteImagesAt, fetched: Fetched) -> bool {
     if fetched.is_empty() {
         return true;
     }
-    add_remote(at.update(|r| r.came(fetched)).unwrap_or_default());
+    add_remote(
+        at.window(),
+        at.update(|r| r.came(fetched)).unwrap_or_default(),
+    );
     true
 }
 
@@ -335,44 +339,44 @@ pub fn remote_images_button(
 
 /// The page asks for one of its images (`html::IMAGE_SCHEME`): answered once it is here
 /// and the page has taken those before it (`BodyPages::request`).
-fn serve_image(request: WebResourceRequest) {
+fn serve_image(w: Window, request: WebResourceRequest) {
     let url = request.url().to_owned();
-    let answers = with_pages(|p| p.request(&url, request));
-    answer(answers);
+    let answers = with_pages(w, |p| p.request(&url, request));
+    answer(w, answers);
 }
 
 /// The page says one of its images has come (or failed): the next go.
-fn image_loaded(url: &str) {
-    let answers = with_pages(|p| p.loaded(url));
-    answer(answers);
+fn image_loaded(w: Window, url: &str) {
+    let answers = with_pages(w, |p| p.loaded(url));
+    answer(w, answers);
 }
 
 /// Gives the page the images it asked for, and watches those held back.
-fn answer(answers: Vec<(WebResourceRequest, Image)>) {
+fn answer(w: Window, answers: Vec<(WebResourceRequest, Image)>) {
     for (request, image) in answers {
         let resource = WebResource::new(image.mime_type().clone(), image.bytes().clone());
         request.respond(resource);
     }
-    watch_images();
+    watch_images(w);
 }
 
 /// While images are held back, checks every [`UNSTICK_AFTER`] that one has come since: a
 /// page that never says so would get no more (`BodyPages::unstick`). One watch at a time.
-fn watch_images() {
+fn watch_images(w: Window) {
     {
-        let body = body();
+        let body = body(w);
         let mut body = body.borrow_mut();
         if body.watching || !body.pages.holds_back() {
             return;
         }
         body.watching = true;
     }
-    in_view(async {
+    w.spawn(async move {
         loop {
-            let progress = with_pages(|p| p.progress());
+            let progress = with_pages(w, |p| p.progress());
             timer(UNSTICK_AFTER).await;
             let answers = {
-                let body = body();
+                let body = body(w);
                 let mut body = body.borrow_mut();
                 if !body.pages.holds_back() {
                     body.watching = false;
@@ -383,7 +387,7 @@ fn watch_images() {
             if !answers.is_empty() {
                 tracing::warn!("the page didn't say its images came; sending the rest");
             }
-            answer(answers);
+            answer(w, answers);
         }
     });
 }

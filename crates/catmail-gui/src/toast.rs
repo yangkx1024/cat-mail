@@ -12,10 +12,10 @@ use nsh_base::{
 };
 use nsh_core::prelude::*;
 
-use crate::shell::local;
 use nsh_core::time::now;
 
 use crate::icons::{Icon, icon};
+use crate::shell::Window;
 use crate::shell::theme::SelectableText as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,12 +57,12 @@ struct Shown(Vec<(u64, Note, ToastTransitionStatus)>);
 #[derive(Clone, Default)]
 struct Expanded(Option<ToastStackState>);
 
-fn manager() -> Rc<RefCell<Manager>> {
-    local::<Toasts>().with_untracked(|t| t.0.clone())
+fn manager(w: Window) -> Rc<RefCell<Manager>> {
+    w.local::<Toasts>().with_untracked(|t| t.0.clone())
 }
 
-pub fn notify(level: Level, text: impl Into<String>) {
-    let manager = manager();
+pub fn notify(w: Window, level: Level, text: impl Into<String>) {
+    let manager = manager(w);
     {
         let mut m = manager.borrow_mut();
         m.next += 1;
@@ -76,31 +76,32 @@ pub fn notify(level: Level, text: impl Into<String>) {
                 now(),
             );
     }
-    sync();
-    tick();
+    sync(w);
+    tick(w);
 }
 
-fn sync() {
-    let shown = manager().borrow().toasts.as_ref().map(|t| {
+fn sync(w: Window) {
+    let shown = manager(w).borrow().toasts.as_ref().map(|t| {
         t.visible(3)
             .map(|(id, note, status)| (*id, note.clone(), status))
             .collect()
     });
-    local::<Shown>().set(Shown(shown.unwrap_or_default()));
+    w.local::<Shown>().set(Shown(shown.unwrap_or_default()));
 }
 
 /// Advances the toasts' lifecycle while there are any: no timer runs when there are
 /// none.
-fn tick() {
-    if std::mem::replace(&mut manager().borrow_mut().ticking, true) {
+fn tick(w: Window) {
+    if std::mem::replace(&mut manager(w).borrow_mut().ticking, true) {
         return;
     }
-    crate::shell::tasks::in_view(async {
+    w.spawn(async move {
         loop {
             timer(Duration::from_millis(50)).await;
-            let paused = local::<Expanded>()
+            let paused = w
+                .local::<Expanded>()
                 .with_untracked(|e| e.0.is_some_and(|s| untracked(|| s.is_expanded())));
-            let manager = manager();
+            let manager = manager(w);
             let (changed, empty) = {
                 let mut m = manager.borrow_mut();
                 let Some(toasts) = m.toasts.as_mut() else {
@@ -110,27 +111,27 @@ fn tick() {
                 (changed, toasts.is_empty())
             };
             if changed {
-                sync();
+                sync(w);
             }
             if empty {
                 break;
             }
         }
-        manager().borrow_mut().ticking = false;
+        manager(w).borrow_mut().ticking = false;
     });
 }
 
-fn dismiss(id: u64) {
-    if let Some(toasts) = manager().borrow_mut().toasts.as_mut() {
+fn dismiss(w: Window, id: u64) {
+    if let Some(toasts) = manager(w).borrow_mut().toasts.as_mut() {
         toasts.dismiss(&id, now());
     }
-    sync();
-    tick();
+    sync(w);
+    tick(w);
 }
 
-pub fn toasts() -> impl IntoElement {
+pub fn toasts(w: Window) -> impl IntoElement {
     let state = ToastStackState::new();
-    local::<Expanded>().set(Expanded(Some(state)));
+    w.local::<Expanded>().set(Expanded(Some(state)));
     overlay().absolute().right(px(16.0)).bottom(px(16.0)).child(
         toast_stack()
             .placement(Anchor::BottomRight)
@@ -139,14 +140,14 @@ pub fn toasts() -> impl IntoElement {
             .state(state)
             .w(px(360.0))
             .child(each(
-                move || local::<Shown>().with(|s| s.0.clone()),
+                move || w.local::<Shown>().with(|s| s.0.clone()),
                 |(id, _, _)| *id,
-                |item, _| {
+                move |item, _| {
                     let level = move || item.with(|(_, (level, _), _)| *level);
                     toast()
                         .transition_status(move || item.get().2)
                         .accessibility_label(move || Some(SharedString::from(item.get().1.1)))
-                        .on_dismiss_request(move || dismiss(item.get().0))
+                        .on_dismiss_request(move || dismiss(w, item.get().0))
                         .flex_row()
                         .items_start()
                         .gap(px(10.0))
@@ -189,7 +190,7 @@ pub fn toasts() -> impl IntoElement {
 }
 
 /// `what` failed ("Couldn't load folders"), and why: a notification.
-pub fn report(what: &str, error: impl std::fmt::Display) {
+pub fn report(w: Window, what: &str, error: impl std::fmt::Display) {
     tracing::warn!(error = format!("{error:#}"), "{what}");
-    notify(Level::Error, format!("{what}: {error}"));
+    notify(w, Level::Error, format!("{what}: {error}"));
 }

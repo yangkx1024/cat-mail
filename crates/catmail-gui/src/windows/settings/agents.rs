@@ -22,7 +22,8 @@ use crate::clock::clock;
 use crate::form::{confirm_then, error, menu_field, submit, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell;
-use crate::shell::tasks::{in_view, off_thread};
+use crate::shell::Window;
+use crate::shell::tasks::off_thread;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
@@ -31,17 +32,17 @@ use super::{help, prefs, section_title, toggle};
 /// A token just made, its name and what it is: shown this once.
 type Made = Signal<Option<(String, String)>>;
 
-pub fn agents() -> impl IntoElement {
+pub fn agents(w: Window) -> impl IntoElement {
     let made: Made = signal(None);
     view()
         .gap(px(16.0))
         .child(section_title("Agents"))
-        .child(server())
+        .child(server(w))
         .child(part("Tokens").child(match shell::tokens() {
-            Some(tokens) => tokens_list(tokens, made).into_element(),
+            Some(tokens) => tokens_list(w, tokens, made).into_element(),
             None => help(mcp::NO_CONFIG_DIR).into_element(),
         }))
-        .child(part("Connect an agent").child(connecting(made)))
+        .child(part("Connect an agent").child(connecting(w, made)))
 }
 
 /// A part of the section, with its heading: set apart by the space above it, more than
@@ -55,7 +56,7 @@ fn part(heading: &'static str) -> View {
     )
 }
 
-fn server() -> impl IntoElement {
+fn server(w: Window) -> impl IntoElement {
     let (now, mut changes) = shell::follow_mcp();
     let status = signal(now);
     spawn(async move {
@@ -63,7 +64,7 @@ fn server() -> impl IntoElement {
             status.set(now);
         }
     });
-    let enabled = move || prefs(|s| s.mcp.enabled);
+    let enabled = move || prefs(w, |s| s.mcp.enabled);
     view()
         .gap(px(16.0))
         .child(
@@ -74,7 +75,7 @@ fn server() -> impl IntoElement {
                 }))
                 .child(when(enabled, move || status_line(status))),
         )
-        .child(port_field())
+        .child(port_field(w))
 }
 
 /// Under the switch while it is on: where agents connect, or why they can't.
@@ -95,8 +96,8 @@ fn status_line(status: Signal<Status>) -> impl IntoElement {
 
 /// The port, taken once typed (Return, or leaving the field): each keystroke would
 /// move the server.
-fn port_field() -> impl IntoElement {
-    let typed = signal(prefs(|s| s.mcp.port).to_string());
+fn port_field(w: Window) -> impl IntoElement {
+    let typed = signal(prefs(w, |s| s.mcp.port).to_string());
     let error = signal(None::<&'static str>);
     let take = move || match parse_port(&typed.get_untracked()) {
         Ok(port) => {
@@ -138,7 +139,7 @@ fn port_field() -> impl IntoElement {
         ))
 }
 
-fn tokens_list(tokens: Tokens, made: Made) -> impl IntoElement {
+fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
     let list = signal(Vec::<Token>::new());
     // Read when the section shows (`catmail mcp token` changes them too), and again
     // each time one is added or removed here. The reading is the section's: it stops
@@ -152,7 +153,7 @@ fn tokens_list(tokens: Tokens, made: Made) -> impl IntoElement {
             spawn(async move {
                 match off_thread(move || tokens.list()).await {
                     Some(Ok(read)) => list.set(read),
-                    Some(Err(e)) => report("Couldn't read the tokens", e),
+                    Some(Err(e)) => report(w, "Couldn't read the tokens", e),
                     None => {}
                 }
             });
@@ -179,6 +180,7 @@ fn tokens_list(tokens: Tokens, made: Made) -> impl IntoElement {
                     .unwrap_or_else(|| Err("its thread stopped".to_owned()))
             };
             submit(
+                w,
                 submission,
                 Ok(Box::pin(request)),
                 move |NewToken { token, secret }| {
@@ -194,7 +196,7 @@ fn tokens_list(tokens: Tokens, made: Made) -> impl IntoElement {
     let rows = each(
         move || list.get(),
         |token| token.name.clone(),
-        move |token, _| token_row(token.get_untracked(), tokens.clone(), made, reads),
+        move |token, _| token_row(w, token.get_untracked(), tokens.clone(), made, reads),
     );
     view()
         .gap(px(12.0))
@@ -240,7 +242,7 @@ fn tokens_list(tokens: Tokens, made: Made) -> impl IntoElement {
                     menu_field(
                         "Accounts",
                         move || access.with(|a| mcp::accounts_label(a.accounts.as_deref())),
-                        move || choose_account(access),
+                        move || choose_account(w, access),
                     )
                     .flex_1(),
                 ),
@@ -262,10 +264,11 @@ fn choose_tier(access: Signal<Access>) {
 }
 
 /// Every account, or one of them; more than one is `catmail mcp token add`'s.
-fn choose_account(access: Signal<Access>) {
+fn choose_account(w: Window, access: Signal<Access>) {
     let current = access.with_untracked(|a| a.accounts.clone());
-    let emails: Vec<String> =
-        with_accounts(|list| list.iter().map(|e| e.account.email.clone()).collect());
+    let emails: Vec<String> = with_accounts(w, |list| {
+        list.iter().map(|e| e.account.email.clone()).collect()
+    });
     let all = MenuItem::new(mcp::accounts_label(None))
         .checked(current.is_none())
         .on_select(move || access.update(|a| a.accounts = None));
@@ -280,17 +283,23 @@ fn choose_account(access: Signal<Access>) {
     drop(popup_menu(items));
 }
 
-fn token_row(token: Token, tokens: Tokens, made: Made, reads: Signal<u32>) -> AnyElement {
+fn token_row(
+    w: Window,
+    token: Token,
+    tokens: Tokens,
+    made: Made,
+    reads: Signal<u32>,
+) -> AnyElement {
     let name = token.name.clone();
     let remove = move || {
         let (name, tokens) = (name.clone(), tokens.clone());
-        confirm_then(mcp::remove_token(&name), move || {
+        confirm_then(w, mcp::remove_token(&name), move || {
             // Done even if the section goes meanwhile (the file's lock can keep it
             // waiting); only what it shows goes with it.
-            in_view(async move {
+            w.spawn(async move {
                 let gone = name.clone();
                 if let Some(Err(e)) = off_thread(move || tokens.remove(&gone)).await {
-                    report("Couldn't remove the token", e);
+                    report(w, "Couldn't remove the token", e);
                     return;
                 }
                 if reads.try_get().is_none() {
@@ -323,7 +332,7 @@ fn token_row(token: Token, tokens: Tokens, made: Made, reads: Signal<u32>) -> An
                 .child(help(move || {
                     mcp::token_line(
                         &token.access,
-                        &format::date(Some(token.created_at), &clock()),
+                        &format::date(Some(token.created_at), &clock(w)),
                     )
                 })),
         )
@@ -407,9 +416,9 @@ const COPIED_SHOWN: Duration = Duration::from_millis(1500);
 
 /// The commands that add the server to Claude Code and Codex: with the token just made,
 /// ready to paste, or with a placeholder for one.
-fn connecting(made: Made) -> impl IntoElement {
+fn connecting(w: Window, made: Made) -> impl IntoElement {
     // Built again only when what they show changes, not with every other setting.
-    let port = computed(move || prefs(|s| s.mcp.port));
+    let port = computed(move || prefs(w, |s| s.mcp.port));
     let secret = computed(move || made.with(|m| m.as_ref().map(|(_, secret)| secret.clone())));
     dynamic(move || {
         let url = connect::local_url(port.get());
