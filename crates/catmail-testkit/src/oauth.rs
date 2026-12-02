@@ -185,6 +185,14 @@ impl FakeTokenEndpoint {
         redirect(authorize_url, &[("code", &code)])
     }
 
+    /// The user agrees on the authorization page that `authorize_url` opened, and the
+    /// browser goes back to the redirect ([`approve`](Self::approve)), which answers with
+    /// a page.
+    pub async fn approve_in_the_browser(&self, authorize_url: &str) {
+        let page = browse(&self.approve(authorize_url)).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    }
+
     /// Where the authorization page would send the browser for a sign-in that opened
     /// `authorize_url`, having ended it with `error` (`access_denied`: the user said no).
     pub fn decline(&self, authorize_url: &str, error: &str) -> String {

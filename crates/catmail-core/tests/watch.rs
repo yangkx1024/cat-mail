@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
-use catmail_core::{Config, Flags, ListQuery, MailClient, ServerProblem, SyncSchedule, Verify};
+use catmail_core::test_support::client_builder;
+use catmail_core::{Flags, ListQuery, ServerProblem, SyncSchedule, Verify};
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
-use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
 mod common;
@@ -948,9 +948,7 @@ async fn stops_with_the_client_and_starts_with_it() {
 
     // Accounts that exist when the client opens are watched too.
     fake.state().inbox().append_simple("three");
-    let client = MailClient::builder(Config::with_data_dir(dir.path()))
-        .runtime(Handle::current())
-        .secrets(secrets)
+    let client = client_builder(dir.path(), secrets)
         .sync_in_background(Some(schedule(HOUR, HOUR)))
         .open()
         .unwrap();

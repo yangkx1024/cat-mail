@@ -377,7 +377,8 @@ mod tests {
     use tokio::runtime::Handle;
 
     use super::*;
-    use crate::client::fixtures::{GatedSecrets, new_account, open_client, secret_key, stored};
+    use crate::client::fixtures::{new_account, open_client, secret_key};
+    use crate::test_support::TestSecrets;
     use crate::{Config, MailClient, MemorySecrets, SecretStore};
 
     struct FailingSecrets;
@@ -397,7 +398,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn account_lifecycle_on_shared_runtime() {
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Arc::new(MemorySecrets::default());
+        let secrets = Arc::new(TestSecrets::default());
         let client = MailClient::builder(Config::with_data_dir(dir.path()))
             .runtime(Handle::current())
             .secrets(secrets.clone())
@@ -416,7 +417,7 @@ mod tests {
             }
         );
         let key = secret_key(&client, account.id);
-        assert_eq!(stored(&secrets, &key).as_deref(), Some("hunter2"));
+        assert_eq!(secrets.value(&key).as_deref(), Some("hunter2"));
         assert_eq!(client.list_accounts().await.unwrap(), vec![account.clone()]);
 
         client.remove_account(account.id).await.unwrap();
@@ -426,7 +427,7 @@ mod tests {
                 account: account.id
             }
         );
-        assert!(secrets.get(&key).unwrap().is_none());
+        assert_eq!(secrets.value(&key), None);
         assert!(matches!(
             client.remove_account(account.id).await,
             Err(Error::AccountNotFound(_))
@@ -436,7 +437,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn identity_passwords_are_kept_apart_and_removed_with_them() {
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Arc::new(MemorySecrets::default());
+        let secrets = Arc::new(TestSecrets::default());
         let client = open_client(dir.path(), secrets.clone());
         let account = client
             .add_account(new_account("a@example.com"), "imap-pw".into(), Verify::Skip)
@@ -463,11 +464,8 @@ mod tests {
                 .own_key
                 .unwrap()
         };
-        assert_eq!(
-            stored(&secrets, &key(identity.id)).as_deref(),
-            Some("api-key")
-        );
-        assert_eq!(secrets.len(), 2);
+        assert_eq!(secrets.value(&key(identity.id)).as_deref(), Some("api-key"));
+        assert_eq!(secrets.values().len(), 2);
 
         // A duplicate leaves no password behind, nor does a missing account.
         let again = client
@@ -481,10 +479,10 @@ mod tests {
             matches!(missing, Err(Error::AccountNotFound(_))),
             "{missing:?}"
         );
-        assert_eq!(secrets.len(), 2);
+        assert_eq!(secrets.values().len(), 2);
 
         client.remove_identity(identity.id).await.unwrap();
-        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets.values().len(), 1);
         assert!(matches!(
             client.remove_identity(identity.id).await,
             Err(Error::IdentityNotFound(_))
@@ -494,9 +492,12 @@ mod tests {
             .add_identity(account.id, new, "api-key".into(), Verify::Skip)
             .await
             .unwrap();
-        assert_eq!(secrets.len(), 2);
+        assert_eq!(secrets.values().len(), 2);
         client.remove_account(account.id).await.unwrap();
-        assert_eq!(secrets.len(), 0, "the identity's went with the account");
+        assert!(
+            secrets.values().is_empty(),
+            "the identity's went with the account"
+        );
     }
 
     #[test]
@@ -548,7 +549,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn data_dirs_do_not_share_credentials() {
         let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let secrets = Arc::new(MemorySecrets::default());
+        let secrets = Arc::new(TestSecrets::default());
         let a = open_client(dir_a.path(), secrets.clone());
         let b = open_client(dir_b.path(), secrets.clone());
 
@@ -564,7 +565,7 @@ mod tests {
 
         b.remove_account(acc_b.id).await.unwrap();
         assert_eq!(
-            stored(&secrets, &secret_key(&a, acc_a.id)).as_deref(),
+            secrets.value(&secret_key(&a, acc_a.id)).as_deref(),
             Some("pw-a")
         );
     }
@@ -572,8 +573,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn remove_during_add_leaves_no_orphaned_secret() {
         let dir = tempfile::tempdir().unwrap();
-        let (secrets, release) = GatedSecrets::new();
+        let secrets = Arc::new(TestSecrets::default());
         let client = open_client(dir.path(), secrets.clone());
+        let held = secrets.hold_writes();
 
         let add = tokio::spawn({
             let client = client.clone();
@@ -584,13 +586,13 @@ mod tests {
             }
         });
         // The password write is in flight; the row must not be visible yet.
-        secrets.entered.notified().await;
+        secrets.write_held().await;
         let id = AccountId(1);
         assert!(matches!(
             client.remove_account(id).await,
             Err(Error::AccountNotFound(_))
         ));
-        release.send(()).unwrap();
+        drop(held);
         assert_eq!(add.await.unwrap().unwrap().id, id);
         assert!(
             !client.engine().unwrap().cancellation(id).is_cancelled(),
@@ -598,13 +600,13 @@ mod tests {
         );
 
         client.remove_account(id).await.unwrap();
-        assert_eq!(secrets.inner.len(), 0, "no orphaned credential");
+        assert!(secrets.values().is_empty(), "no orphaned credential");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_insert_deletes_the_new_secret() {
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Arc::new(MemorySecrets::default());
+        let secrets = Arc::new(TestSecrets::default());
         let client = open_client(dir.path(), secrets.clone());
 
         client
@@ -615,6 +617,6 @@ mod tests {
             .add_account(new_account("A@example.com"), "pw".into(), Verify::Skip)
             .await;
         assert!(matches!(dup, Err(Error::AlreadyExists(_))), "{dup:?}");
-        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets.values().len(), 1);
     }
 }

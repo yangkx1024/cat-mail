@@ -17,16 +17,12 @@ mod writing;
 
 use std::sync::Arc;
 
-use catmail_core::test_support::{
-    add_synced_account, local_account, local_client_secret, local_oauth_setup,
-};
+use catmail_core::test_support::{OAuthFakes, add_synced_account, local_account};
 use catmail_core::{
-    AccountId, Config, DraftSummary, ListQuery, MailClient, MemorySecrets, MessageId,
-    OAuthProvider, OAuthSetup, SyncSchedule,
+    AccountId, Config, DraftSummary, ListQuery, MailClient, MailClientBuilder, MemorySecrets,
+    MessageId, OAuthProvider, SyncSchedule,
 };
-use catmail_testkit::{
-    FakeGraph, FakeImap, FakeMailbox, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, browse,
-};
+use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, ServerState, SmtpState};
 use mail_parser::{Message, MessageParser};
 use nsh_testing::Headless;
 
@@ -47,16 +43,6 @@ const FOLDERS: &[(&str, &str)] = &[
     ("Trash", "\\Trash"),
 ];
 
-/// What the servers take from an account signed in with a provider
-/// ([`TestMail::signing_in_with`]): the access token, for alice@example.com.
-pub const TOKEN: &str = "good-token";
-
-/// The provider's side of signing in: its token endpoint, and for Microsoft, Graph.
-pub struct Provider {
-    pub endpoint: FakeTokenEndpoint,
-    pub graph: FakeGraph,
-}
-
 /// The fake servers, a client and, unless [`TestMail::without_account`], an account on
 /// them that it has synced.
 pub struct TestMail {
@@ -65,7 +51,7 @@ pub struct TestMail {
     pub imap: FakeImap,
     pub smtp: FakeSmtp,
     /// Signing in with [`TestMail::signing_in_with`]'s provider.
-    pub provider: Option<Provider>,
+    pub provider: Option<OAuthFakes>,
     dir: tempfile::TempDir,
     // The fake servers' only; the client runs its own runtime, as in the app.
     servers: tokio::runtime::Runtime,
@@ -106,21 +92,21 @@ impl TestMail {
     }
 
     /// [`without_account`](Self::without_account), the servers taking alice@example.com
-    /// signed in with `provider` (with [`TOKEN`]), and the client signing in to it against
-    /// [`Provider`]'s fakes. Other providers are the build's.
+    /// signed in with `provider`, and the client signing in to it against [`OAuthFakes`].
+    /// Other providers are the build's.
     pub fn signing_in_with(provider: OAuthProvider) -> Self {
         Self::without_account_with(0, &[], Some(provider))
     }
 
     fn without_account_with(older: usize, raw: &[&str], oauth: Option<OAuthProvider>) -> Self {
         let turn = Turn::take();
-        let (user, password) = if oauth.is_some() {
-            ("alice@example.com", TOKEN)
-        } else {
-            ("alice", "pw")
+        let (mut state, smtp) = match oauth {
+            Some(_) => (OAuthFakes::imap(), OAuthFakes::smtp()),
+            None => (
+                ServerState::new("alice", "pw"),
+                SmtpState::new("alice", "pw"),
+            ),
         };
-        let mut state = ServerState::new(user, password);
-        state.faults.auth_xoauth2 = oauth.is_some();
         for n in 0..older {
             let raw = format!(
                 "From: Bob <bob@example.com>\r\nTo: alice@example.com\r\nSubject: {}\r\n\
@@ -150,32 +136,15 @@ impl TestMail {
         }
         let servers = servers_runtime();
         let imap = servers.block_on(FakeImap::start(state));
-        let mut smtp = SmtpState::new(user, password);
-        if oauth.is_some() {
-            smtp.faults.auth_mechanisms = vec!["XOAUTH2"];
-        }
         let smtp = servers.block_on(FakeSmtp::start(smtp));
-        let (setup, provider) = oauth
-            .map(|provider| {
-                let endpoint = servers.block_on(FakeTokenEndpoint::start(
-                    "catmail",
-                    local_client_secret(provider),
-                ));
-                endpoint.state().access_token = Some(TOKEN.into());
-                let graph = servers.block_on(FakeGraph::start(TOKEN));
-                let setup = local_oauth_setup(
-                    provider,
-                    endpoint.url(),
-                    graph.url(),
-                    imap.port(),
-                    smtp.port(),
-                );
-                ((provider, setup), Provider { endpoint, graph })
-            })
-            .unzip();
+        let provider = oauth.map(|provider| servers.block_on(OAuthFakes::start(provider)));
         let dir = tempfile::tempdir().unwrap();
+        let client = open_client(dir.path(), |b| match &provider {
+            Some(fakes) => fakes.sign_in_against(b, imap.port(), smtp.port()),
+            None => b,
+        });
         Self {
-            client: open_client(dir.path(), setup),
+            client,
             account: None,
             imap,
             smtp,
@@ -270,9 +239,8 @@ impl TestMail {
     /// Signs in on the provider's page at `url`, the browser going back to the app.
     pub fn sign_in_in_the_browser(&self, url: &str) {
         let provider = self.provider.as_ref().expect("a provider");
-        let back = provider.endpoint.approve(url);
-        let page = self.servers.block_on(browse(&back));
-        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        let approved = provider.endpoint.approve_in_the_browser(url);
+        self.servers.block_on(approved);
     }
 
     /// The accounts' addresses, as the client has them.
@@ -284,13 +252,12 @@ impl TestMail {
     /// The account's drafts, read by a client opened again on the data directory once
     /// the app has quit.
     pub fn drafts_after_quitting(&self) -> Vec<DraftSummary> {
-        let client = open_client(self.dir.path(), None);
+        let client = open_client(self.dir.path(), |b| b);
         let account = self.account.expect("an account");
         pollster::block_on(client.list_drafts(account)).unwrap()
     }
 }
 
-/// The subject of the `n`th of [`TestMail::start_with_older`]'s messages.
 /// A runtime for fake servers: the client runs its own, as in the app.
 pub fn servers_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -300,19 +267,22 @@ pub fn servers_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+/// The subject of the `n`th of [`TestMail::start_with_older`]'s messages.
 pub fn older_subject(n: usize) -> String {
     format!("Older note {n}")
 }
 
-fn open_client(dir: &std::path::Path, oauth: Option<(OAuthProvider, OAuthSetup)>) -> MailClient {
-    let mut builder = MailClient::builder(Config::with_data_dir(dir))
+/// A client on `dir` that syncs and sends in the background on its own runtime, as the
+/// app's does, built by `build`.
+fn open_client(
+    dir: &std::path::Path,
+    build: impl FnOnce(MailClientBuilder) -> MailClientBuilder,
+) -> MailClient {
+    let builder = MailClient::builder(Config::with_data_dir(dir))
         .secrets(Arc::new(MemorySecrets::default()))
         .sync_in_background(Some(SyncSchedule::default()))
         .send_in_background(true);
-    if let Some((provider, setup)) = oauth {
-        builder = builder.oauth_setup(provider, setup);
-    }
-    builder.open().unwrap()
+    build(builder).open().unwrap()
 }
 
 pub fn parse(raw: &[u8]) -> Message<'_> {

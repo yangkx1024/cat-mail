@@ -3,14 +3,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use catmail_core::test_support::{add_synced_account, local_account, local_server};
+use catmail_core::test_support::{
+    TestSecrets, add_synced_account, client_builder, local_account, local_server,
+};
 use catmail_core::{
-    AccountId, Address, Config, Draft, DraftChanges, DraftContent, DraftId, Event, Flags, Folder,
-    FolderId, FolderSyncReport, ListQuery, MailClient, MailClientBuilder, MemorySecrets, MessageId,
+    AccountId, Address, Draft, DraftBody, DraftChanges, DraftContent, DraftId, Event, Flags,
+    Folder, FolderId, FolderSyncReport, ListQuery, MailClient, MailClientBuilder, MessageId,
     MessageSummary, ReplayReport, SearchQuery, ServerConfig, SyncReport, Verify,
 };
 use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, ServerState, SmtpState};
-use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
@@ -63,9 +64,48 @@ pub struct Env {
     pub account: AccountId,
     // For opening the client again.
     #[allow(dead_code)]
-    pub secrets: Arc<MemorySecrets>,
+    pub secrets: Arc<TestSecrets>,
     #[allow(dead_code)]
     pub dir: tempfile::TempDir,
+}
+
+/// A client on a data directory of its own, built by `build` from a builder with the
+/// runtime and secrets set; no account yet. Keep the directory for as long as the client.
+pub fn client(
+    build: impl FnOnce(MailClientBuilder) -> MailClientBuilder,
+) -> (MailClient, Arc<TestSecrets>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(TestSecrets::default());
+    let client = build(client_builder(dir.path(), secrets.clone()))
+        .open()
+        .unwrap();
+    (client, secrets, dir)
+}
+
+/// Closes `client` and opens it again on the same data directory with `secrets`, built by
+/// `build` as in [`client`].
+#[allow(dead_code)]
+pub async fn reopen(
+    client: &mut MailClient,
+    secrets: &Arc<TestSecrets>,
+    build: impl FnOnce(MailClientBuilder) -> MailClientBuilder,
+) {
+    let dir = client.config().data_dir().to_owned();
+    let closed = client.closed();
+    client.shut_down();
+    closed.await;
+    *client = build(client_builder(&dir, secrets.clone())).open().unwrap();
+}
+
+/// A draft to bob@example.com saying `text`.
+#[allow(dead_code)]
+pub fn to_bob(subject: &str, text: &str) -> DraftContent {
+    DraftContent {
+        subject: subject.into(),
+        to: vec![addr("bob@example.com")],
+        body: DraftBody::plain(text),
+        ..Default::default()
+    }
 }
 
 impl Env {
@@ -201,15 +241,7 @@ pub async fn env_added(
 ) -> Env {
     let fake = FakeImap::start(state).await;
     let smtp = FakeSmtp::start(smtp).await;
-    let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(MemorySecrets::default());
-    let client = build(
-        MailClient::builder(Config::with_data_dir(dir.path()))
-            .runtime(Handle::current())
-            .secrets(secrets.clone()),
-    )
-    .open()
-    .unwrap();
+    let (client, secrets, dir) = client(build);
     let account = client
         .add_account(
             local_account("alice", fake.port(), smtp.port()),
@@ -234,17 +266,7 @@ impl Env {
     /// `build` as in [`env_built`].
     #[allow(dead_code)]
     pub async fn reopen(&mut self, build: impl FnOnce(MailClientBuilder) -> MailClientBuilder) {
-        let config = self.client.config().clone();
-        let closed = self.client.closed();
-        self.client.shut_down();
-        closed.await;
-        self.client = build(
-            MailClient::builder(config)
-                .runtime(Handle::current())
-                .secrets(self.secrets.clone()),
-        )
-        .open()
-        .unwrap();
+        reopen(&mut self.client, &self.secrets, build).await;
     }
 
     /// Another account, `email`, on a fake server of its own holding `state` (logging in

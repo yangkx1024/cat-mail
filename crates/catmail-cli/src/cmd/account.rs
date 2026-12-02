@@ -300,11 +300,9 @@ pub(crate) fn read_password(email: &str, from_stdin: bool) -> Result<SecretStrin
 mod tests {
     use std::sync::Arc;
 
-    use catmail_core::test_support::{PERSONAL_TENANT, local_client_secret, local_oauth_setup};
-    use catmail_core::{Config, MemorySecrets};
+    use catmail_core::test_support::{OAuthFakes, PERSONAL_TENANT, TestSecrets, client_builder};
     use catmail_testkit::{
-        FakeGraph, FakeImap, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, browse,
-        form_value,
+        FakeImap, FakeSmtp, FakeTokenEndpoint, ServerState, SmtpState, form_value,
     };
     use tokio::sync::mpsc;
 
@@ -380,7 +378,7 @@ mod tests {
         let err = add_alice(&client, ports, "pw", false).await.unwrap_err();
         assert!(format!("{err:#}").contains("SMTP"), "{err:#}");
         assert!(client.list_accounts().await.unwrap().is_empty());
-        assert!(secrets.is_empty());
+        assert_eq!(secrets.writes(), 0);
 
         smtp.state().faults.reject_login = false;
         add_alice(&client, ports, "pw", false).await.unwrap();
@@ -424,44 +422,24 @@ mod tests {
         with_password(add);
     }
 
-    /// Fake servers taking an access token for alice@example.com, as `provider`'s would.
+    /// Fake servers taking an access token for alice@example.com, as `provider`'s would,
+    /// and a client signing in to them against [`OAuthFakes`].
     struct OAuthEnv {
-        provider: OAuthProvider,
-        endpoint: FakeTokenEndpoint,
-        graph: FakeGraph,
+        oauth: OAuthFakes,
         client: MailClient,
         _servers: (FakeImap, FakeSmtp, tempfile::TempDir),
     }
 
-    const TOKEN: &str = "good-token";
-
     async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
-        let mut state = ServerState::new("alice@example.com", TOKEN);
-        state.faults.auth_xoauth2 = true;
-        let mut smtp = SmtpState::new("alice@example.com", TOKEN);
-        smtp.faults.auth_mechanisms = vec!["XOAUTH2"];
-        let (fake, smtp) = (FakeImap::start(state).await, FakeSmtp::start(smtp).await);
-        let endpoint = FakeTokenEndpoint::start("catmail", local_client_secret(provider)).await;
-        endpoint.state().access_token = Some(TOKEN.into());
-        let graph = FakeGraph::start(TOKEN).await;
-        let setup = local_oauth_setup(
-            provider,
-            endpoint.url(),
-            graph.url(),
-            fake.port(),
-            smtp.port(),
-        );
+        let fake = FakeImap::start(OAuthFakes::imap()).await;
+        let smtp = FakeSmtp::start(OAuthFakes::smtp()).await;
+        let oauth = OAuthFakes::start(provider).await;
         let dir = tempfile::tempdir().unwrap();
-        let client = MailClient::builder(Config::with_data_dir(dir.path()))
-            .runtime(tokio::runtime::Handle::current())
-            .secrets(Arc::new(MemorySecrets::default()))
-            .oauth_setup(provider, setup)
-            .open()
-            .unwrap();
+        let builder = client_builder(dir.path(), Arc::new(TestSecrets::default()));
+        let builder = oauth.sign_in_against(builder, fake.port(), smtp.port());
+        let client = builder.open().unwrap();
         OAuthEnv {
-            provider,
-            endpoint,
-            graph,
+            oauth,
             client,
             _servers: (fake, smtp, dir),
         }
@@ -484,8 +462,7 @@ mod tests {
         /// Signs in on the provider's page, the browser going back to this machine.
         async fn in_the_browser(&mut self, endpoint: &FakeTokenEndpoint) {
             let url = self.opened.recv().await.unwrap();
-            let page = browse(&endpoint.approve(&url)).await;
-            assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+            endpoint.approve_in_the_browser(&url).await;
         }
 
         /// Signs in on another machine, pasting the address the browser ends up on after
@@ -514,8 +491,15 @@ mod tests {
         let env = oauth_env(OAuthProvider::Google).await;
         let (mut console, mut user) = console(false);
         let (added, ()) = tokio::join!(
-            add_oauth(&env.client, env.provider, None, &VERIFY, &mut console, true),
-            user.pasting(&env.endpoint, &["", "not the address"], &[]),
+            add_oauth(
+                &env.client,
+                env.oauth.provider,
+                None,
+                &VERIFY,
+                &mut console,
+                true
+            ),
+            user.pasting(&env.oauth.endpoint, &["", "not the address"], &[]),
         );
         added.unwrap();
         let account = env.client.list_accounts().await.unwrap().remove(0);
@@ -524,10 +508,11 @@ mod tests {
 
         let (again, ()) = tokio::join!(
             reauth(&env.client, &account, &mut console),
-            user.in_the_browser(&env.endpoint),
+            user.in_the_browser(&env.oauth.endpoint),
         );
         again.unwrap();
         let codes = env
+            .oauth
             .endpoint
             .state()
             .requests
@@ -558,9 +543,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_address_to_send_as_is_asked_for_among_those_found() {
         let env = oauth_env(OAuthProvider::Microsoft).await;
-        env.endpoint.state().id_claims =
+        env.oauth.endpoint.state().id_claims =
             format!(r#"{{"preferred_username":"alice@example.com","tid":"{PERSONAL_TENANT}"}}"#);
-        env.graph.state().profile_emails =
+        env.oauth.graph.state().profile_emails =
             vec!["alice@outlook.com".into(), "al@hotmail.com".into()];
         let add = async |interactive: bool, email: Option<&str>, typed: &[&str]| {
             let (mut console, mut user) = console(interactive);
@@ -568,13 +553,13 @@ mod tests {
             let (added, ()) = tokio::join!(
                 add_oauth(
                     &env.client,
-                    env.provider,
+                    env.oauth.provider,
                     email,
                     &VERIFY,
                     &mut console,
                     false
                 ),
-                user.pasting(&env.endpoint, &[], typed),
+                user.pasting(&env.oauth.endpoint, &[], typed),
             );
             added.unwrap();
             let account = env.client.list_accounts().await.unwrap().remove(0);

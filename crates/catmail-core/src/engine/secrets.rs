@@ -76,23 +76,6 @@ pub struct MemorySecrets {
     secrets: Mutex<HashMap<String, SecretString>>,
 }
 
-impl MemorySecrets {
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.secrets.lock().unwrap().len()
-    }
-
-    /// What is stored, in no order.
-    #[cfg(feature = "test-support")]
-    pub fn values(&self) -> Vec<String> {
-        let secrets = self.secrets.lock().unwrap();
-        secrets
-            .values()
-            .map(|s| s.expose_secret().to_owned())
-            .collect()
-    }
-}
-
 impl SecretStore for MemorySecrets {
     fn set(&self, key: &str, secret: &SecretString) -> Result<()> {
         self.secrets

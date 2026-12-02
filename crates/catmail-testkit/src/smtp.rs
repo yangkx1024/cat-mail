@@ -112,6 +112,14 @@ impl SmtpState {
             connections: 0,
         }
     }
+
+    /// `username`, offered XOAUTH2 alone and taking `token` as the one valid access
+    /// token: a provider's server.
+    pub fn xoauth2(username: &str, token: &str) -> Self {
+        let mut state = Self::new(username, token);
+        state.faults.auth_mechanisms = vec!["XOAUTH2"];
+        state
+    }
 }
 
 /// A running fake SMTP server. Dropping it stops accepting connections.

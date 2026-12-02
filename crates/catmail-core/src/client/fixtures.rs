@@ -1,25 +1,20 @@
 //! What the unit tests of the client and the engine behind it share: clients on a
-//! temporary data directory, accounts and drafts to work on, and secret stores that
-//! misbehave on cue.
+//! temporary data directory, and accounts and drafts to work on. A keyring that holds up
+//! writes on cue is `test_support`'s `TestSecrets`.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use catmail_types::{
     AccountId, Address, Draft, DraftContent, NewAccount, OutboxEntry, Security, ServerConfig,
 };
-use secrecy::{ExposeSecret, SecretString};
-use tokio::runtime::Handle;
 
-use crate::{Config, MailClient, MemorySecrets, Result, SecretStore, Verify};
+use crate::test_support::client_builder;
+use crate::{MailClient, SecretStore, Verify};
 
 /// A client on `dir`, on the test's runtime.
 pub(crate) fn open_client(dir: &Path, secrets: Arc<dyn SecretStore>) -> MailClient {
-    MailClient::builder(Config::with_data_dir(dir))
-        .runtime(Handle::current())
-        .secrets(secrets)
-        .open()
-        .unwrap()
+    client_builder(dir, secrets).open().unwrap()
 }
 
 pub(crate) async fn client_with_account(
@@ -80,42 +75,4 @@ pub(crate) fn secret_key(client: &MailClient, id: AccountId) -> String {
         .read(|db| db.accounts().secret_key(id))
         .unwrap()
         .unwrap()
-}
-
-pub(crate) fn stored(secrets: &MemorySecrets, key: &str) -> Option<String> {
-    let secret = secrets.get(key).unwrap()?;
-    Some(secret.expose_secret().to_owned())
-}
-
-/// Blocks inside `set` until the test releases it, to widen race windows.
-pub(crate) struct GatedSecrets {
-    pub(crate) inner: MemorySecrets,
-    pub(crate) entered: Arc<tokio::sync::Notify>,
-    release: Mutex<std::sync::mpsc::Receiver<()>>,
-}
-
-impl GatedSecrets {
-    pub(crate) fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let secrets = Arc::new(Self {
-            inner: MemorySecrets::default(),
-            entered: Arc::default(),
-            release: Mutex::new(rx),
-        });
-        (secrets, tx)
-    }
-}
-
-impl SecretStore for GatedSecrets {
-    fn set(&self, key: &str, secret: &SecretString) -> Result<()> {
-        self.entered.notify_one();
-        self.release.lock().unwrap().recv().unwrap();
-        self.inner.set(key, secret)
-    }
-    fn get(&self, key: &str) -> Result<Option<SecretString>> {
-        self.inner.get(key)
-    }
-    fn delete(&self, key: &str) -> Result<()> {
-        self.inner.delete(key)
-    }
 }

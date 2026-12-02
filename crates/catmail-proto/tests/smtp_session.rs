@@ -113,8 +113,7 @@ async fn xoauth2_refusals_end_in_535() {
     // Microsoft refuses at once; Gmail first sends the reason with 334, which an empty
     // answer gets past. Either may come after the server asked for the response apart.
     for (challenge, apart) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut state = SmtpState::new("alice@example.com", "token");
-        state.faults.auth_mechanisms = vec!["XOAUTH2"];
+        let mut state = SmtpState::xoauth2("alice@example.com", "token");
         state.faults.xoauth2_challenge = challenge;
         state.faults.initial_response_apart = apart;
         let fake = FakeSmtp::start(state).await;

@@ -300,9 +300,8 @@ async fn authenticate_plain_and_non_ascii_login() {
 
 #[tokio::test]
 async fn xoauth2_logs_in_with_an_access_token() {
-    let mut state = ServerState::new("alice@example.com", "token");
+    let mut state = ServerState::xoauth2("alice@example.com", "token");
     state.faults.auth_plain = true;
-    state.faults.auth_xoauth2 = true;
     let fake = FakeImap::start(state).await;
     let mut session = connect(&fake).await;
     session.login(&bearer("token")).await.unwrap();
@@ -320,8 +319,7 @@ async fn xoauth2_refusals_end_in_no() {
     // Exchange refuses at once; Gmail first sends the reason in a challenge, which an
     // empty answer gets past (a cancel would end in BAD, without the reason).
     for challenge in [false, true] {
-        let mut state = ServerState::new("alice@example.com", "token");
-        state.faults.auth_xoauth2 = true;
+        let mut state = ServerState::xoauth2("alice@example.com", "token");
         state.faults.xoauth2_challenge = challenge;
         let fake = FakeImap::start(state).await;
         let mut session = connect(&fake).await;

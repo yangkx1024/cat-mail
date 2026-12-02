@@ -7,7 +7,8 @@
 
 ## 假服务器（`catmail-testkit`）
 
-只作为 dev-dependency。直接按字节写响应，故障可以精确到线上格式。
+只作为 dev-dependency，以及 `catmail-core` 的 `test-support` feature（同样只有测试打开）。直接按字节写
+响应，故障可以精确到线上格式。
 
 - **IMAP**：进程内、可修改邮箱内容，明文 / TLS / STARTTLS。BODYSTRUCTURE 和各 section 由每封邮件的原文
   推导（mail-parser），测试邮件就是普通的 `.eml`。SELECT 可写，支持 `UID STORE` / `COPY` / `MOVE`
@@ -44,6 +45,18 @@
 - **SMTP**：明文 / TLS / STARTTLS，AUTH PLAIN / LOGIN，记录投递的信封和正文（已去掉点填充）。故障：
   421 问候、拒绝登录、SIZE 上限、拒绝指定收件人（4xx / 5xx）、MAIL FROM 回 451 或断线、对结束标记回
   指定的错误码、**收下邮件后不答复就断开**、STARTTLS 之后的明文注入。
+- **OAuth**：令牌端点（`FakeTokenEndpoint`）像授权页那样发 code，再按真实端点的检查（client、secret、
+  redirect、PKCE）换令牌，可以像 Microsoft 那样每次刷新换一个 refresh token、扣住答复或返回指定错误；
+  `approve_in_the_browser` 扮演用户在浏览器里同意、浏览器回到应用的监听地址。`FakeGraph` 答 Microsoft
+  Graph 的地址查询。IMAP / SMTP 的 `xoauth2` 状态只认一个 access token。`catmail-core` 的
+  `test_support::OAuthFakes` 把一个服务商的这一边搭好（端点、Graph，并把它们配进客户端的 builder），
+  core、CLI 和桌面应用的登录测试共用。
+- **钥匙串**：`test_support::TestSecrets` 把密钥放在内存里，能像等用户解锁的钥匙串那样扣住写入
+  （`hold_writes`，`write_held` 等到有写入被扣住），记下写过几次，也能读回存了什么。只要一个存储、不看
+  内容的测试用 `MemorySecrets`。
+- 测试里的客户端用 `test_support::client_builder`（数据目录、当前运行时和密钥存储）来建。core 的集成测试在
+  `tests/common` 里搭环境：`client` 在自己的数据目录上建一个没有账户的客户端，`env_added` 再起假服务器、
+  加一个密码账户；`reopen` 关掉客户端、在同一数据目录上重开。
 
 ## 真实服务器
 

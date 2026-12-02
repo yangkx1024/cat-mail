@@ -180,29 +180,28 @@ pub(crate) async fn store_refresh(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use super::store_refresh;
-    use crate::client::fixtures::{GatedSecrets, client_with_account, secret_key, stored};
+    use crate::client::fixtures::{client_with_account, secret_key};
+    use crate::test_support::TestSecrets;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_removal_waits_for_a_write_whose_caller_is_gone() {
         let dir = tempfile::tempdir().unwrap();
-        let (secrets, release) = GatedSecrets::new();
-        // The account's password goes through.
-        release.send(()).unwrap();
+        let secrets = Arc::new(TestSecrets::default());
         let (client, account) =
             client_with_account(dir.path(), secrets.clone(), "a@example.com").await;
-        // What adding it left of `entered`, or the write below would seem entered at once.
-        secrets.entered.notified().await;
         let (engine, key) = (client.engine().unwrap(), secret_key(&client, account));
 
         let (slot, rotated) = (engine.tokens(account).await, "rotated".into());
+        let held = secrets.hold_writes();
         tokio::select! {
             _ = store_refresh(&engine, slot, key.clone(), &rotated) => {
-                unreachable!("set() is gated")
+                unreachable!("set() is held up")
             }
-            () = secrets.entered.notified() => {} // the caller goes, mid-write
+            () = secrets.write_held() => {} // the caller goes, mid-write
         }
         let removal = tokio::spawn({
             let client = client.clone();
@@ -210,9 +209,9 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         let removed_first = removal.is_finished();
-        release.send(()).unwrap();
+        drop(held);
         assert!(!removed_first, "removed while the write was under way");
         removal.await.unwrap().unwrap();
-        assert_eq!(stored(&secrets.inner, &key), None, "written back");
+        assert_eq!(secrets.value(&key), None, "written back");
     }
 }

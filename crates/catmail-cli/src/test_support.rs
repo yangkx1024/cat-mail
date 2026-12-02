@@ -1,52 +1,18 @@
 //! Setup shared by the unit tests.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use catmail_core::test_support::{add_synced_account, local_account};
-use catmail_core::{
-    AccountId, Config, Identity, MailClient, MemorySecrets, NewIdentity, SecretStore, SecretString,
-    ServerConfig, Verify,
-};
+use catmail_core::test_support::{TestSecrets, add_synced_account, client_builder, local_account};
+use catmail_core::{AccountId, Identity, MailClient, NewIdentity, ServerConfig, Verify};
 use catmail_testkit::FakeImap;
 
-/// Secrets in memory, counting how many were ever stored.
-#[derive(Default)]
-pub(crate) struct CountingSecrets {
-    inner: MemorySecrets,
-    stored: AtomicUsize,
-}
-
-impl CountingSecrets {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.stored.load(Ordering::SeqCst) == 0
-    }
-}
-
-impl SecretStore for CountingSecrets {
-    fn set(&self, key: &str, secret: &SecretString) -> catmail_core::Result<()> {
-        self.stored.fetch_add(1, Ordering::SeqCst);
-        self.inner.set(key, secret)
-    }
-
-    fn get(&self, key: &str) -> catmail_core::Result<Option<SecretString>> {
-        self.inner.get(key)
-    }
-
-    fn delete(&self, key: &str) -> catmail_core::Result<()> {
-        self.inner.delete(key)
-    }
-}
-
 /// A client on `dir`, without accounts.
-pub(crate) fn client(dir: &std::path::Path) -> (MailClient, Arc<CountingSecrets>) {
-    let secrets = Arc::new(CountingSecrets::default());
-    let client = MailClient::builder(Config::with_data_dir(dir))
-        .runtime(tokio::runtime::Handle::current())
-        .secrets(secrets.clone())
-        .open()
-        .unwrap();
-    (client, secrets)
+pub(crate) fn client(dir: &std::path::Path) -> (MailClient, Arc<TestSecrets>) {
+    let secrets = Arc::new(TestSecrets::default());
+    (
+        client_builder(dir, secrets.clone()).open().unwrap(),
+        secrets,
+    )
 }
 
 /// A client on `dir` with alice@example.com on the fake server, synced once.
