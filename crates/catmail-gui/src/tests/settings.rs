@@ -71,3 +71,22 @@ fn the_trays_new_message_brings_the_main_window_back_with_a_composer() {
     assert!(desktop.is_open(&main));
     assert!(desktop.is_open(&composer));
 }
+
+#[test]
+fn renames_an_address_from_the_settings() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for_within("Weekend plans", WAIT).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Accounts").unwrap();
+    app.press("label:Rename").unwrap();
+    let field = "label:Name for alice@example.com";
+    app.wait_for_within(field, WAIT).unwrap();
+    app.press_key("mod+a").unwrap();
+    app.type_text(field, "Alice Liddell").unwrap();
+    app.press("Save").unwrap();
+    app.wait_for_gone(field, WAIT).unwrap();
+    app.wait_for_within("Alice Liddell <alice@example.com>", WAIT)
+        .unwrap();
+}

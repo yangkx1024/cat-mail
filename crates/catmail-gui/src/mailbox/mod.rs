@@ -138,7 +138,8 @@ fn mailbox() -> impl IntoElement {
     view()
         .flex_1()
         .child(dynamic(move || match local::<SignIn>().get().0 {
-            Some(cancellable) => chrome::page(login::sign_in_page(cancellable)).into_element(),
+            // Its own bar at the top, with its way out.
+            Some(cancellable) => login::sign_in_page(cancellable).into_element(),
             None => panes::panes().into_element(),
         }))
         .child(settings::dialog())

@@ -211,8 +211,11 @@ fn link_to(typed: &str) -> bool {
 }
 
 fn close_link_dialog() {
+    // Read first: from the dialog, closing it disposes the owner the window's state is
+    // found from.
+    let rich = rich();
     local::<LinkDialog>().set(LinkDialog(None));
-    rich().focus();
+    rich.focus();
 }
 
 fn rich() -> Rc<rich::Rich> {

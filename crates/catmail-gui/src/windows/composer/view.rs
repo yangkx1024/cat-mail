@@ -512,7 +512,12 @@ fn link_dialog() -> impl IntoElement {
 fn link_form(href: String) -> impl IntoElement {
     let value = signal(href.clone());
     let refused = signal(false);
-    let submit = move || refused.set(!link_to(&value.get_untracked()));
+    // Linked, the dialog and its signals are gone.
+    let submit = move || {
+        if !link_to(&value.get_untracked()) {
+            refused.set(true);
+        }
+    };
     let length = href.chars().count() as u32;
     form::modal(
         400.0,

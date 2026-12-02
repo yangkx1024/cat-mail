@@ -329,29 +329,31 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 "Add account" 打开）分两步：先选登录方式，再登录。
 
 ```
-        Add an account
+ (←)                                  ← 只在能返回时有
 
-  [ G  Sign in with Google    ]
-  [ ⊞  Sign in with Microsoft ]
-  [    Sign in with password  ]
-
-                       (Cancel)   ← 只在从设置打开时有
+     (    G  Sign in with Google     )
+     (   ⊞  Sign in with Microsoft   )
+     (   ⚿  Sign in with password    )
 ```
+
+- **居中，没有 Cancel / Back 按钮**：内容在窗口里水平、垂直居中（太高时滚动），没有标题，说明、错误和主按钮居中，
+  表单的字段仍左对齐；密码表单的 Sign in 和字段一样宽。按钮是胶囊形，和表单按钮一样，图标和文字一起居中；密码按钮是钥匙图标。两家的标志保持
+  彩色：Google 的规范明确不许用单色的 "G"，Microsoft 的规范不许改动标志。退出方式是左上角的返回图标（macOS 上
+  在红绿灯后面）：后面几步回到上一步；第一步从设置打开时回到邮箱，没有账户时不显示（窗口有系统的关闭按钮）。
 
 - **第一步是三个一样宽的按钮，竖排**：Google、Microsoft、密码。不配置 client id 的服务商不显示
   （`oauth_providers`）；两家都没有时跳过这一步，直接是密码表单，和现在一样。
 - 用词跟现有的提交按钮 "Sign in" 一致，也是两家品牌规范里的写法。Google 和 Microsoft 的按钮带各自的标志，
   按它们的品牌规范画（Google 的受限权限审核也会看）。
 - **点 Google / Microsoft**：`oauth_sign_in` 后用 nsh 的 `open_url` 打开浏览器，按钮换成等待状态：转圈、一句
-  "在浏览器里登录"、"Open the page again"（标签页关错了时再打开同一个地址）和 Cancel。Cancel 回到三个按钮，
+  "在浏览器里登录"和 "Open the page again"（标签页关错了时再打开同一个地址）。左上角的返回回到三个按钮，
   同时取消等待的任务，丢掉 `SignIn`，监听随之停掉；离开登录页也一样。回来后带 `Verify::Login` 添加账户（转圈，
   "Signing in to the mail servers…"），显示名取 id token 的 `name`。失败（浏览器打不开、服务商拒绝、登录检查
   不过）都回到三个按钮，原因显示在按钮上方，按钮照旧可点。添加账户这一步不能取消，和密码表单一样。
 - **发件地址**：`addresses()` 不止一个时，回来后先多一步，单选列出它们（预选第一个）加"Another address"和输入框
   （在输入框里打字就选中它），Continue 后再添加账户；只有一个就跳过这步；一个都没有就只有输入框，并说明原因。
-  另填的地址要带 `@`，否则提示。Cancel 回到三个按钮，丢掉换来的 grant。
-- **点 "Sign in with password"**：换成现有的 IMAP / SMTP 表单，不改它的字段；取消按钮换成 Back，回到第一步。
-  从设置打开时，第一步有 Cancel，关掉登录页。
+  另填的地址要带 `@`，否则提示。返回回到三个按钮，丢掉换来的 grant。
+- **点 "Sign in with password"**：换成现有的 IMAP / SMTP 表单，不改它的字段；返回回到第一步，提交时不可按。
 - 页面状态在 `catmail_frontend::login::SignInPage`（`Step`：选择、浏览器、选地址、添加中、密码表单），GUI 只画
   当前一步，并跑它要的请求；grant 和正在跑的任务留在 GUI（grant 不出 core、不能克隆）。任务跑在登录页的 owner
   下：离开登录页就停（core 不再等浏览器），而一步里的按钮会随它切换的那一步一起消失，不能当 owner。重新登录的

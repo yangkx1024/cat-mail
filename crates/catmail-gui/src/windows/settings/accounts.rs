@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use catmail_core::{AccountId, IdentityId};
+use catmail_core::{Account, AccountId, Identity, IdentityId};
 use catmail_frontend::settings::accounts;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -31,7 +31,15 @@ pub fn accounts_section() -> impl IntoElement {
         .child(view().child(each(
             accounts,
             |entry| entry.account.id,
-            |entry, _| account_rows(entry.get_untracked()),
+            |entry, _| {
+                // Built again when what it shows changes (a name, which address is the
+                // default), not when the account's counts or status do.
+                let shown =
+                    computed(move || entry.with(|e| (e.account.clone(), e.identities.clone())));
+                dynamic(move || {
+                    shown.with(|(account, identities)| account_rows(account, identities))
+                })
+            },
         )))
         .child(view().flex_row().child(labelled_button(
             Icon::Plus,
@@ -39,18 +47,18 @@ pub fn accounts_section() -> impl IntoElement {
             true,
             || true,
             || {
-                close();
+                // The page first: closing the dialog disposes this handler's owner, and
+                // with it the window's state it reads.
                 login::add_account(true);
+                close();
             },
         )))
 }
 
-fn account_rows(entry: catmail_frontend::mailbox::AccountEntry) -> AnyElement {
-    let account = &entry.account;
+fn account_rows(account: &Account, identities: &[Identity]) -> AnyElement {
     let account_id = account.id;
     let muted = move || theme().muted_foreground;
-    let identities = entry
-        .identities
+    let identities = identities
         .iter()
         .map(|identity| {
             let id = identity.id;

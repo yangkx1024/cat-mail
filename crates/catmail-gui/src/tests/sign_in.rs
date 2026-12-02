@@ -32,6 +32,22 @@ fn signs_in_with_a_password() {
     assert!(app.shows("alice@example.com"));
 }
 
+#[test]
+fn settings_add_another_account() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for_within("Weekend plans", WAIT).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Accounts").unwrap();
+    app.press("Add account").unwrap();
+    app.wait_for_within("Sign in with password", WAIT).unwrap();
+    // The dialog closed for the page, whose corner goes back to the mailbox.
+    app.press("label:Back").unwrap();
+    app.wait_for_gone("Sign in with password", WAIT).unwrap();
+    assert!(app.shows("Weekend plans"));
+}
+
 /// Presses `button`, and signs in on the page it opens in the browser.
 fn sign_in(mail: &TestMail, app: &mut Headless, button: &str) {
     let url = mail.provider_page(app, |app| app.press(button).unwrap());
@@ -48,12 +64,15 @@ fn signs_in_with_google_in_the_browser() {
     // The password form, and back.
     app.press("Sign in with password").unwrap();
     app.wait_for_within("label:Email", WAIT).unwrap();
-    app.press("Back").unwrap();
+    app.press("label:Back").unwrap();
+    // The first account's page has nothing to go back to.
+    app.wait_for_within("Sign in with Google", WAIT).unwrap();
+    assert!(!app.screen().matches("label:Back").unwrap());
 
     // Given up while the browser has the page: the choice again.
     mail.provider_page(app, |app| app.press("Sign in with Google").unwrap());
     app.wait_for_within("Open the page again", WAIT).unwrap();
-    app.press("Cancel").unwrap();
+    app.press("label:Back").unwrap();
 
     sign_in(&mail, app, "Sign in with Google");
     // Background sync brings the account's messages.

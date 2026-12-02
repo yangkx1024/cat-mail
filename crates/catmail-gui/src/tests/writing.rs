@@ -31,6 +31,24 @@ fn sends_a_new_message() {
 }
 
 #[test]
+fn links_the_text_selected() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let composer = compose(&mut desktop, &main);
+    let app = &mut desktop.app;
+    app.type_text(&composer.at("label:Message"), "the agenda")
+        .unwrap();
+    app.press_key("mod+a").unwrap();
+    app.press(&composer.at(r"label:/^Link \(/")).unwrap();
+    app.wait_for_within(&composer.at("label:Link"), WAIT)
+        .unwrap();
+    app.type_text(&composer.at("label:Link"), "https://example.com/agenda")
+        .unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for_gone(&composer.at("label:Link"), WAIT).unwrap();
+}
+
+#[test]
 fn replies_to_the_message_open() {
     let mail = TestMail::start();
     let (mut desktop, main) = mail.open();

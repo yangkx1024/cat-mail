@@ -94,9 +94,11 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
     let pick = {
         let kind = kind.clone();
         move |folder: FolderId| match &*kind {
+            // Closing last: it disposes this handler's owner, and with it the window's
+            // state the move reads.
             Picking::Move(messages) => {
-                close_picker();
                 move_to(messages, folder);
+                close_picker();
             }
             Picking::Labels(id) => toggle_label(*id, folder),
         }
@@ -111,11 +113,16 @@ fn picker_dialog(picker: Picker) -> impl IntoElement {
             }
         }
     };
-    on_key("down", move |_| {
+    // From the filter too, which has the focus: one line, it has no use for them.
+    let arrows = KeyOptions {
+        when: nsh_core::keymap::When::Always,
+        ..KeyOptions::default()
+    };
+    on_key_with("down", arrows, move |_| {
         let len = shown.with_untracked(Vec::len);
         highlighted.update(|h| *h = (*h + 1).min(len.saturating_sub(1)));
     });
-    on_key("up", move |_| {
+    on_key_with("up", arrows, move |_| {
         highlighted.update(|h| *h = h.saturating_sub(1))
     });
     let (title, placeholder) = match labels {
