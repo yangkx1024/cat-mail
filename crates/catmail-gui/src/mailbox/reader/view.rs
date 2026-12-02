@@ -16,6 +16,7 @@ use crate::mailbox::compose;
 use crate::mailbox::list::back_button;
 use crate::mailbox::list::{self};
 use crate::mailbox::listing;
+use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
 use crate::{shell::chrome, web};
 
@@ -61,7 +62,7 @@ fn failed(w: Window, error: String) -> impl IntoElement {
         .gap(px(12.0))
         .p(px(16.0))
         .child(
-            text(format!("Couldn't open the message: {error}"))
+            text(move || i18n::tf("error.open_message", &[("error", &error)]))
                 .text_sm()
                 .selectable_text()
                 .text_color(move || theme().muted_foreground),
@@ -79,7 +80,7 @@ fn failed(w: Window, error: String) -> impl IntoElement {
                     w.local::<Retry>().update(|r| r.0 += 1);
                 })
                 .child(
-                    text("Try again")
+                    text(|| i18n::t("common.try_again"))
                         .text_sm()
                         .text_color(move || theme().secondary_foreground),
                 ),
@@ -118,7 +119,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         .child(when(can_edit_labels, move || {
             view().flex_row().child(icon_button(
                 || Icon::Tag,
-                || "Labels".to_owned(),
+                || i18n::t("command.labels").to_owned(),
                 || true,
                 Size::Bar,
                 move || commands::edit_labels(w),
@@ -138,7 +139,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         }))
         .child(icon_button(
             || Icon::ArrowTopRightOnSquare,
-            || "Open in browser".to_owned(),
+            || i18n::t("command.open_in_browser").to_owned(),
             has_html,
             Size::Bar,
             move || open_in_browser(w),
@@ -146,7 +147,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         .child(separator(Size::Bar))
         .child(icon_button(
             || Icon::ArrowUturnLeft,
-            || "Reply".to_owned(),
+            || i18n::t("command.reply").to_owned(),
             || true,
             Size::Bar,
             move || compose::reply(w, false),
@@ -156,7 +157,7 @@ fn toolbar(w: Window) -> impl IntoElement {
             move || {
                 icon_button(
                     || Icon::ArrowUturnLeftDouble,
-                    || "Reply all".to_owned(),
+                    || i18n::t("command.reply_all").to_owned(),
                     || true,
                     Size::Bar,
                     move || compose::reply(w, true),
@@ -165,13 +166,13 @@ fn toolbar(w: Window) -> impl IntoElement {
         ))
         .child(icon_button(
             || Icon::ArrowUturnRight,
-            || "Forward".to_owned(),
+            || i18n::t("command.forward").to_owned(),
             || true,
             Size::Bar,
             move || compose::forward(w, false),
         ))
         .child(menu_button(
-            || "More ways to forward".to_owned(),
+            || i18n::t("command.more_ways_to_forward").to_owned(),
             Size::Bar,
             move || compose::choose_forward(w),
         ))
@@ -192,7 +193,7 @@ fn message(w: Window) -> impl IntoElement {
     let title = view()
         .gap(px(8.0))
         .child(
-            text(field(|h| h.subject.clone()))
+            text(move || header.with(|h| i18n::text(&h.subject())))
                 .text_xl()
                 .font_weight(FontWeight::SEMIBOLD)
                 .selectable_text()
@@ -261,7 +262,11 @@ fn message(w: Window) -> impl IntoElement {
                         .child(
                             text(move || {
                                 let clock = clock(w);
-                                header.with(|h| format::date(h.date, &clock))
+                                header.with(|h| {
+                                    format::date(h.date, &clock)
+                                        .map(|d| i18n::text(&d))
+                                        .unwrap_or_default()
+                                })
                             })
                             .text_xs()
                             .text_color(muted),
@@ -273,12 +278,18 @@ fn message(w: Window) -> impl IntoElement {
                         .items_center()
                         .gap(px(4.0))
                         .child(
-                            text(field(|h| h.recipients.clone()))
-                                .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .text_xs()
-                                .text_color(muted),
+                            text(move || {
+                                header.with(|h| {
+                                    let parts: Vec<_> =
+                                        h.recipients().iter().map(i18n::text).collect();
+                                    parts.join(" · ")
+                                })
+                            })
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_xs()
+                            .text_color(muted),
                         )
                         .child(
                             view()
@@ -287,11 +298,13 @@ fn message(w: Window) -> impl IntoElement {
                                 .rounded(px(4.0))
                                 .on_press(move || w.local::<ShowDetails>().update(|d| d.0 = !d.0))
                                 .child(
-                                    text(
-                                        move || {
-                                            if details() { "Hide details" } else { "Details" }
-                                        },
-                                    )
+                                    text(move || {
+                                        i18n::t(if details() {
+                                            "reader.hide_details"
+                                        } else {
+                                            "reader.details"
+                                        })
+                                    })
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(move || theme().foreground),
@@ -307,21 +320,21 @@ fn message(w: Window) -> impl IntoElement {
             .bg(move || theme().muted)
             .child(each(
                 move || header.with(|h| h.details(&clock(w))),
-                |(name, _)| *name,
+                |(field, _)| *field,
                 move |detail, _| {
                     view()
                         .flex_row()
                         .items_start()
                         .gap(px(8.0))
                         .child(
-                            text(move || detail.get().0.to_owned())
+                            text(move || i18n::t(detail.get().0))
                                 .w(px(64.0))
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(muted),
                         )
                         .child(
-                            text(move || detail.get().1)
+                            text(move || i18n::text(&detail.get().1))
                                 .flex_1()
                                 .text_xs()
                                 .selectable_text()
@@ -387,7 +400,7 @@ fn body(w: Window, sideways: web::Sideways) -> impl IntoElement {
 
 /// Where the body will be, while the message loads (from the server, likely).
 fn loading_message() -> impl IntoElement {
-    busy_note("Loading the message…")
+    busy_note(|| i18n::t("reader.loading"))
 }
 
 /// The page's background, which shows in the web view until the page paints.
@@ -429,7 +442,12 @@ fn attachments(w: Window) -> impl IntoElement {
                     |a| a.id,
                     move |attachment, _| {
                         let image = move || attachment.with(|a| a.mime_type.starts_with("image/"));
-                        let names = move || attachment.with(reader::attachment_label);
+                        let names = move || {
+                            attachment.with(|a| {
+                                let (name, label) = reader::attachment_label(a);
+                                (i18n::text(&name), i18n::text(&label))
+                            })
+                        };
                         view()
                             .flex_row()
                             .items_center()
@@ -442,7 +460,8 @@ fn attachments(w: Window) -> impl IntoElement {
                             .hover(|s| s.bg(move || theme().accent))
                             .on_press(move || save_attachment(w, attachment.get_untracked()))
                             .tooltip(crate::buttons::tooltip(move || {
-                                format!("Save “{}”", names().0)
+                                let name = names().0;
+                                i18n::tf("reader.save_attachment_tooltip", &[("name", &name)])
                             }))
                             .child(
                                 icon(

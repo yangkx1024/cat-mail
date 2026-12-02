@@ -8,6 +8,8 @@ pub mod badged;
 
 use std::borrow::Cow;
 
+use crate::i18n::Text;
+
 /// The template the tray shows, which a badge goes on.
 pub const MENU_BAR_ICON: &str = include_str!("../../../assets/app-icon/catmail-menu-bar.svg");
 
@@ -37,7 +39,7 @@ pub struct Look {
     /// Beside the icon.
     pub title: Option<String>,
     /// Shown when the pointer rests on the icon.
-    pub tool_tip: String,
+    pub tool_tip: Text,
 }
 
 impl Panel {
@@ -47,9 +49,9 @@ impl Panel {
     /// show the count twice.
     pub fn look(self, app_name: &str, unread: u32) -> Look {
         let count = match unread {
-            0 => "No unread mail".into(),
-            1 => "1 unread message".into(),
-            n => format!("{n} unread messages"),
+            0 => Text::key("tray.no_unread"),
+            1 => Text::key("tray.one_unread"),
+            n => Text::key("tray.many_unread").arg("count", n),
         };
         match self {
             Panel::MenuBar => Look {
@@ -60,7 +62,9 @@ impl Panel {
             Panel::Tray => Look {
                 icon: badged::svg(MENU_BAR_ICON, unread),
                 title: None,
-                tool_tip: format!("{app_name}\n{count}"),
+                tool_tip: Text::key("tray.tool_tip")
+                    .arg("app", app_name)
+                    .arg("count", count),
             },
         }
     }
@@ -81,13 +85,24 @@ pub enum Command {
     Quit,
 }
 
+impl Command {
+    pub fn label(self) -> Text {
+        Text::key(match self {
+            Command::Open => "tray.open",
+            Command::Compose => "tray.new_message",
+            Command::Sync => "tray.sync_now",
+            Command::Quit => "tray.quit",
+        })
+    }
+}
+
 /// The menu, top to bottom; `None` is a separator.
-pub const MENU: [Option<(&str, Command)>; 5] = [
-    Some(("Open catmail", Command::Open)),
-    Some(("New message", Command::Compose)),
-    Some(("Sync now", Command::Sync)),
+pub const MENU: [Option<Command>; 5] = [
+    Some(Command::Open),
+    Some(Command::Compose),
+    Some(Command::Sync),
     None,
-    Some(("Quit", Command::Quit)),
+    Some(Command::Quit),
 ];
 
 /// The count as shown, beside the icon or on it.
@@ -105,7 +120,7 @@ mod tests {
 
     #[test]
     fn the_menu_has_each_command_once() {
-        let commands: Vec<_> = MENU.iter().flatten().map(|(_, command)| *command).collect();
+        let commands: Vec<_> = MENU.into_iter().flatten().collect();
         let all = [
             Command::Open,
             Command::Compose,
@@ -128,7 +143,10 @@ mod tests {
         let look = Panel::MenuBar.look("catmail", 7);
         assert_eq!(look.icon, MENU_BAR_ICON);
         assert_eq!(look.title.as_deref(), Some("7"));
-        assert_eq!(look.tool_tip, "7 unread messages");
+        assert_eq!(
+            look.tool_tip,
+            Text::key("tray.many_unread").arg("count", 7u32)
+        );
         assert_eq!(Panel::MenuBar.look("catmail", 0).title, None);
         assert!(!Panel::MenuBar.click_opens());
     }
@@ -138,7 +156,12 @@ mod tests {
         let look = Panel::Tray.look("catmail", 1);
         assert!(look.icon.contains(MENU_BAR_ICON) && look.icon.contains("badge-digits"));
         assert_eq!(look.title, None);
-        assert_eq!(look.tool_tip, "catmail\n1 unread message");
+        assert_eq!(
+            look.tool_tip,
+            Text::key("tray.tool_tip")
+                .arg("app", "catmail")
+                .arg("count", Text::key("tray.one_unread"))
+        );
         assert_eq!(Panel::Tray.look("catmail", 0).icon, MENU_BAR_ICON);
         assert!(Panel::Tray.click_opens());
     }

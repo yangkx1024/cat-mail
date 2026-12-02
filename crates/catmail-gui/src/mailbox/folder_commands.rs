@@ -12,6 +12,7 @@ use crate::engine::client;
 use crate::form::{NameRequest, ask_name, asking_name, confirmed};
 use crate::mailbox::listing::SelectedPlace;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::toast::report;
 
 /// The context menu of a folder (`None`: of the account's heading), with
@@ -25,7 +26,7 @@ pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
                 items.push(MenuItem::separator());
             }
             items.push(
-                MenuItem::new(entry.folder_menu_label(menu_entry))
+                MenuItem::new(i18n::text_now(&entry.folder_menu_label(menu_entry)))
                     .on_select(move || run(w, account, menu_entry)),
             );
         }
@@ -68,9 +69,9 @@ fn new_folder(w: Window, account: AccountId, parent: Option<FolderId>) {
             NameRequest {
                 title,
                 name: String::new(),
-                placeholder: None,
-                ok: "Create",
-                what: "create it",
+                placeholder_key: None,
+                ok_key: "common.create",
+                failure_key: "error.create_item",
                 may_be_empty: false,
                 request: Rc::new(move |name| {
                     Box::pin(async move {
@@ -93,11 +94,11 @@ fn rename_folder(w: Window, id: FolderId) {
         ask_name(
             w,
             NameRequest {
-                title: format!("Rename “{name}”"),
+                title: i18n::Text::key("folder.rename_title").arg("name", &name),
                 name,
-                placeholder: None,
-                ok: "Rename",
-                what: "rename it",
+                placeholder_key: None,
+                ok_key: "common.rename",
+                failure_key: "error.rename_item",
                 may_be_empty: false,
                 request: Rc::new(move |name| {
                     Box::pin(async move { client().rename_folder(id, &name).await.map(drop) })
@@ -129,7 +130,7 @@ fn delete_folder(w: Window, id: FolderId) {
             return;
         }
         if let Err(e) = client().delete_folder(id).await {
-            report(w, &format!("Couldn't {}", deletion.what), e);
+            report(w, deletion.failure, e);
         }
     });
 }

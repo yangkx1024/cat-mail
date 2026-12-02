@@ -11,6 +11,7 @@ use crate::buttons::Size;
 use crate::clock::clock;
 use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
+use crate::shell::i18n;
 
 use super::{AnchorRef, Anchored, edit_selected_draft, list_open};
 use crate::mailbox::listing::{Checked, LabelNames, Selected, ShownIn, open, toggle_checked};
@@ -100,11 +101,18 @@ impl Rows {
 }
 
 /// What `f` makes of a row's item, nothing while the row has none.
-fn field<T: 'static>(
+/// It shows in the language shown.
+fn field<T: 'static, R: Into<i18n::Text>>(
     item: Memo<Option<T>>,
-    f: impl Fn(&T) -> String + 'static,
+    f: impl Fn(&T) -> R + 'static,
 ) -> impl Fn() -> String {
-    move || item.with(|i| i.as_ref().map(&f).unwrap_or_default())
+    move || {
+        item.with(|i| {
+            i.as_ref()
+                .map(|i| i18n::text(&f(i).into()))
+                .unwrap_or_default()
+        })
+    }
 }
 
 /// What a cell shows: a day's heading or a row. A cell shows other items as the list
@@ -124,7 +132,7 @@ pub fn item(rows: Rows, at: Position) -> impl IntoElement {
         2 => draft_row(rows, item).into_element(),
         3 => outbox_row(rows, item).into_element(),
         _ => text(move || match item.get() {
-            Some(Line::Day(label)) => label,
+            Some(Line::Day(label)) => i18n::text(&label),
             _ => String::new(),
         })
         .text_xs()
@@ -223,17 +231,17 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
             .text_sm()
     };
     let subject = move || {
-        text(field(message, |m| {
-            format::subject(m.subject.as_deref()).to_owned()
-        }))
-        .number_of_lines(1)
-        .text_sm()
+        text(field(message, |m| format::subject(m.subject.as_deref())))
+            .number_of_lines(1)
+            .text_sm()
     };
     let time = move || {
-        text(field(message, move |m| format::time(m.date, &clock(w))))
-            .text_xs()
-            .flex_shrink_0()
-            .text_color(move || theme().muted_foreground)
+        text(field(message, move |m| {
+            format::time(m.date, &clock(w)).unwrap_or_default()
+        }))
+        .text_xs()
+        .flex_shrink_0()
+        .text_color(move || theme().muted_foreground)
     };
     let avatar = move || avatar(rows, message);
     let marks = move || marks(rows, message);
@@ -241,7 +249,7 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         .label(move || {
             SharedString::from(message.with(|m| {
                 m.as_ref()
-                    .map(|m| list::message_label(m, &rows.label_names(m), &clock(w)))
+                    .map(|m| i18n::text(&list::message_label(m, &rows.label_names(m), &clock(w))))
                     .unwrap_or_default()
             }))
         })
@@ -425,7 +433,7 @@ fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
                 avatar_color(&seed())
             }
         })
-        .label("Select")
+        .label(|| SharedString::from(i18n::t("list.select")))
         .on_press(move || {
             if let Some(id) = id() {
                 toggle_checked(w, id);
@@ -466,15 +474,13 @@ fn draft_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
             .text_sm()
     };
     let subject = move || {
-        text(field(draft, |d| {
-            format::subject(Some(&d.subject)).to_owned()
-        }))
-        .number_of_lines(1)
-        .text_sm()
+        text(field(draft, |d| format::subject(Some(&d.subject))))
+            .number_of_lines(1)
+            .text_sm()
     };
     let time = move || {
         text(field(draft, move |d| {
-            format::time(Some(d.updated_at), &clock(w))
+            format::time(Some(d.updated_at), &clock(w)).unwrap_or_default()
         }))
         .text_xs()
         .flex_shrink_0()
@@ -549,35 +555,36 @@ fn outbox_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                 .flex_row()
                 .gap(px(8.0))
                 .child(
-                    text(field(entry, |e| {
-                        format::subject(Some(&e.subject)).to_owned()
-                    }))
-                    .number_of_lines(1)
-                    .flex_1()
-                    .text_sm()
-                    .style_when(
-                        move || severity().is_some(),
-                        |s| s.font_weight(FontWeight::BOLD),
-                    )
-                    .text_color(move || theme().foreground),
+                    text(field(entry, |e| format::subject(Some(&e.subject))))
+                        .number_of_lines(1)
+                        .flex_1()
+                        .text_sm()
+                        .style_when(
+                            move || severity().is_some(),
+                            |s| s.font_weight(FontWeight::BOLD),
+                        )
+                        .text_color(move || theme().foreground),
                 )
                 .child(
                     text(field(entry, move |e| {
-                        format::time(Some(e.created_at), &clock(w))
+                        format::time(Some(e.created_at), &clock(w)).unwrap_or_default()
                     }))
                     .text_xs()
                     .text_color(move || theme().muted_foreground),
                 ),
         )
         .child(
-            text(field(entry, |e| format!("To {}", e.recipients.join(", "))))
-                .number_of_lines(1)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
+            text(field(entry, |e| {
+                let recipients = e.recipients.join(", ");
+                i18n::tf("list.to_recipients", &[("recipients", &recipients)])
+            }))
+            .number_of_lines(1)
+            .text_xs()
+            .text_color(move || theme().muted_foreground),
         )
         .child(
             view().flex_row().child(
-                text(field(entry, |e| list::outbox_status(e).0.to_owned()))
+                text(field(entry, |e| list::outbox_status(e).0))
                     .px(px(6.0))
                     .rounded(px(4.0))
                     .text_xs()

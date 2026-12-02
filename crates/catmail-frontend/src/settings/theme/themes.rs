@@ -8,17 +8,7 @@ use std::sync::Arc;
 use super::derive::theme_set_json;
 use super::{ImportError, ImportedTheme, ThemeConfig, ThemeSet, builtin_themes, import};
 use crate::fs::write_atomically;
-
-/// Under the Import button: what can be imported.
-pub const IMPORT_HELP: &str = "Color schemes from Alacritty, kitty, Ghostty, WezTerm, Windows \
-                               Terminal, iTerm2, foot, Xresources and base16, or a GPUI Kit \
-                               theme file.";
-
-/// When a file couldn't be imported: what can be, and the files they come in.
-pub const IMPORTABLE_FORMATS: &str = "catmail reads color schemes from Alacritty (.toml), kitty \
-                                      (.conf), Ghostty, WezTerm (.toml), Windows Terminal \
-                                      (.json), iTerm2 (.itermcolors), foot (.ini), Xresources, \
-                                      base16 / base24 (.yaml) and GPUI Kit themes (.json).";
+use crate::i18n::Text;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThemeEntry {
@@ -93,11 +83,7 @@ impl Themes {
     /// Writes the imported themes into `dir` (the themes folder) and offers them. A name
     /// taken by a built-in theme gets "(imported)" added; one taken by an imported theme
     /// is replaced. Returns the names they are offered under.
-    pub fn install(
-        &mut self,
-        dir: &Path,
-        themes: Vec<ImportedTheme>,
-    ) -> Result<Vec<String>, String> {
+    pub fn install(&mut self, dir: &Path, themes: Vec<ImportedTheme>) -> Result<Vec<String>, Text> {
         let mut names = Vec::new();
         for imported in themes {
             let mut config = imported.config;
@@ -117,7 +103,7 @@ impl Themes {
                 .collect();
             in_file.push(config.clone());
             write_atomically(&path, theme_set_json(&in_file).as_bytes())
-                .map_err(|e| format!("Couldn't save it: {e}."))?;
+                .map_err(|e| Text::key("theme.import.save_failed").arg("error", e.to_string()))?;
             names.push(config.name.clone());
             self.add(config, Some(path));
         }
@@ -189,10 +175,10 @@ pub struct ImportCandidate {
 
 impl ImportCandidate {
     /// What the confirmation asks.
-    pub fn title(&self) -> String {
+    pub fn title(&self) -> Text {
         match self.themes.as_slice() {
-            [theme] => format!("Import “{}”?", theme.name()),
-            themes => format!("Import {} themes?", themes.len()),
+            [theme] => Text::key("settings.appearance.import_one_title").arg("name", theme.name()),
+            themes => Text::key("settings.appearance.import_many_title").arg("count", themes.len()),
         }
     }
 
@@ -213,8 +199,28 @@ impl ImportCandidate {
 }
 
 /// When a file couldn't be imported, the title of what says so.
-pub fn import_title(file_name: &str) -> String {
-    format!("Couldn’t import “{file_name}”")
+pub fn import_title(file_name: &str) -> Text {
+    Text::key("settings.appearance.import_failed_title").arg("name", file_name)
+}
+
+/// Why [`read_import`] couldn't read or parse a color scheme file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadImportError {
+    Read(String),
+    TooLarge(u64),
+    Import(ImportError),
+}
+
+impl ReadImportError {
+    pub fn message(&self) -> Text {
+        match self {
+            ReadImportError::Read(error) => {
+                Text::key("theme.import.read_failed").arg("error", error)
+            }
+            ReadImportError::TooLarge(mib) => Text::key("theme.import.too_large").arg("mib", mib),
+            ReadImportError::Import(error) => error.message(),
+        }
+    }
 }
 
 /// The largest file [`read_import`] reads. Theme files that hold dozens of themes stay
@@ -223,21 +229,19 @@ pub fn import_title(file_name: &str) -> String {
 const MAX_IMPORT_SIZE: u64 = 4 * 1024 * 1024;
 
 /// Reads and parses a color scheme file; not for the UI thread.
-pub fn read_import(path: &Path) -> Result<ImportCandidate, String> {
+pub fn read_import(path: &Path) -> Result<ImportCandidate, ReadImportError> {
     use std::io::Read as _;
     let file_name = file_name(path);
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_IMPORT_SIZE + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("Couldn't read it: {e}."))?;
+        .map_err(|e| ReadImportError::Read(e.to_string()))?;
     if bytes.len() as u64 > MAX_IMPORT_SIZE {
-        return Err(format!(
-            "It's too large to be a color scheme (over {} MiB).",
-            MAX_IMPORT_SIZE / (1024 * 1024)
-        ));
+        return Err(ReadImportError::TooLarge(MAX_IMPORT_SIZE / (1024 * 1024)));
     }
-    let contents = String::from_utf8(bytes).map_err(|_| ImportError::Unrecognized.to_string())?;
-    let themes = import(&file_name, &contents).map_err(|e| e.to_string())?;
+    let contents =
+        String::from_utf8(bytes).map_err(|_| ReadImportError::Import(ImportError::Unrecognized))?;
+    let themes = import(&file_name, &contents).map_err(ReadImportError::Import)?;
     Ok(ImportCandidate { file_name, themes })
 }
 
@@ -354,7 +358,8 @@ mod tests {
         let Err(e) = read_import(&path) else {
             panic!("imported an oversized file");
         };
-        assert!(e.contains("too large"), "{e}");
+        assert_eq!(e, ReadImportError::TooLarge(4));
+        assert_eq!(e.message().key_of(), Some("theme.import.too_large"));
     }
 
     #[test]

@@ -12,7 +12,6 @@ mod quote;
 mod rich;
 mod view;
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -23,7 +22,7 @@ use catmail_core::{
 use catmail_frontend::composer::rich_text::link_href;
 use catmail_frontend::composer::{
     AfterAttachment, AfterSave, Closing, Field, FieldError, Fields, Finish, Lifecycle, Opening,
-    SAVE_DELAY, Sender, Written, discard_confirm, error_text, senders, unsendable,
+    SAVE_DELAY, SaveStatus, Sender, Written, discard_confirm, error_text, senders, unsendable,
 };
 use futures_channel::mpsc;
 use nsh_base::rich_editor::view::RichEditorPastedFiles;
@@ -36,6 +35,7 @@ use crate::engine::client;
 use crate::form::confirmed;
 use crate::shell;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::toast::report;
 
 /// The view of a composer window: on `opening`'s draft, asked to close through
@@ -104,9 +104,9 @@ struct From {
 #[derive(Clone, Default, PartialEq)]
 struct Shown {
     ending: Option<Finish>,
-    status: Option<Cow<'static, str>>,
+    status: Option<SaveStatus>,
     /// Why the send or close the window was ending with didn't happen.
-    error: Option<String>,
+    error: Option<i18n::Text>,
     /// A field that doesn't hold addresses, shown under it once sending (or closing)
     /// needs it to.
     field_error: Option<FieldError>,
@@ -375,16 +375,16 @@ fn field_index(field: Field) -> usize {
 }
 
 fn attach(w: Window) {
-    pick(w, "Attach", false);
+    pick(w, i18n::t_now("composer.attach"), false);
 }
 
 /// Images chosen to show in the text, where the selection is.
 fn insert_images(w: Window) {
-    pick(w, "Insert", true);
+    pick(w, i18n::t_now("composer.insert"), true);
 }
 
 /// Files chosen in a dialog that says `button`, added as [`add_files`] does.
-fn pick(w: Window, button: &str, to_text: bool) {
+fn pick(w: Window, button: String, to_text: bool) {
     let picked = pick_paths(OpenDialog::files().multiple(true).button_label(button));
     w.spawn(async move {
         match picked.await {
@@ -392,7 +392,7 @@ fn pick(w: Window, button: &str, to_text: bool) {
                 add_files(w, paths.into_iter().map(NewFile::from).collect(), to_text)
             }
             Ok(None) => {}
-            Err(e) => report(w, "Couldn't choose files", e),
+            Err(e) => report(w, i18n::Text::key("error.choose_files"), e),
         }
     });
 }
@@ -451,7 +451,11 @@ fn add_files(w: Window, files: Vec<NewFile>, to_text: bool) {
             };
             if let Err(e) = result {
                 failed = true;
-                report(w, &format!("Couldn't attach {name}"), e);
+                report(
+                    w,
+                    i18n::Text::key("error.attach_file").arg("name", &name),
+                    e,
+                );
             }
         }
         attached(w, failed);
@@ -470,7 +474,7 @@ fn remove_attachment(w: Window, attachment: DraftAttachmentId) {
             Ok(draft) => w
                 .local::<Attachments>()
                 .set(Attachments::of(&draft.attachments)),
-            Err(e) => report(w, "Couldn't remove the attachment", e),
+            Err(e) => report(w, i18n::Text::key("error.remove_attachment"), e),
         }
         attached(w, failed);
     });

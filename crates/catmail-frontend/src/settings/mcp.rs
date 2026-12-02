@@ -14,6 +14,7 @@ use catmail_mcp::{McpServer, ServeOptions};
 use tokio::sync::mpsc;
 
 use crate::confirm::Confirm;
+use crate::i18n::Text;
 use crate::settings::McpSettings;
 
 pub use catmail_mcp::{Access, LOG_FILTER, NewToken, Tier, Token, Tokens, connect};
@@ -22,26 +23,51 @@ pub use catmail_mcp::{Access, LOG_FILTER, NewToken, Tier, Token, Tokens, connect
 /// on: shorter than `catmail serve`'s, as someone is waiting on the app.
 const DRAIN: Duration = Duration::from_secs(5);
 
-/// Why there are no tokens, nor a server to present them to.
-pub const NO_CONFIG_DIR: &str = "There is no config directory to keep the tokens in.";
+/// Why the MCP server couldn't listen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailReason {
+    NoConfigDir,
+    StartThread(String),
+    PortInUse(u16),
+    PortPermissionDenied(u16),
+    PortOther { port: u16, error: String },
+}
+
+impl FailReason {
+    pub fn message(&self) -> Text {
+        match self {
+            FailReason::NoConfigDir => Text::key("settings.agents.no_config_dir"),
+            FailReason::StartThread(error) => {
+                Text::key("error.mcp_start_serving").arg("error", error)
+            }
+            FailReason::PortInUse(port) => Text::key("error.mcp_port_in_use").arg("port", port),
+            FailReason::PortPermissionDenied(port) => {
+                Text::key("error.mcp_port_permission").arg("port", port)
+            }
+            FailReason::PortOther { port, error } => Text::key("error.mcp_port_other")
+                .arg("port", port)
+                .arg("error", error),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// Not listening: turned off, not started yet, or moving to another port.
     Off,
     Listening(SocketAddr),
-    /// Why it isn't listening, as a sentence.
-    Failed(String),
+    /// Why it isn't listening.
+    Failed(FailReason),
 }
 
 impl Status {
     /// Under the switch while it is on: where agents connect, or why they can't. Not
     /// listening yet, it is starting.
-    pub fn line(&self) -> String {
+    pub fn line(&self) -> Text {
         match self {
-            Status::Listening(addr) => connect::local_url(addr.port()),
-            Status::Failed(why) => why.clone(),
-            Status::Off => "Starting…".to_owned(),
+            Status::Listening(addr) => connect::local_url(addr.port()).into(),
+            Status::Failed(why) => why.message(),
+            Status::Off => Text::key("settings.agents.starting"),
         }
     }
 }
@@ -145,48 +171,50 @@ async fn follow(
     }
 }
 
-fn failed(addr: SocketAddr, e: &io::Error) -> String {
+fn failed(addr: SocketAddr, e: &io::Error) -> FailReason {
     let port = addr.port();
     match e.kind() {
-        io::ErrorKind::AddrInUse => format!("Port {port} is in use by another program."),
-        io::ErrorKind::PermissionDenied => format!("Not allowed to listen on port {port}."),
-        _ => format!("Couldn't listen on port {port}: {e}."),
+        io::ErrorKind::AddrInUse => FailReason::PortInUse(port),
+        io::ErrorKind::PermissionDenied => FailReason::PortPermissionDenied(port),
+        _ => FailReason::PortOther {
+            port,
+            error: e.to_string(),
+        },
     }
 }
 
 /// A tier, as the menu of a new token and the row of one name it.
-pub fn tier_label(tier: Tier) -> &'static str {
-    match tier {
-        Tier::Read => "Read only",
-        Tier::Organize => "Read and organize",
-        Tier::Draft => "Read, organize and write drafts",
-        Tier::Send => "Also send, asking first",
-        Tier::SendUnasked => "Also send, without asking",
-    }
+pub fn tier_label(tier: Tier) -> Text {
+    Text::key(match tier {
+        Tier::Read => "settings.agents.tier.read",
+        Tier::Organize => "settings.agents.tier.organize",
+        Tier::Draft => "settings.agents.tier.draft",
+        Tier::Send => "settings.agents.tier.send",
+        Tier::SendUnasked => "settings.agents.tier.send_unasked",
+    })
 }
 
 /// The accounts a token reaches, by address; every account with `None`.
-pub fn accounts_label(accounts: Option<&[String]>) -> String {
+pub fn accounts_label(accounts: Option<&[String]>) -> Text {
     match accounts {
-        None => "All accounts".to_owned(),
-        Some(list) => list.join(", "),
+        None => Text::key("settings.agents.all_accounts"),
+        Some(list) => list.join(", ").into(),
     }
 }
 
 /// Under a token's name: what it may do, with which accounts, and `made`, when it was.
-pub fn token_line(access: &Access, made: &str) -> String {
-    format!(
-        "{} · {} · {made}",
-        tier_label(access.tier),
-        accounts_label(access.accounts.as_deref())
-    )
+pub fn token_line(access: &Access, made: impl Into<Text>) -> Text {
+    Text::key("settings.agents.token_line")
+        .arg("tier", tier_label(access.tier))
+        .arg("accounts", accounts_label(access.accounts.as_deref()))
+        .arg("made", made)
 }
 
 pub fn remove_token(name: &str) -> Confirm {
     Confirm {
-        title: format!("Remove the token “{name}”?"),
-        description: "Agents using it are turned away at once.".into(),
-        action: "Remove",
+        title: Text::key("settings.agents.remove_token_title").arg("name", name),
+        description: Text::key("settings.agents.remove_token_desc"),
+        action: Text::key("common.remove"),
     }
 }
 
@@ -287,7 +315,7 @@ mod tests {
     }
 
     fn in_use(port: u16) -> Status {
-        Status::Failed(format!("Port {port} is in use by another program."))
+        Status::Failed(FailReason::PortInUse(port))
     }
 
     #[test]
@@ -374,16 +402,28 @@ mod tests {
     fn the_line_under_the_switch() {
         let addr = SocketAddr::from(([127, 0, 0, 1], 9000));
         assert_eq!(Status::Listening(addr).line(), "http://127.0.0.1:9000/mcp");
-        assert_eq!(Status::Off.line(), "Starting…");
-        assert_eq!(Status::Failed("Why.".into()).line(), "Why.");
+        assert_eq!(Status::Off.line(), Text::key("settings.agents.starting"));
+        assert_eq!(
+            Status::Failed(FailReason::PortInUse(9000)).line(),
+            Text::key("error.mcp_port_in_use").arg("port", 9000u16)
+        );
     }
 
     #[test]
     fn what_a_token_may_do() {
         let all = Access::default();
+        let line = |tier, accounts| {
+            Text::key("settings.agents.token_line")
+                .arg("tier", Text::key(tier))
+                .arg("accounts", accounts)
+                .arg("made", "Today")
+        };
         assert_eq!(
             token_line(&all, "Today"),
-            "Read only · All accounts · Today"
+            line(
+                "settings.agents.tier.read",
+                Text::key("settings.agents.all_accounts")
+            )
         );
         let some = Access {
             tier: Tier::Organize,
@@ -391,7 +431,10 @@ mod tests {
         };
         assert_eq!(
             token_line(&some, "Today"),
-            "Read and organize · a@example.com, b@example.com · Today"
+            line(
+                "settings.agents.tier.organize",
+                "a@example.com, b@example.com".into()
+            )
         );
     }
 }

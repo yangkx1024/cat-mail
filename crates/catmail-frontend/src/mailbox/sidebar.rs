@@ -8,9 +8,10 @@ use std::rc::Rc;
 
 use catmail_core::{AccountId, AccountOverview, AccountStatus, FolderId, FolderRole, MessageId};
 
-use super::{ALL_MAIL_HIDDEN, AccountEntry, Destination, Place};
+use super::{AccountEntry, Destination, Place};
 use crate::coalesce::Coalesce;
-use crate::mailbox::folders::{self, FolderIcon, FolderNode};
+use crate::i18n::Text;
+use crate::mailbox::folders::{self, AccountFolders, FolderIcon, FolderNode};
 
 /// Which accounts and folders are open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,7 +70,7 @@ pub struct Heading {
     pub first: bool,
     /// Something about the account to put right. It shows while the account is folded
     /// too: it is about the account, not one of its places.
-    pub note: Option<&'static str>,
+    pub note: Option<Text>,
     pub open: bool,
 }
 
@@ -78,7 +79,7 @@ pub struct Heading {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub key: String,
-    pub label: String,
+    pub label: Text,
     pub icon: FolderIcon,
     /// What it selects; none for a level that holds no messages.
     pub place: Option<Place>,
@@ -97,7 +98,7 @@ pub struct Item {
 }
 
 impl Item {
-    fn new(key: String, label: impl Into<String>, icon: FolderIcon) -> Self {
+    fn new(key: String, label: impl Into<Text>, icon: FolderIcon) -> Self {
         Self {
             key,
             label: label.into(),
@@ -112,7 +113,7 @@ impl Item {
         }
     }
 
-    fn place(place: Place, label: impl Into<String>, icon: FolderIcon, count: usize) -> Self {
+    fn place(place: Place, label: impl Into<Text>, icon: FolderIcon, count: usize) -> Self {
         let key = match place {
             Place::Inboxes => "inboxes".to_owned(),
             Place::Folder(id) => format!("folder-{id}"),
@@ -155,7 +156,10 @@ pub fn sidebar_groups(accounts: &[AccountEntry], folds: &Folds) -> Vec<Group> {
                 account,
                 email: entry.account.email.clone(),
                 first: ix == 0,
-                note: entry.account.all_mail_hidden().then_some(ALL_MAIL_HIDDEN),
+                note: entry
+                    .account
+                    .all_mail_hidden()
+                    .then(|| Text::key("sidebar.all_mail_hidden")),
                 open,
             }),
             items,
@@ -174,7 +178,7 @@ fn places(
 ) -> (Rc<[Item]>, Rc<[Item]>) {
     let account = entry.account.id;
     let path = format!("{account}");
-    let item = |node| folder_item(account, node, &path, folds);
+    let item = |node| folder_item(account, &entry.folders, node, &path, folds);
     let mut items = Vec::new();
     let mut roles = entry.folders.roles.iter();
     // The inbox, if the account has one (it always has), leads.
@@ -205,24 +209,31 @@ fn places(
 
 /// The node and the folders in it. `path` names the levels above, for the key of a
 /// level the server didn't list.
-fn folder_item(account: AccountId, node: &FolderNode, path: &str, folds: &Folds) -> Item {
+fn folder_item(
+    account: AccountId,
+    folders: &AccountFolders,
+    node: &FolderNode,
+    path: &str,
+    folds: &Folds,
+) -> Item {
     let path = format!("{path}/{}", node.label);
+    let label = folders.node_label(node);
     let icon = folders::icon(node.folder.as_ref());
     let mut item = match node.selectable() {
         Some(folder) => Item::place(
             Place::Folder(folder.id),
-            &node.label,
+            label,
             icon,
             node.unread() as usize,
         ),
-        None => Item::new(format!("level-{path}"), &node.label, icon),
+        None => Item::new(format!("level-{path}"), label, icon),
     };
     item.account = Some(account);
     item.folder = node.folder.as_ref().map(|f| f.id);
     if !node.children.is_empty() {
         item.open = Some(!folds.folders.contains(&item.key));
         item.children = (node.children.iter())
-            .map(|child| folder_item(account, child, &path, folds))
+            .map(|child| folder_item(account, folders, child, &path, folds))
             .collect();
     }
     item
@@ -450,7 +461,7 @@ mod tests {
     /// whether it is open.
     fn shape(groups: &[Group]) -> Vec<String> {
         fn walk(item: &Item, depth: usize, out: &mut Vec<String>) {
-            let mut line = format!("{}{}", "  ".repeat(depth), item.label);
+            let mut line = format!("{}{}", "  ".repeat(depth), item.label.sketch());
             if item.count > 0 {
                 line += &format!(" {}", item.count);
             }
@@ -506,11 +517,11 @@ mod tests {
             shape(&sidebar_groups(&[entry.clone()], &Folds::default())),
             [
                 "user1@example.com -",
-                "  Inbox 3",
-                "  Drafts 2",
-                "  Outbox 1 !",
-                "  Sent",
-                "  Trash",
+                "  [folder.role.inbox] 3",
+                "  [folder.role.drafts] 2",
+                "  [folder.outbox] 1 !",
+                "  [folder.role.sent]",
+                "  [folder.role.trash]",
                 "  Projects 2 -",
                 "    2026",
             ]
@@ -520,7 +531,14 @@ mod tests {
         let mut folds = Folds::default();
         folds.toggle_folder("folder-13");
         let groups = sidebar_groups(&[entry], &folds);
-        assert_eq!(shape(&groups)[3..], ["  Sent", "  Trash", "  Projects 2 +"]);
+        assert_eq!(
+            shape(&groups)[3..],
+            [
+                "  [folder.role.sent]",
+                "  [folder.role.trash]",
+                "  Projects 2 +"
+            ]
+        );
         // Kept, for the view to fold away.
         assert_eq!(groups[0].items[4].children[0].label, "2026");
         let drafts = &groups[0].items[1];
@@ -545,7 +563,7 @@ mod tests {
         assert_eq!(
             shape(&sidebar_groups(&accounts, &folds)),
             [
-                "  All Inboxes 7",
+                "  [folder.all_inboxes] 7",
                 "user1@example.com +",
                 "user2@example.com +"
             ]
@@ -557,8 +575,8 @@ mod tests {
         assert_eq!(
             shape(&sidebar_groups(&accounts, &folds))[3..],
             [
-                "  Inbox 5",
-                "  Drafts",
+                "  [folder.role.inbox] 5",
+                "  [folder.role.drafts]",
                 "  Labels",
                 "    Work -",
                 "      Clients",

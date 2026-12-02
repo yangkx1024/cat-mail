@@ -94,9 +94,12 @@ pub fn launched_at_login() -> bool {
 /// Quit), Edit (the text commands fields answer) and Window (minimize, zoom, full
 /// screen, close). From the app's root.
 pub fn menu_bar() {
+    use crate::shell::i18n;
     let mut app_menu = vec![MenuItem::role(MenuRole::About)];
     if UPDATES.load(Ordering::SeqCst) {
-        app_menu.push(MenuItem::new("Check for Updates…").on_select(|| invoke(updater::show)));
+        app_menu.push(
+            MenuItem::new(i18n::t("menu.check_for_updates")).on_select(|| invoke(updater::show)),
+        );
     }
     app_menu.extend([
         MenuItem::separator(),
@@ -108,7 +111,7 @@ pub fn menu_bar() {
     set_application_menu(vec![
         MenuItem::submenu(APP_NAME, app_menu),
         MenuItem::submenu(
-            "Edit",
+            i18n::t("menu.edit"),
             [
                 MenuItem::role(MenuRole::Undo),
                 MenuItem::role(MenuRole::Redo),
@@ -120,7 +123,7 @@ pub fn menu_bar() {
             ],
         ),
         MenuItem::submenu(
-            "Window",
+            i18n::t("menu.window"),
             [
                 MenuItem::role(MenuRole::Minimize),
                 MenuItem::role(MenuRole::Zoom),

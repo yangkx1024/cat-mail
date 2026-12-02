@@ -32,6 +32,7 @@ use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::toast::report;
 use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
@@ -74,7 +75,7 @@ pub fn load(w: Window) {
                     show(w, loaded);
                 }
             }
-            Err(e) => report(w, "Couldn't load folders", e),
+            Err(e) => report(w, i18n::Text::key("error.load_folders"), e),
         }
         if again {
             load(w);
@@ -238,7 +239,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
             .with(|a| mailbox::connection_note(a.list()))
     });
     let text_of_note =
-        move || note.with(|n| n.as_ref().map(|n| n.text().to_owned()).unwrap_or_default());
+        move || note.with(|n| n.as_ref().map(|n| i18n::text(n.text())).unwrap_or_default());
     let sign_in_again =
         computed(move || note.with(|n| n.as_ref().and_then(ConnectionNote::sign_in_again)));
     form::keys_without_dialog(w, move || on_key("F2", move |_| rename_selected(w)));
@@ -262,8 +263,8 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 .pb(px(8.0))
                 .child(primary_button(
                     Icon::PencilSquare,
-                    || "Compose".to_owned(),
-                    || format!("Compose ({})", key_label("mod+n")),
+                    || i18n::t("sidebar.compose").to_owned(),
+                    || i18n::tf("sidebar.compose_hint", &[("shortcut", &key_label("mod+n"))]),
                     move || has_accounts(w),
                     move || compose::new_message(w),
                 )),
@@ -286,7 +287,12 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 .py(px(4.0))
                 .child(icon_button(
                     || Icon::Cog6Tooth,
-                    || format!("Settings ({})", key_label("mod+,")),
+                    || {
+                        i18n::tf(
+                            "sidebar.settings_hint",
+                            &[("shortcut", &key_label("mod+,"))],
+                        )
+                    },
                     || true,
                     Size::Bar,
                     move || settings::open(w),
@@ -305,11 +311,15 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 .child(when(
                     move || sign_in_again.get().is_some(),
                     move || {
-                        text_button("Sign in again", true, move || {
-                            if let Some(account) = sign_in_again.get_untracked() {
-                                login::sign_in_again(w, account);
-                            }
-                        })
+                        text_button(
+                            || i18n::t("sidebar.sign_in_again"),
+                            true,
+                            move || {
+                                if let Some(account) = sign_in_again.get_untracked() {
+                                    login::sign_in_again(w, account);
+                                }
+                            },
+                        )
                     },
                 ))
                 .child(update_button(w)),
@@ -337,7 +347,7 @@ fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
             move || group.with(|g| !g.labels.is_empty()),
             move || {
                 view()
-                    .child(title("Labels"))
+                    .child(title(|| i18n::t("sidebar.labels")))
                     .child(menu(w, move || group.with(|g| g.labels.to_vec())))
             },
         ));
@@ -347,7 +357,7 @@ fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
         .into_element()
 }
 
-fn title(label: &'static str) -> View {
+fn title(label: impl IntoReactive<SharedString>) -> View {
     view().h(px(32.0)).px(px(8.0)).justify_center().child(
         text(label)
             .text_xs()
@@ -367,7 +377,13 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
     let heading =
         move |f: fn(&Heading) -> bool| move || group.with(|g| g.heading.as_ref().is_some_and(f));
     let account = move || group.with(|g| g.heading.as_ref().map(|h| h.account));
-    let note = move || group.with(|g| g.heading.as_ref().and_then(|h| h.note));
+    let note = move || {
+        group.with(|g| {
+            g.heading
+                .as_ref()
+                .and_then(|h| h.note.as_ref().map(i18n::text))
+        })
+    };
     let open = heading(|h| h.open);
     let first = heading(|h| h.first);
     let toggle = move || {
@@ -379,7 +395,7 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
     };
     view()
         .pt(move || px(if first() { 0.0 } else { 8.0 }))
-        .child(when(first, || title("Accounts")))
+        .child(when(first, || title(|| i18n::t("sidebar.accounts"))))
         .child(
             view()
                 .h(px(32.0))
@@ -416,11 +432,14 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
                             let email = group
                                 .with(|g| g.heading.as_ref().map(|h| h.email.clone()))
                                 .unwrap_or_default();
-                            if open() {
-                                format!("Collapse {email}")
-                            } else {
-                                format!("Expand {email}")
-                            }
+                            i18n::tf(
+                                if open() {
+                                    "sidebar.collapse"
+                                } else {
+                                    "sidebar.expand"
+                                },
+                                &[("name", &email)],
+                            )
                         },
                         Size::Row,
                         toggle,
@@ -474,7 +493,7 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
     let open = move || item.with(|i| i.open == Some(true));
     menu_item(
         move || item.with(|i| i.icon).into(),
-        move || item.with(|i| i.label.clone()),
+        move || item.with(|i| i18n::text(&i.label)),
         selected,
     )
     // A press selects the folder; a double press folds it too, as its chevron does.
@@ -513,12 +532,15 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
             fold_button(
                 open,
                 move || {
-                    let label = item.with(|i| i.label.clone());
-                    if open() {
-                        format!("Collapse {label}")
-                    } else {
-                        format!("Expand {label}")
-                    }
+                    let label = item.with(|i| i18n::text(&i.label));
+                    i18n::tf(
+                        if open() {
+                            "sidebar.collapse"
+                        } else {
+                            "sidebar.expand"
+                        },
+                        &[("name", &label)],
+                    )
                 },
                 Size::Row,
                 move || toggle_folder(w, &item.with_untracked(|i| i.key.clone())),

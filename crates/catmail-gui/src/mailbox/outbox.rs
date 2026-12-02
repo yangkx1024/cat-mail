@@ -18,6 +18,7 @@ use crate::mailbox::list::back_button;
 use crate::mailbox::listing;
 use crate::shell::Window;
 use crate::shell::chrome;
+use crate::shell::i18n::{self, Text};
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
@@ -43,7 +44,7 @@ fn page(w: Window, entry: OutboxEntry) -> impl IntoElement {
     });
     let lines = facts(&entry, &identities, &clock(w))
         .into_iter()
-        .map(|(name, value)| fact(name, value).into_element())
+        .map(|(name, value)| fact(i18n::live(name), i18n::live(value)).into_element())
         .collect::<Vec<_>>();
     scroll().flex_1().child(
         view()
@@ -52,7 +53,7 @@ fn page(w: Window, entry: OutboxEntry) -> impl IntoElement {
             .pb(px(32.0))
             .gap(px(16.0))
             .child(
-                text(format::subject(Some(&entry.subject)).to_owned())
+                text(i18n::live(format::subject(Some(&entry.subject))))
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .selectable_text()
@@ -71,18 +72,28 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
             Icon::ExclamationTriangle,
             crate::shell::theme::warning,
             title,
-            text.to_owned(),
+            i18n::live(text),
         ),
-        State::Rejected { title, reason } => {
-            alert(Icon::XCircle, || theme().destructive, title, reason)
-        }
+        State::Rejected { title, reason } => alert(
+            Icon::XCircle,
+            || theme().destructive,
+            title,
+            move || reason.clone(),
+        ),
         State::Sending => {
-            return text("Sending…").text_sm().text_color(muted).into_element();
+            return text(|| i18n::t("outbox.status.sending"))
+                .text_sm()
+                .text_color(muted)
+                .into_element();
         }
         // Why it is where it is, under the state's own words.
         State::Note { text: says, reason } => view()
             .gap(px(12.0))
-            .child(text(says).text_sm().text_color(move || theme().foreground))
+            .child(
+                text(i18n::live(says))
+                    .text_sm()
+                    .text_color(move || theme().foreground),
+            )
             .children(reason.map(|reason| {
                 text(reason)
                     .text_sm()
@@ -98,9 +109,11 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
         .enumerate()
         .map(|(ix, choice)| {
             // The likeliest choice stands out.
-            text_button(choice.label(status), ix == 0, move || {
-                choose(w, choice, status)
-            })
+            text_button(
+                move || i18n::text(&choice.label(status)),
+                ix == 0,
+                move || choose(w, choice, status),
+            )
             .into_element()
         })
         .collect::<Vec<_>>();
@@ -116,8 +129,8 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
 fn alert(
     which: Icon,
     tone: fn() -> AdaptiveColor,
-    title: &'static str,
-    about: String,
+    title: Text,
+    about: impl Fn() -> String + 'static,
 ) -> AnyElement {
     view()
         .flex_row()
@@ -134,7 +147,7 @@ fn alert(
                 .flex_1()
                 .gap(px(4.0))
                 .child(
-                    text(title)
+                    text(i18n::live(title))
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tone),
@@ -166,7 +179,7 @@ fn choose(w: Window, choice: Choice, status: OutboxStatus) {
 fn run(w: Window, choice: Choice) {
     w.spawn(async move {
         if let Err(e) = choice.run(&client()).await {
-            report(w, &format!("Couldn't {}", choice.what()), e);
+            report(w, choice.failure(), e);
         }
     });
 }

@@ -18,6 +18,7 @@ use crate::buttons::{Size, fold_button, icon_button};
 use crate::form::fact;
 use crate::icons::Icon;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::shell::tasks::off_thread;
 use crate::web;
 
@@ -205,14 +206,14 @@ fn section(w: Window) -> View {
         .border_t_1()
         .border_color(move || theme().border)
         .style_when(move || expanded(w), |s| s.flex_1().min_h(px(0.0)))
-        .child(bar(w, quote_heading(&quote)))
+        .child(bar(w, quote.clone()))
         .child(when(
             move || w.local::<Quoting>().with(|q| q.made),
             move || message(w, quote.clone()),
         ))
 }
 
-fn bar(w: Window, heading: String) -> impl IntoElement {
+fn bar(w: Window, quote: Rc<Quote>) -> impl IntoElement {
     let offered = move || {
         w.local::<Quoting>()
             .with(|q| q.remote.offered().filter(|_| q.expanded))
@@ -229,18 +230,18 @@ fn bar(w: Window, heading: String) -> impl IntoElement {
         .child(fold_button(
             move || expanded(w),
             move || {
-                if expanded(w) {
-                    "Hide quoted text"
+                i18n::t(if expanded(w) {
+                    "composer.quote.hide"
                 } else {
-                    "Show quoted text"
-                }
+                    "composer.quote.show"
+                })
                 .to_owned()
             },
             Size::Row,
             move || toggle(w),
         ))
         .child(
-            text(heading)
+            text(move || i18n::text(&quote_heading(&quote)))
                 .number_of_lines(1)
                 .flex_1()
                 .min_w(px(0.0))
@@ -253,14 +254,14 @@ fn bar(w: Window, heading: String) -> impl IntoElement {
         }))
         .child(icon_button(
             || Icon::PencilSquare,
-            || "Respond inline".to_owned(),
+            || i18n::t("composer.quote.respond_inline").to_owned(),
             move || !ending(w),
             Size::Row,
             move || answer_in(w),
         ))
         .child(icon_button(
             || Icon::XMark,
-            || "Remove quoted text".to_owned(),
+            || i18n::t("composer.quote.remove").to_owned(),
             move || !ending(w),
             Size::Row,
             move || remove(w),
@@ -313,6 +314,6 @@ fn forward_headers(headers: Vec<(ForwardField, String)>) -> View {
     view().gap(px(4.0)).px(px(20.0)).pb(px(8.0)).children(
         headers
             .into_iter()
-            .map(|(field, value)| fact(field.label(), value)),
+            .map(|(field, value)| fact(move || i18n::text(&i18n::forward_field(field)), value)),
     )
 }

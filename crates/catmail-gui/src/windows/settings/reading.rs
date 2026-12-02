@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 use crate::engine::client;
 use crate::icons::Icon;
 use crate::shell;
+use crate::shell::i18n;
 use crate::toast::report;
 
 use crate::buttons::labelled_button;
@@ -35,7 +36,7 @@ pub fn reading(w: Window) -> impl IntoElement {
         w.spawn(async move {
             let cleared = client().clear_image_cache().await;
             if let Err(e) = cleared {
-                report(w, "Couldn't clear the image cache", e);
+                report(w, i18n::Text::key("error.clear_image_cache"), e);
             }
             let measured = client().image_cache_size().await.ok();
             if size.try_set(measured) {
@@ -45,9 +46,9 @@ pub fn reading(w: Window) -> impl IntoElement {
     };
     view()
         .gap(px(16.0))
-        .child(section_title("Reading"))
+        .child(section_title(|| i18n::t("settings.nav.reading")))
         .child(toggle(
-            "Mark messages as read when opened",
+            || i18n::t("settings.reading.mark_read_on_open"),
             move || prefs(w, |s| s.mark_read_on_open),
             |on| shell::update_settings(|s| s.mark_read_on_open = on),
         ))
@@ -64,15 +65,15 @@ pub fn reading(w: Window) -> impl IntoElement {
                         .flex_1()
                         .gap(px(2.0))
                         .child(
-                            text("Remote images")
+                            text(|| i18n::t("settings.reading.remote_images"))
                                 .text_sm()
                                 .text_color(move || theme().foreground),
                         )
-                        .child(help(move || image_cache_help(size.get()))),
+                        .child(help(move || i18n::text(&image_cache_help(size.get())))),
                 )
                 .child(labelled_button(
                     Icon::Trash,
-                    "Clear image cache",
+                    || i18n::t("settings.reading.clear_cache"),
                     true,
                     move || !clearing.get() && size.get().is_some_and(|bytes| bytes > 0),
                     clear,

@@ -15,6 +15,7 @@ use nsh_core::prelude::*;
 use crate::buttons::spinner;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
 
 pub const PADDING: f32 = 24.0;
@@ -79,8 +80,8 @@ pub fn modal(
         )
 }
 
-pub fn title(text_: impl Into<String>) -> Text {
-    text(text_.into())
+pub fn title(text_: impl IntoReactive<SharedString>) -> Text {
+    text(text_)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || theme().popover_foreground)
 }
@@ -89,7 +90,7 @@ pub fn title(text_: impl Into<String>) -> Text {
 /// Off while `busy`; the filled one shows macOS's spinner in place of its label then, as
 /// wide as before.
 pub fn form_button(
-    label: &'static str,
+    label: impl Fn() -> String + Copy + 'static,
     primary: bool,
     busy: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
@@ -143,12 +144,14 @@ pub fn form_button(
 
 pub fn actions(
     cancel: Option<Rc<dyn Fn()>>,
-    ok: &'static str,
+    ok: impl Fn() -> String + Copy + 'static,
     busy: impl Fn() -> bool + Copy + 'static,
     submit: impl Fn() + 'static,
 ) -> impl IntoElement {
     buttons(
-        cancel.map(|cancel| form_button("Cancel", false, busy, move || cancel()).into_element()),
+        cancel.map(|cancel| {
+            form_button(|| i18n::t("common.cancel"), false, busy, move || cancel()).into_element()
+        }),
         Some(form_button(ok, true, busy, submit).into_element()),
     )
 }
@@ -177,7 +180,7 @@ pub fn text_input() -> Input {
 /// A choice shown as what is chosen, opening a menu of the others (`popup_menu`) when
 /// pressed. `label` names it for screen readers.
 pub fn menu_field(
-    label: &'static str,
+    label: impl Fn() -> String + Copy + 'static,
     chosen: impl Fn() -> String + 'static,
     open: impl Fn() + 'static,
 ) -> View {
@@ -190,7 +193,7 @@ pub fn menu_field(
         .rounded(px(8.0))
         .border_1()
         .border_color(move || theme().input)
-        .label(label)
+        .label(move || SharedString::from(label()))
         .on_press(open)
         .child(
             text(chosen)
@@ -204,7 +207,11 @@ pub fn menu_field(
 
 /// A field with its label above it, which names the input for screen readers too, and
 /// what it is for under it, if that needs saying.
-pub fn field(label: &'static str, help: Option<&'static str>, input: Input) -> View {
+pub fn field(
+    label: impl Fn() -> String + Copy + 'static,
+    help: Option<fn() -> String>,
+    input: Input,
+) -> View {
     view()
         .gap(px(6.0))
         .child(
@@ -213,7 +220,7 @@ pub fn field(label: &'static str, help: Option<&'static str>, input: Input) -> V
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().foreground),
         )
-        .child(input.label(label))
+        .child(input.label(move || SharedString::from(label())))
         .children(help.map(|help| {
             text(help)
                 .text_xs()
@@ -224,7 +231,7 @@ pub fn field(label: &'static str, help: Option<&'static str>, input: Input) -> V
 
 /// A fact shown by its name, the name in a column of its own: "To", the addresses (of a
 /// draft, an outbox entry, a forwarded message).
-pub fn fact(name: &'static str, value: String) -> View {
+pub fn fact(name: impl IntoReactive<SharedString>, value: impl IntoReactive<SharedString>) -> View {
     view()
         .flex_row()
         .items_start()
@@ -246,7 +253,12 @@ pub fn fact(name: &'static str, value: String) -> View {
 }
 
 pub fn error(submission: Signal<Submission>) -> impl IntoElement {
-    error_text(move || submission.with(|s| s.error().map(str::to_owned)))
+    error_text(failure(submission))
+}
+
+/// Why the form's last try failed, in the language shown, while it says.
+pub fn failure(submission: Signal<Submission>) -> impl Fn() -> Option<String> + Copy + 'static {
+    move || submission.with(|s| s.error().map(|e| i18n::text(&e)))
 }
 
 /// Why a form's last try failed, while `message` says.
@@ -271,7 +283,7 @@ pub fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoEl
 pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
     w: Window,
     submission: Signal<Submission>,
-    request: Result<LocalBoxFuture<'static, Result<T, E>>, &'static str>,
+    request: Result<LocalBoxFuture<'static, Result<T, E>>, i18n::Text>,
     done: impl FnOnce(T) + 'static,
 ) {
     let Some(request) = change(submission, |s| s.begin(request)) else {
@@ -300,10 +312,10 @@ pub fn change<T: Clone + 'static, R>(signal: Signal<T>, f: impl FnOnce(&mut T) -
 /// went on.
 pub fn confirmed(confirm: Confirm) -> impl Future<Output = bool> {
     let answer = alert_dialog()
-        .title(confirm.title)
-        .description(confirm.description)
-        .cancel("cancel", "Cancel")
-        .destructive("go-on", confirm.action)
+        .title(i18n::text_now(&confirm.title))
+        .description(i18n::text_now(&confirm.description))
+        .cancel("cancel", i18n::t_now("common.cancel"))
+        .destructive("go-on", i18n::text_now(&confirm.action))
         .show();
     async move {
         answer
@@ -324,14 +336,15 @@ pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
 
 #[derive(Clone)]
 pub struct NameRequest {
-    pub title: String,
+    pub title: i18n::Text,
     /// What the field starts with, selected, so that what is typed replaces it.
     pub name: String,
-    pub placeholder: Option<&'static str>,
-    /// The button that submits the name.
-    pub ok: &'static str,
-    /// What submitting does, for the error: "rename it".
-    pub what: &'static str,
+    /// Optional i18n key for the input placeholder.
+    pub placeholder_key: Option<&'static str>,
+    /// Translation key for the button that submits the name.
+    pub ok_key: &'static str,
+    /// Translation key (with `{error}`) for a failed submit.
+    pub failure_key: &'static str,
     /// Whether no name will do: an address goes alone without one, a folder can't.
     pub may_be_empty: bool,
     /// The change, given the name as typed.
@@ -365,7 +378,7 @@ pub fn name_dialog(w: Window) -> impl IntoElement {
 
 fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let value = signal(request.name.clone());
-    let submission = signal(Submission::new(request.what));
+    let submission = signal(Submission::new(request.failure_key));
     let busy = move || submission.with(Submission::busy);
     let (may_be_empty, ask) = (request.may_be_empty, request.request.clone());
     let submit_ = move || {
@@ -383,19 +396,23 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
         }
     };
     let length = request.name.chars().count() as u32;
+    let placeholder_key = request.placeholder_key;
+    let ok_key = request.ok_key;
     modal(
         w,
         400.0,
         cancel,
         view()
             .gap(px(12.0))
-            .child(title(request.title.clone()))
+            .child(title(i18n::text(&request.title)))
             .child(
                 text_input()
                     // The title names it for screen readers, as it does on screen.
-                    .label(request.title.clone())
+                    .label(i18n::text(&request.title))
                     .default_value(request.name.clone())
-                    .placeholder(request.placeholder.unwrap_or_default().to_owned())
+                    .placeholder(move || {
+                        placeholder_key.map(i18n::t).unwrap_or_default().to_owned()
+                    })
                     .selected_range((0, length))
                     .auto_focus(true)
                     .on_change(move |name: &str| value.set(name.to_owned()))
@@ -404,7 +421,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
             .child(error(submission))
             .child(actions(
                 Some(Rc::new(cancel)),
-                request.ok,
+                move || i18n::t(ok_key),
                 busy,
                 move || submit_(),
             )),

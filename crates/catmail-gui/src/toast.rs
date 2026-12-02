@@ -16,6 +16,7 @@ use nsh_core::time::now;
 
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
+use crate::shell::i18n::{self, Text};
 use crate::shell::theme::SelectableText as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,9 @@ fn manager(w: Window) -> Rc<RefCell<Manager>> {
     w.local::<Toasts>().with_untracked(|t| t.0.clone())
 }
 
-pub fn notify(w: Window, level: Level, text: impl Into<String>) {
+/// Shows `text`, in the language shown now.
+pub fn notify(w: Window, level: Level, text: impl Into<Text>) {
+    let text = i18n::text_now(&text.into());
     let manager = manager(w);
     {
         let mut m = manager.borrow_mut();
@@ -71,7 +74,7 @@ pub fn notify(w: Window, level: Level, text: impl Into<String>) {
             .get_or_insert_with(|| ToastManager::new(ToastMotion::sonner()))
             .push(
                 id,
-                (level, text.into()),
+                (level, text),
                 ToastOptions::timeout(Some(level.timeout())),
                 now(),
             );
@@ -190,7 +193,9 @@ pub fn toasts(w: Window) -> impl IntoElement {
 }
 
 /// `what` failed ("Couldn't load folders"), and why: a notification.
-pub fn report(w: Window, what: &str, error: impl std::fmt::Display) {
+pub fn report(w: Window, what: impl Into<Text>, error: impl std::fmt::Display) {
+    let what = i18n::text_now(&what.into());
     tracing::warn!(error = format!("{error:#}"), "{what}");
-    notify(w, Level::Error, format!("{what}: {error}"));
+    let text = i18n::tf_now("error.with_detail", &[("what", &what), ("error", &error)]);
+    notify(w, Level::Error, text);
 }

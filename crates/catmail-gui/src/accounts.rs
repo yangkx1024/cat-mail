@@ -46,7 +46,7 @@ pub fn syncing(w: Window) -> bool {
 pub fn sync(w: Window) {
     w.spawn(async move {
         if let Err(e) = client().sync_now().await {
-            report(w, "Couldn't sync", e);
+            report(w, crate::shell::i18n::t_now("error.sync"), e);
         }
     });
 }

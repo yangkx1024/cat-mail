@@ -83,9 +83,7 @@ pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> 
 /// the portal has started it, which waits for this one to let go of the data directory.
 pub fn restart() -> Result<(), Error> {
     if !crate::in_flatpak() {
-        return Err(Error(
-            "Not in the Flatpak: there's no version installed to start.".into(),
-        ));
+        return Err(Error::NotInFlatpak);
     }
     let started = zbus::blocking::Connection::session().and_then(|bus| {
         pollster::block_on(spawn_latest(bus.inner(), carried(std::env::vars_os())))
@@ -95,7 +93,7 @@ pub fn restart() -> Result<(), Error> {
             tracing::info!(pid, "started the installed version");
             Ok(())
         }
-        Err(e) => Err(Error(e.to_string())),
+        Err(e) => Err(Error::Other(e.to_string())),
     }
 }
 

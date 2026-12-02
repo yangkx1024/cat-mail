@@ -151,14 +151,14 @@ pub fn spinner(size: f32) -> Svg {
 }
 
 /// What is being waited for, after the spinner: "Loading the message…".
-pub fn busy_note(note: impl Into<String>) -> View {
+pub fn busy_note(note: impl IntoReactive<SharedString>) -> View {
     view()
         .flex_row()
         .items_center()
         .gap(px(8.0))
         .child(spinner(16.0).text_color(move || theme().muted_foreground))
         .child(
-            text(note.into())
+            text(note)
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
@@ -228,7 +228,11 @@ pub fn primary_button(
 
 /// A button that says what it does: outlined when it is the likeliest choice, plain
 /// otherwise.
-pub fn text_button(label: &'static str, outlined: bool, press: impl Fn() + 'static) -> View {
+pub fn text_button(
+    label: impl Fn() -> String + Copy + 'static,
+    outlined: bool,
+    press: impl Fn() + 'static,
+) -> View {
     view()
         .flex_row()
         .items_center()
@@ -244,7 +248,7 @@ pub fn text_button(label: &'static str, outlined: bool, press: impl Fn() + 'stat
             }
         })
         .hover(|s| s.bg(move || theme().accent))
-        .label(SharedString::from(label))
+        .label(move || SharedString::from(label()))
         .on_press(press)
         .child(
             text(label)
@@ -273,20 +277,20 @@ pub fn tooltip(text_: impl Fn() -> String + 'static) -> AnyElement {
 
 pub fn labelled_button(
     glyph: Icon,
-    label: &'static str,
+    label: impl Fn() -> String + Copy + 'static,
     outlined: bool,
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     labelled_box(
-        move || SharedString::from(label),
+        move || SharedString::from(label()),
         outlined,
         enabled,
         enabled,
         press,
     )
     .child(icon(move || glyph, 15.0).text_color(move || theme().foreground))
-    .child(label_text(move || SharedString::from(label)))
+    .child(label_text(move || SharedString::from(label())))
 }
 
 /// A [`labelled_button`] whose icon and label change, which shows the spinner in place of

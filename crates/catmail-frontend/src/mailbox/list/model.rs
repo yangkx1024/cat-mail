@@ -15,6 +15,7 @@ use super::selection::{Removal, Reveal, Select};
 use super::{Days, PAGE, Row, RowId, fetch};
 use crate::coalesce::Coalesce;
 use crate::format::Calendar;
+use crate::i18n::Text;
 use crate::mailbox::{Place, Source};
 
 /// What the list shows: a source's rows (those of its messages the filter takes), grouped
@@ -42,7 +43,7 @@ enum LineAt {
 /// A line of the list: a day's heading or one of its rows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
-    Day(String),
+    Day(Text),
     Row(Row),
 }
 
@@ -988,13 +989,19 @@ mod tests {
             .map(|ix| listing.line(ix).unwrap())
             .collect();
         let row = |id| Line::Row(dated(id, if id < 3 { "2020-03-02" } else { "2020-03-01" }));
+        let march = |day: i8| {
+            Text::key("format.day_other_year")
+                .arg("month", Text::key("month.3"))
+                .arg("day", day)
+                .arg("year", 2020i16)
+        };
         assert_eq!(
             lines,
             [
-                Line::Day("March 2, 2020".into()),
+                Line::Day(march(2)),
                 row(1),
                 row(2),
-                Line::Day("March 1, 2020".into()),
+                Line::Day(march(1)),
                 row(3),
                 row(4),
             ]
@@ -1049,7 +1056,7 @@ mod tests {
                 .map(|ix| listing.line(ix).unwrap())
                 .collect()
         };
-        let day = |label: &str| Line::Day(label.into());
+        let day = |key: &'static str| Line::Day(Text::key(key));
         let (l, e) = (Line::Row(late.clone()), Line::Row(earlier.clone()));
 
         let london = calendar("2026-10-19T10:00:00+00:00[UTC]");
@@ -1057,14 +1064,22 @@ mod tests {
         assert!(listing.grouped_by(&london), "nothing to group yet");
         listing.replace(vec![late.clone()], true, &london);
         listing.append(vec![earlier.clone()], false, &london);
-        assert_eq!(lines(&listing), [day("Yesterday"), l.clone(), e.clone()]);
+        assert_eq!(
+            lines(&listing),
+            [day("format.yesterday"), l.clone(), e.clone()]
+        );
 
         // The same moment in Beijing: the later one is today there.
         let beijing = calendar("2026-10-19T18:00:00+08:00[+08:00]");
         assert!(!listing.grouped_by(&beijing));
         listing.regroup(&beijing);
         assert!(listing.grouped_by(&beijing));
-        let in_beijing = [day("Today"), l.clone(), day("Yesterday"), e.clone()];
+        let in_beijing = [
+            day("format.today"),
+            l.clone(),
+            day("format.yesterday"),
+            e.clone(),
+        ];
         assert_eq!(lines(&listing), in_beijing);
         assert_eq!(listing.line_of(m(2)), Some(3));
 
@@ -1080,7 +1095,17 @@ mod tests {
         listing.regroup(&next_day);
         assert_eq!(
             lines(&listing),
-            [day("Yesterday"), l, day("Sunday, October 18"), e]
+            [
+                day("format.yesterday"),
+                l,
+                Line::Day(
+                    Text::key("format.day_same_year")
+                        .arg("month", Text::key("month.10"))
+                        .arg("day", 18i8)
+                        .arg("weekday", Text::key("weekday.sunday")),
+                ),
+                e
+            ]
         );
     }
 }

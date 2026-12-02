@@ -9,6 +9,7 @@ use nsh_core::prelude::*;
 use crate::buttons::busy_labelled_button;
 use crate::icons::Icon;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::system::update;
 use crate::toast::{Level, notify};
 
@@ -18,7 +19,7 @@ pub fn update_button(w: Window) -> impl IntoElement {
     spawn(async move {
         while let Some(now) = changes.next().await {
             if let Some(Update::Failed(why)) = &now {
-                notify(w, Level::Error, why.to_string());
+                notify(w, Level::Error, why.message());
             }
             shown.set(now);
         }
@@ -38,12 +39,17 @@ pub fn update_button(w: Window) -> impl IntoElement {
                         Icon::ArrowDownTray
                     }
                 },
-                move || button.get().map(Button::label).unwrap_or_default(),
+                move || {
+                    button
+                        .get()
+                        .map(|b| i18n::text(&b.label()))
+                        .unwrap_or_default()
+                },
                 move || installing.get(),
                 move || {
                     if restart.get_untracked() {
                         if let Err(why) = update::restart() {
-                            notify(w, Level::Error, why.to_string());
+                            notify(w, Level::Error, why.message());
                         }
                     } else {
                         update::install();

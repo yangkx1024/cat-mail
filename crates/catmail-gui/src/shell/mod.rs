@@ -32,6 +32,7 @@ pub(crate) mod chrome;
 mod gtk;
 #[cfg(test)]
 pub mod headless;
+pub(crate) mod i18n;
 pub(crate) mod locals;
 pub(crate) mod tasks;
 pub(crate) mod theme;
@@ -226,7 +227,7 @@ fn mcp_settings() -> McpSettings {
 /// the main thread's loop.
 fn serve_agents(client: MailClient) {
     let Some(tokens) = tokens() else {
-        mcp_said(mcp::Status::Failed(mcp::NO_CONFIG_DIR.into()));
+        mcp_said(mcp::Status::Failed(mcp::FailReason::NoConfigDir));
         return;
     };
     // Before reading them: a change while the host starts isn't missed.
@@ -238,7 +239,9 @@ fn serve_agents(client: MailClient) {
         }
         Err(e) => {
             tracing::error!(error = %e, "couldn't start the MCP server's thread");
-            mcp_said(mcp::Status::Failed(format!("Couldn't start serving: {e}.")));
+            mcp_said(mcp::Status::Failed(mcp::FailReason::StartThread(
+                e.to_string(),
+            )));
             return;
         }
     }
@@ -366,6 +369,19 @@ pub(crate) fn in_app(f: impl FnOnce() + Send + 'static) {
     with_jobs(|jobs| {
         let _ = jobs.ask.unbounded_send(Box::new(f));
     });
+}
+
+/// [`in_app`], for what `f` gives: `None` if it never ran (the app has stopped). For what
+/// only the app has, such as its text in the language shown (`i18n::text_now`).
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) async fn from_app<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    let (sent, answer) = oneshot::channel();
+    in_app(move || {
+        let _ = sent.send(f());
+    });
+    answer.await.ok()
 }
 
 /// The app's jobs, for its root to run: once.

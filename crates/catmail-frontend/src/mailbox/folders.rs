@@ -5,6 +5,8 @@ use catmail_core::{
     can_create_in, special_folder,
 };
 
+use crate::i18n::{self, Text};
+
 /// What a sidebar row draws, which the frontend maps to its icon set: a folder's role, a
 /// label, any other folder, and the places that aren't folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,22 +123,37 @@ impl AccountFolders {
         out.into_iter()
     }
 
+    /// The sidebar label of `node`: the role's name for the folder named for its role, else
+    /// the folder's own leaf name.
+    pub fn node_label(&self, node: &FolderNode) -> Text {
+        if let Some(folder) = &node.folder
+            && let Some(role) = folder.role
+            && self.named_for_role.contains(&folder.id)
+        {
+            return i18n::folder_role(role);
+        }
+        (&node.label).into()
+    }
+
     /// Every selectable folder in sidebar order, named for a flat list where the tree's
     /// labels won't do (two may be alike, and subfolders of Drafts sit at the top): the
     /// folder the sidebar names for a role by that name, the rest by their path on the
     /// server (`Clients / Invoices`).
-    pub fn paths(&self) -> Vec<(&Folder, String)> {
+    pub fn paths(&self) -> Vec<(&Folder, Text)> {
         self.nodes()
             .filter_map(FolderNode::selectable)
             .map(|folder| {
                 let path = match (folder.role, folder.delimiter) {
                     (Some(role), _) if self.named_for_role.contains(&folder.id) => {
-                        role.label().into()
+                        i18n::folder_role(role)
                     }
-                    (_, Some(delimiter)) => {
-                        folder.name.split(delimiter).collect::<Vec<_>>().join(" / ")
-                    }
-                    (_, None) => folder.name.clone(),
+                    (_, Some(delimiter)) => folder
+                        .name
+                        .split(delimiter)
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                        .into(),
+                    (_, None) => (&folder.name).into(),
                 };
                 (folder, path)
             })
@@ -146,7 +163,7 @@ impl AccountFolders {
     /// The user labels shown, by the name [`paths`](Self::paths) gives them, in sidebar
     /// order. A message shows these of its labels; the system labels are where it is
     /// listed, not what it is about.
-    pub fn user_labels(&self) -> Vec<(FolderId, String)> {
+    pub fn user_labels(&self) -> Vec<(FolderId, Text)> {
         self.paths()
             .into_iter()
             .filter(|(folder, _)| folder.is_user_label())
@@ -504,8 +521,8 @@ mod tests {
         assert_eq!(
             paths,
             [
-                (1, "Inbox".into()),
-                (9, "Trash".into()),
+                (1, i18n::folder_role(FolderRole::Inbox)),
+                (9, i18n::folder_role(FolderRole::Trash)),
                 (10, "Old / Trash".into()),
                 (2, "Clients / Invoices".into()),
                 (3, "Personal / Invoices".into()),

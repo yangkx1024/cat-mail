@@ -23,8 +23,7 @@ pub use import::{ImportedTheme, ThemeFormat};
 pub use palette::{Rgb, TerminalPalette};
 pub use swatch::{Rgba, Swatch};
 pub use themes::{
-    IMPORT_HELP, IMPORTABLE_FORMATS, ImportCandidate, ThemeEntry, Themes, file_name, import_title,
-    read_import,
+    ImportCandidate, ReadImportError, ThemeEntry, Themes, file_name, import_title, read_import,
 };
 
 /// The built-in themes the settings start with.

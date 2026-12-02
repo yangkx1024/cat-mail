@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::derive;
 use super::palette::{Rgb, TerminalPalette};
 use super::{ThemeConfig, ThemeSet};
+use crate::i18n::Text;
 use lines::{base16, foot, ghostty, is_base16_key, kitty, xresource_name, xresources};
 use structured::{iterm2, json, strip_json_comments, toml_scheme};
 
@@ -73,7 +74,7 @@ impl ImportedTheme {
 }
 
 /// Why a file couldn't be imported, worded for the person who picked it.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ImportError {
     #[error("This isn't a color scheme catmail can read.")]
     Unrecognized,
@@ -92,6 +93,26 @@ pub enum ImportError {
     },
     #[error("It contains no themes.")]
     Empty,
+}
+
+impl ImportError {
+    pub fn message(&self) -> Text {
+        match self {
+            ImportError::Unrecognized => Text::key("theme.import.unrecognized"),
+            ImportError::NoColors => Text::key("theme.import.no_colors"),
+            ImportError::Missing("background") => Text::key("theme.import.missing_background"),
+            ImportError::Missing("foreground") => Text::key("theme.import.missing_foreground"),
+            ImportError::Missing(_) => self.to_string().into(),
+            ImportError::MissingAnsi(colors) => {
+                Text::key("theme.import.missing_ansi").arg("colors", colors)
+            }
+            ImportError::BadColor(value) => Text::key("theme.import.bad_color").arg("value", value),
+            ImportError::Syntax { format, detail } => Text::key("theme.import.syntax")
+                .arg("format", format)
+                .arg("detail", detail),
+            ImportError::Empty => Text::key("theme.import.empty"),
+        }
+    }
 }
 
 type Result<T> = std::result::Result<T, ImportError>;

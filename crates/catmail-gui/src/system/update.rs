@@ -14,6 +14,8 @@ use futures_channel::mpsc;
 use futures_util::{Stream, StreamExt as _};
 
 use crate::shell;
+#[cfg(any(target_os = "linux", windows))]
+use crate::shell::i18n;
 
 /// What there is, for the views to follow.
 static UPDATE: Watched<Option<Update>> = Watched::new(None);
@@ -48,7 +50,7 @@ fn remind(notifier: platform::Notifier) {
         // A notification is out.
         let mut told = false;
         while let Some(update) = updates.next().await {
-            let Some((title, body)) = update.as_ref().and_then(Update::notice) else {
+            let Some((title, body)) = update.as_ref().and_then(|u| u.notice()) else {
                 if std::mem::take(&mut told) {
                     notifier.withdraw();
                 }
@@ -57,9 +59,14 @@ fn remind(notifier: platform::Notifier) {
             if shell::main_window_open() {
                 continue;
             }
+            // In the language shown, which only the app has.
+            let render = move || (i18n::text_now(&title), i18n::text_now(&body));
+            let Some((title, body)) = shell::from_app(render).await else {
+                return;
+            };
+            tracing::info!(title, "told of the update");
             notifier.show(title, body);
             told = true;
-            tracing::info!(title, "told of the update");
         }
     });
 }
@@ -144,9 +151,9 @@ mod platform {
             Some(Self(app))
         }
 
-        pub fn show(&self, title: &str, body: &str) {
-            let notification = gio::Notification::new(title);
-            notification.set_body(Some(body));
+        pub fn show(&self, title: String, body: String) {
+            let notification = gio::Notification::new(&title);
+            notification.set_body(Some(&body));
             notification.set_default_action(&format!("app.{SHOW}"));
             self.0.send_notification(Some(ID), &notification);
         }
@@ -174,7 +181,7 @@ mod platform {
             Some(Self)
         }
 
-        pub fn show(&self, title: &'static str, body: &'static str) {
+        pub fn show(&self, title: String, body: String) {
             shell::in_app(move || {
                 let shown = show_notification(Notification::new(ID, title, body).silent(true));
                 drop(spawn(async {

@@ -22,6 +22,7 @@ use catmail_core::{
 };
 
 use crate::confirm::Confirm;
+use crate::i18n::{self, Text};
 use folders::{AccountFolders, FolderIcon};
 
 pub use asks::{Ask, Asks};
@@ -33,10 +34,6 @@ pub const SYNC_ON_OPEN_AFTER: Duration = Duration::from_secs(60);
 /// After reading the sidebar or the list again for the engine's events, how long the
 /// next events wait to be read together. A sync sends one per batch of messages.
 pub const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
-
-/// Why a Gmail account's labels are folders, and how to have labels again.
-pub const ALL_MAIL_HIDDEN: &str = "Labels show as folders because All Mail is hidden from \
-    IMAP. Turn on “Show in IMAP” for it in Gmail’s settings.";
 
 /// Where the sidebar's selection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,12 +107,15 @@ impl Place {
         }
     }
 
-    pub fn label(self, accounts: &[AccountEntry]) -> Option<String> {
+    pub fn label(self, accounts: &[AccountEntry]) -> Option<Text> {
         Some(match self {
-            Place::Inboxes => "All Inboxes".into(),
-            Place::Folder(id) => self.account_in(accounts)?.folders.find(id)?.label.clone(),
-            Place::Drafts(_) => FolderRole::Drafts.label().into(),
-            Place::Outbox(_) => "Outbox".into(),
+            Place::Inboxes => Text::key("folder.all_inboxes"),
+            Place::Folder(id) => {
+                let folders = &self.account_in(accounts)?.folders;
+                folders.node_label(folders.find(id)?)
+            }
+            Place::Drafts(_) => i18n::folder_role(FolderRole::Drafts),
+            Place::Outbox(_) => Text::key("folder.outbox"),
         })
     }
 
@@ -203,9 +203,9 @@ pub fn list_title(
     source: Option<&Source>,
     place: Option<Place>,
     accounts: &[AccountEntry],
-) -> String {
+) -> Text {
     match source {
-        Some(Source::Search(text)) => format!("Results for “{text}”"),
+        Some(Source::Search(text)) => Text::key("list.results_for").arg("query", text),
         _ => place
             .and_then(|place| place.label(accounts))
             .unwrap_or_default(),
@@ -217,15 +217,15 @@ pub fn list_note(
     source: Option<&Source>,
     place: Option<Place>,
     accounts: &[AccountEntry],
-) -> Option<String> {
+) -> Option<Text> {
     match source? {
         Source::Inboxes | Source::Folder(_) => {
             let unread = crate::mailbox::folders::unread(place?.folders(accounts));
-            (unread > 0).then(|| format!("{unread} unread"))
+            (unread > 0).then(|| Text::key("list.unread_count").arg("count", unread))
         }
         Source::Outbox(account) => AccountEntry::find(accounts, *account)
             .filter(|a| !a.status.send.is_empty() || a.status.sync.is_some())
-            .map(|_| "Sending resumes when the connection is back.".to_owned()),
+            .map(|_| Text::key("list.outbox_waiting_connection")),
         _ => None,
     }
 }
@@ -289,21 +289,25 @@ impl AccountEntry {
         entries
     }
 
-    pub fn folder_menu_label(&self, entry: FolderMenuEntry) -> &'static str {
-        match entry {
-            FolderMenuEntry::New(_) if self.has_labels() => "New label",
-            FolderMenuEntry::New(_) => "New folder",
-            FolderMenuEntry::Rename(_) => "Rename",
-            FolderMenuEntry::Delete(_) => "Delete",
-        }
+    pub fn folder_menu_label(&self, entry: FolderMenuEntry) -> Text {
+        Text::key(match entry {
+            FolderMenuEntry::New(_) if self.has_labels() => "folder.menu.new_label",
+            FolderMenuEntry::New(_) => "folder.menu.new_folder",
+            FolderMenuEntry::Rename(_) => "common.rename",
+            FolderMenuEntry::Delete(_) => "common.delete",
+        })
     }
 
     /// The title of the dialog that names a new folder, in `parent` or at the top.
-    pub fn new_folder_title(&self, parent: Option<FolderId>) -> String {
-        let noun = self.folder_noun();
+    pub fn new_folder_title(&self, parent: Option<FolderId>) -> Text {
+        let (in_parent, at_top) = if self.has_labels() {
+            ("folder.new_label_in_title", "folder.new_label_title")
+        } else {
+            ("folder.new_folder_in_title", "folder.new_folder_title")
+        };
         match parent.and_then(|id| self.folders.get(id)) {
-            Some(parent) => format!("New {noun} in “{}”", parent.leaf_name()),
-            None => format!("New {noun}"),
+            Some(parent) => Text::key(in_parent).arg("parent", parent.leaf_name()),
+            None => Text::key(at_top),
         }
     }
 
@@ -318,23 +322,23 @@ impl AccountEntry {
         let folder = self.changeable_folder(id)?;
         // On Gmail, every folder the user may change is a label.
         let label = self.has_labels();
-        let consequence = match (label, self.folders.has_subfolders(id)) {
-            (true, false) => "Its messages stay in All Mail.",
-            (true, true) => "Its nested labels go too. Their messages stay in All Mail.",
-            (false, false) => "Its messages are deleted from the server.",
-            (false, true) => "Its subfolders and all their messages are deleted from the server.",
-        };
+        let consequence = Text::key(match (label, self.folders.has_subfolders(id)) {
+            (true, false) => "folder.delete.label_desc",
+            (true, true) => "folder.delete.nested_label_desc",
+            (false, false) => "folder.delete.folder_desc",
+            (false, true) => "folder.delete.nested_folder_desc",
+        });
         Some(FolderDeletion {
             confirm: Confirm {
-                title: format!("Delete “{}”?", folder.leaf_name()),
-                description: consequence.into(),
-                action: "Delete",
+                title: Text::key("folder.delete_title").arg("name", folder.leaf_name()),
+                description: consequence,
+                action: Text::key("common.delete"),
             },
-            what: if label {
-                "delete the label"
+            failure: Text::key(if label {
+                "error.delete_label"
             } else {
-                "delete the folder"
-            },
+                "error.delete_folder"
+            }),
         })
     }
 }
@@ -351,8 +355,8 @@ pub enum FolderMenuEntry {
 pub struct FolderDeletion {
     /// The question, and what goes with the folder.
     pub confirm: Confirm,
-    /// What failed, for the error: "Couldn't delete the folder".
-    pub what: &'static str,
+    /// The error summary if deleting fails ("Couldn't delete the folder").
+    pub failure: Text,
 }
 
 /// One line on what is wrong with the connection, if anything: the first account the
@@ -360,13 +364,13 @@ pub struct FolderDeletion {
 /// is told by the Sync button alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionNote {
-    text: String,
+    text: Text,
     /// The account it names, when what it asks is to sign in to it again.
     sign_in_again: Option<AccountId>,
 }
 
 impl ConnectionNote {
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> &Text {
         &self.text
     }
 
@@ -382,13 +386,11 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
         let status = &entry.status;
         if let Some(problem) = &status.sync {
             let text = match problem.error.kind {
-                ErrorKind::Auth => format!("Can't sign in to {email}"),
+                ErrorKind::Auth => Text::key("connection.cant_sign_in").arg("email", email),
                 ErrorKind::Reauthorize => crate::login::sign_in_again_title(email),
-                ErrorKind::Network => format!("Can't reach {email}"),
-                ErrorKind::OverLimit => {
-                    format!("{email} is over the server's download limit for now")
-                }
-                _ => format!("Can't sync {email}"),
+                ErrorKind::Network => Text::key("connection.cant_reach").arg("email", email),
+                ErrorKind::OverLimit => Text::key("connection.over_limit").arg("email", email),
+                _ => Text::key("connection.cant_sync").arg("email", email),
             };
             return Some(ConnectionNote {
                 text,
@@ -405,8 +407,9 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
         // Every address whose server is out of reach.
         (!status.send.is_empty()).then(|| {
             let from: Vec<_> = status.send.iter().map(|p| p.email.as_str()).collect();
+            let addresses = from.join(", ");
             ConnectionNote {
-                text: format!("Can't send from {}", from.join(", ")),
+                text: Text::key("connection.cant_send_from").arg("addresses", addresses),
                 sign_in_again: None,
             }
         })
@@ -442,12 +445,15 @@ mod tests {
 
         entry.status.send = vec![send(ErrorKind::Network)];
         let note = connection_note(std::slice::from_ref(&entry)).unwrap();
-        assert_eq!(note.text(), format!("Can't send from {email}"));
+        assert_eq!(
+            note.text(),
+            &Text::key("connection.cant_send_from").arg("addresses", &email)
+        );
         assert_eq!(note.sign_in_again(), None);
 
         entry.status.send = vec![send(ErrorKind::Reauthorize)];
         let note = connection_note(std::slice::from_ref(&entry)).unwrap();
-        assert_eq!(note.text(), format!("Sign in to {email} again"));
+        assert_eq!(note.text(), &crate::login::sign_in_again_title(&email));
         assert_eq!(note.sign_in_again(), Some(AccountId(1)));
 
         entry.status.send.clear();
@@ -472,16 +478,16 @@ mod tests {
         let (inbox, sent) = (FolderId(11), FolderId(12));
         #[rustfmt::skip]
         let cases = [
-            (Place::Inboxes, "All Inboxes", FolderIcon::Inboxes),
-            (Place::Folder(inbox), "Inbox", FolderIcon::Role(FolderRole::Inbox)),
-            (Place::Folder(sent), "Sent", FolderIcon::Role(FolderRole::Sent)),
-            (Place::Folder(FolderId(22)), "Work", FolderIcon::Label),
-            (Place::Folder(FolderId(31)), "2026", FolderIcon::Folder),
-            (Place::Drafts(AccountId(1)), "Drafts", FolderIcon::Role(FolderRole::Drafts)),
-            (Place::Outbox(AccountId(1)), "Outbox", FolderIcon::Outbox),
+            (Place::Inboxes, Text::key("folder.all_inboxes"), FolderIcon::Inboxes),
+            (Place::Folder(inbox), i18n::folder_role(FolderRole::Inbox), FolderIcon::Role(FolderRole::Inbox)),
+            (Place::Folder(sent), i18n::folder_role(FolderRole::Sent), FolderIcon::Role(FolderRole::Sent)),
+            (Place::Folder(FolderId(22)), "Work".into(), FolderIcon::Label),
+            (Place::Folder(FolderId(31)), "2026".into(), FolderIcon::Folder),
+            (Place::Drafts(AccountId(1)), i18n::folder_role(FolderRole::Drafts), FolderIcon::Role(FolderRole::Drafts)),
+            (Place::Outbox(AccountId(1)), Text::key("folder.outbox"), FolderIcon::Outbox),
         ];
         for (place, label, icon) in cases {
-            assert_eq!(place.label(&accounts).as_deref(), Some(label), "{place:?}");
+            assert_eq!(place.label(&accounts), Some(label), "{place:?}");
             assert_eq!(place.icon(&accounts), icon, "{place:?}");
         }
         assert_eq!(Place::Folder(FolderId(99)).label(&accounts), None);

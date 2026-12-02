@@ -200,7 +200,12 @@ impl TestMail {
 
     /// The app on this client, and its main window once it lists the INBOX.
     pub fn open(&self) -> (Desktop, TestWindow) {
-        let (mut desktop, main) = self.open_window();
+        self.open_with_locale(None)
+    }
+
+    /// [`open`](Self::open), simulating the OS language `locale` when given.
+    pub fn open_with_locale(&self, locale: Option<&str>) -> (Desktop, TestWindow) {
+        let (mut desktop, main) = self.open_window_with_locale(locale);
         let last = INBOX.last().unwrap().0;
         desktop
             .app
@@ -211,6 +216,10 @@ impl TestMail {
 
     /// The app on this client, and its main window as it opens.
     pub fn open_window(&self) -> (Desktop, TestWindow) {
+        self.open_window_with_locale(None)
+    }
+
+    fn open_window_with_locale(&self, locale: Option<&str>) -> (Desktop, TestWindow) {
         // The main window and what a notification's press does; nothing outside the windows
         // follows the engine.
         let parts = crate::shell::Parts {
@@ -222,7 +231,7 @@ impl TestMail {
             engine_opened_in_app: || {},
             notification_pressed: crate::system::notification_pressed,
         };
-        let mut desktop = Desktop::start(self.client.clone(), parts, &self.turn);
+        let mut desktop = Desktop::start(self.client.clone(), parts, locale, &self.turn);
         let main = desktop.window(crate::shell::APP_NAME);
         (desktop, main)
     }

@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 
-use catmail_frontend::new_mail::Notice;
+use super::Shown as Notice;
 use nsh_core::prelude::run_on_main_thread;
 use nsh_platform_linux::gtk4::{gio, glib, prelude::*};
 
@@ -194,7 +194,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use catmail_frontend::new_mail::Notice;
+    use super::super::Shown as Notice;
     use nsh_platform_linux::gtk4::{gio, glib, prelude::*};
 
     use super::send;

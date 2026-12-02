@@ -7,6 +7,7 @@ use catmail_core::{AccountId, Identity, MailClient, OutboxEntry, OutboxId, Outbo
 use crate::composer::senders;
 use crate::confirm::Confirm;
 use crate::format;
+use crate::i18n::Text;
 use crate::mailbox::list::outbox_status;
 
 /// The lines over the entry's state, as (name, value). From is the identity it goes out
@@ -17,16 +18,19 @@ pub fn facts(
     entry: &OutboxEntry,
     identities: &[Identity],
     clock: &format::Clock,
-) -> [(&'static str, String); 3] {
+) -> [(Text, Text); 3] {
     let from = senders(identities)
         .into_iter()
         .find(|s| s.identity == entry.identity)
         .map(|s| s.title)
         .unwrap_or_default();
     [
-        ("To", entry.recipients.join(", ")),
-        ("From", from),
-        ("Queued", format::date(Some(entry.created_at), clock)),
+        (Text::key("field.to"), entry.recipients.join(", ").into()),
+        (Text::key("field.from"), from.into()),
+        (
+            Text::key("field.queued"),
+            format::date(Some(entry.created_at), clock).unwrap_or_default(),
+        ),
     ]
 }
 
@@ -35,18 +39,18 @@ pub fn facts(
 pub enum State {
     /// It may have arrived: the user has to say.
     Unknown {
-        title: &'static str,
-        text: &'static str,
+        title: Text,
+        text: Text,
     },
     /// It failed, for `reason`, and won't be tried again on its own.
     Rejected {
-        title: &'static str,
+        title: Text,
         reason: String,
     },
     Sending,
     /// Where it is, and why it is there (the last error), if it says.
     Note {
-        text: &'static str,
+        text: Text,
         reason: Option<String>,
     },
 }
@@ -56,22 +60,20 @@ impl State {
         let reason = entry.last_error.clone().filter(|r| !r.is_empty());
         match entry.status {
             OutboxStatus::Unknown => State::Unknown {
-                title: "Delivery not confirmed",
-                text: "The connection dropped after the message went to the server, before it \
-                       confirmed it, so it may have arrived. It won't be sent again on its own: \
-                       check with a recipient, then choose.",
+                title: Text::key("outbox.unknown.title"),
+                text: Text::key("outbox.unknown.text"),
             },
             OutboxStatus::Failed => State::Rejected {
-                title: "This message couldn't be sent",
+                title: Text::key("outbox.failed.title"),
                 reason: reason.unwrap_or_default(),
             },
             OutboxStatus::Unsaved => State::Rejected {
-                title: "Sent, but a copy couldn't be saved to the Sent folder",
+                title: Text::key("outbox.unsaved.title"),
                 reason: reason.unwrap_or_default(),
             },
             OutboxStatus::Sending => State::Sending,
             OutboxStatus::Accepted => State::Note {
-                text: "Sent. A copy is still to be saved to the Sent folder.",
+                text: Text::key("outbox.accepted.text"),
                 reason,
             },
             OutboxStatus::Queued | OutboxStatus::Done => State::Note {
@@ -102,36 +104,36 @@ impl Choice {
         }
     }
 
-    pub fn label(self, status: OutboxStatus) -> &'static str {
-        match self {
-            Self::SendNow(_) => "Send now",
-            Self::MarkSent(_) => "Mark as sent",
-            Self::Retry(_) if status.went_out() => "Save the copy now",
-            Self::Retry(_) if status.retry_may_duplicate() => "Send again",
-            Self::Retry(_) => "Try again",
-            Self::Cancel(_) if status.went_out() => "Don't keep a copy",
-            Self::Cancel(_) => "Back to drafts",
-        }
+    pub fn label(self, status: OutboxStatus) -> Text {
+        Text::key(match self {
+            Self::SendNow(_) => "outbox.choice.send_now",
+            Self::MarkSent(_) => "outbox.choice.mark_sent",
+            Self::Retry(_) if status.went_out() => "outbox.choice.save_copy_now",
+            Self::Retry(_) if status.retry_may_duplicate() => "outbox.choice.send_again",
+            Self::Retry(_) => "outbox.choice.try_again",
+            Self::Cancel(_) if status.went_out() => "outbox.choice.dont_keep_copy",
+            Self::Cancel(_) => "outbox.choice.back_to_drafts",
+        })
     }
 
     /// What to ask first, and the button that goes on, if anything: sending again what
     /// may have arrived.
     pub fn confirm(self, status: OutboxStatus) -> Option<Confirm> {
         (matches!(self, Self::Retry(_)) && status.retry_may_duplicate()).then(|| Confirm {
-            title: "Send it again?".into(),
-            description: "If the first one did arrive, the recipients get it twice.".into(),
-            action: "Send again",
+            title: Text::key("outbox.confirm.send_again_title"),
+            description: Text::key("outbox.confirm.send_again_desc"),
+            action: Text::key("outbox.choice.send_again"),
         })
     }
 
-    /// What it does, for "Couldn't …".
-    pub fn what(self) -> &'static str {
-        match self {
-            Self::Retry(_) => "try again",
-            Self::SendNow(_) => "send the message",
-            Self::MarkSent(_) => "mark the message as sent",
-            Self::Cancel(_) => "take the message out of the outbox",
-        }
+    /// The error summary when this action fails.
+    pub fn failure(self) -> Text {
+        Text::key(match self {
+            Self::Retry(_) => "error.outbox_retry",
+            Self::SendNow(_) => "error.outbox_send",
+            Self::MarkSent(_) => "error.outbox_mark_sent",
+            Self::Cancel(_) => "error.outbox_cancel",
+        })
     }
 
     pub async fn run(self, client: &MailClient) -> catmail_core::Result<()> {
@@ -232,26 +234,39 @@ mod tests {
         let labels = |status| {
             choices(&entry(status))
                 .into_iter()
-                .map(|c| c.label(status))
+                .map(|c| c.label(status).key_of().unwrap())
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             labels(OutboxStatus::Unknown),
-            ["Mark as sent", "Send again", "Back to drafts"]
+            [
+                "outbox.choice.mark_sent",
+                "outbox.choice.send_again",
+                "outbox.choice.back_to_drafts"
+            ]
         );
         assert_eq!(
             labels(OutboxStatus::Failed),
-            ["Back to drafts", "Try again"]
+            ["outbox.choice.back_to_drafts", "outbox.choice.try_again"]
         );
         assert_eq!(
             labels(OutboxStatus::Accepted),
-            ["Save the copy now", "Don't keep a copy"]
+            [
+                "outbox.choice.save_copy_now",
+                "outbox.choice.dont_keep_copy"
+            ]
         );
         assert_eq!(
             labels(OutboxStatus::Unsaved),
-            ["Save the copy now", "Don't keep a copy"]
+            [
+                "outbox.choice.save_copy_now",
+                "outbox.choice.dont_keep_copy"
+            ]
         );
-        assert_eq!(labels(OutboxStatus::Queued), ["Send now", "Back to drafts"]);
+        assert_eq!(
+            labels(OutboxStatus::Queued),
+            ["outbox.choice.send_now", "outbox.choice.back_to_drafts"]
+        );
         assert!(labels(OutboxStatus::Sending).is_empty());
         assert!(labels(OutboxStatus::Done).is_empty());
     }
@@ -281,7 +296,7 @@ mod tests {
         assert_eq!(
             State::of(&queued),
             State::Note {
-                text: "Waiting to send",
+                text: Text::key("outbox.status.waiting_send"),
                 reason: None
             }
         );
