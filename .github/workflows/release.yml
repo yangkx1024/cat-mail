@@ -1,9 +1,10 @@
 name: Release
 
 # Run by hand on main, it releases: it sets the workspace version (the patch after the
-# current one, or the version given), commits that to main with the tag `v<version>`,
-# builds the macOS app, the Linux app as a Flatpak bundle (on the GNOME runtime, which
-# brings WebKitGTK), the Windows app's installer and the CLI for Linux, macOS and Windows
+# current one, or the version given) and moves the notes written under Unreleased in
+# CHANGELOG.md under it, commits that to main with the tag `v<version>`, builds the macOS
+# app, the Linux app as a Flatpak bundle (on the GNOME runtime, which brings WebKitGTK),
+# the Windows app's installer and the CLI for Linux, macOS and Windows
 # from the tag and publishes them as a GitHub release. What installed apps update from
 # goes to R2 first: the Flatpak repository, and the macOS and Windows apps' feeds. The
 # macOS packages are signed with the Developer ID and notarized, and the feeds signed,
@@ -66,7 +67,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       ref: ${{ steps.version.outputs.ref }}
-      notes: ${{ steps.notes.outputs.notes }}
+      notes: ${{ steps.version.outputs.notes }}
       linux: ${{ steps.platforms.outputs.linux }}
       macos: ${{ steps.platforms.outputs.macos }}
       windows: ${{ steps.platforms.outputs.windows }}
@@ -135,15 +136,39 @@ jobs:
           pkgid=$(cargo pkgid -p catmail-gui)
           [[ ${pkgid##*[#@]} == "$version" ]] || die "Cargo.toml still says ${pkgid##*[#@]}"
 
+          # The notes, written by hand under Unreleased: once, for the release page, the
+          # update's window (the feeds) and the Flatpak's metadata, so they say the same.
+          # Checked before anything is pushed: a release without them, or with Markdown
+          # AppStream can't show, stops here and leaves nothing.
+          changelog=CHANGELOG.md
+          grep -qx '## Unreleased' "$changelog" || die "$changelog has no Unreleased section"
+          # From its first line that isn't blank to the next heading (`$(…)` drops the
+          # blank lines at the end).
+          notes=$(awk '/^## /{if(open)exit; open=$0=="## Unreleased"; next}
+            open && (NF || seen) {seen=1; print}' "$changelog")
+          [[ -n $notes ]] ||
+            die "$changelog says nothing under Unreleased: write the release notes there"
+          today=$(date -u +%F)
+          sed -i "s/^## Unreleased$/## Unreleased\n\n## $version - $today/" "$changelog"
+
           # The AppStream release, newest first: the version GNOME Software and
-          # `flatpak remote-ls` show for the Flatpak.
+          # `flatpak remote-ls` show for the Flatpak, and the notes GNOME Software shows
+          # for the update, in AppStream's markup.
           metainfo=packaging/linux/net.yangkx.catmail.appdata.xml
           if ! grep -qF "<release version=\"$version\"" "$metainfo"; then
-            sed -i "/^  <releases>$/a\\    <release version=\"$version\" date=\"$(date -u +%F)\"/>" \
-              "$metainfo"
+            release=$RUNNER_TEMP/appstream-release.xml
+            packaging/linux/appstream-release.py "$version" "$today" <<< "$notes" > "$release"
+            sed -i "/^  <releases>$/r $release" "$metainfo"
           fi
           newest=$(sed -n 's/^ *<release version="\([^"]*\)".*/\1/p' "$metainfo" | head -n 1)
           [[ $newest == "$version" ]] || die "$metainfo's newest release is ${newest:-none}"
+
+          delimiter=notes-$(openssl rand -hex 16)
+          {
+            echo "notes<<$delimiter"
+            echo "$notes"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -156,24 +181,6 @@ jobs:
           git push --atomic origin HEAD:refs/heads/main "refs/tags/v$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "ref=v$version" >> "$GITHUB_OUTPUT"
-
-      # GitHub's, from the pull requests since the last release: once, for both the
-      # release page and the update's window (the feed), so the two say the same.
-      - name: Release notes
-        id: notes
-        if: steps.version.outputs.ref != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.ref }}
-        run: |
-          notes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" \
-            --jq .body)
-          delimiter=notes-$(openssl rand -hex 16)
-          {
-            echo "notes<<$delimiter"
-            echo "$notes"
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux CLI (${{ matrix.arch }})

@@ -25,10 +25,23 @@
     <category>Network</category>
     <category>Email</category>
   </categories>
-  <!-- Each release adds itself, newest first (the release workflow's version job). -->
+  <!-- Each release adds itself, newest first, with its notes from CHANGELOG.md (the
+       release workflow's version job). -->
   <releases>
-    <release version="0.1.1" date="2026-12-03"/>
-    <release version="0.1.0" date="2026-12-02"/>
+    <release version="0.1.1" date="2026-12-03">
+      <description>
+        <ul>
+          <li>The desktop app is shown in English, Chinese and Japanese.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-02">
+      <description>
+        <ul>
+          <li>First release.</li>
+        </ul>
+      </description>
+    </release>
   </releases>
   <content_rating type="oars-1.1"/>
 </component>

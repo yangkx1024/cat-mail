@@ -95,7 +95,8 @@ bundle（`--no-install` 只打 bundle，它不会更新，发布用的见下面�
   地址、标题和 runtime 的来源，脚本都从这两个文件读（`packaging/linux/manifest.sh` 读它们和 manifest 的 id、
   分支，两个脚本共用）；`tests/packaging.rs` 核对它们和 manifest 的分支、彼此的地址、公钥文件一致。
 - AppStream 元数据的 `<releases>` 由发布流程写入（见下面的"发布"），GNOME Software 和
-  `flatpak remote-ls --columns=version` 显示的版本号来自它。
+  `flatpak remote-ls --columns=version` 显示的版本号来自它，GNOME Software 显示的更新说明来自它的
+  `<description>`。
 - 应用自己经 Flatpak portal 发现和安装更新，再重启到新版本：见[后台运行](background.md#更新flatpak)。
 
 `packaging/linux/update-flatpak-repo.sh <仓库目录> <bundle>...` 做上面这些，本地和 CI 都用它。每个 bundle 的提交
@@ -331,7 +332,9 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   定版本：不填就是当前版本的下一个 patch；填了就用它（`X.Y.Z`，可带 `v`），不能比当前旧，标签不能已存在；
   填当前版本则不改版本，直接发布（第一次发布 0.1.0 用这个）。它改 `[workspace.package]` 的 `version`
   （所有 crate 都继承它），`cargo update --workspace` 只更新 `Cargo.lock` 里的工作区 crate，在 AppStream
-  元数据的 `<releases>` 最前面加一条这个版本和当天的日期（已有这个版本时不加），提交
+  元数据的 `<releases>` 最前面加一条这个版本和当天的日期（已有这个版本时不加），把 `CHANGELOG.md` 里
+  `## Unreleased` 下面写的说明移到新加的 `## <版本> - <日期>` 下（`Unreleased` 留着，空的），AppStream 那条带上
+  同一份说明，提交
   "Release v<版本>"，打附注标签，用 `git push --atomic` 把提交和标签一起推上去：运行期间 main 有新提交
   时两者都不推，重新运行即可。
 - 然后从这个标签构建：`ubuntu-22.04` 和 `ubuntu-22.04-arm` 上各一份 CLI tar.gz，`ubuntu-24.04` 和
@@ -383,10 +386,15 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   （`macos-updates`）和 Windows 的构建（`windows-build-*`）不会混进 release。
 - **增量包的旧版本**：`macos` job 构建前，从 R2 上的 `macos/` 拉下所有 `*-aarch64.app.zip`（更新源只留三个），
   交给 `CATMAIL_DELTA_FROM`。挑哪几个由更新源留几个决定，只在 `update-macos-feed.sh` 里。
-- **release notes** 在 `version` job 推完标签后用 GitHub 的 generate-notes 生成一次，同一份既是 release
-  页面的说明，也嵌进 appcast，在 Sparkle 的更新窗口里显示。`macos` job 生成 appcast
-  时就要用，`publish` 在它之后才跑，所以放在 `version` job；generate-notes 要写权限，而 `macos` job 拿着签名的
-  secrets，不给它写权限。
+- **release notes** 是手写的：发布前写在 `CHANGELOG.md` 的 `## Unreleased` 下（Markdown，到下一个 `## `
+  标题为止）。`version` job 在推送之前取出来，同一份既是 release 页面的说明，也嵌进 macOS 的 appcast 和
+  Windows 的更新源，在更新窗口里显示，还由 `packaging/linux/appstream-release.py` 转成 AppStream 的标记
+  写进元数据的 `<release>`，GNOME Software 显示。AppStream 只有段落、列表和其中的 `<em>`、`<code>`，所以
+  说明只能用段落、一层列表、行内代码、强调和链接（只留文字）；标题、引用、代码块、嵌套列表这些，脚本报错，
+  而不是让 GNOME Software 原样显示 Markdown。`Unreleased` 下是空的或者有转不了的写法，都在推送前失败，
+  什么都不留下：发布总要有说明。
+  不用 GitHub 的 generate-notes：它列的是这期间所有 PR 的标题，大半是 CI、文档、重构这些和用户无关的。
+  `macos` job 生成 appcast 时就要用，`publish` 在它之后才跑，所以放在 `version` job。
 - release 不是 draft 也不是 prerelease，并标成 latest：网站下载页的链接 `releases/latest` 指向它。
 - 全在一次运行里：用 GITHUB_TOKEN 推的标签不会触发别的 workflow，所以不能靠"推标签触发构建"。也就没有
   按标签触发的入口，手动推的标签不会发布。
