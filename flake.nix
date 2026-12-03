@@ -53,6 +53,8 @@
                 deslop-please
                 mold
                 pkg-config
+                # packaging/release-notes.py
+                python3
                 sqlite-interactive
               ]
               ++ guiLibs;

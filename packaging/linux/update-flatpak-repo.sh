@@ -26,7 +26,7 @@ die() { echo "error: $*" >&2; exit 1; }
 # shellcheck source=packaging/linux/manifest.sh
 . "$root/packaging/linux/manifest.sh"
 
-for tool in flatpak ostree gpg; do
+for tool in flatpak ostree gpg python3; do
   command -v "$tool" > /dev/null || die "needs $tool"
 done
 work=$(mktemp -d)
@@ -35,8 +35,9 @@ trap 'rm -rf "$work"' EXIT
 # Adds the repository from a .flatpakrepo (whose key checks the summary's signature) to
 # an installation of its own, and checks that it offers each of <repo>'s refs at <repo>'s
 # commit (remote-ls shows 12 digits of it). Also that this machine's arch offers the
-# metainfo's newest release, if any, the version software centers show: it comes from the
-# arch's AppStream data, which flatpak only loads for the machine's own arch.
+# changelog's newest release, if any, the version software centers show (the metainfo's
+# newest): it comes from the arch's AppStream data, which flatpak only loads for the
+# machine's own arch.
 check() {
   local from=$1 local_repo=$2 installation ref commit shown version arch
   installation=$(mktemp -d -p "$work")
@@ -56,8 +57,7 @@ check() {
     echo "$ref ${commit:0:12}"
   done
 
-  version=$(sed -n 's/^ *<release version="\([^"]*\)".*/\1/p' \
-    "$root/packaging/linux/$app_id.appdata.xml" | head -n 1)
+  version=$("$root/packaging/release-notes.py" latest)
   arch=$(flatpak --default-arch)
   ref=app/$app_id/$arch/$branch
   [[ -n $version && -n ${offered[$ref]:-} ]] || return 0
