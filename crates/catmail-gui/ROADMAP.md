@@ -124,7 +124,7 @@ Win32 和 WebView2。它起初是
 
 ## P7 设置与主题（gui.md「主题与设置」）
 
-- [x] 设置对话框：General、Appearance、Accounts、Reading；Ctrl+,，Ctrl + / Ctrl − / Ctrl 0 改文字大小。改了就写回
+- [x] 设置对话框：General、Appearance、Accounts、Reading、Agents、About；Ctrl+,，Ctrl + / Ctrl − / Ctrl 0 改文字大小。改了就写回
       `settings.json`，所有窗口（包括写信窗口）随之更新。下拉选择是原生的 `popup_menu`，当前项打勾
 - [x] 主题：gpui-kit 主题 JSON 的颜色键映射到 shadcn 的 token，再加上应用自己的，经 `set_theme_overrides` 给每个视图；
       导入各种终端配色格式

@@ -1,12 +1,13 @@
 //! The Settings dialog: appearance (light or dark, the theme for each, importing a terminal
 //! color scheme, text size), accounts and the addresses they send as, reading (with the
-//! cache of remote images), and agents (the MCP server, its tokens). The settings are
-//! `shell`'s, shared by every window; the themes and their import are
+//! cache of remote images), agents (the MCP server, its tokens), and what this build is.
+//! The settings are `shell`'s, shared by every window; the themes and their import are
 //! `catmail_frontend::settings::theme`'s, the wording of Accounts `catmail_frontend::settings::accounts`'.
 //!
 //! General: opening at login (the system's, `catmail_frontend::system::autostart`), running in the
 //! background, new mail notifications.
 
+mod about;
 mod accounts;
 mod agents;
 mod appearance;
@@ -88,15 +89,21 @@ enum Section {
     Accounts,
     Reading,
     Agents,
+    About,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str, Icon); 5] = [
+    const ALL: [(Section, &'static str, Icon); 6] = [
         (Section::General, "settings.nav.general", Icon::Cog6Tooth),
         (Section::Appearance, "settings.nav.appearance", Icon::Swatch),
         (Section::Accounts, "settings.nav.accounts", Icon::UserCircle),
         (Section::Reading, "settings.nav.reading", Icon::EnvelopeOpen),
         (Section::Agents, "settings.nav.agents", Icon::Sparkles),
+        (
+            Section::About,
+            "settings.nav.about",
+            Icon::InformationCircle,
+        ),
     ];
 }
 
@@ -108,13 +115,14 @@ pub fn dialog(w: Window) -> impl IntoElement {
 }
 
 fn settings_dialog(w: Window) -> impl IntoElement {
-    // `CATMAIL_GUI_SETTINGS=appearance` (or `accounts`, `reading`, `agents`) shows that section
-    // first, for looking at it without a mouse (screenshots).
+    // `CATMAIL_GUI_SETTINGS=appearance` (or `accounts`, `reading`, `agents`, `about`) shows
+    // that section first, for looking at it without a mouse (screenshots).
     let first = match std::env::var("CATMAIL_GUI_SETTINGS").as_deref() {
         Ok("appearance") => Section::Appearance,
         Ok("accounts") => Section::Accounts,
         Ok("reading") => Section::Reading,
         Ok("agents") => Section::Agents,
+        Ok("about") => Section::About,
         _ => Section::General,
     };
     let section = signal(first);
@@ -144,6 +152,7 @@ fn settings_dialog(w: Window) -> impl IntoElement {
             Section::Accounts => accounts_section(w).into_element(),
             Section::Reading => reading::reading(w).into_element(),
             Section::Agents => agents::agents(w).into_element(),
+            Section::About => about::about().into_element(),
         })
     });
     modal(

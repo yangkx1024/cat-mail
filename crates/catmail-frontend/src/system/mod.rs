@@ -4,6 +4,10 @@
 //! opening at login ([`autostart`]), giving the memory the windows used back ([`memory`]),
 //! and updating the Flatpak ([`update`]).
 
+/// The app's icon, in its light version (`assets/app-icon/`, 512 × 512): the one every
+/// system shows for the app (its packages draw theirs from it).
+pub const APP_ICON: &str = include_str!("../../assets/app-icon/catmail-light.svg");
+
 #[cfg(windows)]
 pub mod app_icon;
 pub mod autostart;

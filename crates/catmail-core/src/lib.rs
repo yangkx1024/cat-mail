@@ -49,7 +49,7 @@ pub use engine::oauth::OAuthSetup;
 pub use engine::secrets::{MemorySecrets, SecretStore};
 pub use engine::settings::{BodyPrefetch, EngineTuning, SyncSchedule};
 pub use error::{Error, HttpError, ImapError, OAuthError, Result, SmtpError, StoreError};
-pub use logging::version::VERSION;
+pub use logging::version::{VERSION, commit};
 pub use oauth::{OAuthGrant, SignIn};
 pub use secrecy::{ExposeSecret, SecretString};
 pub use send::{DraftRevision, SendPreview};

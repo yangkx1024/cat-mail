@@ -72,7 +72,7 @@ src/
   windows/         主窗口打开的窗口、对话框，和没有账户时代替它的登录页
     composer/      写信窗口：mod.rs 状态、保存发送关闭、附件、发件人、格式与图片；rich.rs 正文的编辑器；
                    quote.rs 引文；view.rs 窗口
-    settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs 各一节
+    settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs、about.rs 各一节
     login.rs       登录页（先选 Google、Microsoft 或密码）、发件身份的表单和重新登录的对话框
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
     tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
@@ -602,6 +602,9 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   [MCP / GUI 托管](mcp.md#gui-托管)。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   确认文案在 `catmail_frontend::settings::accounts`。
+- **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
+  （`catmail_core::commit`，开发构建不问 git，只显示版本）、仓库地址（`Cargo.toml` 的 `repository`，点了在浏览器里打开）。
+  版本一行可以选中复制，报 bug 时用。
 
 ## 登录页
 

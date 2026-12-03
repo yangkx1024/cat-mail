@@ -92,6 +92,29 @@ fn renames_an_address_from_the_settings() {
         .unwrap();
 }
 
+/// About says which build runs, and opens the repository.
+#[test]
+fn about_shows_the_version_and_opens_the_repository() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("About").unwrap();
+    let version = match catmail_core::commit() {
+        Some(commit) => format!("Version {} ({commit})", env!("CARGO_PKG_VERSION")),
+        None => format!("Version {}", env!("CARGO_PKG_VERSION")),
+    };
+    app.wait_for_within(&version, WAIT).unwrap();
+    app.press("github.com/yangkx1024/cat-mail").unwrap();
+    app.wait_until("the repository opened", WAIT, |screen| {
+        screen
+            .opened_urls()
+            .iter()
+            .any(|url| url == env!("CARGO_PKG_REPOSITORY"))
+    })
+    .unwrap();
+}
+
 #[test]
 fn settings_change_the_language() {
     let mail = TestMail::start();
