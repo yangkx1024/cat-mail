@@ -340,19 +340,15 @@ h1[data-page-title] {
 	--tooltip-bg: var(--cm-accent-soft);
 }
 
-/* Asides / Callouts */
+/* Asides / Callouts: a bordered box like the download page's cards, no colored bar */
 .starlight-aside {
+	border: 1px solid var(--cm-border);
 	border-radius: var(--cm-radius-md);
-	border-inline-start-width: 3px;
 }
 
 .starlight-aside--note {
-	--sl-color-asides-border: var(--cm-accent);
 	--sl-color-asides-text-accent: var(--sl-color-text-accent);
 	background-color: var(--cm-surface-subtle);
-	border-top: 1px solid var(--cm-border);
-	border-right: 1px solid var(--cm-border);
-	border-bottom: 1px solid var(--cm-border);
 }
 
 /* Clean splash spacing */

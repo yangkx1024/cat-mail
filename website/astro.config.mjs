@@ -84,6 +84,8 @@ export default defineConfig({
 					frames: { frameBoxShadowCssValue: 'none' },
 				},
 			},
+			// Pages are short: no "On this page" column beside them.
+			tableOfContents: false,
 			customCss: ['./src/styles/theme.css'],
 		}),
 	],
