@@ -97,7 +97,7 @@ fn is_refused(token: &Token<'_>) -> bool {
 /// fetches is dropped, the rest kept. With a palette, its colors are moved for a dark
 /// page.
 pub(super) fn sanitize_style(style: &str, recolor: Option<DarkPalette>) -> Style {
-    let mut declarations = Declarations::new(recolor);
+    let mut declarations = Declarations::new(recolor, false);
     declarations.parse(&mut Parser::new(style));
     Style {
         css: declarations.out,
@@ -113,6 +113,12 @@ struct Sheet<'s> {
     dark: bool,
     variables: bool,
     recolor: Option<DarkPalette>,
+    /// Inside the message's own dark styles (`prefers-color-scheme: dark`), written for a
+    /// dark page: lines aren't inverted. Backgrounds and text move as anywhere, which
+    /// leaves those written for a dark page as they are (backgrounds only get darker and
+    /// text only lighter) and fixes those that aren't, such as a white card whose text
+    /// is set outside these styles and so moved.
+    own_dark: bool,
     /// The class of the element the rules are scoped to ([`sanitize_scoped`]).
     scope: Option<&'s str>,
 }
@@ -126,6 +132,7 @@ impl<'s> Sheet<'s> {
             dark: false,
             variables: false,
             recolor,
+            own_dark: false,
             scope,
         }
     }
@@ -201,7 +208,7 @@ impl<'s> Sheet<'s> {
             }
         }
         let selector = selector.css;
-        let mut declarations = Declarations::new(self.recolor);
+        let mut declarations = Declarations::new(self.recolor, self.own_dark);
         let _ = parser.parse_nested_block(|block| {
             declarations.parse(block);
             Ok::<_, ParseError<()>>(())
@@ -254,6 +261,7 @@ impl<'s> Sheet<'s> {
         let head = format!("@{name} {}{{", prelude.trim());
         let budget = self.budget.saturating_sub(self.out.len() + head.len() + 1);
         let mut inner = Sheet::new(budget, self.recolor, self.scope);
+        inner.own_dark = self.own_dark || dark_query;
         inner.rules = self.rules;
         inner.rules(block, depth + 1);
         self.rules = inner.rules;
@@ -401,15 +409,18 @@ struct Declarations {
     /// A value whose colors are moved uses a custom property.
     variables: bool,
     recolor: Option<DarkPalette>,
+    /// See [`Sheet::own_dark`].
+    own_dark: bool,
 }
 
 impl Declarations {
-    fn new(recolor: Option<DarkPalette>) -> Self {
+    fn new(recolor: Option<DarkPalette>, own_dark: bool) -> Self {
         Self {
             out: String::new(),
             dark: false,
             variables: false,
             recolor,
+            own_dark,
         }
     }
 
@@ -421,6 +432,7 @@ impl Declarations {
                 p.expect_colon()?;
                 let mut value = Css {
                     recolor: self.recolor.and_then(|p| Some((p, Role::of(&name)?))),
+                    own_dark: self.own_dark,
                     ..Css::default()
                 };
                 copy_rest(p, &mut value, Context::Value).map_err(|()| ParseError::custom(()))?;
@@ -466,6 +478,8 @@ struct Css {
     last: TokenSerializationType,
     /// Moves the colors written, as used in the value of the property being written.
     recolor: Option<(DarkPalette, Role)>,
+    /// See [`Sheet::own_dark`].
+    own_dark: bool,
     /// It recolors, and wrote a `var()`.
     variables: bool,
 }
@@ -529,6 +543,7 @@ fn copy<'i>(
 fn copy_rest(parser: &mut Parser<'_>, out: &mut Css, context: Context) -> Result<(), ()> {
     loop {
         if let Some((palette, role)) = out.recolor
+            && !(out.own_dark && role == Role::Line)
             && let Ok(color) = parser.try_parse(parse_color)
         {
             out.color(palette.recolor(color, role))?;
@@ -814,6 +829,46 @@ mod tests {
 
     fn recolored_style(style: &str) -> String {
         sanitize_style(style, Some(PALETTE)).css
+    }
+
+    #[test]
+    fn moves_only_what_a_messages_own_dark_styles_get_wrong() {
+        // Written for a dark page, their light text and dark backgrounds come out the same.
+        assert_eq!(
+            recolored(
+                ".a{color:#000}@media (prefers-color-scheme: dark){.a{color:#eee;background:#111}}"
+            ),
+            ".a{color:#e0e0e0;}@media (prefers-color-scheme: dark){.a{color:#eeeeee;background:#111111;}}"
+        );
+        // A light background there is made dark: the text on it may be set outside them,
+        // and moved. Their lines aren't inverted.
+        assert_eq!(
+            recolored(
+                "@media (prefers-color-scheme: dark){.card{background:white;border:1px solid #444}}"
+            ),
+            "@media (prefers-color-scheme: dark){.card{background:#202020;border:1px solid #444;}}"
+        );
+        // Nested either way.
+        assert_eq!(
+            recolored(
+                "@media screen{@media (prefers-color-scheme: dark){.a{border-color:#444}}}\
+                 @media (prefers-color-scheme: dark){@media (max-width:600px){.b{outline-color:#444}}}"
+            ),
+            "@media screen{@media (prefers-color-scheme: dark){.a{border-color:#444;}}}\
+             @media (prefers-color-scheme: dark){@media (max-width:600px){.b{outline-color:#444;}}}"
+        );
+        // Colors from variables there can't be moved, nor the rest around them.
+        assert!(
+            recolored_sheet(
+                ":root{--bg:white}@media (prefers-color-scheme: dark){.a{background:var(--bg)}}"
+            )
+            .colors_from_variables
+        );
+        // Light styles are moved like any.
+        assert_eq!(
+            recolored("@media (prefers-color-scheme: light){.a{border-color:#000}}"),
+            "@media (prefers-color-scheme: light){.a{border-color:#e0e0e0;}}"
+        );
     }
 
     #[test]

@@ -474,17 +474,20 @@ mod tests {
             served.html
         );
         serves_the_same(&served);
-        // Its own dark styles apply: its colors stay.
+        // Its own dark styles stay as they are, its other colors moved.
         let adaptive = sanitize_html(&format!(
             r#"<style>@media (prefers-color-scheme: dark){{.a{{color:#eee}}}}</style><p class=a style="color:#333">{images}</p>"#
         ));
         let served = serve_images(&adaptive, "app:", Some(PALETTE));
         assert!(served.dark);
         assert!(
-            served.html.contains(r#"style="color:#333;""#),
+            served.html.starts_with(
+                "<style>@media (prefers-color-scheme: dark){.a{color:#eeeeee;}}</style>"
+            ),
             "{}",
             served.html
         );
+        assert!(!served.html.contains("#333"), "{}", served.html);
         serves_the_same(&served);
         // Colors from variables, in the sheet or found only in an attribute: as written,
         // for a light page, the images served all the same.
