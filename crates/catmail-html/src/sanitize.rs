@@ -164,8 +164,11 @@ pub fn without_sheet(html: &str) -> &str {
 /// image hook `on_image` makes, and with whether it is for a dark page. With `dark`, its
 /// own colors are moved for a dark page with that palette's colors, as Gmail and Outlook
 /// show mail written for white (`dark.rs`): in its style sheets, `style` attributes, and
-/// `bgcolor` and `color` attributes. A message with dark styles of its own is for a dark
-/// page with its colors left as they are, since those apply.
+/// `bgcolor` and `color` attributes. A message with dark styles of its own is recolored
+/// all the same, all but those styles, which are for a dark page already: they still
+/// apply over the moved colors as they would over the message's own, and where they
+/// don't reach (often all but a rule or two, or nothing beyond `color-scheme`) its colors
+/// written for white would otherwise be left on a dark page.
 ///
 /// Not for a message that sets colors with custom properties (`var()`): what a variable
 /// holds where it is used is up to the cascade, which only the engine knows, so no move
@@ -186,7 +189,6 @@ pub(crate) fn clean_for(
         (palette, sheet)
     });
     if let Some((palette, sheet)) = &sheet
-        && !sheet.adapts_to_dark
         && !sheet.colors_from_variables
     {
         // Known only once the attributes are rewritten; the rare message that uses them
@@ -409,11 +411,17 @@ mod tests {
             clean.starts_with("<style>.a{color:red;}</style>"),
             "{clean}"
         );
-        // A sheet's media decide whether it is a message's own dark styles.
+        // A sheet's media decide whether it is a message's own dark styles, whose colors
+        // aren't moved.
         let adaptive = sanitize_html(
             r#"<style media="(prefers-color-scheme: dark)">.a{color:#eee}</style><p class=a style="color:#333">x</p>"#,
         );
-        assert_eq!(recolor_html(&adaptive).as_deref(), Some(&*adaptive));
+        let dark = recolor_html(&adaptive).unwrap();
+        assert!(
+            dark.starts_with("<style>@media (prefers-color-scheme: dark){.a{color:#eee;}}</style>"),
+            "{dark}"
+        );
+        assert!(!dark.contains("#333"), "{dark}");
     }
 
     #[test]
@@ -444,15 +452,44 @@ mod tests {
         ] {
             assert_eq!(recolor_html(&sanitize_html(custom)), None, "{custom}");
         }
-        // A message without colors is left as it was, and one with dark styles of its own
-        // keeps its colors for them.
+        // A message without colors is left as it was.
         let plain = sanitize_html("<style>p{margin:0;}</style><p align=\"center\">x</p>");
         assert_eq!(recolor_html(&plain).as_deref(), Some(&*plain));
-        let adaptive = sanitize_html(
-            "<style>@media (prefers-color-scheme: dark){.a{color:#eee}}</style>\
-             <p class=a style=\"color:#333\">x</p>",
+    }
+
+    #[test]
+    fn recolors_what_a_messages_own_dark_styles_leave() {
+        // As box by Simular sent it (through Resend): a single dark rule, for list
+        // markers, and the text's colors in `style` attributes, written for white. Its
+        // dark styles once kept every color as written: near-black text on a dark page.
+        let clean = sanitize_html(
+            r##"<style>@media (prefers-color-scheme: dark){li::marker{color:#c4c4c4}}</style>
+            <div style="font-size:15px;line-height:1.6;color:#141414"><p>Hi,</p>
+            <p>Top up on the <a href="https://x.example" style="color:#141414">Billing page</a>.</p>
+            <hr style="border:0;border-top:1px solid #e6e6e6">
+            <p style="font-size:12px;color:#6b6b6b">Footer</p></div>"##,
         );
-        assert_eq!(recolor_html(&adaptive).as_deref(), Some(&*adaptive));
+        let dark = recolor_html(&clean).unwrap();
+        // Its dark styles kept as they are, everything else moved.
+        assert!(
+            dark.starts_with(
+                "<style>@media (prefers-color-scheme: dark){li::marker{color:#c4c4c4;}}</style>"
+            ),
+            "{dark}"
+        );
+        for written_for_white in ["#141414", "#6b6b6b", "#e6e6e6"] {
+            assert!(
+                !dark.contains(written_for_white),
+                "{written_for_white}: {dark}"
+            );
+        }
+        // The same with only `color-scheme`, which leaves styled text as it is.
+        let scheme = sanitize_html(
+            r#"<style>:root{color-scheme:light dark}</style><p style="color:#141414">x</p>"#,
+        );
+        let dark = recolor_html(&scheme).unwrap();
+        assert!(dark.contains("color-scheme:light dark"), "{dark}");
+        assert!(!dark.contains("#141414"), "{dark}");
     }
 
     #[test]

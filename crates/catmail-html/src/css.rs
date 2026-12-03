@@ -253,7 +253,9 @@ impl<'s> Sheet<'s> {
             name == "media" && query.contains("prefers-color-scheme") && query.contains("dark");
         let head = format!("@{name} {}{{", prelude.trim());
         let budget = self.budget.saturating_sub(self.out.len() + head.len() + 1);
-        let mut inner = Sheet::new(budget, self.recolor, self.scope);
+        // The message's own dark styles are already for a dark page: their colors stay.
+        let recolor = self.recolor.filter(|_| !dark_query);
+        let mut inner = Sheet::new(budget, recolor, self.scope);
         inner.rules = self.rules;
         inner.rules(block, depth + 1);
         self.rules = inner.rules;
@@ -814,6 +816,30 @@ mod tests {
 
     fn recolored_style(style: &str) -> String {
         sanitize_style(style, Some(PALETTE)).css
+    }
+
+    #[test]
+    fn leaves_the_colors_of_a_messages_own_dark_styles() {
+        assert_eq!(
+            recolored(
+                ".a{color:#000}@media (prefers-color-scheme: dark){.a{color:#eee;background:#111}}"
+            ),
+            ".a{color:#e0e0e0;}@media (prefers-color-scheme: dark){.a{color:#eee;background:#111;}}"
+        );
+        // Nested either way.
+        assert_eq!(
+            recolored(
+                "@media screen{@media (prefers-color-scheme: dark){.a{color:#eee}}}\
+                 @media (prefers-color-scheme: dark){@media (max-width:600px){.b{color:#eee}}}"
+            ),
+            "@media screen{@media (prefers-color-scheme: dark){.a{color:#eee;}}}\
+             @media (prefers-color-scheme: dark){@media (max-width:600px){.b{color:#eee;}}}"
+        );
+        // Light styles are moved like any.
+        assert_eq!(
+            recolored("@media (prefers-color-scheme: light){.a{color:#000}}"),
+            "@media (prefers-color-scheme: light){.a{color:#e0e0e0;}}"
+        );
     }
 
     #[test]
