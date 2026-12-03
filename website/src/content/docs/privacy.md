@@ -21,14 +21,39 @@ and the mail servers of the accounts you add, and to an AI agent only if you con
   Service provider such as GNOME Keyring on Linux, Credential Manager on Windows), never in the
   database. Access tokens, which expire within about an hour, are only kept in memory.
 - **The log** (`logs/catmail.log` in the data folder) records what the app does to help find
-  problems: when it connects, the servers' names, how long things take, errors, and the app's
-  version and your system's. It may name your accounts. It doesn't contain your messages or what
-  you search for, and your home folder's path is shortened to `~`. The log stays on your device;
-  it's only shared if you send it to someone yourself.
+  problems: when it connects, the servers' names, how long things take, and errors. Each time it
+  starts, it notes the app's version and your system: its name and version, kernel, desktop,
+  language, time zone and number of processors. It may name your accounts. When an AI agent
+  changes something, it records which token did what and, for mail the agent writes, the
+  recipients' addresses and the attachments' names. It doesn't contain your messages' subjects or
+  text, or what you search for, and your home folder's path is shortened to `~`. The log stays on
+  your device; it's only shared if you send it to someone yourself.
 - **Remote images** you chose to show are cached on your device.
 
-When you remove an account in Settings, catmail deletes its mail from your device and its password
-or token from the keyring.
+## How it's protected
+
+- catmail connects to your mail servers with TLS, unless you set a server to no encryption, an
+  option meant for test servers on your own computer. Signing in with Google or Microsoft and
+  checking for updates always use HTTPS, and updates are signed and checked before they're
+  installed.
+- On Linux and macOS, the data and configuration folders can be opened only by your user account.
+
+## Keeping and deleting your data
+
+Your mail and settings stay on your device until you delete them.
+
+- **Removing an account** in Settings deletes its mail, drafts and outbox from your device, and its
+  password or token from the keyring. The files that hold its messages' text go at the app's next
+  cleanup: every six hours while it runs, and soon after it starts (`catmail gc` on the command
+  line). Nothing on the server changes.
+- **Remote images** are cached for all accounts together, so they stay when you remove one:
+  **Clear image cache** in Settings deletes them.
+- **Uninstalling catmail doesn't delete your data**, on any system, so installing it again finds
+  your accounts. To delete everything, remove your accounts in Settings first, which takes their
+  passwords and tokens out of the keyring, then uninstall catmail and delete the folders listed in
+  [Where your data is](/guides/data-locations/).
+- **Removing an account doesn't revoke catmail's access** at Google or Microsoft: see
+  [Google user data](#google-user-data) for how to.
 
 ## What catmail connects to
 
@@ -43,7 +68,8 @@ catmail connects only to these, on your behalf:
   Graph (`graph.microsoft.com`).
 - **Remote images, only when you ask.** Messages are shown without loading anything from the
   network. When you choose to show a message's remote images, catmail downloads them, without
-  cookies or a `Referer`; the servers that host them see your IP address.
+  cookies or a `Referer`; the servers that host them see your IP address and that catmail, and
+  which version, asked for them.
 - **Updates.** The desktop app checks `catmail.yangkx.net` for new versions (on macOS, if you agree
   to automatic checks when asked), and on Linux Flatpak checks it for you. Like any web request,
   this shows the server your IP address and the app's version. The command line doesn't check for
@@ -113,5 +139,5 @@ in the [repository](https://github.com/yangkx1024/cat-mail/commits/main/website/
 
 ## Contact
 
-Questions about this policy: open an issue on
-[GitHub](https://github.com/yangkx1024/cat-mail/issues).
+Questions about this policy: email [catmail@yangkx.net](mailto:catmail@yangkx.net), or open an
+issue on [GitHub](https://github.com/yangkx1024/cat-mail/issues).
