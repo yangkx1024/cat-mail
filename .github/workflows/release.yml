@@ -713,7 +713,10 @@ jobs:
 
       # In passes, so the appcast never lists an update not there yet or already deleted,
       # and a re-run after a failed pass can take up what's there: the updates first, then
-      # the appcast, then the deletions.
+      # the appcast, then the deletions. The deltas get a Content-Type of their own: the
+      # CLI guesses one from the extension, and knows none for `.delta`; served without,
+      # macOS names the download "Unknown", and Sparkle, which picks how to unpack an
+      # update by its extension, falls back to the full one.
       - name: Upload the feed
         if: env.RELEASE == 'true'
         env:
@@ -722,7 +725,8 @@ jobs:
           AWS_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT }}
         run: |
           sync=(aws s3 sync --no-progress "$RUNNER_TEMP/feed" "$REMOTE")
-          "${sync[@]}" --exclude appcast.xml
+          "${sync[@]}" --exclude '*' --include '*.delta' --content-type application/octet-stream
+          "${sync[@]}" --exclude appcast.xml --exclude '*.delta'
           "${sync[@]}"
           "${sync[@]}" --delete
 

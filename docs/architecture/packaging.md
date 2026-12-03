@@ -372,8 +372,11 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
     `macos-updates`）跑 `update-macos-feed.sh`：放进新版本的完整包、增量包和 appcast，留最新三个版本的完整包
     （下一个版本从它们各算一个增量包），删掉更早的和 appcast 不再列的增量包。更新源里有比这次新的版本时失败；
     同一个版本重跑时替换它的包（`macos` job 也重跑时，最老的那个旧版本已经删了，少一个增量包，那个版本下载
-    完整包）。再用 `--check` 经 CDN 读回 appcast，要和本地的一样，列的每个包长度都对。
+    完整包）。再用 `--check` 经 CDN 读回 appcast，要和本地的一样，列的每个包长度都对、都带 `Content-Type`。
   - 分几遍传回去：先传包，再传 appcast，最后删掉修剪掉的。appcast 任何时候列的包都在，中途失败重跑能接上。
+  - 增量包另传一遍，指定 `Content-Type: application/octet-stream`：AWS CLI 按扩展名猜类型，不认识 `.delta`
+    就不设。没有 `Content-Type` 时 macOS 给下载的文件起名 `Unknown`，Sparkle 按扩展名选解包方式，认不出增量包，
+    退回完整包（v0.1.1 从 0.1.0 升级时就是这样，#402）。
   - DMG 照旧进 release，更新包、增量包和 appcast 不进（它们在 R2 上）。
   - `build_only` 不碰 R2，放进一个空的本地更新源，只为跑一遍脚本：它要发布的就是 artifact `macos-updates`。
 - `publish` 只取名字以 `dist-` 开头的 artifact：构建 job 的未签名 bundle（`flatpak-build-*`）、macOS 的更新包
