@@ -33,7 +33,7 @@ flatpak run --command=catmail net.yangkx.catmail --help
 
 ## Standalone command line
 
-Download `catmail-<version>-<arch>-linux.tar.gz` and put `catmail` somewhere on your `PATH`. Needs Ubuntu 22.04 or newer (glibc 2.35+).
+Download `catmail-<version>-<arch>-linux.tar.gz` and put `catmail` somewhere on your `PATH`. Needs glibc 2.35 or later (Ubuntu 22.04 or newer, or another distribution as recent).
 
 ## Passwords
 

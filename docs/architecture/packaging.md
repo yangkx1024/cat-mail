@@ -413,7 +413,11 @@ Google 的受限权限审核要求首页和隐私政策放在已验证的域名�
 
 - **Astro + Starlight**，不用 nsh 的 web 目标：nsh 打出的是单页应用，HTML 是空的，下载 wasm 后由引擎在浏览器里
   生成 DOM，搜索引擎看不到正文，关掉 JS 就是空白页。Starlight 自带文档侧栏、Pagefind 站内搜索、多语言和 sitemap。
-  页面都是 `website/src/content/docs/` 下的 Markdown/MDX，首页用 Starlight 的 `splash` 模板并覆写了页头、Hero 与页脚组件。图标直接读
+  页面都是 `website/src/content/docs/` 下的 Markdown/MDX，首页用 Starlight 的 `splash` 模板并覆写了页头、Hero、页脚
+  和两个下拉菜单（主题、语言）；分页用 Starlight 自己的，只在 `theme.css` 里改样式。文字都按语言放在内容里，组件只管排版：
+  首页和下载页的文案是各语言 `index.mdx` / `download.mdx` 的 frontmatter（`landing`、`downloads`，结构在
+  `content.config.ts` 里校验），导航、页脚这些界面文字在 `src/content/i18n/<lang>.json`（Starlight 的 UI 翻译，
+  用 `Astro.locals.t` 取）。语言列表只在 `src/lib/locales.mjs` 一处，`astro.config.mjs` 和语言菜单都读它。图标直接读
   `catmail-frontend/assets/app-icon/`（`catmail-light.svg` / `catmail-dark.svg` 随页面主题切换，`public/favicon.svg` 指向 `catmail.svg`），不另存副本；视觉配色从应用图标的暖白信封、橘色猫爪与深松石色派生（`theme.css`）。
 - **和更新源共用主机名**：`catmail.yangkx.net` 绑在 R2 bucket `catmail` 上，已经发布的版本会一直从
   `/flatpak/`、`/macos/`、`/windows/` 取更新，这三个路径要一直由 R2 提供。网站是一个只有静态资源的 Worker

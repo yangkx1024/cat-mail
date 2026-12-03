@@ -2,6 +2,7 @@
  * catmail website design system
  * Palette derived from the app icon (crates/catmail-frontend/assets/app-icon/):
  *   - Light: warm stationery paper (#faf7f2), parchment edges (#e5ddd0), terracotta paw (#c25629), pine ink (#1c2422)
+ *     (the accent a little darker than the paw, #b84e23, for 4.5:1 contrast with white text)
  *   - Dark:  deep pine slate (#111615 / #1e2b29), warm cream text (#f2ede6), ember terracotta (#e5865a)
  */
 
@@ -74,7 +75,7 @@
 	--sl-color-white: #1b2421;
 	--sl-color-gray-1: #283430;
 	--sl-color-gray-2: #465450;
-	--sl-color-gray-3: #687671;
+	--sl-color-gray-3: #5f6d68;
 	--sl-color-gray-4: #95a09c;
 	--sl-color-gray-5: #d6cec2;
 	--sl-color-gray-6: #efe9df;
@@ -82,17 +83,17 @@
 	--sl-color-black: #faf7f2;
 
 	--sl-color-accent-low: #f9ebe3;
-	--sl-color-accent: #c25629;
+	--sl-color-accent: #b84e23;
 	--sl-color-accent-high: #843515;
 
 	--sl-color-text: #2c3734;
-	--sl-color-text-accent: #b84e23;
+	--sl-color-text-accent: #a7461d;
 	--sl-color-text-invert: #fffcf8;
 	--sl-color-bg: #faf7f2;
 	--sl-color-bg-nav: rgba(250, 247, 242, 0.85);
 	--sl-color-bg-sidebar: #f5f0e8;
 	--sl-color-bg-inline-code: #efe8dc;
-	--sl-color-bg-accent: #c25629;
+	--sl-color-bg-accent: #b84e23;
 	--sl-color-hairline-light: #e7dfd2;
 	--sl-color-hairline: #e9e2d6;
 	--sl-color-hairline-shade: #e4dbcd;
@@ -103,8 +104,8 @@
 	--cm-surface-subtle: #f3ede3;
 	--cm-border: #e4dbcd;
 	--cm-border-strong: #d3c5b2;
-	--cm-accent: #c25629;
-	--cm-accent-hover: #a7461d;
+	--cm-accent: #b84e23;
+	--cm-accent-hover: #9a3f19;
 	--cm-accent-soft: #f9ebe3;
 	--cm-accent-border: rgba(194, 86, 41, 0.28);
 	--cm-pine: #2f4540;
@@ -221,7 +222,9 @@ h1[data-page-title] {
 	color: var(--sl-color-white);
 }
 
-.sl-markdown-content h2 {
+/* The rule goes on the wrapper Starlight puts around a heading and its anchor link: the h2
+   inside is inline, so a border on it would only underline the text. */
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
 	padding-bottom: 0.35rem;
 	border-bottom: 1px solid var(--sl-color-hairline);
 }
@@ -468,4 +471,59 @@ html[data-has-hero] .sl-markdown-content {
 
 .cm-dd-item.is-selected .cm-dd-check {
 	opacity: 1;
+}
+
+/* Previous / next: Starlight's own links, as quiet cards. A lone "next" keeps to the right
+   column, so the pair reads the same whichever is missing. */
+.pagination-links {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.85rem;
+}
+
+.pagination-links a[rel='next']:only-child {
+	grid-column: 2;
+}
+
+@media (max-width: 34rem) {
+	.pagination-links {
+		grid-template-columns: 1fr;
+	}
+
+	.pagination-links a[rel='next']:only-child {
+		grid-column: auto;
+	}
+}
+
+.pagination-links a {
+	padding: 0.9rem 1.15rem;
+	border-radius: var(--cm-radius-md);
+	border-color: var(--cm-border);
+	background: var(--cm-surface);
+	box-shadow: none;
+	font-size: 0.775rem;
+	font-weight: 500;
+	color: var(--cm-ink-muted);
+	transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.pagination-links a:hover {
+	border-color: var(--cm-accent-border);
+	background: var(--cm-surface-elevated);
+}
+
+.pagination-links .link-title {
+	font-size: 0.975rem;
+	font-weight: 600;
+	line-height: 1.35;
+	transition: color 0.15s ease;
+}
+
+.pagination-links a:hover .link-title {
+	color: var(--sl-color-text-accent);
+}
+
+.pagination-links svg {
+	width: 1rem;
+	height: 1rem;
+	color: var(--sl-color-gray-3);
 }

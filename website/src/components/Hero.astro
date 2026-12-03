@@ -3,34 +3,11 @@ import { Image } from 'astro:assets';
 import lightLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-light.svg';
 import darkLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-dark.svg';
 import AppPreview from './AppPreview.astro';
-import { resolveLocale } from '../lib/i18n';
 
-const { entry, locale: rawLocale } = Astro.locals.starlightRoute;
+const { entry } = Astro.locals.starlightRoute;
 const { title = entry.data.title, tagline, actions = [] } = entry.data.hero || {};
-const locale = resolveLocale(rawLocale);
-
-const heroCopy = {
-	en: {
-		eyebrow: 'Linux · macOS · Windows · Open source',
-		highlightsLabel: 'Highlights',
-		specs: ['No Electron', 'Works offline', 'No tracking', 'Free & open source'],
-	},
-	'zh-cn': {
-		eyebrow: 'Linux · macOS · Windows · 开源免费',
-		highlightsLabel: '核心特性',
-		specs: ['非套壳网页', '断网也能用', '无追踪、无广告', '开源免费'],
-	},
-	'zh-tw': {
-		eyebrow: 'Linux · macOS · Windows · 開源免費',
-		highlightsLabel: '核心特色',
-		specs: ['非套殼網頁', '離線也能用', '無追蹤、無廣告', '開源免費'],
-	},
-	ja: {
-		eyebrow: 'Linux · macOS · Windows · オープンソース',
-		highlightsLabel: '主な特徴',
-		specs: ['Electron 不使用', 'オフライン対応', '追跡・広告なし', '無料・オープンソース'],
-	},
-}[locale];
+// The line above the title and the highlights below the buttons: the home page's `landing`.
+const { eyebrow, highlights = [] } = entry.data.landing ?? {};
 ---
 
 <section class="cm-hero">
@@ -38,7 +15,7 @@ const heroCopy = {
 		<div class="cm-hero-icon-wrap">
 			<Image
 				src={lightLogo}
-				alt="catmail"
+				alt=""
 				width={72}
 				height={72}
 				loading="eager"
@@ -46,7 +23,7 @@ const heroCopy = {
 			/>
 			<Image
 				src={darkLogo}
-				alt="catmail"
+				alt=""
 				width={72}
 				height={72}
 				loading="eager"
@@ -54,7 +31,7 @@ const heroCopy = {
 			/>
 		</div>
 
-		<p class="cm-eyebrow">{heroCopy.eyebrow}</p>
+		{eyebrow && <p class="cm-eyebrow">{eyebrow}</p>}
 
 		<h1 id="_top" data-page-title class="cm-hero-title" set:html={title} />
 
@@ -86,12 +63,16 @@ const heroCopy = {
 			)
 		}
 
-		<ul class="cm-spec-strip" aria-label={heroCopy.highlightsLabel}>
-			{heroCopy.specs.map((item) => <li>{item}</li>)}
-		</ul>
+		{
+			highlights.length > 0 && (
+				<ul class="cm-spec-strip" aria-label={Astro.locals.t('cm.hero.highlights')}>
+					{highlights.map((item) => <li>{item}</li>)}
+				</ul>
+			)
+		}
 	</div>
 
-	<AppPreview locale={locale} />
+	<AppPreview />
 </section>
 
 <style>

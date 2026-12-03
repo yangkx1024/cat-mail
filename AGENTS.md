@@ -178,7 +178,9 @@ are append-only: never modify a released file, add a new one.
 - The website is in English (the root), Simplified Chinese (`zh-cn/`), Traditional Chinese (`zh-tw/`) and Japanese (`ja/`): change them together. English
   is the authoritative one; the privacy policy is what Google's review reads, and it must
   stay true to what the code does. Write each Chinese and Japanese paragraph on one line: a line break
-  inside it renders as a space between characters.
+  inside it renders as a space between characters. The text lives with each language's pages, not
+  in components: the home and download pages' copy in their frontmatter, interface strings in
+  `website/src/content/i18n/<lang>.json`.
 
 ## Change notes
 

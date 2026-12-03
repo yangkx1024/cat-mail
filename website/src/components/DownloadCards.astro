@@ -1,198 +1,25 @@
 ---
-import { localePrefix, resolveLocale, type SiteLocale } from '../lib/i18n';
-
-interface Props {
-	locale?: string;
-}
-
-const locale: SiteLocale = resolveLocale(Astro.props.locale);
-const prefix = localePrefix(locale);
+// The download page's cards. Their copy is the page's `downloads` frontmatter (see
+// content.config.ts), so each language's text lives in its own download.mdx.
+const { downloads } = Astro.locals.starlightRoute.entry.data;
+if (!downloads) throw new Error('<DownloadCards /> needs `downloads` in the page frontmatter');
 const releasesUrl = 'https://github.com/yangkx1024/cat-mail/releases/latest';
-
-const data = {
-	en: {
-		releasesBtn: 'Open GitHub Releases',
-		releasesMeta: 'All downloads live on GitHub Releases (with SHA256SUMS). Once installed, catmail updates itself.',
-		downloadRelease: 'Get from Releases',
-		copy: 'Copy',
-		copied: 'Copied',
-		platforms: [
-			{
-				id: 'linux',
-				name: 'Linux',
-				badge: 'x86_64 · ARM64',
-				summary: 'Install with Flatpak. Updates automatically and includes the command line.',
-				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliLabel: 'Standalone CLI: ',
-				cliFile: 'catmail-<version>-<arch>-linux.tar.gz',
-				guideLabel: 'Linux install guide',
-				guideHref: '/install/linux/',
-			},
-			{
-				id: 'macos',
-				name: 'macOS',
-				badge: 'Apple silicon · macOS 12+',
-				summary: 'Signed and notarized by Apple. Drag to Applications and it updates itself.',
-				artifact: 'catmail-<version>-aarch64.dmg',
-				cliLabel: 'CLI: ',
-				cliFile: 'catmail-<version>-aarch64-macos.tar.gz',
-				guideLabel: 'macOS install guide',
-				guideHref: '/install/macos/',
-			},
-			{
-				id: 'windows',
-				name: 'Windows',
-				badge: 'x64 · ARM64 · Windows 10+',
-				summary: 'Installs for your user without admin rights, and updates itself.',
-				artifact: 'catmail-<version>-x86_64-setup.exe / aarch64-setup.exe',
-				cliLabel: 'CLI: ',
-				cliFile: 'catmail-<version>-<arch>-windows.zip',
-				guideLabel: 'Windows install guide',
-				guideHref: '/install/windows/',
-			},
-		],
-	},
-	'zh-cn': {
-		releasesBtn: '前往 GitHub Releases',
-		releasesMeta: '所有安装包都在 GitHub Releases 上（附 SHA256SUMS 校验文件），装好后会自动更新。',
-		downloadRelease: '前往 Releases 下载',
-		copy: '复制',
-		copied: '已复制',
-		platforms: [
-			{
-				id: 'linux',
-				name: 'Linux',
-				badge: 'x86_64 · ARM64',
-				summary: '通过 Flatpak 安装，自动更新，自带命令行。',
-				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliLabel: '独立命令行：',
-				cliFile: 'catmail-<版本>-<架构>-linux.tar.gz',
-				guideLabel: '查看 Linux 安装说明',
-				guideHref: `${prefix}/install/linux/`,
-			},
-			{
-				id: 'macos',
-				name: 'macOS',
-				badge: 'Apple 芯片 · macOS 12+',
-				summary: '已通过 Apple 签名和公证，拖进“应用程序”即可，支持自动更新。',
-				artifact: 'catmail-<版本>-aarch64.dmg',
-				cliLabel: '命令行：',
-				cliFile: 'catmail-<版本>-aarch64-macos.tar.gz',
-				guideLabel: '查看 macOS 安装说明',
-				guideHref: `${prefix}/install/macos/`,
-			},
-			{
-				id: 'windows',
-				name: 'Windows',
-				badge: 'x64 · ARM64 · Windows 10+',
-				summary: '直接安装到当前用户，无需管理员权限，支持自动更新。',
-				artifact: 'catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe',
-				cliLabel: '命令行：',
-				cliFile: 'catmail-<版本>-<架构>-windows.zip',
-				guideLabel: '查看 Windows 安装说明',
-				guideHref: `${prefix}/install/windows/`,
-			},
-		],
-	},
-	'zh-tw': {
-		releasesBtn: '前往 GitHub Releases',
-		releasesMeta: '所有安裝包都在 GitHub Releases 上（附 SHA256SUMS 校驗檔），裝好後會自動更新。',
-		downloadRelease: '前往 Releases 下載',
-		copy: '複製',
-		copied: '已複製',
-		platforms: [
-			{
-				id: 'linux',
-				name: 'Linux',
-				badge: 'x86_64 · ARM64',
-				summary: '透過 Flatpak 安裝，自動更新，內建命令列工具。',
-				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliLabel: '獨立命令列：',
-				cliFile: 'catmail-<版本>-<架構>-linux.tar.gz',
-				guideLabel: '查看 Linux 安裝說明',
-				guideHref: `${prefix}/install/linux/`,
-			},
-			{
-				id: 'macos',
-				name: 'macOS',
-				badge: 'Apple 晶片 · macOS 12+',
-				summary: '已通過 Apple 簽章與公證，拖進「應用程式」即可，支援自動更新。',
-				artifact: 'catmail-<版本>-aarch64.dmg',
-				cliLabel: '命令列：',
-				cliFile: 'catmail-<版本>-aarch64-macos.tar.gz',
-				guideLabel: '查看 macOS 安裝說明',
-				guideHref: `${prefix}/install/macos/`,
-			},
-			{
-				id: 'windows',
-				name: 'Windows',
-				badge: 'x64 · ARM64 · Windows 10+',
-				summary: '直接安裝至目前使用者，不需管理員權限，支援自動更新。',
-				artifact: 'catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe',
-				cliLabel: '命令列：',
-				cliFile: 'catmail-<版本>-<架構>-windows.zip',
-				guideLabel: '查看 Windows 安裝說明',
-				guideHref: `${prefix}/install/windows/`,
-			},
-		],
-	},
-	ja: {
-		releasesBtn: 'GitHub Releases を開く',
-		releasesMeta: 'すべてのパッケージは GitHub Releases で配布しています（SHA256SUMS 付き）。インストール後は自動で更新されます。',
-		downloadRelease: 'Releases からダウンロード',
-		copy: 'コピー',
-		copied: 'コピー済み',
-		platforms: [
-			{
-				id: 'linux',
-				name: 'Linux',
-				badge: 'x86_64 · ARM64',
-				summary: 'Flatpak でインストール。自動更新に対応し、コマンドラインも同梱されています。',
-				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliLabel: '単体 CLI：',
-				cliFile: 'catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz',
-				guideLabel: 'Linux インストールガイド',
-				guideHref: `${prefix}/install/linux/`,
-			},
-			{
-				id: 'macos',
-				name: 'macOS',
-				badge: 'Apple シリコン · macOS 12+',
-				summary: 'Apple の署名・公証済み。「アプリケーション」にドラッグするだけで使え、自動更新されます。',
-				artifact: 'catmail-<バージョン>-aarch64.dmg',
-				cliLabel: 'CLI：',
-				cliFile: 'catmail-<バージョン>-aarch64-macos.tar.gz',
-				guideLabel: 'macOS インストールガイド',
-				guideHref: `${prefix}/install/macos/`,
-			},
-			{
-				id: 'windows',
-				name: 'Windows',
-				badge: 'x64 · ARM64 · Windows 10+',
-				summary: '管理者権限なしでユーザー向けにインストールでき、自動で更新されます。',
-				artifact: 'catmail-<バージョン>-x86_64-setup.exe / aarch64-setup.exe',
-				cliLabel: 'CLI：',
-				cliFile: 'catmail-<バージョン>-<アーキテクチャ>-windows.zip',
-				guideLabel: 'Windows インストールガイド',
-				guideHref: `${prefix}/install/windows/`,
-			},
-		],
-	},
-}[locale];
+const copy = Astro.locals.t('cm.copy');
+const copied = Astro.locals.t('cm.copied');
 ---
 
 <div class="cm-dl-wrap not-content">
 	<div class="cm-dl-banner">
-		<p class="cm-dl-meta">{data.releasesMeta}</p>
+		<p class="cm-dl-meta">{downloads.intro}</p>
 		<a href={releasesUrl} class="cm-btn cm-btn-primary" target="_blank" rel="noopener noreferrer">
-			{data.releasesBtn}
+			{downloads.releases}
 			<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
 		</a>
 	</div>
 
 	<div class="cm-dl-grid">
 		{
-			data.platforms.map((p) => (
+			downloads.platforms.map((p) => (
 				<section class="cm-dl-card" id={p.id}>
 					<div class="cm-dl-head">
 						<h2>{p.name}</h2>
@@ -206,25 +33,25 @@ const data = {
 								type="button"
 								class="cm-copy-btn"
 								data-copy={p.command}
-								data-label={data.copy}
-								data-copied={data.copied}
+								data-label={copy}
+								data-copied={copied}
 							>
-								{data.copy}
+								{copy}
 							</button>
 						</div>
 					)}
-					{p.artifact && (
+					{p.file && (
 						<div class="cm-dl-file">
-							<code>{p.artifact}</code>
+							<code>{p.file}</code>
 						</div>
 					)}
-					<p class="cm-dl-cli">{p.cliLabel}<code>{p.cliFile}</code></p>
+					<p class="cm-dl-cli">{p.cli.label}<code>{p.cli.file}</code></p>
 					<div class="cm-dl-links">
 						<a href={releasesUrl} class="cm-dl-action" target="_blank" rel="noopener noreferrer">
-							{data.downloadRelease}
+							{downloads.fromReleases}
 						</a>
-						<a href={p.guideHref} class="cm-dl-guide">
-							{p.guideLabel} →
+						<a href={p.guide.link} class="cm-dl-guide">
+							{p.guide.text} →
 						</a>
 					</div>
 				</section>

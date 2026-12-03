@@ -33,7 +33,7 @@ flatpak run --command=catmail net.yangkx.catmail --help
 
 ## コマンドライン単体
 
-`catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz` をダウンロードし、`catmail` を `PATH` の通った場所へ置いてください。Ubuntu 22.04 以降（glibc 2.35+）が必要です。
+`catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz` をダウンロードし、`catmail` を `PATH` の通った場所へ置いてください。glibc 2.35 以降が必要です（Ubuntu 22.04 以降、または同程度に新しい他のディストリビューション）。
 
 ## パスワードの保存
 

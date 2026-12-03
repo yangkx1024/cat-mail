@@ -2,11 +2,49 @@
 title: ダウンロード
 description: Linux、macOS、Windows 版の catmail をダウンロード。
 tableOfContents: false
+downloads:
+  intro: すべてのパッケージは GitHub Releases で配布しています（SHA256SUMS 付き）。インストール後は新しいバージョンをアプリが知らせ、アプリ内から更新できます。
+  releases: GitHub Releases を開く
+  fromReleases: Releases からダウンロード
+  platforms:
+    - id: linux
+      name: Linux
+      badge: x86_64 · ARM64
+      summary: Flatpak でインストール。Flatpak またはアプリ内から更新でき、コマンドラインも同梱されています。
+      command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+      cli:
+        label: 単体 CLI：
+        file: catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz
+      guide:
+        text: Linux インストールガイド
+        link: /ja/install/linux/
+    - id: macos
+      name: macOS
+      badge: Apple シリコン · macOS 12+
+      summary: Apple の署名・公証済み。「アプリケーション」にドラッグするだけで使え、アプリ内から更新できます。
+      file: catmail-<バージョン>-aarch64.dmg
+      cli:
+        label: CLI：
+        file: catmail-<バージョン>-aarch64-macos.tar.gz
+      guide:
+        text: macOS インストールガイド
+        link: /ja/install/macos/
+    - id: windows
+      name: Windows
+      badge: x64 · ARM64 · Windows 10+
+      summary: 管理者権限なしでユーザー向けにインストールでき、アプリ内から更新できます。
+      file: catmail-<バージョン>-x86_64-setup.exe / aarch64-setup.exe
+      cli:
+        label: CLI：
+        file: catmail-<バージョン>-<アーキテクチャ>-windows.zip
+      guide:
+        text: Windows インストールガイド
+        link: /ja/install/windows/
 ---
 
 import DownloadCards from '../../../components/DownloadCards.astro';
 
-<DownloadCards locale="ja" />
+<DownloadCards />
 
 ## ソースコード
 

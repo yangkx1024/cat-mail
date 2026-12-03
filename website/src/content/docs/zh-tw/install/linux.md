@@ -33,7 +33,7 @@ flatpak run --command=catmail net.yangkx.catmail --help
 
 ## 單獨安裝命令列
 
-下載 `catmail-<版本>-<架構>-linux.tar.gz`，將 `catmail` 放進 `PATH` 即可。需要 Ubuntu 22.04 及之後的發行版（glibc 2.35+）。
+下載 `catmail-<版本>-<架構>-linux.tar.gz`，將 `catmail` 放進 `PATH` 即可。需要 glibc 2.35 以上（Ubuntu 22.04 及之後，或同樣新的其他發行版）。
 
 ## 密碼存放
 

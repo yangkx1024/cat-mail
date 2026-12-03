@@ -1,19 +1,15 @@
 ---
-import { resolveLocale } from '../lib/i18n';
-
-const locale = resolveLocale(Astro.locals.starlightRoute.locale);
-
+const { t } = Astro.locals;
 const labels = {
-	en: { trigger: 'Select theme', auto: 'Auto', light: 'Light', dark: 'Dark' },
-	'zh-cn': { trigger: '切换外观主题', auto: '跟随系统', light: '浅色', dark: '深色' },
-	'zh-tw': { trigger: '切換外觀主題', auto: '跟隨系統', light: '淺色', dark: '深色' },
-	ja: { trigger: 'テーマを選択', auto: '自動', light: 'ライト', dark: 'ダーク' },
-}[locale];
+	auto: t('themeSelect.auto'),
+	light: t('themeSelect.light'),
+	dark: t('themeSelect.dark'),
+};
 ---
 
 <cm-theme-select class="cm-dropdown-host">
 	<details class="cm-dropdown">
-		<summary class="cm-dd-trigger" aria-label={labels.trigger}>
+		<summary class="cm-dd-trigger" aria-label={t('themeSelect.accessibleLabel')}>
 			<span class="cm-dd-icon" aria-hidden="true">
 				<!-- Auto (monitor) -->
 				<svg class="ic-auto" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
@@ -29,18 +25,18 @@ const labels = {
 			</span>
 			<svg class="cm-dd-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
 		</summary>
-		<div class="cm-dd-menu" role="menu">
-			<button type="button" class="cm-dd-item" role="menuitemradio" data-theme-value="light" aria-checked="false">
+		<div class="cm-dd-menu">
+			<button type="button" class="cm-dd-item" data-theme-value="light" aria-pressed="false">
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
 				<span>{labels.light}</span>
 				<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
 			</button>
-			<button type="button" class="cm-dd-item" role="menuitemradio" data-theme-value="dark" aria-checked="false">
+			<button type="button" class="cm-dd-item" data-theme-value="dark" aria-pressed="false">
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
 				<span>{labels.dark}</span>
 				<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
 			</button>
-			<button type="button" class="cm-dd-item" role="menuitemradio" data-theme-value="auto" aria-checked="true">
+			<button type="button" class="cm-dd-item" data-theme-value="auto" aria-pressed="true">
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
 				<span>{labels.auto}</span>
 				<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
@@ -61,6 +57,8 @@ const labels = {
 ></script>
 
 <script>
+	import { closeOnLeave } from './dropdown';
+
 	type Theme = 'auto' | 'dark' | 'light';
 	const storageKey = 'starlight-theme';
 
@@ -82,7 +80,7 @@ const labels = {
 			el.dataset.pref = theme;
 			el.querySelectorAll<HTMLButtonElement>('[data-theme-value]').forEach((btn) => {
 				const active = btn.dataset.themeValue === theme;
-				btn.setAttribute('aria-checked', String(active));
+				btn.setAttribute('aria-pressed', String(active));
 				btn.classList.toggle('is-selected', active);
 			});
 		});
@@ -95,7 +93,7 @@ const labels = {
 	if (!customElements.get('cm-theme-select')) {
 		class CmThemeSelect extends HTMLElement {
 			connectedCallback() {
-				const details = this.querySelector('details');
+				const details = closeOnLeave(this);
 				applyTheme(loadTheme());
 
 				this.querySelectorAll<HTMLButtonElement>('[data-theme-value]').forEach((btn) => {
@@ -103,26 +101,6 @@ const labels = {
 						applyTheme(parseTheme(btn.dataset.themeValue));
 						if (details) details.open = false;
 					});
-				});
-
-				details?.addEventListener('toggle', () => {
-					if (!details.open) return;
-					document.querySelectorAll<HTMLDetailsElement>('details.cm-dropdown[open]').forEach((other) => {
-						if (other !== details) other.open = false;
-					});
-				});
-
-				document.addEventListener('click', (e) => {
-					if (details?.open && e.target instanceof Node && !this.contains(e.target)) {
-						details.open = false;
-					}
-				});
-
-				this.addEventListener('keydown', (e) => {
-					if (e.key === 'Escape' && details?.open) {
-						details.open = false;
-						details.querySelector('summary')?.focus();
-					}
 				});
 			}
 		}

@@ -1,6 +1,7 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import { locales } from './src/lib/locales.mjs';
 
 export default defineConfig({
 	// The site's own address: canonical links and the sitemap use it.
@@ -23,18 +24,10 @@ export default defineConfig({
 				Header: './src/components/Header.astro',
 				Hero: './src/components/Hero.astro',
 				Footer: './src/components/Footer.astro',
-				Pagination: './src/components/Pagination.astro',
 				ThemeSelect: './src/components/ThemeSelect.astro',
 				LanguageSelect: './src/components/LanguageSelect.astro',
 			},
-			// English at the root, translations under /zh-cn/, /zh-tw/, /ja/: Google's reviewers
-			// read the English home page and privacy policy.
-			locales: {
-				root: { label: 'English', lang: 'en' },
-				'zh-cn': { label: '简体中文', lang: 'zh-CN' },
-				'zh-tw': { label: '繁體中文', lang: 'zh-TW' },
-				ja: { label: '日本語', lang: 'ja' },
-			},
+			locales,
 			// Slugs and directories, so each language gets its own pages and titles.
 			sidebar: [
 				{ slug: 'download' },

@@ -1,37 +1,29 @@
 ---
-import { LOCALES, localizedPath, resolveLocale } from '../lib/i18n';
+import { LANGUAGES, localizedPath } from '../lib/i18n';
 
-const locale = resolveLocale(Astro.locals.starlightRoute.locale);
+const { locale } = Astro.locals.starlightRoute;
 const pathname = Astro.url.pathname;
-
-const current = LOCALES.find((l) => l.code === locale) ?? LOCALES[0];
-const ariaLabel = {
-	en: 'Select language',
-	'zh-cn': '切换语言',
-	'zh-tw': '切換語言',
-	ja: '言語を選択',
-}[locale];
+const current = LANGUAGES.find((l) => l.locale === locale) ?? LANGUAGES[0];
 ---
 
 <cm-lang-select class="cm-dropdown-host">
 	<details class="cm-dropdown">
-		<summary class="cm-dd-trigger" aria-label={ariaLabel}>
+		<summary class="cm-dd-trigger" aria-label={Astro.locals.t('languageSelect.accessibleLabel')}>
 			<span class="cm-dd-icon" aria-hidden="true">
 				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
 			</span>
 			<span class="cm-dd-current">{current.label}</span>
 			<svg class="cm-dd-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
 		</summary>
-		<div class="cm-dd-menu" role="menu">
+		<div class="cm-dd-menu">
 			{
-				LOCALES.map((opt) => {
-					const selected = opt.code === locale;
+				LANGUAGES.map((opt) => {
+					const selected = opt.locale === locale;
 					return (
 						<a
-							href={localizedPath(pathname, opt.code)}
+							href={localizedPath(pathname, locale, opt.locale)}
 							class:list={['cm-dd-item', { 'is-selected': selected }]}
-							role="menuitemradio"
-							aria-checked={selected ? 'true' : 'false'}
+							aria-current={selected ? 'true' : undefined}
 						>
 							<span>{opt.label}</span>
 							<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
@@ -44,32 +36,16 @@ const ariaLabel = {
 </cm-lang-select>
 
 <script>
+	import { closeOnLeave } from './dropdown';
+
 	if (!customElements.get('cm-lang-select')) {
-		class CmLangSelect extends HTMLElement {
-			connectedCallback() {
-				const details = this.querySelector('details');
-
-				details?.addEventListener('toggle', () => {
-					if (!details.open) return;
-					document.querySelectorAll<HTMLDetailsElement>('details.cm-dropdown[open]').forEach((other) => {
-						if (other !== details) other.open = false;
-					});
-				});
-
-				document.addEventListener('click', (e) => {
-					if (details?.open && e.target instanceof Node && !this.contains(e.target)) {
-						details.open = false;
-					}
-				});
-
-				this.addEventListener('keydown', (e) => {
-					if (e.key === 'Escape' && details?.open) {
-						details.open = false;
-						details.querySelector('summary')?.focus();
-					}
-				});
-			}
-		}
-		customElements.define('cm-lang-select', CmLangSelect);
+		customElements.define(
+			'cm-lang-select',
+			class extends HTMLElement {
+				connectedCallback() {
+					closeOnLeave(this);
+				}
+			},
+		);
 	}
 </script>

@@ -8,62 +8,39 @@ import zhTwLight from '../assets/screenshots/preview-zh-tw-light.png';
 import zhTwDark from '../assets/screenshots/preview-zh-tw-dark.png';
 import jaLight from '../assets/screenshots/preview-ja-light.png';
 import jaDark from '../assets/screenshots/preview-ja-dark.png';
-import type { SiteLocale } from '../lib/i18n';
 
-interface Props {
-	locale: SiteLocale;
-}
-
-const { locale } = Astro.props;
-
+// The app in the page's language, by Starlight's locale (`root` is English).
 const shots = {
-	en: {
-		light: enLight,
-		dark: enDark,
-		alt: 'catmail desktop app screenshot showing the account and label sidebar, message list, and reading pane',
-	},
-	'zh-cn': {
-		light: zhCnLight,
-		dark: zhCnDark,
-		alt: 'catmail 桌面端主窗口截图：左侧账户与标签栏、中间邮件列表、右侧邮件正文与附件',
-	},
-	'zh-tw': {
-		light: zhTwLight,
-		dark: zhTwDark,
-		alt: 'catmail 桌面端主視窗截圖：左側帳號與標籤欄、中間郵件清單、右側郵件內文與附件',
-	},
-	ja: {
-		light: jaLight,
-		dark: jaDark,
-		alt: 'catmail デスクトップアプリの画面：左側にアカウントとラベル一覧、中央にメール一覧、右側に本文と添付ファイル',
-	},
-}[locale];
+	root: { light: enLight, dark: enDark },
+	'zh-cn': { light: zhCnLight, dark: zhCnDark },
+	'zh-tw': { light: zhTwLight, dark: zhTwDark },
+	ja: { light: jaLight, dark: jaDark },
+}[Astro.locals.starlightRoute.locale ?? 'root'];
+if (!shots) throw new Error(`no screenshots for ${Astro.locals.starlightRoute.locale}`);
+const alt = Astro.locals.t('cm.preview.alt');
 ---
 
+<!-- Lazy, so the browser fetches only the one the theme shows: a hidden lazy image never loads. -->
 <figure class="cm-shot-wrap">
 	<div class="cm-shot-frame">
 		<Image
 			src={shots.light}
-			alt={shots.alt}
+			alt={alt}
 			widths={[960, 1440, 2360]}
 			sizes="(max-width: 72rem) calc(100vw - 2rem), 1152px"
 			format="webp"
 			quality={90}
-			loading="eager"
-			decoding="sync"
-			fetchpriority="high"
+			loading="lazy"
 			class="cm-shot-img cm-shot-light"
 		/>
 		<Image
 			src={shots.dark}
-			alt={shots.alt}
+			alt={alt}
 			widths={[960, 1440, 2360]}
 			sizes="(max-width: 72rem) calc(100vw - 2rem), 1152px"
 			format="webp"
 			quality={90}
-			loading="eager"
-			decoding="sync"
-			fetchpriority="high"
+			loading="lazy"
 			class="cm-shot-img cm-shot-dark"
 		/>
 	</div>

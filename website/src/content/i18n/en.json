@@ -1,0 +1,23 @@
+{
+	"cm.nav.primary": "Primary",
+	"cm.nav.quick": "Quick navigation",
+	"cm.nav.download": "Download",
+	"cm.nav.guides": "Guides",
+	"cm.nav.privacy": "Privacy",
+	"cm.hero.highlights": "Highlights",
+	"cm.copy": "Copy",
+	"cm.copied": "Copied",
+	"cm.footer.tagline": "Fast, private email for Linux, macOS and Windows.",
+	"cm.footer.license": "Open source under Apache 2.0 or MIT.",
+	"cm.footer.get": "Get catmail",
+	"cm.footer.guides": "Guides",
+	"cm.footer.project": "Project",
+	"cm.footer.download": "Download",
+	"cm.footer.gettingStarted": "Getting started",
+	"cm.footer.shortcuts": "Keyboard shortcuts",
+	"cm.footer.dataLocations": "Where your data is",
+	"cm.footer.privacy": "Privacy policy",
+	"cm.footer.terms": "Terms of use",
+	"cm.footer.releases": "Releases",
+	"cm.preview.alt": "catmail desktop app screenshot showing the account and label sidebar, message list, and reading pane"
+}
