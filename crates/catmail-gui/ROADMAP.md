@@ -35,7 +35,7 @@ Win32 和 WebView2。它起初是
       （`engine.rs`），退出时先存写信窗口，再 `shut_down` 并等它关好，最后 `quit()`。到 2026-11 是自建的
       `gtk::Application` / `NSApplication` / Win32 消息循环，每个窗口一个 `AppView`。⚠️ 缺口：
       - Linux 的 SIGTERM 是 nsh 直接关窗口，写信窗口来不及存；没有会话管理器问应用时，注销也一样
-      - 设置里的文字大小不生效：`set_font_scale` 只在嵌入的 `AppView` 上
+      - 不能调整文字大小：`set_font_scale` 只在嵌入的 `AppView` 上（文字大小的设置因此去掉了）
       - Windows 的 Ctrl+Q：nsh 只在应用菜单（菜单栏）的 Quit 项上接，又不让应用绑，用 `WH_GETMESSAGE` hook 补
       - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
         message-only 窗口）：GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
@@ -48,7 +48,7 @@ Win32 和 WebView2。它起初是
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）
-- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）。⚠️ 文字大小见上
+- [x] 读 `settings.json`，应用外观和主题（`set_tokens`、`set_color_scheme`）
 - [x] 图标：Heroicons SVG，`include_str!` 后用 nsh 的 `svg` 画，`currentColor` 跟随文字色（`icons.rs`）
 
 ## P2 侧栏（gui.md「侧栏」）
@@ -124,7 +124,7 @@ Win32 和 WebView2。它起初是
 
 ## P7 设置与主题（gui.md「主题与设置」）
 
-- [x] 设置对话框：General、Appearance、Accounts、Reading；Ctrl+,，Ctrl + / Ctrl − / Ctrl 0 改文字大小。改了就写回
+- [x] 设置对话框：General、Appearance、Accounts、Reading、Agents、About；Ctrl+,。改了就写回
       `settings.json`，所有窗口（包括写信窗口）随之更新。下拉选择是原生的 `popup_menu`，当前项打勾
 - [x] 主题：gpui-kit 主题 JSON 的颜色键映射到 shadcn 的 token，再加上应用自己的，经 `set_theme_overrides` 给每个视图；
       导入各种终端配色格式

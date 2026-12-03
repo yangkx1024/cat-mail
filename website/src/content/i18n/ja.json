@@ -1,0 +1,23 @@
+{
+	"expressiveCode.copyButtonTooltip": "コピー",
+	"expressiveCode.copyButtonCopied": "コピー済み",
+	"cm.nav.primary": "メインナビゲーション",
+	"cm.nav.quick": "クイックナビゲーション",
+	"cm.nav.download": "ダウンロード",
+	"cm.nav.guides": "ガイド",
+	"cm.nav.privacy": "プライバシー",
+	"cm.hero.highlights": "主な特徴",
+	"cm.footer.tagline": "Linux、macOS、Windows で軽快に使えるメールアプリ。",
+	"cm.footer.license": "Apache 2.0 または MIT ライセンスのオープンソース。",
+	"cm.footer.get": "入手",
+	"cm.footer.guides": "ガイド",
+	"cm.footer.project": "プロジェクト",
+	"cm.footer.download": "ダウンロード",
+	"cm.footer.gettingStarted": "はじめに",
+	"cm.footer.shortcuts": "ショートカット",
+	"cm.footer.dataLocations": "データの保存場所",
+	"cm.footer.privacy": "プライバシーポリシー",
+	"cm.footer.terms": "利用規約",
+	"cm.footer.releases": "Releases",
+	"cm.preview.alt": "catmail デスクトップアプリの画面：左側にアカウントとラベル一覧、中央にメール一覧、右側に本文と添付ファイル"
+}

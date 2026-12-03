@@ -1,0 +1,91 @@
+---
+title: catmail
+# The title tabs, search results and link previews show (routeData.ts copies it to og:title): Starlight's own would read "catmail | catmail".
+head:
+  - tag: title
+    content: 'catmail – Linux・macOS・Windows 対応の軽快なメールアプリ'
+description: Linux、macOS、Windows で軽快に使えるメールアプリ。メールは自分の端末に保存され、オフラインでも閲覧・検索でき、コマンドラインと AI アシスタント連携も備えています。
+template: splash
+hero:
+  title: 軽快で安心、<br />ずっと手元に残るメール。
+  tagline: Linux、macOS、Windows 向けの軽量メールアプリ。メールは自分のパソコンに保存され、オフラインでも閲覧・検索でき、コマンドラインや AI アシスタント連携も内蔵しています。
+  actions:
+    - text: ダウンロード
+      link: /ja/download/
+      variant: primary
+    - text: GitHub でソースを見る
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · オープンソース
+  highlights:
+    - Electron 不使用
+    - オフライン対応
+    - 追跡・広告なし
+    - 無料・オープンソース
+  features:
+    kicker: catmail の特徴
+    title: 速く、静かで、安心。
+    items:
+      - icon: native
+        title: 軽快でメモリにやさしい
+        body: ブラウザを丸ごと抱え込まず、各 OS 本来のネイティブ UI で動作します。ウィンドウを閉じても裏で静かに受信を続け、メモリ消費もごくわずかです。
+      - icon: local
+        title: オフラインでも読んで探せる
+        body: メールはあなたのパソコンにそのまま保存されます。圏外でも閲覧・検索・整理ができ、オンラインに戻ると自動で同期。日本語・中国語・韓国語の本文も全文検索できます。
+      - icon: privacy
+        title: 標準でプライバシーを保護
+        body: パスワードは OS のキーチェーン等に保存。メール閲覧時にスクリプトは動かず、外部画像も押したときだけ読み込みます。仲介サーバーも追跡もありません。
+      - icon: accounts
+        title: いつものメールに対応
+        body: Google や Microsoft アカウントはブラウザで安全にサインイン。その他の IMAP / SMTP メールもパスワードで使え、Gmail のラベルもそのまま扱えます。
+      - icon: cli
+        title: コマンドライン完備
+        body: ターミナル操作や自動化が好きですか？受信・検索・送信・整理まで catmail コマンドで完結し、スクリプト向けの JSON 出力にも対応しています。
+      - icon: mcp
+        title: AI アシスタントを安全に連携
+        body: ローカルの MCP 経由で、AI にメールの検索・整理・下書き作成を任せられます。初期設定ではオフで、対象アカウントと権限を細かく制限でき、送信前には標準で確認します。
+  modes:
+    kicker: デスクトップアプリだけじゃない
+    title: アプリでも、ターミナルでも、AI でも
+    description: すべてが同じローカルのメールデータを共有。普段使いも自動化も思いのままです。
+    cli:
+      title: コマンドライン
+      body: ターミナルからメールの確認・検索・返信・アーカイブができ、スクリプトにも組み込めます。
+    mcp:
+      title: AI アシスタント連携（MCP）
+      body: 初期設定はオフで、有効にしてもこの端末内だけで動作します。アカウントと権限をトークンごとに指定でき、送信前には標準で 1 通ずつ確認します。
+      badge: ローカル MCP
+      rows:
+        - label: 動作範囲
+          value: この端末のみ（127.0.0.1）
+        - label: 初期状態
+          value: オフ（手動で有効化）
+        - label: 権限設定
+          value: 閲覧 / 整理 / 下書き / 送信
+        - label: 送信前確認
+          value: 標準で 1 通ずつ確認
+  get:
+    title: catmail をダウンロード
+    description: Linux、macOS、Windows に対応。アップデートはアプリ内から行えます。
+    platforms:
+      - name: Linux
+        detail: Flatpak · x86_64 / ARM
+        link: /ja/install/linux/
+      - name: macOS
+        detail: Apple シリコン · macOS 12+
+        link: /ja/install/macos/
+      - name: Windows
+        detail: インストーラー · Windows 10+
+        link: /ja/install/windows/
+    primary:
+      text: ダウンロード
+      link: /ja/download/
+    secondary:
+      text: はじめに
+      link: /ja/guides/getting-started/
+---
+
+import Landing from '../../../components/Landing.astro';
+
+<Landing />

@@ -6,7 +6,7 @@ A UI-independent engine exposes a single `MailClient` facade; the `catmail` CLI 
 Windows) are peer
 frontends on top of it.
 
-- Scope, roadmap and status: [README.md](README.md)
+- Project overview: [README.md](README.md) ([简体中文](README.zh-CN.md))
 - Architecture and the reasoning behind it: [docs/architecture.md](docs/architecture.md)
   holds the layering and the cross-cutting design; each subsystem's details live in
   [docs/architecture/](docs/architecture/). Read the relevant document before changing a
@@ -47,14 +47,26 @@ narrower interface could hide them. Don't add new findings to the list. When a f
 removes entries, write it again with `scripts/deslop.sh --update` (every OS's findings,
 merged), not `deslop-please --update-allow`, which would keep only the host's.
 
+The project website (`website/`, Astro + Starlight, deployed to Cloudflare; see
+[docs/architecture/packaging.md](docs/architecture/packaging.md#网站)) has its own shell:
+
+```sh
+cd website
+nix develop ..#website -c npm ci
+nix develop ..#website -c npm run check
+nix develop ..#website -c npm run build   # dist/; `npm run dev` serves it while you edit
+```
+
 CI (`.github/workflows/ci.yml`) runs clippy, rustdoc and the tests on Linux, macOS and
 Windows for every pull request and for `main`. All code, the desktop app's included, must build
 and pass on all three: put platform-specific code behind `cfg`, and don't assume Unix
 paths or file semantics in code or tests. `nix.yml`
-checks `flake.nix` formatting (`nix fmt`) and the dev shell. `audit.yml` runs
+checks `flake.nix` formatting (`nix fmt`) and the dev shells. `audit.yml` runs
 `cargo deny` against `deny.toml` (advisories, license allowlist, banned TLS/crypto crates,
 crates.io and the git repositories listed one by one) on pull requests, `main` and weekly; an advisory that doesn't affect us is
-ignored there with a reason, never by loosening the check.
+ignored there with a reason, never by loosening the check. `website.yml` audits, checks and
+builds the website when `website/` changes (`ci.yml` and `audit.yml` skip those changes), and
+deploys it from `main`.
 
 ## Crates and layering
 
@@ -161,8 +173,15 @@ are append-only: never modify a released file, add a new one.
   and rustdoc fails there.
 - Pin new dependencies in the root `[workspace.dependencies]` and reference them with
   `.workspace = true`.
-- Project documentation (README, `docs/`, notes) is written in Chinese; code, comments,
-  commit messages and this file are in English.
+- Project documentation (`docs/`, notes) is written in Chinese; `README.md` is in English
+  with a Chinese version in `README.zh-CN.md`; code, comments, commit messages and this file
+  are in English.
+- The website is in English (the root), Simplified Chinese (`zh-cn/`), Traditional Chinese (`zh-tw/`) and Japanese (`ja/`): change them together. English
+  is the authoritative one; the privacy policy is what Google's review reads, and it must
+  stay true to what the code does. Write each Chinese and Japanese paragraph on one line: a line break
+  inside it renders as a space between characters. The text lives with each language's pages, not
+  in components: the home and download pages' copy in their frontmatter, interface strings in
+  `website/src/content/i18n/<lang>.json`.
 
 ## Change notes
 

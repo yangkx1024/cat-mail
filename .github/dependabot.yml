@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # The website's npm dependencies, which `cargo deny` doesn't see. Rust dependencies are
+  # checked by audit.yml and bumped by hand.
+  - package-ecosystem: npm
+    directory: /website
+    schedule:
+      interval: weekly
+    groups:
+      website:
+        patterns: ["*"]
+    ignore:
+      # @astrojs/check (0.9.12) takes TypeScript 5 or 6 only, so `npm ci` can't resolve
+      # TypeScript 7. Drop this once a release of it takes 7.
+      - dependency-name: typescript
+        versions: [">=7"]

@@ -94,15 +94,17 @@ bundle（`--no-install` 只打 bundle，它不会更新，发布用的见下面�
 - `packaging/linux/net.yangkx.catmail.flatpakrepo`（加 remote）和 `.flatpakref`（装应用）放在仓库旁边。仓库的
   地址、标题和 runtime 的来源，脚本都从这两个文件读（`packaging/linux/manifest.sh` 读它们和 manifest 的 id、
   分支，两个脚本共用）；`tests/packaging.rs` 核对它们和 manifest 的分支、彼此的地址、公钥文件一致。
-- AppStream 元数据的 `<releases>` 由发布流程写入（见下面的"发布"），GNOME Software 和
-  `flatpak remote-ls --columns=version` 显示的版本号来自它。
+- AppStream 元数据里提交的只是一个空的 `<releases/>`：构建时 manifest 用 `packaging/release-notes.py metainfo`
+  从 `CHANGELOG.md` 填上每个版本、日期和说明（见下面的"发布"），装成 `metainfo.xml`。GNOME Software 和
+  `flatpak remote-ls --columns=version` 显示的版本号来自最新的那条，GNOME Software 显示的更新说明来自各条的
+  `<description>`。说明只在 changelog 里写一份，元数据里不存第二份。
 - 应用自己经 Flatpak portal 发现和安装更新，再重启到新版本：见[后台运行](background.md#更新flatpak)。
 
 `packaging/linux/update-flatpak-repo.sh <仓库目录> <bundle>...` 做上面这些，本地和 CI 都用它。每个 bundle 的提交
 用 `build-commit-from` 接到仓库里同一个 ref 上：新提交的父提交是上一个版本，增量和修剪都沿着这条链；内容和上一个
 提交一样时不加提交，重跑是安全的。发布的 bundle 输出到 `target/flatpak/signed/`。最后它像装好的 app 那样加一个
 remote，检查签名，以及每个架构的 ref 都指向本地仓库里的那个提交；版本号来自各架构的 AppStream 数据，flatpak
-只加载本机架构的那份，所以只检查本机架构显示的是 metainfo 里最新的那条。`--check <仓库目录>` 对发布出去的仓库
+只加载本机架构的那份，所以只检查本机架构显示的是 changelog 里最新的版本（`release-notes.py latest`）。`--check <仓库目录>` 对发布出去的仓库
 做同样的检查：它提供的必须正是刚传上去的。`--test-key` 用一把临时生成的密钥签名，`CATMAIL_FLATPAK_URL` 换 bundle 里的仓库地址（`file://` 的本地
 目录），这样在本地就能试整个更新流程。
 
@@ -328,11 +330,10 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 `.github/workflows/release.yml`：
 
 - 在 main 上手动运行（`gh workflow run release.yml`，可加 `-f version=0.2.0`）就是发布。`version` job
-  定版本：不填就是当前版本的下一个 patch；填了就用它（`X.Y.Z`，可带 `v`），不能比当前旧，标签不能已存在；
-  填当前版本则不改版本，直接发布（第一次发布 0.1.0 用这个）。它改 `[workspace.package]` 的 `version`
-  （所有 crate 都继承它），`cargo update --workspace` 只更新 `Cargo.lock` 里的工作区 crate，在 AppStream
-  元数据的 `<releases>` 最前面加一条这个版本和当天的日期（已有这个版本时不加），提交
-  "Release v<版本>"，打附注标签，用 `git push --atomic` 把提交和标签一起推上去：运行期间 main 有新提交
+  定版本：不填就是当前版本的下一个 patch；填了就用它（`X.Y.Z`，可带 `v`），必须比当前新，标签不能已存在。
+  它用 `packaging/release-notes.py release` 把 `CHANGELOG.md` 里 `## Unreleased` 下面写的说明移到新加的
+  `## <版本> - <日期>` 下（`Unreleased` 留着，空的），改 `[workspace.package]` 的 `version`（所有 crate 都继承它），
+  `cargo update --workspace` 只更新 `Cargo.lock` 里的工作区 crate，提交 "Release v<版本>"，打附注标签，用 `git push --atomic` 把提交和标签一起推上去：运行期间 main 有新提交
   时两者都不推，重新运行即可。
 - 然后从这个标签构建：`ubuntu-22.04` 和 `ubuntu-22.04-arm` 上各一份 CLI tar.gz，`ubuntu-24.04` 和
   `ubuntu-24.04-arm` 上各一份未签名的 Flatpak bundle（先关掉 AppArmor 对非特权 user namespace 的限制，flatpak-builder
@@ -372,19 +373,30 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
     `macos-updates`）跑 `update-macos-feed.sh`：放进新版本的完整包、增量包和 appcast，留最新三个版本的完整包
     （下一个版本从它们各算一个增量包），删掉更早的和 appcast 不再列的增量包。更新源里有比这次新的版本时失败；
     同一个版本重跑时替换它的包（`macos` job 也重跑时，最老的那个旧版本已经删了，少一个增量包，那个版本下载
-    完整包）。再用 `--check` 经 CDN 读回 appcast，要和本地的一样，列的每个包长度都对。
+    完整包）。再用 `--check` 经 CDN 读回 appcast，要和本地的一样，列的每个包长度都对、都带 `Content-Type`。
   - 分几遍传回去：先传包，再传 appcast，最后删掉修剪掉的。appcast 任何时候列的包都在，中途失败重跑能接上。
+  - 增量包另传一遍，指定 `Content-Type: application/octet-stream`：AWS CLI 按扩展名猜类型，不认识 `.delta`
+    就不设。没有 `Content-Type` 时 macOS 给下载的文件起名 `Unknown`，Sparkle 按扩展名选解包方式，认不出增量包，
+    退回完整包（v0.1.1 从 0.1.0 升级时就是这样，#402）。
   - DMG 照旧进 release，更新包、增量包和 appcast 不进（它们在 R2 上）。
   - `build_only` 不碰 R2，放进一个空的本地更新源，只为跑一遍脚本：它要发布的就是 artifact `macos-updates`。
 - `publish` 只取名字以 `dist-` 开头的 artifact：构建 job 的未签名 bundle（`flatpak-build-*`）、macOS 的更新包
   （`macos-updates`）和 Windows 的构建（`windows-build-*`）不会混进 release。
 - **增量包的旧版本**：`macos` job 构建前，从 R2 上的 `macos/` 拉下所有 `*-aarch64.app.zip`（更新源只留三个），
   交给 `CATMAIL_DELTA_FROM`。挑哪几个由更新源留几个决定，只在 `update-macos-feed.sh` 里。
-- **release notes** 在 `version` job 推完标签后用 GitHub 的 generate-notes 生成一次，同一份既是 release
-  页面的说明，也嵌进 appcast，在 Sparkle 的更新窗口里显示。`macos` job 生成 appcast
-  时就要用，`publish` 在它之后才跑，所以放在 `version` job；generate-notes 要写权限，而 `macos` job 拿着签名的
-  secrets，不给它写权限。
-- release 不是 draft 也不是 prerelease，并标成 latest：README 的下载链接 `releases/latest` 指向它。
+- **release notes** 是手写的：发布前写在 `CHANGELOG.md` 的 `## Unreleased` 下（Markdown，到下一个 `## `
+  标题为止）。`version` job 在推送之前取出来，同一份既是 release 页面的说明，也嵌进 macOS 的 appcast 和
+  Windows 的更新源，在更新窗口里显示；Flatpak 的元数据构建时从 changelog 转成 AppStream 的标记，GNOME
+  Software 显示。`Unreleased` 下是空的就在推送前失败，什么都不留下：发布总要有说明。
+  不用 GitHub 的 generate-notes：它列的是这期间所有 PR 的标题，大半是 CI、文档、重构这些和用户无关的。
+- **changelog 的格式**由 `packaging/release-notes.py` 一处解析和检查（本地也能跑）：第一节是 `Unreleased`，
+  之后是 `## X.Y.Z - YYYY-MM-DD`，新的在前；最新的版本就是工作区的版本。AppStream 只有段落、列表和其中的
+  `<em>`、`<code>`，所以说明只能用段落、一层 `- ` 列表、行内代码、强调和链接（只留文字）；标题、引用、
+  代码块、嵌套列表、`*`/数字列表这些，脚本报错，而不是让 GNOME Software 原样显示 Markdown。`version` job
+  每次运行都先 `check`，改了 `CHANGELOG.md` 的 PR 也会跑这个 workflow（只检查，不构建），所以写错的格式在
+  写它的 PR 里就失败，而不是等到发布。
+- 说明经 `version` job 的输出传给 `macos`、`windows-feed` 和 `publish`：三个 job 拿到的是同一份。
+- release 不是 draft 也不是 prerelease，并标成 latest：网站下载页的链接 `releases/latest` 指向它。
 - 全在一次运行里：用 GITHUB_TOKEN 推的标签不会触发别的 workflow，所以不能靠"推标签触发构建"。也就没有
   按标签触发的入口，手动推的标签不会发布。
 - 先打标签再构建，包是从发布的那个提交构建的，日志里的 commit 就是它，不带 `-dirty`。代价是构建失败时
@@ -401,3 +413,38 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   macOS 的包照样签名、公证，也出更新包、增量包和 appcast（下载地址是 R2 上的更新源，没发布时那里没有），
   用来在发布前看 appcast 对不对；配合 `CATMAIL_UPDATE_FEED` 试升级时，把 artifact `macos-updates` 放到那个更新源，
   appcast 里的下载地址换成它的（EdDSA 签名是包的，换地址不影响）。本地没有签名身份时，要一个能分发的包就用它。
+
+## 网站
+
+`website/`：项目网站，首页、下载、安装指南、使用指南、隐私政策和使用条款（#448），部署在 `https://catmail.yangkx.net/`。
+Google 的受限权限审核要求首页和隐私政策放在已验证的域名下（见 [OAuth 登录](oauth.md#google)），所以英文是主语言，
+放在根路径；简体中文、繁体中文和日语翻译分别放在 `/zh-cn/`、`/zh-tw/`、`/ja/` 下，与英文不一致时以英文为准。
+安装和使用说明只写在网站上（使用指南：设置、主题、快捷键、命令行、AI 智能体、数据存放位置、常见问题），README 的“使用”一节只放
+链接，免得两份越写越不一样。改了这些说明里写到的行为（界面上的名称、命令的选项），同一个 PR 里改网站。
+
+- **Astro + Starlight**，不用 nsh 的 web 目标：nsh 打出的是单页应用，HTML 是空的，下载 wasm 后由引擎在浏览器里
+  生成 DOM，搜索引擎看不到正文，关掉 JS 就是空白页。Starlight 自带文档侧栏、Pagefind 站内搜索、多语言和 sitemap。
+  页面都是 `website/src/content/docs/` 下的 Markdown/MDX，首页用 Starlight 的 `splash` 模板并覆写了页头、Hero、页脚
+  和两个下拉菜单（主题、语言）；分页用 Starlight 自己的，只在 `theme.css` 里改样式。文字都按语言放在内容里，组件只管排版：
+  首页和下载页的文案是各语言 `index.mdx` / `download.mdx` 的 frontmatter（`landing`、`downloads`，结构在
+  `content.config.ts` 里校验），导航、页脚这些界面文字在 `src/content/i18n/<lang>.json`（Starlight 的 UI 翻译，
+  用 `Astro.locals.t` 取）。语言列表只在 `src/lib/locales.mjs` 一处，`astro.config.mjs` 和语言菜单都读它。图标直接读
+  `catmail-frontend/assets/app-icon/`（`catmail-light.svg` / `catmail-dark.svg` 随页面主题切换，`public/favicon.svg` 指向 `catmail.svg`），不另存副本；视觉配色从应用图标的暖白信封、橘色猫爪与深松石色派生（`theme.css`）。
+- **和更新源共用主机名**：`catmail.yangkx.net` 绑在 R2 bucket `catmail` 上，已经发布的版本会一直从
+  `/flatpak/`、`/macos/`、`/windows/` 取更新，这三个路径要一直由 R2 提供。网站是一个只有静态资源的 Worker
+  （`catmail-website`，`wrangler.jsonc`），路由在 Cloudflare 控制台里手动配：这三个路径各一条不挂 Worker 的路由，
+  其余（`catmail.yangkx.net/*`）指向网站。Pages 的自定义域名要占用整个主机名，所以不用 Pages。
+- **部署不碰路由**：`wrangler.jsonc` 里不写 `routes`，wrangler 只发布配置里列出的路由，控制台里配的不会被改掉或删掉。
+  部署的 token 只有账户的 Workers Scripts 编辑权限，没有 zone 的权限，改不了路由和缓存规则。
+  `workers_dev` 开着：部署后先在 workers.dev 的地址上看。
+- **CI**（`.github/workflows/website.yml`）：一个 job，`npm audit`、`astro check`、构建；在 main 上接着用 `website`
+  environment 里的 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 执行 `wrangler deploy`，不再另开 job 重装依赖。
+- **依赖**：npm，`package-lock.json` 锁定版本，Dependabot 每周检查（`cargo deny` 管不到它们）。`overrides` 把 wrangler 的
+  miniflare 锁定的 `ws` 升到修复了 GHSA-37g9-w4hg-h9qr 的 8.23.1；miniflare 自己升级后去掉。
+- `public/.well-known/microsoft-identity-association.json`：Entra 应用注册的发布者域名（`catmail.yangkx.net`）的验证文件，
+  列着 `catmail-core` 的 `MICROSOFT_CLIENT_ID`，换 client id 时一起改（见 [OAuth 登录](oauth.md#microsoft)）。
+- **给搜索引擎和链接预览的**：
+  - 各语言首页在 frontmatter 的 `head` 里写自己的 `<title>`：Starlight 的标题是“页面标题 | 站名”，首页就成了 `catmail | catmail`。
+  - `src/routeData.ts`（Starlight 的 `routeMiddleware`）给每页加分享图：取该语言首页截图的上方，用 `getImage` 裁成 1200×630，截图换了就跟着换，不另存图片。在首页上它还把 `og:title` 换成首页的标题，并加上 `SoftwareApplication` 的结构化数据。
+  - `public/robots.txt` 指向站点地图。没有它时，Cloudflare 提供的是它托管的那份：只有一段内容信号的说明，全是注释。
+- 下载页只链接 `releases/latest`，不显示版本号：最新版本在 GitHub 上看（#448 第 3 步决定不做）。

@@ -83,9 +83,20 @@ secret 带上它（见 [打包](packaging.md#发布)）；本地构建要用 Goo
 
 - `https://mail.google.com/` 是**受限权限**，IMAP / SMTP 只能用它，所以必须过受限权限审核：首页和隐私政策
   放在已验证的域名下、说明用途、提交演示视频。
-- **年度安全评估（CASA）**：Google 的受限权限文档把它限定在"能从第三方服务器或经第三方服务器访问数据"的
-  应用。catmail 的邮件只在用户自己的设备上，没有我们的服务器，按这个说法应该免评估；以审核时 Google 的
-  结论为准。
+- **年度安全评估（CASA）**：按 2026-12 时 Google 的帮助页面（Restricted Scopes、Security Assessment、验证 FAQ），
+  申请受限权限的应用每年都要评估，没有"数据只在本机"或桌面应用的豁免（以前写的"只限能从第三方服务器访问数据
+  的应用"，现在的页面里找不到）。等级按数据的敏感度、用户数和 Google 内部的风险指标定，Tier 2 可以自己扫描。
+  按要评估来准备，以 Google Trust and Safety 联系时的结论为准。
+- **MCP**：Google Workspace User Data and Developer Policy 把 MCP 写进了适用范围，要求用户确认 agent 的工具调用
+  （"granularly require users to confirm the MCP, tool, skill, or other agentic behavior invocation"，没说是每次
+  调用还是一次），并要求防提示注入（Model Armor 或别的防护）。Limited Use 只允许为界面上显著可见、经用户同意的
+  功能向第三方传输数据。
+  - 立场：MCP 对经 Google 登录的账户同样开放，不另设限制。邮件是用户自己的，同步到本机后交给哪个 agent 由用户
+    决定；MCP 默认关闭，令牌由用户创建，按层级和账户限定，发信在 agent 的客户端里逐封确认（`send_unasked`
+    要用户专门创建），正文作为数据而不是指令交给 agent（见 [MCP / 不可信的内容](mcp.md#不可信的内容)）。
+    这对应 Limited Use 里"用户发起、经用户同意"的传输。
+  - 审核时如实说明并在演示视频里展示（创建令牌、选层级和账户、发信确认），网站的隐私政策写的也是这一套。
+    Google 若要求读信等调用也逐次确认，再只对 Google 账户加上，不预先做。
 - **审核通过之前**：发布状态只能是"测试"，最多 100 个测试用户，refresh token 7 天就失效。发布的包照样
   带着 Google 的登录按钮，测试用户以外的人点了会被 Google 的页面拦下。代码不等审核，和 Microsoft 一起做完、
   一起测。
@@ -418,7 +429,7 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 ## 发布
 
 - **Microsoft**：Entra 的发布者验证，不然很多 Microsoft 365 租户要管理员同意（见[应用注册 / Microsoft](#microsoft)）。
-- **Google**：受限权限审核（首页和隐私政策、用途说明、演示视频；年度安全评估可能免，见
+- **Google**：受限权限审核（首页和隐私政策、用途说明、演示视频，含 MCP；年度安全评估按要做准备，见
   [应用注册 / Google](#google)）。通过前发布的包里 Google 登录只对测试用户有效，refresh token 7 天失效。
 - 发布前用真实的 Outlook.com、Microsoft 365、Gmail、Workspace 账户各走一遍：添加、同步、发信、重新登录。
 

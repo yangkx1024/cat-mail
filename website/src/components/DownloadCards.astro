@@ -1,0 +1,200 @@
+---
+import { Code } from '@astrojs/starlight/components';
+
+// The download page's cards. Their copy is the page's `downloads` frontmatter (see
+// content.config.ts), so each language's text lives in its own download.mdx.
+const { downloads } = Astro.locals.starlightRoute.entry.data;
+if (!downloads) throw new Error('<DownloadCards /> needs `downloads` in the page frontmatter');
+const releasesUrl = 'https://github.com/yangkx1024/cat-mail/releases/latest';
+---
+
+<div class="cm-dl-wrap not-content">
+	<div class="cm-dl-banner">
+		<p class="cm-dl-meta">{downloads.intro}</p>
+		<a href={releasesUrl} class="cm-btn cm-btn-primary" target="_blank" rel="noopener noreferrer">
+			{downloads.releases}
+			<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+		</a>
+	</div>
+
+	<div class="cm-dl-grid">
+		{
+			downloads.platforms.map((p) => (
+				<section class="cm-dl-card" id={p.id}>
+					<div class="cm-dl-head">
+						<h2>{p.name}</h2>
+						<span class="cm-dl-badge">{p.badge}</span>
+					</div>
+					<p class="cm-dl-summary">{p.summary}</p>
+					{p.command && <Code code={p.command} lang="sh" />}
+					{p.file && (
+						<div class="cm-dl-file">
+							<code>{p.file}</code>
+						</div>
+					)}
+					<p class="cm-dl-cli">{p.cli.label}<code>{p.cli.file}</code></p>
+					<div class="cm-dl-links">
+						<a href={releasesUrl} class="cm-dl-action" target="_blank" rel="noopener noreferrer">
+							{downloads.fromReleases}
+						</a>
+						<a href={p.guide.link} class="cm-dl-guide">
+							{p.guide.text} →
+						</a>
+					</div>
+				</section>
+			))
+		}
+	</div>
+</div>
+
+<style>
+	.cm-dl-banner {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem 1.5rem;
+		padding: 1.15rem 1.35rem;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		margin-bottom: 1.5rem;
+	}
+
+	.cm-dl-meta {
+		margin: 0 !important;
+		flex: 1 1 18rem;
+		font-size: 0.925rem;
+		line-height: 1.55;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.6rem 1.1rem;
+		border-radius: 9px;
+		font-size: 0.875rem;
+		font-weight: 600;
+		text-decoration: none !important;
+		white-space: nowrap;
+		transition: background-color 0.15s ease;
+	}
+
+	.cm-btn-primary {
+		background: var(--cm-accent);
+		color: var(--sl-color-text-invert) !important;
+	}
+
+	.cm-btn-primary:hover {
+		background: var(--cm-accent-hover);
+	}
+
+	.cm-dl-grid {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		margin-bottom: 1.75rem;
+	}
+
+	.cm-dl-card {
+		padding: 1.35rem 1.45rem;
+		border-radius: var(--cm-radius-lg);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+	}
+
+	.cm-dl-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+
+	.cm-dl-head h2 {
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		font-size: 1.25rem !important;
+		font-weight: 650 !important;
+		color: var(--sl-color-white);
+	}
+
+	.cm-dl-badge {
+		font-size: 0.75rem;
+		padding: 0.18rem 0.55rem;
+		border-radius: 999px;
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-dl-summary {
+		margin: 0 !important;
+		font-size: 0.925rem;
+		color: var(--sl-color-text);
+	}
+
+	.cm-dl-file {
+		padding: 0.65rem 0.85rem;
+		border-radius: var(--cm-radius-sm);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		overflow-x: auto;
+	}
+
+	.cm-dl-file code {
+		background: transparent !important;
+		border: none !important;
+		padding: 0 !important;
+		font-size: 0.82rem;
+		white-space: nowrap;
+		color: var(--sl-color-white);
+	}
+
+	.cm-dl-cli {
+		margin: 0 !important;
+		font-size: 0.825rem;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-dl-cli code {
+		font-size: 0.95em;
+		overflow-wrap: anywhere;
+	}
+
+	.cm-dl-links {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.85rem 1.25rem;
+		margin-top: 0.25rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--sl-color-hairline);
+		font-size: 0.875rem;
+	}
+
+	.cm-dl-action {
+		font-weight: 600;
+		color: var(--sl-color-text-accent);
+		text-decoration: none;
+	}
+
+	.cm-dl-action:hover {
+		text-decoration: underline;
+	}
+
+	.cm-dl-guide {
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+	}
+
+	.cm-dl-guide:hover {
+		color: var(--sl-color-white);
+	}
+</style>

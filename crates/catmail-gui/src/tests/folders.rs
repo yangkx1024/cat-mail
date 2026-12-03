@@ -88,3 +88,12 @@ fn accounts_and_folders_fold_and_unfold() {
     app.press("label:Expand alice@example.com").unwrap();
     app.wait_for_within("2026", WAIT).unwrap();
 }
+
+/// The line beside the settings button is there only while it says something: an empty
+/// one showed an empty tooltip under the pointer.
+#[test]
+fn the_sidebar_has_no_empty_note() {
+    let mail = TestMail::start();
+    let (desktop, _main) = mail.open();
+    assert_eq!(desktop.app.screen().count("id:sidebar-note"), Ok(0));
+}

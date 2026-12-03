@@ -3,8 +3,7 @@
 跨平台邮件客户端（Linux、macOS、Windows；Windows 的图形界面还没有安装包）。核心是一个与 UI 无关的邮件引擎，对外只暴露
 `MailClient` 门面；CLI 与 GUI 是平级的两个前端。
 
-本文只讲整体结构和贯穿各子系统的设计决定，实现细节见[子系统文档](#子系统)。项目范围、里程碑
-与进度见 [README](../README.md)。
+本文只讲整体结构和贯穿各子系统的设计决定，实现细节见[子系统文档](#子系统)。项目简介见 [README](../README.md)（[中文](../README.zh-CN.md)）。
 
 ## 分层
 
@@ -218,7 +217,7 @@ runtime 上（`runtime`）和自己发现睡眠（`sleep`）。上面是各项�
 | [MCP](architecture/mcp.md) | 经 MCP 把能力交给 AI agent：GUI 或 `catmail serve` 托管、只听本机的 HTTP 加 Tailscale、令牌与权限层级、限额、草稿上传与发信确认 |
 | [日志](architecture/logging.md) | stderr 与数据目录里的日志文件、谁能写、记什么、轮转 |
 | [测试](architecture/testing.md) | 假 IMAP / SMTP 服务器、真实 Dovecot 与 mailpit、GUI 的测试 |
-| [打包](architecture/packaging.md) | Linux（CLI 的 tarball、图形界面的 Flatpak 打包与权限）、macOS（磁盘映像、签名与公证）、发布流程 |
+| [打包](architecture/packaging.md) | Linux（CLI 的 tarball、图形界面的 Flatpak 打包与权限）、macOS（磁盘映像、签名与公证）、发布流程、项目网站 |
 
 ## 数据目录
 

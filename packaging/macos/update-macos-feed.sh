@@ -12,7 +12,9 @@
 # the deltas the appcast lists; older ones are deleted.
 #
 # --check checks the published feed through the CDN, as installed apps read it: the
-# appcast is <feed>'s, and each update it lists is served whole.
+# appcast is <feed>'s, and each update it lists is served whole and with a Content-Type
+# (without one, macOS names the download "Unknown", and Sparkle, which picks how to
+# unpack an update by its extension, can't unpack a delta).
 #
 # Needs bash 4, GNU find (CI runs it on Linux) and curl.
 set -euo pipefail
@@ -61,9 +63,11 @@ if [[ ${1:-} == --check ]]; then
   curl -fsSL --retry 3 -o "$work/appcast.xml" "$feed_url"
   cmp -s "$work/appcast.xml" "$appcast" || die "$feed_url isn't the appcast in $2"
   while read -r name; do
-    length=$(curl -fsSIL --retry 3 "$url$name" | tr -d '\r' |
-      awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')
+    headers=$(curl -fsSIL --retry 3 "$url$name" | tr -d '\r')
+    length=$(awk 'tolower($1) == "content-length:" { n = $2 } END { print n }' <<< "$headers")
+    type=$(awk 'tolower($1) == "content-type:" { t = $2 } END { print t }' <<< "$headers")
     [[ $length == "$(wc -c < "$2/$name")" ]] || die "$url$name isn't served whole"
+    [[ -n $type ]] || die "$url$name is served without a Content-Type"
   done <<< "$listed"
   version=$(sed -n 's/.*<sparkle:version>\(.*\)<\/sparkle:version>.*/\1/p' "$appcast" | head -n 1)
   echo "$feed_url offers $version"

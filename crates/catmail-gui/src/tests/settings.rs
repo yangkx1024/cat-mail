@@ -1,7 +1,7 @@
 //! The settings, and running on without a window.
 
 use catmail_frontend::i18n::{Language, Locale};
-use catmail_frontend::settings::{Appearance, DEFAULT_TEXT_SIZE};
+use catmail_frontend::settings::Appearance;
 use catmail_frontend::system::tray::Command;
 
 use super::{TestMail, WAIT, wait_until};
@@ -21,20 +21,6 @@ fn settings_change_the_appearance() {
     app.press("label:Light").unwrap();
     wait_until("the settings are light", || {
         shell::settings().appearance == Appearance::Light
-    });
-}
-
-#[test]
-fn the_text_size_keys_step_it_and_put_it_back() {
-    let mail = TestMail::start();
-    let (mut desktop, _main) = mail.open();
-    desktop.app.press_key("mod+=").unwrap();
-    wait_until("the text is larger", || {
-        shell::settings().text_size > DEFAULT_TEXT_SIZE
-    });
-    desktop.app.press_key("mod+0").unwrap();
-    wait_until("the text is as it was", || {
-        shell::settings().text_size == DEFAULT_TEXT_SIZE
     });
 }
 
@@ -90,6 +76,29 @@ fn renames_an_address_from_the_settings() {
     app.wait_for_gone(field, WAIT).unwrap();
     app.wait_for_within("Alice Liddell <alice@example.com>", WAIT)
         .unwrap();
+}
+
+/// About says which build runs, and opens the repository.
+#[test]
+fn about_shows_the_version_and_opens_the_repository() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("About").unwrap();
+    let version = match catmail_core::commit() {
+        Some(commit) => format!("Version {} ({commit})", env!("CARGO_PKG_VERSION")),
+        None => format!("Version {}", env!("CARGO_PKG_VERSION")),
+    };
+    app.wait_for_within(&version, WAIT).unwrap();
+    app.press("github.com/yangkx1024/cat-mail").unwrap();
+    app.wait_until("the repository opened", WAIT, |screen| {
+        screen
+            .opened_urls()
+            .iter()
+            .any(|url| url == env!("CARGO_PKG_REPOSITORY"))
+    })
+    .unwrap();
 }
 
 #[test]

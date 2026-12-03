@@ -503,6 +503,11 @@ Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`
     启动，没有启动事件；于是"没人打开、登录项开着"也算登录时的启动。从 shell 直接运行 bundle 里的二进制、登录项
     又开着时，因此也不开窗口，再启动一次就开。
   - Finder、Dock、`open` 打开的：不是。
+  - Sparkle 装好更新后重启的应用也没人打开，登录项开着时会被当成登录时的启动，不开窗口（v0.1.1 实测，#402）。
+    所以 Sparkle 重启前（`updaterWillRelaunchApplication:`）在 user defaults 里记下应用当时有没有窗口（看
+    activation policy：有窗口时是 regular，常驻时是 accessory）和时间，下次启动先读它、读完删掉：两分钟内的
+    才算，按它开窗口或继续常驻，不再看 Apple Event。重启没成功留下的旧记录不影响以后的启动。日志记
+    `relaunching into the update window=…` 和 `relaunched into the update window=…`。
   - 日志记一行 `launched opened=… at_login=…`。⚠️ 还没在真的登录上确认过哪一种。
 - **Linux**：XDG autostart 文件 `$XDG_CONFIG_HOME/autostart/net.yangkx.catmail.desktop`，GNOME、KDE 等桌面
   在登录时启动它，并列在自己的自启动设置里。`Exec` 带 `--background`，所以不用像 macOS 那样判断是不是登录时的

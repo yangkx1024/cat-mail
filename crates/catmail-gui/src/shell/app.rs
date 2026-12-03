@@ -226,9 +226,7 @@ pub(super) fn Catmail() -> impl IntoElement {
     view()
 }
 
-/// Gives every window the settings' theme and appearance. ⚠️ Not their text size: nsh
-/// has it on an embedded view only (`AppView::set_font_scale`), and `run_app` hands the
-/// app none.
+/// Gives every window the settings' theme and appearance.
 pub(super) fn restyle() {
     let settings = settings();
     set_color_scheme(appearance(&settings));

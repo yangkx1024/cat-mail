@@ -126,7 +126,7 @@ fn mailbox(w: Window) -> impl IntoElement {
         }
     });
     compose::bind_keys(w);
-    settings::bind_keys(w, true);
+    settings::bind_keys(w);
     on_key("mod+shift+n", move |_| accounts::sync(w));
     on_key("F5", move |_| accounts::sync(w));
     on_key("mod+f", move |_| list::focus_search(w));
