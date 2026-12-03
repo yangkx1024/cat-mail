@@ -86,6 +86,8 @@ export default defineConfig({
 			},
 			// Pages are short: no "On this page" column beside them.
 			tableOfContents: false,
+			// The link previews' picture and the home pages' title and structured data.
+			routeMiddleware: './src/routeData.ts',
 			customCss: ['./src/styles/theme.css'],
 		}),
 	],
