@@ -7,6 +7,9 @@ can show.
 
 ## Unreleased
 
+- With a dark theme, mail with a few dark styles of its own is now recolored like other
+  mail: its text was left near-black on the dark page, hard to read.
+
 ## 0.1.2 - 2026-12-03
 
 - Settings has an About section: the version, with the commit it was built from, and a
