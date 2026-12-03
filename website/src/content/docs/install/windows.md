@@ -16,7 +16,7 @@ Because the installer isn't code-signed yet, Windows SmartScreen may show a warn
 
 ### Updates
 
-When a new version is out, catmail lets you know, downloads the update in the background, and applies it when you restart the app.
+When a new version is out, catmail lets you know. Click **Install update** to download it, then **Restart to update**.
 
 ## Command line
 

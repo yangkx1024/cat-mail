@@ -21,7 +21,7 @@ You can also download `catmail-<version>-<arch>.flatpak` from [GitHub Releases](
 
 ### Updates
 
-catmail updates through `flatpak update` and your software center. When a new version comes out, the app also notifies you and lets you update and restart in one click.
+catmail updates through `flatpak update` and your software center. When a new version comes out, the app also lets you know: click **Install update**, then **Restart to update**.
 
 ### Command line inside Flatpak
 

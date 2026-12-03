@@ -23,7 +23,8 @@ const data = {
 				badge: 'x86_64 · ARM64',
 				summary: 'Install with Flatpak. Updates automatically and includes the command line.',
 				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliNote: 'Standalone CLI: catmail-<version>-<arch>-linux.tar.gz',
+				cliLabel: 'Standalone CLI: ',
+				cliFile: 'catmail-<version>-<arch>-linux.tar.gz',
 				guideLabel: 'Linux install guide',
 				guideHref: '/install/linux/',
 			},
@@ -33,7 +34,8 @@ const data = {
 				badge: 'Apple silicon · macOS 12+',
 				summary: 'Signed and notarized by Apple. Drag to Applications and it updates itself.',
 				artifact: 'catmail-<version>-aarch64.dmg',
-				cliNote: 'CLI: catmail-<version>-aarch64-macos.tar.gz',
+				cliLabel: 'CLI: ',
+				cliFile: 'catmail-<version>-aarch64-macos.tar.gz',
 				guideLabel: 'macOS install guide',
 				guideHref: '/install/macos/',
 			},
@@ -43,7 +45,8 @@ const data = {
 				badge: 'x64 · ARM64 · Windows 10+',
 				summary: 'Installs for your user without admin rights, and updates itself.',
 				artifact: 'catmail-<version>-x86_64-setup.exe / aarch64-setup.exe',
-				cliNote: 'CLI: catmail-<version>-<arch>-windows.zip',
+				cliLabel: 'CLI: ',
+				cliFile: 'catmail-<version>-<arch>-windows.zip',
 				guideLabel: 'Windows install guide',
 				guideHref: '/install/windows/',
 			},
@@ -62,7 +65,8 @@ const data = {
 				badge: 'x86_64 · ARM64',
 				summary: '通过 Flatpak 安装，自动更新，自带命令行。',
 				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliNote: '独立命令行：catmail-<版本>-<架构>-linux.tar.gz',
+				cliLabel: '独立命令行：',
+				cliFile: 'catmail-<版本>-<架构>-linux.tar.gz',
 				guideLabel: '查看 Linux 安装说明',
 				guideHref: `${prefix}/install/linux/`,
 			},
@@ -72,7 +76,8 @@ const data = {
 				badge: 'Apple 芯片 · macOS 12+',
 				summary: '已通过 Apple 签名和公证，拖进“应用程序”即可，支持自动更新。',
 				artifact: 'catmail-<版本>-aarch64.dmg',
-				cliNote: '命令行：catmail-<版本>-aarch64-macos.tar.gz',
+				cliLabel: '命令行：',
+				cliFile: 'catmail-<版本>-aarch64-macos.tar.gz',
 				guideLabel: '查看 macOS 安装说明',
 				guideHref: `${prefix}/install/macos/`,
 			},
@@ -82,7 +87,8 @@ const data = {
 				badge: 'x64 · ARM64 · Windows 10+',
 				summary: '直接安装到当前用户，无需管理员权限，支持自动更新。',
 				artifact: 'catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe',
-				cliNote: '命令行：catmail-<版本>-<架构>-windows.zip',
+				cliLabel: '命令行：',
+				cliFile: 'catmail-<版本>-<架构>-windows.zip',
 				guideLabel: '查看 Windows 安装说明',
 				guideHref: `${prefix}/install/windows/`,
 			},
@@ -101,7 +107,8 @@ const data = {
 				badge: 'x86_64 · ARM64',
 				summary: '透過 Flatpak 安裝，自動更新，內建命令列工具。',
 				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliNote: '獨立命令列：catmail-<版本>-<架構>-linux.tar.gz',
+				cliLabel: '獨立命令列：',
+				cliFile: 'catmail-<版本>-<架構>-linux.tar.gz',
 				guideLabel: '查看 Linux 安裝說明',
 				guideHref: `${prefix}/install/linux/`,
 			},
@@ -111,7 +118,8 @@ const data = {
 				badge: 'Apple 晶片 · macOS 12+',
 				summary: '已通過 Apple 簽章與公證，拖進「應用程式」即可，支援自動更新。',
 				artifact: 'catmail-<版本>-aarch64.dmg',
-				cliNote: '命令列：catmail-<版本>-aarch64-macos.tar.gz',
+				cliLabel: '命令列：',
+				cliFile: 'catmail-<版本>-aarch64-macos.tar.gz',
 				guideLabel: '查看 macOS 安裝說明',
 				guideHref: `${prefix}/install/macos/`,
 			},
@@ -121,7 +129,8 @@ const data = {
 				badge: 'x64 · ARM64 · Windows 10+',
 				summary: '直接安裝至目前使用者，不需管理員權限，支援自動更新。',
 				artifact: 'catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe',
-				cliNote: '命令列：catmail-<版本>-<架構>-windows.zip',
+				cliLabel: '命令列：',
+				cliFile: 'catmail-<版本>-<架構>-windows.zip',
 				guideLabel: '查看 Windows 安裝說明',
 				guideHref: `${prefix}/install/windows/`,
 			},
@@ -140,7 +149,8 @@ const data = {
 				badge: 'x86_64 · ARM64',
 				summary: 'Flatpak でインストール。自動更新に対応し、コマンドラインも同梱されています。',
 				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
-				cliNote: '単体 CLI：catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz',
+				cliLabel: '単体 CLI：',
+				cliFile: 'catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz',
 				guideLabel: 'Linux インストールガイド',
 				guideHref: `${prefix}/install/linux/`,
 			},
@@ -150,7 +160,8 @@ const data = {
 				badge: 'Apple シリコン · macOS 12+',
 				summary: 'Apple の署名・公証済み。「アプリケーション」にドラッグするだけで使え、自動更新されます。',
 				artifact: 'catmail-<バージョン>-aarch64.dmg',
-				cliNote: 'CLI：catmail-<バージョン>-aarch64-macos.tar.gz',
+				cliLabel: 'CLI：',
+				cliFile: 'catmail-<バージョン>-aarch64-macos.tar.gz',
 				guideLabel: 'macOS インストールガイド',
 				guideHref: `${prefix}/install/macos/`,
 			},
@@ -160,7 +171,8 @@ const data = {
 				badge: 'x64 · ARM64 · Windows 10+',
 				summary: '管理者権限なしでユーザー向けにインストールでき、自動で更新されます。',
 				artifact: 'catmail-<バージョン>-x86_64-setup.exe / aarch64-setup.exe',
-				cliNote: 'CLI：catmail-<バージョン>-<アーキテクチャ>-windows.zip',
+				cliLabel: 'CLI：',
+				cliFile: 'catmail-<バージョン>-<アーキテクチャ>-windows.zip',
 				guideLabel: 'Windows インストールガイド',
 				guideHref: `${prefix}/install/windows/`,
 			},
@@ -206,7 +218,7 @@ const data = {
 							<code>{p.artifact}</code>
 						</div>
 					)}
-					<p class="cm-dl-cli">{p.cliNote}</p>
+					<p class="cm-dl-cli">{p.cliLabel}<code>{p.cliFile}</code></p>
 					<div class="cm-dl-links">
 						<a href={releasesUrl} class="cm-dl-action" target="_blank" rel="noopener noreferrer">
 							{data.downloadRelease}
@@ -320,7 +332,6 @@ const data = {
 	}
 
 	.cm-dl-badge {
-		font-family: var(--sl-font-mono);
 		font-size: 0.75rem;
 		padding: 0.18rem 0.55rem;
 		border-radius: 999px;
@@ -400,8 +411,12 @@ const data = {
 	.cm-dl-cli {
 		margin: 0 !important;
 		font-size: 0.825rem;
-		font-family: var(--sl-font-mono);
 		color: var(--cm-ink-muted);
+	}
+
+	.cm-dl-cli code {
+		font-size: 0.95em;
+		overflow-wrap: anywhere;
 	}
 
 	.cm-dl-links {

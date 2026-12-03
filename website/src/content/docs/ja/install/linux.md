@@ -21,7 +21,7 @@ flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.fla
 
 ### アップデート
 
-`flatpak update` やソフトウェアセンターから自動で更新されます。新しいバージョンが出たときはアプリ内にも通知が届き、ワンクリックで更新・再起動できます。
+`flatpak update` やソフトウェアセンターから自動で更新されます。新しいバージョンが出たときはアプリ内にも通知が届き、**アップデートをインストール**、**再起動してアップデート** の順に押すと更新できます。
 
 ### Flatpak 内のコマンドライン
 

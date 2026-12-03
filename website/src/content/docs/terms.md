@@ -21,7 +21,7 @@ There are no catmail accounts and no catmail mail servers. You are responsible f
 
 ## Third-party services
 
-catmail connects directly from your device to the mail providers you add (such as Google, Microsoft, iCloud, QQ Mail, NetEase Mail, or your own IMAP/SMTP servers) and, if you configure one, to an AI assistant of your choice. Your use of those services is governed by their own terms and policies, not by catmail.
+catmail connects directly from your device to the mail providers you add (such as Google, Microsoft, iCloud, QQ Mail, NetEase Mail, or your own IMAP/SMTP servers). An AI assistant you allow connects to catmail on your device, not the other way round. Your use of those services is governed by their own terms and policies, not by catmail. The [Privacy policy](/privacy/) lists everything catmail connects to.
 
 ## Updates and this website
 
@@ -29,7 +29,7 @@ Desktop builds may check `catmail.yangkx.net` for updates as described in the [P
 
 ## No warranty and limitation of liability
 
-As stated in the Apache 2.0 and MIT licenses, catmail and this website are provided **"as is"**, without warranty of any kind, express or implied. To the maximum extent permitted by law, the catmail authors and contributors are not liable for any data loss, missed or unintended messages, or other damages arising from using the software or website.
+catmail is provided **"as is"**, without warranty of any kind, express or implied, as its Apache 2.0 and MIT licenses state. This website is provided the same way. To the maximum extent permitted by law, the catmail authors and contributors are not liable for any data loss, missed or unintended messages, or other damages arising from using the software or website.
 
 ## Privacy
 

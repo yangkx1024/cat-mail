@@ -128,20 +128,27 @@ html {
 	text-rendering: optimizeLegibility;
 }
 
-/* Prefer CJK typography on CJK pages so localized punctuation renders with proper width */
+/* Prefer CJK typography on CJK pages so localized punctuation renders with proper width. In
+   code, CJK falls back to the sans fonts: a CJK monospace face spaces the characters apart. */
 html[lang='zh-CN'] {
 	--sl-font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
 		'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', 'Noto Sans', sans-serif;
+	--sl-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas,
+		'Liberation Mono', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace;
 }
 
 html[lang='zh-TW'] {
 	--sl-font: -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Hiragino Sans CNS',
 		'Microsoft JhengHei', 'Noto Sans CJK TC', 'Segoe UI', 'Noto Sans', sans-serif;
+	--sl-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas,
+		'Liberation Mono', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans CJK TC', monospace;
 }
 
 html[lang='ja'] {
 	--sl-font: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN',
 		'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Segoe UI', 'Noto Sans', sans-serif;
+	--sl-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas,
+		'Liberation Mono', 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP', monospace;
 }
 
 /* Wider container on landing page */

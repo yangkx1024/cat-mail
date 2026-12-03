@@ -39,7 +39,7 @@ const content = {
 			{
 				icon: 'mcp',
 				title: 'Connect AI assistants',
-				body: 'Let an AI assistant read, organize or draft mail on your computer. Off by default, limited to the accounts and actions you allow, and asks before sending.',
+				body: 'Let an AI assistant read, organize or draft mail on your computer. Off by default, limited to the accounts and actions you allow, and by default asks before sending.',
 			},
 		],
 		sections: {
@@ -59,7 +59,7 @@ const content = {
 				{ k: 'Runs on', v: 'This device only (127.0.0.1)' },
 				{ k: 'By default', v: 'Off until you turn it on' },
 				{ k: 'Permissions', v: 'Read, organize, draft, or send' },
-				{ k: 'Before sending', v: 'Asks you to confirm every email' },
+				{ k: 'Before sending', v: 'Asks you, unless you allow otherwise' },
 			],
 			ctaTitle: 'Get catmail',
 			ctaDesc: 'Available for Linux, macOS and Windows, with automatic updates.',
@@ -102,7 +102,7 @@ const content = {
 			{
 				icon: 'mcp',
 				title: '安心接入 AI 助手',
-				body: '支持把本机邮箱接给 AI 助手读信、整理或写草稿。默认关闭，你可以限定它能看哪些邮箱、能做什么，发信前也会先问你。',
+				body: '支持把本机邮箱接给 AI 助手读信、整理或写草稿。默认关闭，你可以限定它能看哪些邮箱、能做什么，发信前默认先问你。',
 			},
 		],
 		sections: {
@@ -120,7 +120,7 @@ const content = {
 				{ k: '运行范围', v: '仅限本机（127.0.0.1）' },
 				{ k: '默认状态', v: '关闭，手动开启后才生效' },
 				{ k: '权限控制', v: '只读 / 整理 / 写草稿 / 发信' },
-				{ k: '发信确认', v: '每封发出前先让你确认' },
+				{ k: '发信确认', v: '默认每封发出前先问你' },
 			],
 			ctaTitle: '下载 catmail',
 			ctaDesc: '支持 Linux、macOS 和 Windows，装好后自动更新。',
@@ -163,7 +163,7 @@ const content = {
 			{
 				icon: 'mcp',
 				title: '安心串接 AI 助手',
-				body: '可將本機信箱透過 MCP 接給 AI 助手讀信、整理或寫草稿。預設關閉，由你決定它能碰哪些帳號、能做什麼，寄出前也會先請你確認。',
+				body: '可將本機信箱透過 MCP 接給 AI 助手讀信、整理或寫草稿。預設關閉，由你決定它能碰哪些帳號、能做什麼，寄出前預設先請你確認。',
 			},
 		],
 		sections: {
@@ -181,7 +181,7 @@ const content = {
 				{ k: '執行範圍', v: '僅限本機（127.0.0.1）' },
 				{ k: '預設狀態', v: '關閉，手動開啟後才生效' },
 				{ k: '權限控制', v: '唯讀 / 整理 / 寫草稿 / 寄信' },
-				{ k: '寄信確認', v: '每封寄出前先請你確認' },
+				{ k: '寄信確認', v: '預設每封寄出前先請你確認' },
 			],
 			ctaTitle: '下載 catmail',
 			ctaDesc: '支援 Linux、macOS 與 Windows，裝好後自動更新。',
@@ -224,7 +224,7 @@ const content = {
 			{
 				icon: 'mcp',
 				title: 'AI アシスタントを安全に連携',
-				body: 'ローカルの MCP 経由で、AI にメールの検索・整理・下書き作成を任せられます。初期設定ではオフで、対象アカウントと権限を細かく制限でき、送信前には必ず確認します。',
+				body: 'ローカルの MCP 経由で、AI にメールの検索・整理・下書き作成を任せられます。初期設定ではオフで、対象アカウントと権限を細かく制限でき、送信前には標準で確認します。',
 			},
 		],
 		sections: {
@@ -236,13 +236,13 @@ const content = {
 			cliTitle: 'コマンドライン',
 			cliBody: 'ターミナルからメールの確認・検索・返信・アーカイブができ、スクリプトにも組み込めます。',
 			mcpTitle: 'AI アシスタント連携（MCP）',
-			mcpBody: '初期設定はオフで、有効にしてもこの端末内だけで動作します。アカウントと権限をトークンごとに指定でき、送信前には 1 通ずつ確認します。',
+			mcpBody: '初期設定はオフで、有効にしてもこの端末内だけで動作します。アカウントと権限をトークンごとに指定でき、送信前には標準で 1 通ずつ確認します。',
 			mcpBadge: 'ローカル MCP',
 			mcpRows: [
 				{ k: '動作範囲', v: 'この端末のみ（127.0.0.1）' },
 				{ k: '初期状態', v: 'オフ（手動で有効化）' },
 				{ k: '権限設定', v: '閲覧 / 整理 / 下書き / 送信' },
-				{ k: '送信前確認', v: '送信前に毎回内容を確認' },
+				{ k: '送信前確認', v: '標準で 1 通ずつ確認' },
 			],
 			ctaTitle: 'catmail をダウンロード',
 			ctaDesc: 'Linux、macOS、Windows に対応。インストール後は自動でアップデートされます。',
