@@ -34,7 +34,8 @@ fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("the shell's main thread is AppKit's")
 }
 
-/// Whether the launch was the login's, once the app has finished launching.
+/// Whether the launch asks for no window, once the app has finished launching: the
+/// login's, or Sparkle's relaunch of the app running on without one.
 static AT_LOGIN: AtomicBool = AtomicBool::new(false);
 
 /// Whether Sparkle's updater runs: the app menu has "Check for Updates…".
@@ -56,13 +57,16 @@ pub fn launching() {
 }
 
 /// While the launch's Apple Event is the current one, which says whether it was the
-/// login's: as AppKit tells its delegate, nsh's, that it has finished launching.
+/// login's: as AppKit tells its delegate, nsh's, that it has finished launching. Sparkle's
+/// relaunch into an update opens as the app was, with a window or without: nobody opens
+/// it, which would be taken for the login's launch while the login item is on.
 fn hear_launch_end() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
     let block = RcBlock::new(|_: NonNull<NSNotification>| {
-        AT_LOGIN.store(
-            catmail_frontend::system::autostart::launched_at_login(),
-            Ordering::SeqCst,
-        );
+        let no_window = match updater::relaunched() {
+            Some(window) => !window,
+            None => catmail_frontend::system::autostart::launched_at_login(),
+        };
+        AT_LOGIN.store(no_window, Ordering::SeqCst);
     });
     // SAFETY: the name is AppKit's constant, there is no object to match, and the block
     // only reads the current Apple Event and stores a flag. No queue: AppKit posts it on

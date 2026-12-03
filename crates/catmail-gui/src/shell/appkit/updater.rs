@@ -13,6 +13,7 @@
 //! docs/architecture/packaging.md.
 
 mod delegate;
+mod relaunch;
 mod reminders;
 
 use std::cell::Cell;
@@ -23,6 +24,7 @@ use objc2::{MainThreadMarker, msg_send};
 use objc2_foundation::{NSBundle, NSString, ns_string};
 
 use self::delegate::Delegate;
+pub use self::relaunch::relaunched;
 pub use self::reminders::came_back;
 use self::reminders::{REMINDER, Reminders};
 

@@ -90,9 +90,10 @@ define_class!(
             tracing::info!(version = %version(item), "installing the update");
         }
 
+        /// Also says whether the app has a window, for the relaunch to open as it was.
         #[unsafe(method(updaterWillRelaunchApplication:))]
         fn relaunching(&self, _updater: &AnyObject) {
-            tracing::info!("relaunching into the update");
+            super::relaunch::relaunching(self.mtm());
         }
 
         /// The cycle ended on an error: also when there was no update (said already), or
