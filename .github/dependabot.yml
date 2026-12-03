@@ -9,3 +9,8 @@ updates:
     groups:
       website:
         patterns: ["*"]
+    ignore:
+      # @astrojs/check (0.9.12) takes TypeScript 5 or 6 only, so `npm ci` can't resolve
+      # TypeScript 7. Drop this once a release of it takes 7.
+      - dependency-name: typescript
+        versions: [">=7"]
