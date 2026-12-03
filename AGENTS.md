@@ -6,7 +6,7 @@ A UI-independent engine exposes a single `MailClient` facade; the `catmail` CLI 
 Windows) are peer
 frontends on top of it.
 
-- Scope, roadmap and status: [README.md](README.md)
+- Project overview: [README.md](README.md) ([简体中文](README.zh-CN.md))
 - Architecture and the reasoning behind it: [docs/architecture.md](docs/architecture.md)
   holds the layering and the cross-cutting design; each subsystem's details live in
   [docs/architecture/](docs/architecture/). Read the relevant document before changing a
@@ -173,8 +173,9 @@ are append-only: never modify a released file, add a new one.
   and rustdoc fails there.
 - Pin new dependencies in the root `[workspace.dependencies]` and reference them with
   `.workspace = true`.
-- Project documentation (README, `docs/`, notes) is written in Chinese; code, comments,
-  commit messages and this file are in English.
+- Project documentation (`docs/`, notes) is written in Chinese; `README.md` is in English
+  with a Chinese version in `README.zh-CN.md`; code, comments, commit messages and this file
+  are in English.
 - The website is in English (the root), Simplified Chinese (`zh-cn/`), Traditional Chinese (`zh-tw/`) and Japanese (`ja/`): change them together. English
   is the authoritative one; the privacy policy is what Google's review reads, and it must
   stay true to what the code does. Write each Chinese and Japanese paragraph on one line: a line break
