@@ -7,6 +7,16 @@ can show.
 
 ## Unreleased
 
+- Settings has an About section: the version, with the commit it was built from, and a
+  link to the project.
+- The text size setting and its Ctrl + / Ctrl − / Ctrl 0 shortcuts are gone: they no
+  longer changed anything.
+- Resting the pointer beside the sidebar's settings button no longer shows an empty
+  tooltip.
+- On macOS, updates download only what changed, not the whole app.
+- On macOS, from this version on, the app comes back with its window after an update
+  if it had one open.
+
 ## 0.1.1 - 2026-12-03
 
 - The desktop app is shown in English, Chinese and Japanese.
