@@ -1,0 +1,46 @@
+---
+title: 常見問題
+description: 關於 catmail 的常見問題。
+sidebar:
+  order: 8
+---
+
+## 我的郵件會經過 catmail 的伺服器嗎？
+
+不會。catmail 沒有伺服器：它直接連線到你的郵件服務商，郵件、設定和紀錄檔都存在[你的裝置上](/zh-tw/guides/data-locations/)。它會連線到哪些地方，都列在[隱私權政策](/zh-tw/privacy/)中。
+
+## 無法使用 Google 登入
+
+Google 審核 catmail 期間，只有測試使用者能使用 Google 登入。在那之前，可以用應用程式密碼新增 Gmail，請見[快速上手](/zh-tw/guides/getting-started/#gmail)。
+
+## Gmail 的標籤顯示成資料夾
+
+Gmail 允許 IMAP 存取「所有郵件」時，catmail 會把 Gmail 的標籤顯示在 **標籤** 下。不允許時，側邊欄會提示你，標籤會顯示成資料夾。請在 Gmail 的設定中開啟 **標籤** 分頁，為「所有郵件」勾選 **在 IMAP 中顯示**。
+
+## 郵件中的圖片沒有顯示
+
+開啟郵件時，catmail 不會從網路載入任何內容：遠端圖片可以讓寄件人知道你何時、在哪裡讀了信。要看圖片，請在郵件中選擇 **顯示遠端圖片**。
+
+## 關了視窗，catmail 還在執行
+
+這是 **關閉視窗後在背景繼續執行**，預設開啟：catmail 會留在系統匣或選單列，繼續同步郵件、通知新郵件。要結束，請使用系統匣選單或按 `Ctrl+Q`（Mac 上是 `Cmd+Q`），也可以在 **設定 › 一般** 中關閉這一項。
+
+## 命令列提示另一個 catmail 正在使用這個資料夾
+
+同一時間只能有一個 catmail 使用你的郵件資料，而應用程式正在執行，可能是在背景。請結束應用程式，或讓指令碼透過 [MCP](/zh-tw/guides/ai-agents/) 使用應用程式。`catmail mcp token` 任何時候都能使用。
+
+## 寄件匣中的郵件顯示「未確認是否送達」
+
+郵件已經交給郵件伺服器，但伺服器確認之前連線就中斷了，所以它可能已經送達。catmail 絕不會自行重寄，以免對方收到兩封。請先向收件人確認，再選擇 **標記為已寄出**；沒收到就選擇 **重新寄出**。
+
+## Linux 上 catmail 無法儲存密碼
+
+catmail 透過 Secret Service 把密碼存在桌面環境的鑰匙圈中。大多數桌面環境都已內建；精簡的系統上可以安裝 GNOME 鑰匙圈，或 KeePassXC（並開啟它的 Secret Service 整合）。
+
+## Windows 對安裝程式顯示警告
+
+安裝程式目前尚未加上程式碼簽章，SmartScreen 可能會顯示警告：點選「其他資訊」，再點選「仍要執行」。請見[在 Windows 上安裝](/zh-tw/install/windows/)。
+
+## 遇到問題要去哪裡回報？
+
+請在 [GitHub](https://github.com/yangkx1024/cat-mail/issues) 上提出 issue。附上[資料目錄](/zh-tw/guides/data-locations/)中的紀錄檔 `logs/catmail.log` 會很有幫助。紀錄檔中沒有郵件內容，但可能有你的帳號地址，附上之前請先看過一遍。

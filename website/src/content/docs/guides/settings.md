@@ -1,0 +1,45 @@
+---
+title: Settings
+description: What each part of catmail's settings does.
+sidebar:
+  order: 2
+---
+
+Open the settings with `Ctrl+,` (`Cmd+,` on a Mac) or the gear at the bottom of the sidebar.
+Every change takes effect at once, in every open window.
+
+## General
+
+- **Language**: the system's, or English, Simplified Chinese, Traditional Chinese or Japanese.
+- **Open at login**: catmail starts when you log in. If it keeps running after the window is
+  closed, it starts in the background without opening a window.
+- **Keep running after the window is closed** (on by default): catmail stays in the system tray
+  or menu bar, keeps your mail in sync and sends what's in the outbox. Quit it from the tray
+  menu or with `Ctrl+Q`. When this is off, closing the last window quits catmail.
+- **Notify about new mail** (on by default).
+
+## Appearance
+
+Choose **System**, **Light** or **Dark**, and a theme for each. See [Themes](/guides/themes/).
+
+## Accounts
+
+- **Add account** opens the same sign-in as the first time you opened catmail.
+- **Remove account** deletes the account's mail, drafts and outbox from this computer, and its
+  password or sign-in from the keyring. Nothing changes on the server.
+- **Add sending address** lets an account send as another address, through that address's
+  own SMTP server. **Make default** picks the address new messages are from. Removing an
+  address sends its drafts from the default address instead.
+- **Server saves to Sent**: turn it on for a sending address whose server already puts a copy
+  of what it sends in Sent (Gmail's does), so catmail doesn't save a second one.
+
+## Reading
+
+- **Mark messages as read when opened** (on by default).
+- **Remote images**: messages open without loading anything from the internet. To see a
+  message's images, choose **Show remote images** in it. The images you chose to show are kept on
+  this computer and show again without being loaded; **Clear image cache** deletes them.
+
+## Agents
+
+Lets AI agents use your mail over MCP. See [AI agents (MCP)](/guides/ai-agents/).
