@@ -142,7 +142,7 @@ impl Mail {
     }
 
     /// The names of the accounts' folders and labels, for messages to say where they are.
-    async fn folder_names(
+    pub(super) async fn folder_names(
         &self,
         mut accounts: Vec<AccountId>,
     ) -> Result<HashMap<FolderId, String>, Failed> {

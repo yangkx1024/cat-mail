@@ -12,7 +12,7 @@ use anyhow::Result;
 use catmail_core::{
     Account, AccountMode, Address, Attachment, DraftAttachment, DraftSummary, ErrorKind, Event,
     Flags, Folder, FolderRole, FolderSyncReport, GcReport, Identity, Message, MessageSummary,
-    OpKind, OutboxEntry, PendingOp, ReplayReport, ReportedError, ServerConfig, SyncReport,
+    OpKind, OutboxEntry, PendingOp, ReplayReport, ReportedError, Rule, ServerConfig, SyncReport,
 };
 use serde::Serialize;
 
@@ -229,6 +229,8 @@ pub(crate) struct JsonFolderSync {
     removed: u32,
     changes_applied: u32,
     changes_refused: u32,
+    /// Arriving messages rules sorted, or from blocked senders.
+    sorted: u32,
     uidvalidity_changed: bool,
     error: Option<JsonError>,
 }
@@ -243,6 +245,7 @@ impl From<&FolderSyncReport> for JsonFolderSync {
             removed: f.removed,
             changes_applied: f.ops_applied,
             changes_refused: f.ops_failed,
+            sorted: f.sorted,
             uidvalidity_changed: f.uidvalidity_changed,
             error: f.error.as_ref().map(Into::into),
         }
@@ -592,6 +595,103 @@ impl JsonReplay {
     }
 }
 
+/// A rule, or a draft of one an AI agent proposed.
+#[derive(Serialize)]
+pub(crate) struct JsonRule {
+    id: i64,
+    account: i64,
+    /// `active` or `draft`.
+    state: &'static str,
+    name: String,
+    enabled: bool,
+    criteria: JsonCriteria,
+    actions: JsonActions,
+    /// Its folder was deleted: it does nothing until changed.
+    folder_lost: bool,
+    /// The MCP token that drafted it.
+    proposed_by: Option<String>,
+    /// The rule the draft would change.
+    replaces: Option<i64>,
+    revision: u32,
+    hits: u64,
+    last_hit_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JsonCriteria {
+    from: String,
+    to: String,
+    subject: String,
+    has_words: String,
+    not_words: String,
+    has_attachment: bool,
+    larger_than: Option<u64>,
+    smaller_than: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct JsonActions {
+    archive: bool,
+    mark_read: bool,
+    flag: bool,
+    folder: Option<i64>,
+    junk: bool,
+    trash: bool,
+}
+
+impl From<&Rule> for JsonRule {
+    fn from(r: &Rule) -> Self {
+        let (c, a) = (&r.spec.criteria, &r.spec.actions);
+        Self {
+            id: r.id.0,
+            account: r.account_id.0,
+            state: r.state.as_str(),
+            name: r.spec.name.clone(),
+            enabled: r.enabled,
+            criteria: JsonCriteria {
+                from: c.from.clone(),
+                to: c.to.clone(),
+                subject: c.subject.clone(),
+                has_words: c.has_words.clone(),
+                not_words: c.not_words.clone(),
+                has_attachment: c.has_attachment,
+                larger_than: c.larger_than,
+                smaller_than: c.smaller_than,
+            },
+            actions: JsonActions {
+                archive: a.archive,
+                mark_read: a.mark_read,
+                flag: a.flag,
+                folder: a.folder.map(|f| f.0),
+                junk: a.junk,
+                trash: a.trash,
+            },
+            folder_lost: r.folder_lost,
+            proposed_by: r.proposed_by.clone(),
+            replaces: r.replaces.map(|id| id.0),
+            revision: r.revision,
+            hits: r.hits,
+            last_hit_at: r.last_hit_at.and_then(time),
+        }
+    }
+}
+
+/// An address, or `@domain`, whose mail goes to Junk.
+#[derive(Serialize)]
+pub(crate) struct JsonBlocked {
+    address: String,
+    blocked_at: Option<String>,
+}
+
+impl From<&catmail_core::BlockedSender> for JsonBlocked {
+    fn from(b: &catmail_core::BlockedSender) -> Self {
+        Self {
+            address: b.address.clone(),
+            blocked_at: time(b.blocked_at),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct JsonGc {
     removed: u64,
@@ -647,6 +747,8 @@ pub(crate) enum JsonEvent {
     PendingOpsChanged { account: i64 },
     ChangesRefused { account: i64 },
     MessageSent { account: i64, outbox: i64 },
+    RulesChanged { account: i64 },
+    BlockedChanged,
 }
 
 impl From<&Event> for JsonEvent {
@@ -678,6 +780,8 @@ impl From<&Event> for JsonEvent {
                 account: account.0,
                 outbox: outbox.0,
             },
+            Event::RulesChanged { account } => Self::RulesChanged { account: account.0 },
+            Event::BlockedChanged => Self::BlockedChanged,
         }
     }
 }

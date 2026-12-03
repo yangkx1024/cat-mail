@@ -232,7 +232,7 @@ async fn by_account(
 
 /// Makes the accounts' queued changes on the server, all at once. Fails unless every
 /// change was made, saying why; with [`Outcome::Queued`] if nothing was refused.
-async fn replay(
+pub(crate) async fn replay(
     client: &MailClient,
     accounts: impl IntoIterator<Item = AccountId>,
     json: bool,

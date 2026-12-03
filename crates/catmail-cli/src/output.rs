@@ -283,6 +283,7 @@ pub(crate) fn print_sync_report(report: &SyncReport) -> Result<()> {
                 "local changes refused and undone (see `catmail ops`)",
             ),
             (folder.added, "new"),
+            (folder.sorted, "sorted by rules"),
             (folder.updated, "updated"),
             (folder.removed, "removed"),
         ] {

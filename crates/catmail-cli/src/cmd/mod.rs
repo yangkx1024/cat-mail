@@ -10,6 +10,7 @@ pub(crate) mod mcp;
 pub(crate) mod ops;
 pub(crate) mod outbox;
 pub(crate) mod read;
+pub(crate) mod rules;
 pub(crate) mod search;
 mod sign_in;
 pub(crate) mod sync;

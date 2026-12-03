@@ -5,6 +5,7 @@ mod drafts;
 mod limits;
 mod organizing;
 mod reading;
+mod rules;
 mod sending;
 mod server;
 

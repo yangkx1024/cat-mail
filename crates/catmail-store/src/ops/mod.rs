@@ -10,10 +10,13 @@
 //! at its new one.
 //!
 //! The changes and the ops they queue are in `local`, replay's side of the queue in
-//! `replay`; what both use, and listing and dismissing ops, here.
+//! `replay`; what both use, and listing and dismissing ops, here. The rules that make
+//! such changes to arriving mail on the user's behalf, and the blocked senders, are in
+//! `rules`.
 
 mod local;
 mod replay;
+pub(crate) mod rules;
 
 use catmail_types::{
     AccountId, Flags, FolderId, MessageId, OpKind, OpStatus, PendingOp, PendingOpId,

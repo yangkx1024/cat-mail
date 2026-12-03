@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use catmail_proto::imap::Session;
 use catmail_store::FolderSyncState;
-use catmail_types::{AccountId, MessageId, SearchQuery, SearchTerm};
+use catmail_types::{AccountId, FolderId, MessageId, SearchQuery, SearchTerm};
 use futures_util::future::join_all;
 
 use crate::engine::Engine;
@@ -81,15 +81,50 @@ pub(crate) async fn on_servers(
     let accounts = engine
         .read(move |db| db.folders().searched_on_server(accounts.as_deref(), folder))
         .await?;
-    let found = join_all(
-        accounts
-            .into_iter()
-            .map(|(account, folders)| in_account(&engine, account, folders, &terms, &abandoned)),
-    )
+    let found = join_all(accounts.into_iter().map(|(account, folders)| {
+        in_account(
+            &engine,
+            account,
+            folders,
+            &terms,
+            &abandoned,
+            MAX_PER_FOLDER,
+        )
+    }))
     .await;
-    let mut found: Vec<MessageId> = found.into_iter().flatten().collect();
+    let mut found: Vec<MessageId> = found.into_iter().flat_map(|p| p.found).collect();
     found.sort_unstable();
     Ok(found)
+}
+
+/// The messages in the account's `folder` (a Gmail label: in All Mail) whose bodies
+/// aren't downloaded that its server finds `terms` in, every one, for a rule; `None`
+/// unless the server answered for each of them: unreachable, refusing, or unable to
+/// search text. Unlike [`on_servers`], what a rule leaves out of a search it may act on.
+pub(crate) async fn for_rule(
+    engine: &Arc<Engine>,
+    account: AccountId,
+    folder: FolderId,
+    terms: &[SearchTerm],
+) -> Result<Option<Vec<MessageId>>> {
+    if terms.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let searched = engine
+        .read(move |db| {
+            db.folders()
+                .searched_on_server(Some(&[account]), Some(folder))
+        })
+        .await?;
+    // Without an entry, either the server can't search text or no body is missing: then
+    // what the server finds doesn't matter, and `None` takes nothing more away.
+    let Some((_, folders)) = searched.into_iter().next() else {
+        return Ok(None);
+    };
+    let of = folders.len();
+    let abandoned = Abandoned::default();
+    let progress = in_account(engine, account, folders, terms, &abandoned, usize::MAX).await;
+    Ok((progress.answered && progress.searched == of).then_some(progress.found))
 }
 
 /// Logs in to the servers [`on_servers`] would ask about `account`'s messages (every
@@ -153,7 +188,8 @@ async fn in_account(
     folders: Vec<FolderSyncState>,
     terms: &[SearchTerm],
     abandoned: &Abandoned,
-) -> Vec<MessageId> {
+    limit: usize,
+) -> Progress {
     let mut cancellation = engine.cancellation(account);
     let slot = engine.search_slot(account);
     // An abandoned search finishes its command first.
@@ -161,14 +197,19 @@ async fn in_account(
     if abandoned.is_set()
         || !held.may_ask(account, engine.waits_out(account), engine.synced(account))
     {
-        return Vec::new();
+        return Progress::default();
     }
     let uses = held.begin();
     let mut session = held.take();
     let began = Instant::now();
+    let ask = Ask {
+        terms,
+        abandoned,
+        limit,
+    };
     let mut progress = Progress::default();
     let result = tokio::select! {
-        result = in_folders(engine, account, &mut session, &folders, terms, abandoned, &mut progress) => result,
+        result = in_folders(engine, account, &mut session, &folders, ask, &mut progress) => result,
         () = cancellation.cancelled() => Err(Error::Cancelled),
     };
     // Which syntax the server got, known once connected; never the text searched.
@@ -177,6 +218,7 @@ async fn in_account(
         .map(|s| tracing::field::debug(s.text_search()));
     let charset = terms.iter().any(|t| !t.text.is_ascii());
     let error = result.err();
+    progress.answered = error.is_none();
     held.ended(session, error.as_ref(), progress.unsearchable);
     // What tells "the server found nothing" (matched) from "it found only what is here"
     // (found), and where the time went: opening folders or the server searching them.
@@ -189,7 +231,7 @@ async fn in_account(
         took = ?began.elapsed(), "searched the server");
     drop(held);
     close_when_idle(engine, account, uses);
-    progress.found
+    progress
 }
 
 /// What the search of an account came to so far: kept when it fails on the way.
@@ -205,6 +247,18 @@ struct Progress {
     examine: Duration,
     search: Duration,
     unsearchable: bool,
+    /// The search ended without an error: each folder not searched (fewer than asked
+    /// for) was still left out for a reason, logged.
+    answered: bool,
+}
+
+/// What a search asks each folder: `terms`, keeping at most `limit` of the messages
+/// found there, until `abandoned`.
+#[derive(Clone, Copy)]
+struct Ask<'a> {
+    terms: &'a [SearchTerm],
+    abandoned: &'a Abandoned,
+    limit: usize,
 }
 
 /// Searches `folders` one by one on the connection in `session` (connecting if it is
@@ -214,10 +268,14 @@ async fn in_folders(
     account: AccountId,
     session: &mut Option<Session>,
     folders: &[FolderSyncState],
-    terms: &[SearchTerm],
-    abandoned: &Abandoned,
+    ask: Ask<'_>,
     progress: &mut Progress,
 ) -> Result<()> {
+    let Ask {
+        terms,
+        abandoned,
+        limit,
+    } = ask;
     // The one the connection has open first, which needs no EXAMINE: the last searched,
     // so each search of several folders opens one fewer.
     let open = session.as_ref().and_then(|s| s.examined_mailbox());
@@ -296,7 +354,7 @@ async fn in_folders(
                 let ids = engine
                     .read(move |db| {
                         let messages = db.messages();
-                        messages.without_body(id, uidvalidity, &uids, MAX_PER_FOLDER)
+                        messages.without_body(id, uidvalidity, &uids, limit)
                     })
                     .await?;
                 tracing::debug!(%account, folder, matched, without_body = ids.len(), ?examine,

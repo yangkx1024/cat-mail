@@ -1,0 +1,666 @@
+//! Rules that sort arriving mail, and the senders blocked in every account.
+//!
+//! A rule belongs to one account. It is run by the engine on mail arriving in the
+//! account's INBOX, in the transaction that stores it; see `docs/architecture/rules.md`.
+//! A rule an AI agent drafted ([`RuleState::Draft`]) never runs until the user activates
+//! it.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::folder::{all_mail, inbox_label};
+use crate::{
+    AccountId, Folder, FolderId, FolderKind, FolderRole, MessageSummary, MovePlan, special_folder,
+};
+
+/// Local identifier of a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RuleId(pub i64);
+
+impl fmt::Display for RuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The most rules drafts an account holds waiting for the user, so that an agent can't
+/// bury the ones worth looking at.
+pub const MAX_RULE_DRAFTS: usize = 20;
+
+/// Which mail a rule takes: every field filled in must match.
+///
+/// `from` and `to` are lists of alternatives, separated by commas, any of which matches
+/// (each like a search's `from:` term: words of the name or the address). `subject`,
+/// `has_words` and `not_words` hold search terms (see `SearchQuery`); `has_words` must
+/// all be in the message and none of `not_words` may be: in its subject, addresses or
+/// body. The body is asked of the server when it isn't downloaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleCriteria {
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub has_words: String,
+    pub not_words: String,
+    pub has_attachment: bool,
+    /// Bytes, as the server counts the message (`RFC822.SIZE`).
+    pub larger_than: Option<u64>,
+    pub smaller_than: Option<u64>,
+}
+
+impl RuleCriteria {
+    /// Whether it takes no mail apart from every message: a rule needs a criterion.
+    pub fn is_empty(&self) -> bool {
+        ![
+            &self.from,
+            &self.to,
+            &self.subject,
+            &self.has_words,
+            &self.not_words,
+        ]
+        .into_iter()
+        .any(|s| has_text(s))
+            && !self.has_attachment
+            && self.larger_than.is_none()
+            && self.smaller_than.is_none()
+    }
+
+    /// The alternatives of `from` or `to`, without blank ones.
+    pub fn alternatives(list: &str) -> impl Iterator<Item = &str> {
+        list.split(',').map(str::trim).filter(|s| has_text(s))
+    }
+
+    /// Whether it has words to have or not to have, which may be in a body not
+    /// downloaded: the server is asked about them.
+    pub fn asks_words(&self) -> bool {
+        has_text(&self.has_words) || has_text(&self.not_words)
+    }
+
+    /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
+    /// terms, and the rest as words to have.
+    pub fn from_search(text: &str) -> Self {
+        use crate::{SearchField, SearchTerm};
+        let mut criteria = Self::default();
+        let quoted = |t: &str| match t.contains(char::is_whitespace) {
+            true => format!("\"{t}\""),
+            false => t.to_owned(),
+        };
+        let push = |field: &mut String, sep: &str, t: &str| {
+            if !field.is_empty() {
+                field.push_str(sep);
+            }
+            field.push_str(t);
+        };
+        for term in SearchTerm::parse(text) {
+            match term.field {
+                SearchField::From => push(&mut criteria.from, ", ", &term.text),
+                SearchField::To => push(&mut criteria.to, ", ", &term.text),
+                SearchField::Subject => push(&mut criteria.subject, " ", &quoted(&term.text)),
+                SearchField::Anywhere => push(&mut criteria.has_words, " ", &quoted(&term.text)),
+            }
+        }
+        criteria
+    }
+}
+
+/// What a rule does with the mail it takes.
+///
+/// Where the mail goes is one of `archive`, `folder` (on a standard account), `junk` and
+/// `trash`; on Gmail `folder` is a label to add, which goes with `archive` (together they
+/// move the mail out of INBOX to the label).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleActions {
+    /// Out of INBOX: to the Archive folder, or on Gmail `\Inbox` taken off.
+    pub archive: bool,
+    pub mark_read: bool,
+    pub flag: bool,
+    /// The folder to move to, or on Gmail the label to add.
+    pub folder: Option<FolderId>,
+    pub junk: bool,
+    /// To Trash; never deleted for good.
+    pub trash: bool,
+}
+
+impl RuleActions {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The bits stored for the actions besides `folder`.
+    pub fn bits(&self) -> u32 {
+        [
+            self.archive,
+            self.mark_read,
+            self.flag,
+            self.junk,
+            self.trash,
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, &on)| (on as u32) << i)
+        .sum()
+    }
+
+    /// These actions as far as the account with `folders` can take them: one whose
+    /// folder is gone, or that has no Junk, Trash or Archive now, does without.
+    pub fn usable(&self, folders: &[Folder]) -> Self {
+        let mut usable = self.clone();
+        usable.archive &= MovePlan::can_archive(folders);
+        usable.junk &= special_folder(folders, FolderRole::Junk).is_some();
+        usable.trash &= special_folder(folders, FolderRole::Trash).is_some();
+        usable.folder = usable
+            .folder
+            .filter(|&id| rule_folders(folders).any(|f| f.id == id));
+        usable
+    }
+
+    pub fn from_bits(bits: u32, folder: Option<FolderId>) -> Self {
+        let on = |i: u32| bits & (1 << i) != 0;
+        Self {
+            archive: on(0),
+            mark_read: on(1),
+            flag: on(2),
+            junk: on(3),
+            trash: on(4),
+            folder,
+        }
+    }
+}
+
+/// A rule as written: what is shown, saved and drafted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSpec {
+    #[serde(default)]
+    pub name: String,
+    pub criteria: RuleCriteria,
+    pub actions: RuleActions,
+}
+
+impl RuleSpec {
+    /// Why the rule can't be saved for an account with these `folders`, if it can't.
+    /// Frontends offer what this allows; the engine checks it again.
+    pub fn check(&self, folders: &[Folder]) -> Result<(), RuleProblem> {
+        if self.criteria.is_empty() {
+            return Err(RuleProblem::NoCriteria);
+        }
+        let a = &self.actions;
+        if a.is_empty() {
+            return Err(RuleProblem::NoActions);
+        }
+        // On Gmail archiving and a label go together: out of INBOX to the label.
+        let destinations = [a.archive || a.folder.is_some(), a.junk, a.trash];
+        let standard_both = !is_gmail(folders) && a.archive && a.folder.is_some();
+        if standard_both || destinations.iter().filter(|&&d| d).count() > 1 {
+            return Err(RuleProblem::TwoDestinations);
+        }
+        let usable = a.usable(folders);
+        if a.archive != usable.archive {
+            return Err(RuleProblem::NoArchive);
+        }
+        if a.junk != usable.junk {
+            return Err(RuleProblem::NoJunk);
+        }
+        if a.trash != usable.trash {
+            return Err(RuleProblem::NoTrash);
+        }
+        if a.folder != usable.folder {
+            return Err(RuleProblem::BadFolder);
+        }
+        Ok(())
+    }
+}
+
+/// The folders a rule may move mail to (on a standard account) or the labels it may add
+/// (on Gmail): not INBOX, where the mail is, nor the folders the other actions are for.
+pub fn rule_folders(folders: &[Folder]) -> impl Iterator<Item = &Folder> {
+    let gmail = is_gmail(folders);
+    folders.iter().filter(move |f| match gmail {
+        true => f.is_user_label(),
+        false => {
+            f.kind == FolderKind::Location
+                && f.selectable
+                && f.listed
+                && !matches!(
+                    f.role,
+                    Some(
+                        FolderRole::Inbox
+                            | FolderRole::Drafts
+                            | FolderRole::Trash
+                            | FolderRole::Junk
+                            | FolderRole::All
+                            | FolderRole::Flagged
+                    )
+                )
+        }
+    })
+}
+
+/// Why a rule can't be saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleProblem {
+    NoCriteria,
+    NoActions,
+    /// More than one place for the mail to go.
+    TwoDestinations,
+    NoArchive,
+    NoJunk,
+    NoTrash,
+    /// The folder or label isn't one of the account's a rule may use.
+    BadFolder,
+}
+
+impl fmt::Display for RuleProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoCriteria => "a rule needs at least one criterion",
+            Self::NoActions => "a rule needs at least one action",
+            Self::TwoDestinations => {
+                "a rule moves mail to one place only: archive, a folder, spam or trash"
+            }
+            Self::NoArchive => "the account has no Archive folder",
+            Self::NoJunk => "the account has no Junk folder",
+            Self::NoTrash => "the account has no Trash folder",
+            Self::BadFolder => "the folder isn't one of the account's a rule can move mail to",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleState {
+    /// Run on arriving mail, while enabled.
+    Active,
+    /// Drafted by an AI agent, waiting for the user: never run.
+    Draft,
+}
+
+impl RuleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Draft => "draft",
+        }
+    }
+}
+
+impl std::str::FromStr for RuleState {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "active" => Ok(Self::Active),
+            "draft" => Ok(Self::Draft),
+            other => Err(format!("unknown rule state `{other}`")),
+        }
+    }
+}
+
+/// A rule as stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub id: RuleId,
+    pub account_id: AccountId,
+    pub state: RuleState,
+    #[serde(flatten)]
+    pub spec: RuleSpec,
+    /// Off: kept, but not run. Only for an active rule.
+    pub enabled: bool,
+    /// Its folder (`actions.folder`) was deleted: that action is skipped until the rule
+    /// is given another.
+    pub folder_lost: bool,
+    /// A draft's: the name of the MCP token that drafted it.
+    pub proposed_by: Option<String>,
+    /// A draft's: the active rule it would replace.
+    pub replaces: Option<RuleId>,
+    /// Bumped by each change of a draft: activating names the one the user saw.
+    pub revision: u32,
+    /// Messages it took, and when it last took one (unix seconds).
+    pub hits: u64,
+    pub last_hit_at: Option<i64>,
+}
+
+/// The messages in an account's INBOX that a rule takes: the newest, and how many.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulePreview {
+    pub messages: Vec<MessageSummary>,
+    pub total: u32,
+}
+
+/// What the rules a message matched do with it together, folded in their order
+/// ([`add`](Self::add)): flags and labels add up, and the mail goes where the first rule
+/// sending it somewhere says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleOutcome {
+    pub mark_read: bool,
+    pub flag: bool,
+    /// Gmail labels to add.
+    pub labels: Vec<FolderId>,
+    /// On Gmail, `\Inbox` taken off; on a standard account, a move to Archive.
+    pub archive: bool,
+    /// A standard account's folder to move to.
+    pub move_to: Option<FolderId>,
+    pub junk: bool,
+    pub trash: bool,
+}
+
+impl RuleOutcome {
+    /// Adds what `actions` does, on Gmail (`gmail`) or not, after what the rules before
+    /// it did.
+    pub fn add(&mut self, actions: &RuleActions, gmail: bool) {
+        self.mark_read |= actions.mark_read;
+        self.flag |= actions.flag;
+        if gmail {
+            if let Some(label) = actions.folder
+                && !self.labels.contains(&label)
+            {
+                self.labels.push(label);
+            }
+            self.archive |= actions.archive;
+            if !self.junk && !self.trash {
+                (self.junk, self.trash) = (actions.junk, !actions.junk && actions.trash);
+            }
+            return;
+        }
+        if self.archive || self.move_to.is_some() || self.junk || self.trash {
+            return;
+        }
+        match actions {
+            RuleActions { archive: true, .. } => self.archive = true,
+            RuleActions {
+                folder: Some(folder),
+                ..
+            } => self.move_to = Some(*folder),
+            RuleActions { junk: true, .. } => self.junk = true,
+            RuleActions { trash: true, .. } => self.trash = true,
+            _ => {}
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Whether `s` holds a word, not only blanks and punctuation.
+fn has_text(s: &str) -> bool {
+    s.chars().any(char::is_alphanumeric)
+}
+
+/// Whether the account `folders` are of is Gmail's: its INBOX is a label.
+pub fn is_gmail(folders: &[Folder]) -> bool {
+    inbox_label(folders).is_some() && all_mail(folders).is_some()
+}
+
+/// A sender whose mail goes to Junk, in every account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedSender {
+    /// Lowercase: an address, or `@` and a domain for all of the domain's (not its
+    /// subdomains').
+    pub address: String,
+    /// Unix seconds.
+    pub blocked_at: i64,
+}
+
+impl BlockedSender {
+    /// `input` as stored: trimmed and lowercased, `a@b.c` or `@b.c`. `None` if it is
+    /// neither.
+    pub fn normalize(input: &str) -> Option<String> {
+        let address = input
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_lowercase();
+        let (local, domain) = address.split_once('@')?;
+        let valid = |s: &str| {
+            !s.is_empty()
+                && !s.contains(['@', '<', '>', ',', ';', '"'])
+                && !s.contains(char::is_whitespace)
+                && !s.contains(char::is_control)
+        };
+        let domain_ok = valid(domain) && domain.contains('.') && !domain.starts_with('.');
+        (domain_ok && (local.is_empty() || valid(local))).then_some(address)
+    }
+
+    /// The entries that block mail from `email`: the address, and `@` its domain (not a
+    /// parent domain's), lowercase.
+    pub fn entries_for(email: &str) -> impl Iterator<Item = String> {
+        let email = email.to_lowercase();
+        let domain = email.rsplit_once('@').map(|(_, d)| format!("@{d}"));
+        std::iter::once(email).chain(domain)
+    }
+
+    /// Whether mail from `email` is blocked by this entry.
+    pub fn blocks(&self, email: &str) -> bool {
+        Self::entries_for(email).any(|e| e == self.address)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(id: i64, role: Option<FolderRole>, kind: FolderKind) -> Folder {
+        Folder {
+            id: FolderId(id),
+            account_id: AccountId(1),
+            name: format!("f{id}"),
+            delimiter: Some('/'),
+            role,
+            kind,
+            listed: true,
+            selectable: true,
+            inferiors: true,
+            unread_count: 0,
+            total_count: 0,
+            last_synced_at: None,
+        }
+    }
+
+    fn standard() -> Vec<Folder> {
+        use FolderKind::Location;
+        vec![
+            folder(1, Some(FolderRole::Inbox), Location),
+            folder(2, Some(FolderRole::Archive), Location),
+            folder(3, Some(FolderRole::Junk), Location),
+            folder(4, Some(FolderRole::Trash), Location),
+            folder(5, None, Location),
+        ]
+    }
+
+    fn gmail() -> Vec<Folder> {
+        use FolderKind::{Label, Location};
+        vec![
+            folder(1, Some(FolderRole::All), Location),
+            folder(2, Some(FolderRole::Junk), Location),
+            folder(3, Some(FolderRole::Trash), Location),
+            folder(4, Some(FolderRole::Inbox), Label),
+            folder(5, None, Label),
+            folder(6, Some(FolderRole::Flagged), Label),
+        ]
+    }
+
+    fn spec(actions: RuleActions) -> RuleSpec {
+        RuleSpec {
+            name: String::new(),
+            criteria: RuleCriteria {
+                from: "news@shop.example".into(),
+                ..RuleCriteria::default()
+            },
+            actions,
+        }
+    }
+
+    #[test]
+    fn a_rule_takes_some_mail_and_does_something_with_it() {
+        let folders = standard();
+        let read = RuleActions {
+            mark_read: true,
+            ..RuleActions::default()
+        };
+        assert_eq!(spec(read.clone()).check(&folders), Ok(()));
+        let mut none = spec(read);
+        none.criteria.from = " , ".into();
+        assert_eq!(none.check(&folders), Err(RuleProblem::NoCriteria));
+        assert_eq!(
+            spec(RuleActions::default()).check(&folders),
+            Err(RuleProblem::NoActions)
+        );
+    }
+
+    #[test]
+    fn mail_goes_to_one_place() {
+        let both = RuleActions {
+            archive: true,
+            folder: Some(FolderId(5)),
+            ..RuleActions::default()
+        };
+        assert_eq!(
+            spec(both.clone()).check(&standard()),
+            Err(RuleProblem::TwoDestinations)
+        );
+        // On Gmail that is moving the mail to the label.
+        assert_eq!(spec(both).check(&gmail()), Ok(()));
+        let junk_and_trash = RuleActions {
+            junk: true,
+            trash: true,
+            ..RuleActions::default()
+        };
+        for folders in [standard(), gmail()] {
+            assert_eq!(
+                spec(junk_and_trash.clone()).check(&folders),
+                Err(RuleProblem::TwoDestinations)
+            );
+        }
+    }
+
+    #[test]
+    fn only_folders_a_rule_can_use() {
+        let to = |id| RuleActions {
+            folder: Some(FolderId(id)),
+            ..RuleActions::default()
+        };
+        // INBOX, Junk, Trash are not where a rule moves mail; Archive is.
+        let standard = standard();
+        assert_eq!(spec(to(5)).check(&standard), Ok(()));
+        assert_eq!(spec(to(2)).check(&standard), Ok(()));
+        for id in [1, 3, 4, 99] {
+            assert_eq!(spec(to(id)).check(&standard), Err(RuleProblem::BadFolder));
+        }
+        // On Gmail only the user's labels; not INBOX or Starred.
+        let gmail = gmail();
+        assert_eq!(spec(to(5)).check(&gmail), Ok(()));
+        for id in [1, 2, 4, 6] {
+            assert_eq!(spec(to(id)).check(&gmail), Err(RuleProblem::BadFolder));
+        }
+        let archive = RuleActions {
+            archive: true,
+            ..RuleActions::default()
+        };
+        let no_archive: Vec<Folder> = standard
+            .into_iter()
+            .filter(|f| f.role != Some(FolderRole::Archive))
+            .collect();
+        assert_eq!(
+            spec(archive).check(&no_archive),
+            Err(RuleProblem::NoArchive)
+        );
+    }
+
+    #[test]
+    fn rules_add_up_and_the_first_says_where_mail_goes() {
+        let actions = |f: fn(&mut RuleActions)| {
+            let mut a = RuleActions::default();
+            f(&mut a);
+            a
+        };
+        let mut standard = RuleOutcome::default();
+        standard.add(&actions(|a| a.mark_read = true), false);
+        standard.add(&actions(|a| a.folder = Some(FolderId(5))), false);
+        standard.add(&actions(|a| (a.flag, a.trash) = (true, true)), false);
+        assert_eq!(
+            standard,
+            RuleOutcome {
+                mark_read: true,
+                flag: true,
+                move_to: Some(FolderId(5)),
+                ..RuleOutcome::default()
+            }
+        );
+        let mut gmail = RuleOutcome::default();
+        gmail.add(&actions(|a| a.folder = Some(FolderId(5))), true);
+        gmail.add(
+            &actions(|a| (a.archive, a.folder) = (true, Some(FolderId(7)))),
+            true,
+        );
+        gmail.add(&actions(|a| a.junk = true), true);
+        gmail.add(&actions(|a| a.trash = true), true);
+        assert_eq!(
+            gmail,
+            RuleOutcome {
+                labels: vec![FolderId(5), FolderId(7)],
+                archive: true,
+                junk: true,
+                ..RuleOutcome::default()
+            }
+        );
+    }
+
+    #[test]
+    fn actions_survive_their_bits() {
+        let actions = RuleActions {
+            archive: true,
+            flag: true,
+            trash: true,
+            folder: Some(FolderId(3)),
+            ..RuleActions::default()
+        };
+        assert_eq!(
+            RuleActions::from_bits(actions.bits(), actions.folder),
+            actions
+        );
+    }
+
+    #[test]
+    fn a_search_becomes_criteria() {
+        let criteria =
+            RuleCriteria::from_search(r#"from:alice from:bob to:me subject:"q 3" report 季度"#);
+        assert_eq!(
+            criteria,
+            RuleCriteria {
+                from: "alice, bob".into(),
+                to: "me".into(),
+                subject: "\"q 3\"".into(),
+                has_words: "report 季度".into(),
+                ..RuleCriteria::default()
+            }
+        );
+        let from: Vec<&str> = RuleCriteria::alternatives(&criteria.from).collect();
+        assert_eq!(from, ["alice", "bob"]);
+    }
+
+    #[test]
+    fn blocking_an_address_or_a_domain() {
+        assert_eq!(
+            BlockedSender::normalize(" <Spam@Example.COM> ").as_deref(),
+            Some("spam@example.com")
+        );
+        assert_eq!(
+            BlockedSender::normalize("@example.com").as_deref(),
+            Some("@example.com")
+        );
+        for bad in ["example.com", "a@b", "a b@c.d", "a@@b.c", "@", "a@.b"] {
+            assert_eq!(BlockedSender::normalize(bad), None, "{bad}");
+        }
+        let entry = |address: &str| BlockedSender {
+            address: address.into(),
+            blocked_at: 0,
+        };
+        assert!(entry("spam@example.com").blocks("SPAM@example.com"));
+        assert!(!entry("spam@example.com").blocks("spam@example.com.evil"));
+        assert!(entry("@example.com").blocks("anyone@Example.com"));
+        assert!(!entry("@example.com").blocks("anyone@mail.example.com"));
+    }
+}

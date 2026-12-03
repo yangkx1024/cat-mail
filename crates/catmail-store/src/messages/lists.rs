@@ -20,19 +20,23 @@ const SUMMARY_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.subject, m.fro
     m.snippet, m.flags, m.has_attachments,
     (SELECT group_concat(folder_id) FROM message_labels WHERE message_id = m.id) AS labels";
 
-/// Of `messages m`, those among `:ids` that are unread (`:seen` is `\Seen`) in one of
-/// `:inboxes` (JSON arrays both). On Gmail INBOX is a label, which shows messages in All
-/// Mail.
-const UNREAD_IN_INBOX: &str = "m.id IN (SELECT value FROM json_each(:ids)) AND m.flags & :seen = 0
-    AND (m.folder_id IN (SELECT value FROM json_each(:inboxes))
+/// Of `messages m`, those in one of `:inboxes` (a JSON array). On Gmail INBOX is a
+/// label, which shows messages in All Mail.
+pub(super) const IN_INBOX: &str = "(m.folder_id IN (SELECT value FROM json_each(:inboxes))
          OR (m.folder_id IN all_mail
              AND EXISTS (SELECT 1 FROM message_labels
                          WHERE message_id = m.id
                            AND folder_id IN (SELECT value FROM json_each(:inboxes)))))";
 
+/// Of `messages m`, those among `:ids` that are unread (`:seen` is `\Seen`) [`IN_INBOX`]
+/// (JSON arrays both).
+static UNREAD_IN_INBOX: LazyLock<String> = LazyLock::new(|| {
+    format!("m.id IN (SELECT value FROM json_each(:ids)) AND m.flags & :seen = 0 AND {IN_INBOX}")
+});
+
 /// The order of lists and search results, as [`MessageCursor`] describes it.
 /// `list_date` is `date` with a missing one sorted last.
-const NEWEST_FIRST: &str = "list_date DESC, id DESC";
+pub(super) const NEWEST_FIRST: &str = "list_date DESC, id DESC";
 
 /// The rows after the cursor bound by [`cursor_params`], in [`NEWEST_FIRST`] order. Only
 /// for search, which sorts all its matches anyway: in an index, SQLite seeks on
@@ -111,13 +115,24 @@ impl Page {
 
 /// See [`Messages::new_mail`].
 static NEW_MAIL: LazyLock<String> = LazyLock::new(|| {
-    format!("SELECT m.id FROM messages m WHERE {UNREAD_IN_INBOX} AND m.uid >= :from ORDER BY m.id")
+    let unread_in_inbox = &*UNREAD_IN_INBOX;
+    format!("SELECT m.id FROM messages m WHERE {unread_in_inbox} AND m.uid >= :from ORDER BY m.id")
+});
+
+/// See [`Messages::arrived`].
+static ARRIVED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT m.id FROM messages m
+         WHERE m.id IN (SELECT value FROM json_each(:ids)) AND {IN_INBOX} AND m.uid >= :from
+         ORDER BY m.id"
+    )
 });
 
 /// See [`Messages::unread_in_inbox`].
 static STILL_NEW: LazyLock<String> = LazyLock::new(|| {
+    let unread_in_inbox = &*UNREAD_IN_INBOX;
     format!(
-        "SELECT {SUMMARY_COLUMNS} FROM messages m WHERE {UNREAD_IN_INBOX} ORDER BY {NEWEST_FIRST}"
+        "SELECT {SUMMARY_COLUMNS} FROM messages m WHERE {unread_in_inbox} ORDER BY {NEWEST_FIRST}"
     )
 });
 
@@ -230,6 +245,27 @@ impl Messages<'_> {
             named_params! {
                 ":ids": to_json(ids),
                 ":seen": Flags::SEEN.bits(),
+                ":inboxes": to_json(&[inbox]),
+                ":from": from_uid,
+            },
+            |r| Ok(MessageId(r.get(0)?)),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Of the rows `ids`, those that arrived in `inbox`: at UID `from_uid` or above (the
+    /// folder's UIDNEXT before they came), read or not. What rules are run on; the new
+    /// mail of [`new_mail`](Self::new_mail) is those of them still unread there after.
+    pub fn arrived(
+        &self,
+        ids: &[MessageId],
+        from_uid: u32,
+        inbox: FolderId,
+    ) -> Result<Vec<MessageId>> {
+        let mut stmt = self.conn.prepare_cached(&ARRIVED)?;
+        let rows = stmt.query_map(
+            named_params! {
+                ":ids": to_json(ids),
                 ":inboxes": to_json(&[inbox]),
                 ":from": from_uid,
             },
@@ -381,6 +417,21 @@ impl Messages<'_> {
             },
             summary_from_row,
         )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The rows of the messages at `uids` in location `folder`, in no particular order.
+    pub fn at_uids(&self, folder: FolderId, uids: &[u32]) -> Result<Vec<(u32, MessageId)>> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uid, id FROM messages
+             WHERE folder_id = ?1 AND uid IN (SELECT value FROM json_each(?2))",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![folder.0, to_json(uids)], |r| {
+            Ok((r.get(0)?, MessageId(r.get(1)?)))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

@@ -63,6 +63,13 @@ pub enum Event {
     ChangesRefused {
         account: AccountId,
     },
+    /// The account's rules were added, changed, reordered or removed, or a draft of one
+    /// came or went.
+    RulesChanged {
+        account: AccountId,
+    },
+    /// Senders were blocked or unblocked (in every account).
+    BlockedChanged,
     /// The server accepted a message for delivery.
     MessageSent {
         account: AccountId,

@@ -67,7 +67,7 @@ pub struct MessageLocation {
 
 impl Messages<'_> {
     /// Of the messages at `uids` in `folder` while its UIDVALIDITY is `uidvalidity`, those
-    /// whose bodies aren't downloaded, at most `limit`, the highest UIDs: what a search on
+    /// whose bodies aren't downloaded, at most `limit` (`usize::MAX`: all), the highest UIDs: what a search on
     /// the server adds to the local one. A message moved locally isn't at its old UID any
     /// more, nor yet at a new one.
     pub fn without_body(
@@ -89,7 +89,7 @@ impl Messages<'_> {
                 ":folder": folder.0,
                 ":uidvalidity": uidvalidity,
                 ":uids": to_json(uids),
-                ":limit": limit as i64,
+                ":limit": i64::try_from(limit).unwrap_or(i64::MAX),
             },
             |r| Ok(MessageId(r.get(0)?)),
         )?;

@@ -103,6 +103,16 @@ pub enum Error {
     #[error("outbox entry {0} not found")]
     OutboxNotFound(catmail_types::OutboxId),
 
+    #[error("rule {0} not found")]
+    RuleNotFound(catmail_types::RuleId),
+
+    /// The account holds as many drafts of rules as it may; the user's review makes room.
+    #[error(
+        "the account has {} drafts of rules waiting for the user already",
+        catmail_types::MAX_RULE_DRAFTS
+    )]
+    TooManyRuleDrafts,
+
     /// Something with the same identity is stored already, e.g. an account with that
     /// address.
     #[error("{0} already exists")]
@@ -191,7 +201,7 @@ impl Error {
             Self::OutgoingServer(e) | Self::Attach { error: e, .. } => e.kind(),
             Self::AuthFailed(_) | Self::SignInRejected(_) => K::Auth,
             Self::Reauthorize(_) => K::Reauthorize,
-            Self::OverLimit(_) => K::OverLimit,
+            Self::OverLimit(_) | Self::TooManyRuleDrafts => K::OverLimit,
             Self::Unsupported(_)
             | Self::InvalidInput(_)
             | Self::NoDataDir
@@ -207,6 +217,7 @@ impl Error {
             | Self::DraftNotFound(_)
             | Self::DraftAttachmentNotFound(_)
             | Self::OutboxNotFound(_)
+            | Self::RuleNotFound(_)
             | Self::Cancelled => K::NotFound,
             Self::AlreadyExists(_) | Self::Conflict(_) | Self::AlreadyRunning(_) | Self::Closed => {
                 K::Conflict
@@ -327,6 +338,8 @@ impl From<catmail_store::Error> for Error {
             E::AlreadyExists(what) => Self::AlreadyExists(what),
             E::Conflict(text) => Self::Conflict(text),
             E::MessageNotFound(id) => Self::MessageNotFound(id),
+            E::RuleNotFound(id) => Self::RuleNotFound(id),
+            E::TooManyRuleDrafts => Self::TooManyRuleDrafts,
             E::Invalid(text) => Self::InvalidInput(text),
             other => Self::Store(StoreError(other)),
         }

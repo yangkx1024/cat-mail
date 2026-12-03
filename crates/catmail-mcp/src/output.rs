@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use catmail_core::{
     AccountMode, AccountOverview, Address, Attachment, DraftAttachment, DraftSummary, Flags,
     Folder, FolderId, FolderRole, FolderSyncReport, Identity, Message, MessageSummary, OpKind,
-    OutboxEntry, PendingOp, ReportedError, special_folder,
+    OutboxEntry, PendingOp, ReportedError, Rule, special_folder,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -436,6 +436,116 @@ impl From<&PendingOp> for PendingOut {
             last_error: op.last_error.clone(),
         }
     }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct Rules {
+    /// Per account, the active ones in the order they run, then the drafts.
+    pub rules: Vec<RuleOut>,
+}
+
+/// A rule run on the mail arriving in an account's inbox, or a draft of one.
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct RuleOut {
+    pub id: i64,
+    pub account: i64,
+    /// `active`, or `draft`: waiting for the user to apply it in catmail.
+    pub state: &'static str,
+    pub name: String,
+    /// False for a rule the user turned off.
+    pub enabled: bool,
+    pub criteria: CriteriaOut,
+    pub actions: ActionsOut,
+    /// Its folder was deleted: it moves nothing until the user changes it.
+    pub folder_lost: bool,
+    /// The token that drafted it.
+    pub proposed_by: Option<String>,
+    /// The active rule the draft would change.
+    pub replaces: Option<i64>,
+    /// Messages it has taken.
+    pub hits: u64,
+    pub last_hit: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct CriteriaOut {
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub has_words: String,
+    pub not_words: String,
+    pub has_attachment: bool,
+    pub larger_than: Option<u64>,
+    pub smaller_than: Option<u64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct ActionsOut {
+    pub archive: bool,
+    pub mark_read: bool,
+    pub star: bool,
+    pub folder: Option<i64>,
+    pub folder_name: Option<String>,
+    pub junk: bool,
+    pub trash: bool,
+}
+
+impl RuleOut {
+    /// `folders` names the account's folders.
+    pub fn new(r: &Rule, folders: &HashMap<FolderId, String>) -> Self {
+        let (c, a) = (&r.spec.criteria, &r.spec.actions);
+        Self {
+            id: r.id.0,
+            account: r.account_id.0,
+            state: r.state.as_str(),
+            name: r.spec.name.clone(),
+            enabled: r.enabled,
+            criteria: CriteriaOut {
+                from: c.from.clone(),
+                to: c.to.clone(),
+                subject: c.subject.clone(),
+                has_words: c.has_words.clone(),
+                not_words: c.not_words.clone(),
+                has_attachment: c.has_attachment,
+                larger_than: c.larger_than,
+                smaller_than: c.smaller_than,
+            },
+            actions: ActionsOut {
+                archive: a.archive,
+                mark_read: a.mark_read,
+                star: a.flag,
+                folder: a.folder.map(|f| f.0),
+                folder_name: a.folder.and_then(|f| folders.get(&f).cloned()),
+                junk: a.junk,
+                trash: a.trash,
+            },
+            folder_lost: r.folder_lost,
+            proposed_by: r.proposed_by.clone(),
+            replaces: r.replaces.map(|id| id.0),
+            hits: r.hits,
+            last_hit: r.last_hit_at.and_then(time),
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct RulePreviewOut {
+    /// How many messages in the inbox it takes.
+    pub total: u32,
+    /// The newest of them.
+    pub messages: Vec<MessageOut>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct Drafted {
+    pub rule: RuleOut,
+    /// What becomes of it.
+    pub note: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct Discarded {
+    pub discarded: i64,
 }
 
 /// A change made: here at once, then on the server.

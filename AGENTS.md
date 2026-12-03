@@ -158,9 +158,9 @@ the app's root and its windows, against the same fake servers): see
 
 ## Migrations
 
-Migrations live in `crates/catmail-store/migrations/`. The project has not shipped yet,
-so schema changes still edit `0001_init.sql` in place. Once a release exists, migrations
-are append-only: never modify a released file, add a new one.
+Migrations live in `crates/catmail-store/migrations/`. The project has shipped (0.1.0),
+so migrations are append-only: never modify a released file (`0001_init.sql` is one); a
+schema change is a new numbered file, listed in `MIGRATIONS` in `catmail-store/src/lib.rs`.
 
 ## Conventions
 

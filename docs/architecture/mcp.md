@@ -138,12 +138,12 @@ tailnet 里的设备连得上，同一局域网内是直连。catmail 因此不�
 
 | 层级 | 工具 |
 |---|---|
-| 只读 | `list_accounts`、`list_folders`、`list_messages`、`search`（本地，可选再问服务器）、`read_message`（纯文本，按字数截断）、`read_attachment`、`list_drafts`、`list_outbox`、`list_pending`、`sync` |
-| 整理 | `mark`（已读、星标）、`move`、`archive`、`label`（Gmail）、`trash`，之后立即回放队列 |
+| 只读 | `list_accounts`、`list_folders`、`list_messages`、`search`（本地，可选再问服务器）、`read_message`（纯文本，按字数截断）、`read_attachment`、`list_drafts`、`list_outbox`、`list_pending`、`sync`、`list_rules`、`preview_rule` |
+| 整理 | `mark`（已读、星标）、`move`、`archive`、`label`（Gmail）、`trash`，之后立即回放队列；`draft_rule`、`update_rule_draft`、`discard_rule_draft`（只起草，用户在 catmail 里 Apply 才生效，见[规则与屏蔽](rules.md#agent-起草的规则)） |
 | 草稿 | `create_draft`、`reply`、`forward`、`update_draft`、`attach`、`remove_attachment`、`prepare_upload` |
 | 发信、不问就发信 | `send_draft` |
 
-不提供：永久删除、删除文件夹、删除草稿、增删账户和身份、`retry_outbox`、`mark_outbox_sent`（`unknown` 只由
+不提供：永久删除、删除文件夹、删除草稿、增删账户和身份、让规则生效 / 删除 / 停用 / 排序、屏蔽发件人、`retry_outbox`、`mark_outbox_sent`（`unknown` 只由
 用户处理，见[草稿与发信](sending.md)）。删除草稿也算永久删除：草稿可能是用户自己写的；agent 写坏了可以
 `update_draft` 改掉。
 

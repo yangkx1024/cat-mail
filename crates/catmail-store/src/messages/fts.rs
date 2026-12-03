@@ -40,20 +40,33 @@ pub(super) fn segment(text: &str) -> String {
 /// Returns `None` if nothing in it is searchable. Every term is quoted, so input can
 /// never be interpreted as FTS5 syntax.
 pub(super) fn match_expression(input: &str) -> Option<String> {
-    // Not empty: every term holds a letter or a digit, which some phrase keeps.
-    let terms: Vec<String> = SearchTerm::parse(input)
-        .into_iter()
-        .map(|term| {
-            let phrases = phrases(&term.text);
-            let expr = phrases.join(" AND ");
-            match column(term.field) {
-                Some(column) => format!("{column} : ({expr})"),
-                None if phrases.len() > 1 => format!("({expr})"),
-                None => expr,
-            }
-        })
-        .collect();
+    all_of(&SearchTerm::parse(input))
+}
+
+/// An FTS5 MATCH expression that every one of `terms` must match, `None` for none.
+/// Every term holds a letter or a digit, which some phrase keeps.
+pub(super) fn all_of(terms: &[SearchTerm]) -> Option<String> {
+    let terms: Vec<String> = terms.iter().map(term_expression).collect();
     (!terms.is_empty()).then(|| terms.join(" AND "))
+}
+
+/// An FTS5 MATCH expression that one of `terms` at least must match, `None` for none.
+pub(super) fn any_of(terms: &[SearchTerm]) -> Option<String> {
+    let terms: Vec<String> = terms
+        .iter()
+        .map(|t| format!("({})", term_expression(t)))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+fn term_expression(term: &SearchTerm) -> String {
+    let phrases = phrases(&term.text);
+    let expr = phrases.join(" AND ");
+    match column(term.field) {
+        Some(column) => format!("{column} : ({expr})"),
+        None if phrases.len() > 1 => format!("({expr})"),
+        None => expr,
+    }
 }
 
 /// The index column a field is, if not all of them.

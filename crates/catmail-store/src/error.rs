@@ -17,6 +17,9 @@ pub enum Error {
     #[error("message {0} not found")]
     MessageNotFound(catmail_types::MessageId),
 
+    #[error("rule {0} not found")]
+    RuleNotFound(catmail_types::RuleId),
+
     /// The request makes no sense as given, e.g. moving a message to another account's
     /// folder. The text says why.
     #[error("{0}")]
@@ -26,6 +29,16 @@ pub enum Error {
     /// being sent. The text says why.
     #[error("{0}")]
     Conflict(String),
+
+    /// The account holds as many drafts of rules as it may ([`MAX_RULE_DRAFTS`]); the
+    /// user's review makes room.
+    ///
+    /// [`MAX_RULE_DRAFTS`]: catmail_types::MAX_RULE_DRAFTS
+    #[error(
+        "the account has {} drafts of rules waiting for the user already",
+        catmail_types::MAX_RULE_DRAFTS
+    )]
+    TooManyRuleDrafts,
 }
 
 pub(crate) fn is_unique_violation(err: &rusqlite::Error) -> bool {

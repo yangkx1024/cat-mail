@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use catmail_core::{
-    EngineTuning, Error, ErrorKind, Event, Flags, FolderRole, ListQuery, SyncReport, Verify,
+    EngineTuning, Error, ErrorKind, Event, Flags, FolderRole, ListQuery, RuleActions, RuleCriteria,
+    RuleSpec, RuleState, SyncReport, Verify,
 };
 use catmail_testkit::{FakeMailbox, Previews, ServerState, SmtpState};
 
 mod common;
 
 use common::{
-    Env, GMAIL_OVER_LIMIT, drain, env, env_added, env_built, folder_report, new_mail,
+    ALL_MAIL, Env, GMAIL_OVER_LIMIT, drain, env, env_added, env_built, folder_report, new_mail,
     status_changes,
 };
 
@@ -1266,4 +1267,325 @@ async fn a_server_s_limit_on_messages_per_command_loses_nothing() {
         let fresh = common::env(state(Some(3))).await;
         assert_eq!(folder_report(&fresh.sync().await, "INBOX").added, 10);
     }
+}
+
+// Rules and blocked senders, run as sync stores arriving mail, their words asked of the
+// server; and drafted rules waiting for the user (see `docs/architecture/rules.md`).
+
+/// INBOX with "one", and Archive, Junk and Shopping beside it.
+fn rules_state() -> ServerState {
+    let mut state = ServerState::new("alice", "pw");
+    state.inbox().append_simple("one");
+    state
+        .mailboxes
+        .push(FakeMailbox::new("Archive").with_attribute("\\Archive"));
+    state
+        .mailboxes
+        .push(FakeMailbox::new("Junk").with_attribute("\\Junk"));
+    state.mailboxes.push(FakeMailbox::new("Shopping"));
+    state
+}
+
+/// A message from `from`, its body `text`.
+fn mail(from: &str, subject: &str, text: &str) -> Vec<u8> {
+    format!(
+        "From: {from}\r\nTo: alice@example.com\r\nSubject: {subject}\r\n\
+         Date: Sat, 17 Oct 2026 10:00:00 +0800\r\nMessage-ID: <{subject}@example.com>\r\n\r\n\
+         {text}\r\n"
+    )
+    .into_bytes()
+}
+
+fn rule(
+    criteria: impl FnOnce(&mut RuleCriteria),
+    actions: impl FnOnce(&mut RuleActions),
+) -> RuleSpec {
+    let mut spec = RuleSpec::default();
+    criteria(&mut spec.criteria);
+    actions(&mut spec.actions);
+    spec
+}
+
+impl Env {
+    /// Subjects of the server's mailbox, in UID order.
+    fn on_server(&self, mailbox: &str) -> Vec<String> {
+        let st = self.fake.state();
+        let mailbox = st.mailboxes.iter().find(|m| m.name == mailbox).unwrap();
+        mailbox
+            .messages
+            .iter()
+            .filter(|m| !m.flags.iter().any(|f| f == "\\Deleted"))
+            .map(|m| {
+                let raw = String::from_utf8_lossy(&m.raw);
+                let subject = raw.lines().find_map(|l| l.strip_prefix("Subject: "));
+                subject.unwrap_or_default().to_owned()
+            })
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arriving_mail_is_sorted_and_only_the_rest_is_news() {
+    let env = env(rules_state()).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    let c = &env.client;
+    c.create_rule(
+        env.account,
+        rule(
+            |c| c.from = "shop.example".into(),
+            |a| (a.folder, a.mark_read) = (Some(shopping), true),
+        ),
+    )
+    .await
+    .unwrap();
+    // Its word is only in the body, which sync doesn't fetch: the server finds it.
+    c.create_rule(
+        env.account,
+        rule(|c| c.has_words = "invoice".into(), |a| a.archive = true),
+    )
+    .await
+    .unwrap();
+    assert!(c.block_address("Spam@Bad.example".into()).await.unwrap());
+    let mut events = c.subscribe();
+    {
+        let mut st = env.fake.state();
+        let inbox = st.inbox();
+        inbox.append(&mail("deals@shop.example", "Deals", "Buy"), &[]);
+        inbox.append(
+            &mail(
+                "billing@acme.example",
+                "Your bill",
+                "The invoice is attached",
+            ),
+            &[],
+        );
+        inbox.append(&mail("spam@bad.example", "Win", "Click"), &[]);
+        inbox.append(&mail("bob@example.com", "Hello", "Hi"), &[]);
+    }
+    let report = env.sync().await;
+    assert_eq!(folder_report(&report, "INBOX").sorted, 3);
+    let events = drain(&mut events);
+    let hello = env.id_of("INBOX", "Hello").await;
+    assert_eq!(new_mail(events), [vec![hello]]);
+
+    assert_eq!(env.subjects("INBOX").await, ["Hello", "one"]);
+    assert_eq!(
+        env.messages("Shopping").await,
+        [("Deals".into(), Flags::SEEN)]
+    );
+    assert_eq!(env.subjects("Archive").await, ["Your bill"]);
+    assert_eq!(env.subjects("Junk").await, ["Win"]);
+    // Made on the server by the same sync.
+    assert_eq!(env.on_server("Shopping"), ["Deals"]);
+    assert_eq!(env.on_server("Archive"), ["Your bill"]);
+    assert_eq!(env.on_server("Junk"), ["Win"]);
+    assert_eq!(env.on_server("INBOX"), ["one", "Hello"]);
+    let rules = c.rules(Some(env.account)).await.unwrap();
+    let hits: Vec<u64> = rules.iter().map(|r| r.hits).collect();
+    assert_eq!(hits, [1, 1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_leave_mail_already_there_to_the_user() {
+    let env = env(rules_state()).await;
+    // Before the first sync: everything it brings was there already.
+    env.client
+        .create_rule(
+            env.account,
+            rule(|c| c.subject = "one".into(), |a| a.mark_read = true),
+        )
+        .await
+        .unwrap();
+    env.sync().await;
+    assert_eq!(
+        env.messages("INBOX").await,
+        [("one".into(), Flags::empty())]
+    );
+
+    // Nor a new UIDVALIDITY's.
+    {
+        let mut st = env.fake.state();
+        st.inbox().append_simple("one");
+        st.inbox().reset_uidvalidity(99);
+    }
+    env.sync().await;
+    let flags: Vec<Flags> = env
+        .messages("INBOX")
+        .await
+        .into_iter()
+        .map(|m| m.1)
+        .collect();
+    assert_eq!(flags, [Flags::empty(), Flags::empty()]);
+
+    // What the user asks for is done.
+    let id = env.client.rules(None).await.unwrap()[0].id;
+    let subject = RuleCriteria {
+        subject: "one".into(),
+        ..Default::default()
+    };
+    let preview = env.client.preview_rule(env.account, subject, 10, false);
+    assert_eq!(preview.await.unwrap().total, 2);
+    env.client.apply_rule(id).await.unwrap();
+    let flags: Vec<Flags> = env
+        .messages("INBOX")
+        .await
+        .into_iter()
+        .map(|m| m.1)
+        .collect();
+    assert_eq!(flags, [Flags::SEEN, Flags::SEEN]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rule_previews_ask_the_server_about_bodies() {
+    let mut state = rules_state();
+    state.inbox().append(
+        &mail(
+            "billing@acme.example",
+            "Your bill",
+            "The invoice is attached",
+        ),
+        &[],
+    );
+    let env = env(state).await;
+    env.sync().await;
+    let words = RuleCriteria {
+        has_words: "invoice".into(),
+        ..Default::default()
+    };
+    let preview = |ask| env.client.preview_rule(env.account, words.clone(), 10, ask);
+    assert_eq!(
+        preview(false).await.unwrap().total,
+        0,
+        "the body isn't downloaded"
+    );
+    let found = preview(true).await.unwrap();
+    assert_eq!(found.total, 1);
+    assert_eq!(found.messages[0].subject.as_deref(), Some("Your bill"));
+    let not = RuleCriteria {
+        subject: "bill".into(),
+        not_words: "invoice".into(),
+        ..Default::default()
+    };
+    let none = env.client.preview_rule(env.account, not, 10, true).await;
+    assert_eq!(none.unwrap().total, 0);
+    // A word not to have that the server didn't look for may be in the body: a rule
+    // leaves the message alone, rather than act on it for want of an answer.
+    let not_there = RuleCriteria {
+        subject: "bill".into(),
+        not_words: "refund".into(),
+        ..Default::default()
+    };
+    let preview = |ask| {
+        env.client
+            .preview_rule(env.account, not_there.clone(), 10, ask)
+    };
+    assert_eq!(preview(true).await.unwrap().total, 1);
+    assert_eq!(preview(false).await.unwrap().total, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drafted_rules_wait_for_the_user() {
+    let env = env(rules_state()).await;
+    env.sync().await;
+    let c = &env.client;
+    let spec = rule(|c| c.subject = "news".into(), |a| a.mark_read = true);
+    let draft = c
+        .draft_rule(env.account, spec.clone(), "agent".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(draft.state, RuleState::Draft);
+    env.fake.state().inbox().append_simple("news 1");
+    env.sync().await;
+    assert_eq!(
+        env.messages("INBOX").await[0],
+        ("news 1".into(), Flags::empty())
+    );
+
+    // Another token's draft isn't there for it.
+    let theirs = c
+        .update_rule_draft(draft.id, "other".into(), spec.clone())
+        .await;
+    assert!(matches!(theirs, Err(Error::RuleNotFound(_))));
+    // Changed after the user looked: looked at again.
+    c.update_rule_draft(draft.id, "agent".into(), spec.clone())
+        .await
+        .unwrap();
+    let stale = c.activate_rule(draft.id, 0, None, false).await;
+    assert!(matches!(stale, Err(Error::Conflict(_))));
+    let (active, applied) = c.activate_rule(draft.id, 1, None, true).await.unwrap();
+    assert_eq!(active.state, RuleState::Active);
+    assert!(applied.is_some());
+    assert_eq!(
+        env.messages("INBOX").await[0],
+        ("news 1".into(), Flags::SEEN)
+    );
+
+    env.fake.state().inbox().append_simple("news 2");
+    env.sync().await;
+    assert_eq!(
+        env.messages("INBOX").await[0],
+        ("news 2".into(), Flags::SEEN)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_a_sender_moves_the_message_to_junk() {
+    let mut state = rules_state();
+    state
+        .inbox()
+        .append(&mail("Spam <spam@bad.example>", "Win", "Click"), &[]);
+    let env = env(state).await;
+    env.sync().await;
+    let win = env.id_of("INBOX", "Win").await;
+    env.client.block_sender(win).await.unwrap();
+    let blocked = env.client.blocked_senders().await.unwrap();
+    assert_eq!(blocked[0].address, "spam@bad.example");
+    assert_eq!(env.subjects("Junk").await, ["Win"]);
+    env.replay().await;
+    assert_eq!(env.on_server("Junk"), ["Win"]);
+    assert!(
+        env.client
+            .unblock_address("SPAM@bad.example".into())
+            .await
+            .unwrap()
+    );
+    assert!(env.client.blocked_senders().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gmail_rules_label_and_archive() {
+    let mut state = ServerState::gmail("alice", "pw");
+    state.mailboxes.push(FakeMailbox::new("Shopping"));
+    let env = env(state).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    env.client
+        .create_rule(
+            env.account,
+            rule(
+                |c| c.has_words = "coupon".into(),
+                |a| (a.folder, a.archive) = (Some(shopping), true),
+            ),
+        )
+        .await
+        .unwrap();
+    {
+        let mut st = env.fake.state();
+        let all = st.all_mail();
+        let deal = all.append(&mail("deals@shop.example", "Deal", "Your coupon"), &[]);
+        all.set_labels(deal, &["\\Inbox"]);
+        let hi = all.append(&mail("bob@example.com", "Hi", "Hello"), &[]);
+        all.set_labels(hi, &["\\Inbox"]);
+    }
+    env.sync().await;
+    assert_eq!(env.subjects("INBOX").await, ["Hi"]);
+    assert_eq!(env.subjects("Shopping").await, ["Deal"]);
+    assert_eq!(env.subjects(ALL_MAIL).await.len(), 2);
+    let labels: Vec<Vec<String>> = {
+        let st = env.fake.state();
+        let all = st.mailboxes.iter().find(|m| m.name == ALL_MAIL).unwrap();
+        all.messages.iter().map(|m| m.labels.clone()).collect()
+    };
+    assert_eq!(labels[0], ["Shopping"]);
 }

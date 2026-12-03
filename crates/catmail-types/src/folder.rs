@@ -380,14 +380,14 @@ fn taken_off_in(folders: &[Folder], location: &Folder) -> Vec<FolderId> {
         .collect()
 }
 
-fn inbox_label(folders: &[Folder]) -> Option<FolderId> {
+pub(crate) fn inbox_label(folders: &[Folder]) -> Option<FolderId> {
     special_folder(folders, FolderRole::Inbox)
         .filter(|f| f.kind == FolderKind::Label)
         .map(|f| f.id)
 }
 
 /// Gmail's All Mail, the location of every message not in Trash or Spam.
-fn all_mail(folders: &[Folder]) -> Option<FolderId> {
+pub(crate) fn all_mail(folders: &[Folder]) -> Option<FolderId> {
     special_folder(folders, FolderRole::All)
         .filter(|f| f.kind == FolderKind::Location)
         .map(|f| f.id)

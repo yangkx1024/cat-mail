@@ -26,6 +26,9 @@ pub struct FolderSyncReport {
     pub ops_applied: u32,
     /// Queued local changes the server refused; they were undone locally.
     pub ops_failed: u32,
+    /// Arriving messages that rules took, or that came from blocked senders.
+    #[serde(default)]
+    pub sorted: u32,
     /// The server reported a new UIDVALIDITY, so the folder was refetched from scratch.
     pub uidvalidity_changed: bool,
     /// Set if this folder failed while the rest of the account synced.
@@ -49,6 +52,7 @@ impl FolderSyncReport {
             removed: 0,
             ops_applied: 0,
             ops_failed: 0,
+            sorted: 0,
             uidvalidity_changed: false,
             error: None,
         }

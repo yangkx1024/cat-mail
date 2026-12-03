@@ -22,6 +22,7 @@
 
 pub(crate) mod folders;
 pub(crate) mod ops;
+mod rules;
 pub(crate) mod watch;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -32,16 +33,17 @@ use std::time::{Duration, Instant};
 use catmail_proto::imap::{
     ChangedFlags, FetchedMessage, Items, ListedMailbox, MailboxStatus, Session,
 };
-use catmail_store::{Db, FolderSyncState, NewMessage, Reconciled, RemoteFolder};
+use catmail_store::{Db, FolderSyncState, NewMessage, Reconciled, RemoteFolder, RulesRun};
 use catmail_types::{
     AccountId, AccountMode, Event, Folder, FolderId, FolderKind, FolderRole, FolderSyncReport,
-    ReplayReport, SyncReport,
+    GmailLabel, ReplayReport, SyncReport,
 };
 
 use crate::drafts::draft_sync::Uploads;
 use crate::engine::Engine;
 use crate::engine::connection::with_session;
 use crate::engine::status::Activity;
+use crate::task::now;
 use crate::{Error, Result, body::prefetch, engine::connection, engine::events};
 
 /// Stored messages per flags FETCH, and per transaction, on a server that can't say
@@ -56,6 +58,20 @@ pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> 
         .run(async {
             let mut session = connection::connect(&engine, account_id).await?;
             let report = run(&engine, &mut session, account_id, Uploads::All).await?;
+            // What rules did to arriving mail, made on the server before this one-off
+            // sync ends: a resident engine is woken to, but nothing may run after this.
+            if report.folders.iter().any(|f| f.sorted > 0) {
+                let permit = engine.sync_permit(account_id).await;
+                let mut replayed = ops::Replayed::default();
+                let replay = ops::replay_queued(
+                    &engine,
+                    &mut session,
+                    account_id,
+                    Uploads::Settled,
+                    &mut replayed,
+                );
+                permit.run(replay).await?;
+            }
             session.logout().await;
             Ok(report)
         })
@@ -532,6 +548,7 @@ fn report_on(folder: &Folder, reports: Vec<FolderSyncReport>) -> FolderSyncRepor
         on.removed += r.removed;
         on.ops_applied += r.ops_applied;
         on.ops_failed += r.ops_failed;
+        on.sorted += r.sorted;
         on.uidvalidity_changed |= r.uidvalidity_changed;
         on.error = on.error.or(r.error);
     }
@@ -815,6 +832,11 @@ async fn fetch_new(
 ) -> Result<bool> {
     let mut complete = true;
     let mut arrivals = prefetch::Arrivals::new(engine);
+    // Run on what arrives here, if anything does.
+    let rules = match arrived_from {
+        Some(_) if !uids.is_empty() => rules::arriving(engine, account, id).await?,
+        _ => None,
+    };
     for batch in uids.rchunks(engine.settings().tuning.fetch_batch) {
         let fetched: Vec<NewMessage> = session
             .fetch_summaries(batch, items)
@@ -823,28 +845,58 @@ async fn fetch_new(
             .map(new_message)
             .collect();
         complete &= fetched.len() == batch.len();
-        let (upserted, mut touched, new_mail) = engine
+        let found = match (arrived_from, &rules) {
+            (Some(from), Some(rules)) => {
+                // On Gmail, only what arrives in INBOX: not the user's own sent mail.
+                let inbox = GmailLabel::System(FolderRole::Inbox);
+                let arriving: Vec<u32> = fetched
+                    .iter()
+                    .filter(|m| m.state.uid >= from)
+                    .filter(|m| m.state.labels.as_ref().is_none_or(|l| l.contains(&inbox)))
+                    .map(|m| m.state.uid)
+                    .collect();
+                rules::words_found(session, rules, &arriving).await?
+            }
+            _ => HashMap::new(),
+        };
+        let rules = rules.clone();
+        let (upserted, mut touched, new_mail, ruled) = engine
             .write(move |db| {
                 let messages = db.messages();
                 let upserted = messages.upsert(account, id, &fetched)?;
                 // Only rows inserted: one that moved here (on Gmail) was stored before.
                 let mut new_mail = Vec::new();
+                let mut ruled = RulesRun::default();
                 if let Some(from) = arrived_from
                     && !upserted.added.is_empty()
                     && let Some((inbox, _)) = db.folders().by_role(account, FolderRole::Inbox)?
                 {
+                    // Rules first: what they take out of INBOX or mark read, and what
+                    // blocked senders sent, is no news.
+                    if let Some(rules) = &rules {
+                        let arrived = messages.arrived(&upserted.added, from, inbox)?;
+                        let found = rules::found_rows(db, id, &found)?;
+                        ruled = db
+                            .rules()
+                            .run(account, inbox, &arrived, rules, &found, now())?;
+                    }
                     new_mail = messages.new_mail(&upserted.added, from, inbox)?;
+                    new_mail.retain(|m| !ruled.blocked.contains(m));
                 }
-                Ok((upserted, messages.touched_labels(), new_mail))
+                Ok((upserted, messages.touched_labels(), new_mail, ruled))
             })
             .await?;
         complete &= upserted.held == 0;
         report.added += (upserted.added.len() + upserted.moved) as u32;
+        report.sorted += ruled.sorted as u32;
         // On Gmail, the labels showing them and the locations they moved from.
         touched.extend(upserted.moved_from);
         // Before the background prefetch hears of them.
         arrivals.claim(engine, &new_mail);
         emit_changed(engine, account, [id].into_iter().chain(touched));
+        if !ruled.touched.is_empty() {
+            events::announce(engine, &ruled.touched);
+        }
         if !new_mail.is_empty() {
             engine.emit(Event::NewMail {
                 account,

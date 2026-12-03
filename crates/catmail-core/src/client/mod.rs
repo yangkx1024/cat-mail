@@ -29,6 +29,7 @@ use crate::{
 mod builder;
 #[cfg(test)]
 pub(crate) mod fixtures;
+mod rules;
 
 pub use builder::MailClientBuilder;
 

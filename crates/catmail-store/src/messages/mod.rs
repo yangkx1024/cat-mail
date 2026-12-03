@@ -1,7 +1,8 @@
 //! The messages' rows: one for each message on the server, where it is there and what of
-//! it is stored here. [`Messages`] is in three parts: what sync stores, changes and
-//! deletes ([`sync`]); the lists, searches and messages read ([`lists`]); and the
-//! bodies, with their attachments and the search index ([`bodies`]). Beside it, what
+//! it is stored here. [`Messages`] is in four parts: what sync stores, changes and
+//! deletes ([`sync`]); the lists, searches and messages read ([`lists`]); which messages
+//! rules take ([`matching`]); and the bodies, with their attachments and the search index
+//! ([`bodies`]). Beside it, what
 //! hangs off the rows: their attachments, the text the search index is made of, and what
 //! the prefetch of bodies keeps.
 
@@ -11,6 +12,7 @@ mod bodies;
 mod fixtures;
 mod fts;
 mod lists;
+mod matching;
 mod prefetch;
 mod sync;
 
@@ -25,6 +27,7 @@ use crate::columns::to_json;
 
 pub use attachments::{Attachments, NewAttachment};
 pub use bodies::{AttachmentSource, MessageLocation, NewBody, StaleBody};
+pub use matching::{Candidates, WordsFound};
 pub use prefetch::{Prefetch, Usage};
 pub use sync::{NewMessage, Upserted};
 

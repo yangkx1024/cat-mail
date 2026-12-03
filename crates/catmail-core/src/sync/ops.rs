@@ -93,7 +93,7 @@ pub(crate) async fn delete_messages(
 /// message moved out of it, say), or the label would come back. One that only shows the
 /// messages (a label they carry) is no matter. Checked in the transaction, after which a
 /// deletion's own check sees the change (see `folders::delete`).
-async fn change(
+pub(crate) async fn change(
     engine: &Arc<Engine>,
     f: impl FnOnce(&catmail_store::Db<'_>) -> catmail_store::Result<Touched> + Send + 'static,
 ) -> Result<ChangeReport> {
