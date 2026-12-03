@@ -78,7 +78,7 @@ fn failed(reason: String) -> impl IntoElement {
         .gap(px(8.0))
         .p(px(24.0))
         .child(
-            text("Couldn't open the mail data")
+            text(|| crate::shell::i18n::t("error.open_mail_data"))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme().foreground),
         )

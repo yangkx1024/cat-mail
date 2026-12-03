@@ -35,21 +35,6 @@ impl FolderRole {
         }
     }
 
-    /// The name frontends give a folder with this role, whatever the server calls it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Inbox => "Inbox",
-            Self::Sent => "Sent",
-            Self::Drafts => "Drafts",
-            Self::Trash => "Trash",
-            Self::Junk => "Junk",
-            Self::Archive => "Archive",
-            Self::All => "All Mail",
-            Self::Flagged => "Flagged",
-            Self::Important => "Important",
-        }
-    }
-
     /// Whether unread mail here is news worth a count: not in Sent, Junk or Trash.
     pub fn counts_unread(self) -> bool {
         !matches!(self, Self::Sent | Self::Junk | Self::Trash)

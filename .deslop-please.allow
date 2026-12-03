@@ -6,7 +6,6 @@ field-leak catmail_core::engine::search_slot::Held::session
 field-leak catmail_frontend::composer::Lifecycle::saved
 field-leak catmail_frontend::html::pages::RemoteImages::blocked
 field-leak catmail_frontend::mailbox::asks::Asks::left_at
-field-leak catmail_frontend::mailbox::commands::Change::ids
 field-leak catmail_frontend::mailbox::folders::AccountFolders::labels
 field-leak catmail_frontend::mailbox::folders::AccountFolders::others
 field-leak catmail_frontend::mailbox::folders::AccountFolders::roles

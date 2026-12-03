@@ -20,7 +20,15 @@ fn the_sidebar_installs_an_update_then_restarts_into_it() {
 
     // One that only the software center can install: said, and the button goes.
     update::said(Some(Update::Failed(Failure::Elsewhere)));
-    app.wait_for(&Failure::Elsewhere.to_string()).unwrap();
+    assert_eq!(
+        Failure::Elsewhere.message().key_of(),
+        Some("update.failure.elsewhere")
+    );
+    app.wait_for(
+        "catmail can't install this update itself. Update it in your software center or with \
+         flatpak update.",
+    )
+    .unwrap();
     wait_until("the button is gone", || {
         let screen = app.screen();
         !screen.shows("Updating") && !screen.shows("Install update")

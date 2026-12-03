@@ -12,8 +12,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use catmail_core::MailClient;
-use nsh_core::platform::{Idiom, Os};
-use nsh_engine::{EngineConfig, Environment, Points, Size};
+use nsh_core::platform::{Idiom, Locale, Os};
+use nsh_engine::{EngineConfig, Environment, HostEnvironment, Points, Size};
 use nsh_testing::Headless;
 
 use super::{Parts, lock};
@@ -150,8 +150,9 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Starts the app made of `parts`, on the test's turn.
-    pub fn start(client: MailClient, parts: Parts, _turn: &Turn) -> Self {
+    /// Starts the app made of `parts`, on the test's turn, simulating the OS language
+    /// `locale` when given.
+    pub fn start(client: MailClient, parts: Parts, locale: Option<&str>, _turn: &Turn) -> Self {
         watch_engine_panics();
         lock(&ENGINE_PANICS).clear();
         super::reset();
@@ -164,7 +165,7 @@ impl Desktop {
             .expect("the main thread starts");
         super::app::launch_for_test(parts);
         crate::engine::opened_with(Ok(client));
-        let environment = Environment {
+        let mut environment = Environment {
             // Dialogs show at once, not sliding in.
             reduce_motion: true,
             idiom: Idiom::Desktop,
@@ -178,6 +179,13 @@ impl Desktop {
             },
             ..Environment::default()
         };
+        if let Some(tag) = locale {
+            HostEnvironment {
+                locale: Some(Locale::parse(tag).expect("test locale tag is valid BCP 47")),
+                ..HostEnvironment::default()
+            }
+            .apply(&mut environment);
+        }
         let config = EngineConfig {
             // The main window's: what its dialogs are laid out in.
             viewport: Size::new(Points(1280.0), Points(800.0)),

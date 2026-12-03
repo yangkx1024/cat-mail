@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::derive;
 use super::palette::{Rgb, TerminalPalette};
 use super::{ThemeConfig, ThemeSet};
+use crate::i18n::Text;
 use lines::{base16, foot, ghostty, is_base16_key, kitty, xresource_name, xresources};
 use structured::{iterm2, json, strip_json_comments, toml_scheme};
 
@@ -73,16 +74,19 @@ impl ImportedTheme {
 }
 
 /// Why a file couldn't be imported, worded for the person who picked it.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ImportError {
     #[error("This isn't a color scheme catmail can read.")]
     Unrecognized,
     #[error("No background and foreground colors were found in it.")]
     NoColors,
-    #[error("It has no {0} color.")]
-    Missing(&'static str),
-    #[error("It doesn't set {0}.")]
-    MissingAnsi(String),
+    #[error("It has no background color.")]
+    MissingBackground,
+    #[error("It has no foreground color.")]
+    MissingForeground,
+    /// The ANSI colors (0 to 7) it sets neither the normal nor the bright one of.
+    #[error("It doesn't set ANSI colors {0:?}.")]
+    MissingAnsi(Vec<usize>),
     #[error("“{0}” isn't a color.")]
     BadColor(String),
     #[error("It isn't valid {format}: {detail}.")]
@@ -92,6 +96,30 @@ pub enum ImportError {
     },
     #[error("It contains no themes.")]
     Empty,
+}
+
+impl ImportError {
+    pub fn message(&self) -> Text {
+        match self {
+            ImportError::Unrecognized => Text::key("theme.import.unrecognized"),
+            ImportError::NoColors => Text::key("theme.import.no_colors"),
+            ImportError::MissingBackground => Text::key("theme.import.missing_background"),
+            ImportError::MissingForeground => Text::key("theme.import.missing_foreground"),
+            ImportError::MissingAnsi(colors) => {
+                let colors = colors.iter().map(|&n| {
+                    Text::key("theme.import.ansi_color")
+                        .arg("n", n)
+                        .arg("name", Text::key(ANSI_COLOR_KEYS[n]))
+                });
+                Text::key("theme.import.missing_ansi").arg("colors", Text::list(colors))
+            }
+            ImportError::BadColor(value) => Text::key("theme.import.bad_color").arg("value", value),
+            ImportError::Syntax { format, detail } => Text::key("theme.import.syntax")
+                .arg("format", format)
+                .arg("detail", detail),
+            ImportError::Empty => Text::key("theme.import.empty"),
+        }
+    }
 }
 
 type Result<T> = std::result::Result<T, ImportError>;
@@ -260,8 +288,8 @@ impl Slots {
         let (background, foreground) = match (self.background, self.foreground) {
             (Some(bg), Some(fg)) => (bg, fg),
             (None, None) => return Err(ImportError::NoColors),
-            (None, Some(_)) => return Err(ImportError::Missing("background")),
-            (Some(_), None) => return Err(ImportError::Missing("foreground")),
+            (None, Some(_)) => return Err(ImportError::MissingBackground),
+            (Some(_), None) => return Err(ImportError::MissingForeground),
         };
         let mut ansi = self.ansi;
         // Some schemes define only the normal or only the bright colors.
@@ -269,12 +297,9 @@ impl Slots {
             ansi[n] = ansi[n].or(ansi[n + 8]);
             ansi[n + 8] = ansi[n + 8].or(ansi[n]);
         }
-        let missing: Vec<String> = (0..8)
-            .filter(|&n| ansi[n].is_none())
-            .map(|n| format!("{n} ({})", ANSI_NAMES[n]))
-            .collect();
+        let missing: Vec<usize> = (0..8).filter(|&n| ansi[n].is_none()).collect();
         if !missing.is_empty() {
-            return Err(ImportError::MissingAnsi(join_list(&missing)));
+            return Err(ImportError::MissingAnsi(missing));
         }
         Ok(TerminalPalette {
             name,
@@ -287,18 +312,22 @@ impl Slots {
     }
 }
 
+/// The ANSI colors' names as color schemes write them, by number.
 const ANSI_NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
-/// "color 1 (red)", "colors 1 (red) and 3 (yellow)", "colors 1, 2 and 3".
-fn join_list(items: &[String]) -> String {
-    match items {
-        [one] => format!("color {one}"),
-        [rest @ .., last] => format!("colors {} and {last}", rest.join(", ")),
-        [] => String::new(),
-    }
-}
+/// The ANSI colors' names as the user reads them, by number: their translation keys.
+const ANSI_COLOR_KEYS: [&str; 8] = [
+    "theme.color.black",
+    "theme.color.red",
+    "theme.color.green",
+    "theme.color.yellow",
+    "theme.color.blue",
+    "theme.color.magenta",
+    "theme.color.cyan",
+    "theme.color.white",
+];
 
 fn color(value: &str) -> Result<Rgb> {
     let value = value.trim().trim_matches(['"', '\'']);

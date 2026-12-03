@@ -11,6 +11,7 @@ use crate::engine::client;
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::shell;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::toast::report;
 use crate::windows::composer;
 
@@ -23,7 +24,7 @@ pub fn open(w: Window, from: ComposeFrom) {
         }
         let opened = from.start(&client()).await;
         if let Err(e) = &opened {
-            report(w, "Couldn't start the message", e);
+            report(w, i18n::key("error.start_message"), e);
         }
         shell::opened(from, opened.ok(), composer::view);
     });
@@ -61,8 +62,9 @@ pub fn forward(w: Window, as_attachment: bool) {
 
 pub fn choose_forward(w: Window) {
     let items = vec![
-        MenuItem::new("Forward").on_select(move || forward(w, false)),
-        MenuItem::new("Forward as attachment").on_select(move || forward(w, true)),
+        MenuItem::new(i18n::t_now("command.forward")).on_select(move || forward(w, false)),
+        MenuItem::new(i18n::t_now("command.forward_as_attachment"))
+            .on_select(move || forward(w, true)),
     ];
     // Nothing waits on it closing.
     drop(popup_menu(items));

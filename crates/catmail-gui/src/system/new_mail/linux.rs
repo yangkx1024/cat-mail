@@ -22,7 +22,7 @@ const TIMEOUT_MS: i32 = 5000;
 enum Markup {
     Unknown,
     /// Being found out; the notices shown meanwhile, in order.
-    Asking(Vec<Notice>),
+    Asking(Vec<Notice<String>>),
     Known(bool),
 }
 
@@ -53,12 +53,12 @@ fn hear_presses() -> bool {
 
 /// Notifies, in place of the notification with the notice's tag if it still shows. From
 /// the app's root.
-pub fn show(notice: Notice) {
+pub fn show(notice: Notice<String>) {
     drop(run_on_main_thread(move || send(&notice)));
 }
 
 /// On GTK's thread.
-fn send(notice: &Notice) {
+fn send(notice: &Notice<String>) {
     let known = MARKUP.with_borrow_mut(|state| match state {
         Markup::Known(markup) => Some(*markup),
         Markup::Asking(waiting) => {
@@ -89,7 +89,7 @@ async fn post_waiting() {
     }
 }
 
-fn post(notice: &Notice, markup: bool) {
+fn post(notice: &Notice<String>, markup: bool) {
     let Some(app) = gio::Application::default() else {
         return;
     };

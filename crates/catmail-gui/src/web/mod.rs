@@ -26,6 +26,7 @@ use crate::buttons::{Size, icon_button};
 use crate::engine::client;
 use crate::icons::Icon;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::toast::{Level, notify};
 
 mod sideways;
@@ -269,7 +270,7 @@ fn fetch_ended(w: Window, result: Result<(), String>) {
         notify(
             w,
             Level::Error,
-            format!("Couldn't load remote images: {error}"),
+            i18n::key("error.load_remote_images").arg("error", error.to_string()),
         );
     }
 }
@@ -328,7 +329,7 @@ pub fn remote_images_button(
         move || {
             icon_button(
                 || Icon::Photo,
-                || "Show remote images".to_owned(),
+                i18n::key("command.show_remote_images"),
                 move || offered() == Some(false),
                 size,
                 press,

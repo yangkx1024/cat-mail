@@ -19,6 +19,7 @@ use catmail_core::{
 use jiff::civil::Date;
 
 use crate::format::{self, Calendar};
+use crate::i18n::Text;
 use crate::mailbox::Source;
 
 pub use model::{Fetch, Line, LineKey, ListModel, Listing, Loaded, Rows, ServerSearch, Typed};
@@ -130,7 +131,7 @@ pub(crate) async fn fetch(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Day {
     day: Option<Date>,
-    label: String,
+    label: Text,
     /// Its first row, counted top to bottom.
     start: usize,
     len: usize,
@@ -183,14 +184,14 @@ pub const FILTERS: [FlagFilter; 5] = [
     FlagFilter::Unflagged,
 ];
 
-pub fn filter_label(filter: FlagFilter) -> &'static str {
-    match filter {
-        FlagFilter::All => "All",
-        FlagFilter::Read => "Read",
-        FlagFilter::Unread => "Unread",
-        FlagFilter::Flagged => "Flagged",
-        FlagFilter::Unflagged => "Unflagged",
-    }
+pub fn filter_label(filter: FlagFilter) -> Text {
+    Text::key(match filter {
+        FlagFilter::All => "list.filter.all",
+        FlagFilter::Read => "list.filter.read",
+        FlagFilter::Unread => "list.filter.unread",
+        FlagFilter::Flagged => "list.filter.flagged",
+        FlagFilter::Unflagged => "list.filter.unflagged",
+    })
 }
 
 /// The names of the message's user labels but `except` (the label listed: every row has
@@ -211,54 +212,58 @@ pub fn label_names<S: Clone + Ord>(
 }
 
 /// The addresses of whom `message` went to: To, or Cc when it has no To.
-pub fn recipients(message: &MessageSummary) -> String {
+pub fn recipients(message: &MessageSummary) -> Text {
     let to = if message.to.is_empty() {
         &message.cc
     } else {
         &message.to
     };
-    to.iter()
-        .map(|a| a.email.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
+    Text::list(to.iter().map(|a| a.email.as_str()))
 }
 
-pub fn draft_recipients(draft: &DraftSummary) -> String {
+pub fn draft_recipients(draft: &DraftSummary) -> Text {
     let to = format::names(draft.recipients());
     if to.is_empty() {
-        "No recipients".to_owned()
+        Text::key("list.no_recipients")
     } else {
-        format!("To {to}")
+        Text::key("list.to_recipients").arg("recipients", to)
     }
 }
 
-/// What a screen reader says of a message row.
+/// Who an outbox entry goes to, for its row.
+pub fn outbox_recipients(entry: &OutboxEntry) -> Text {
+    Text::key("list.to_recipients").arg("recipients", Text::list(&entry.recipients))
+}
+
+/// What a screen reader says of a message row; `labels` are the names of its labels.
 pub fn message_label(
     message: &MessageSummary,
     labels: &[impl AsRef<str>],
     clock: &format::Clock,
-) -> String {
+) -> Text {
     let unread = !message.flags.contains(Flags::SEEN);
     let flagged = message.flags.contains(Flags::FLAGGED);
-    format!(
-        "{}, {}, {}{}{}{}{}",
-        format::sender(&message.from),
-        format::subject(message.subject.as_deref()),
-        format::time(message.date, clock),
-        if unread { ", unread" } else { "" },
-        if flagged { ", flagged" } else { "" },
-        if message.has_attachments {
-            ", has attachments"
-        } else {
-            ""
-        },
-        if labels.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<_> = labels.iter().map(AsRef::as_ref).collect();
-            format!(", labels {}", names.join(", "))
-        },
-    )
+    let part = |on: bool, key| if on { Text::key(key) } else { Text::default() };
+    let labels = if labels.is_empty() {
+        Text::default()
+    } else {
+        let names = Text::list(labels.iter().map(AsRef::as_ref));
+        Text::key("list.a11y.labels").arg("labels", names)
+    };
+    Text::key("list.a11y.message")
+        .arg("sender", format::sender(&message.from))
+        .arg("subject", format::subject(message.subject.as_deref()))
+        .arg(
+            "time",
+            format::time(message.date, clock).unwrap_or_default(),
+        )
+        .arg("unread", part(unread, "list.a11y.unread"))
+        .arg("flagged", part(flagged, "list.a11y.flagged"))
+        .arg(
+            "attachments",
+            part(message.has_attachments, "list.a11y.has_attachments"),
+        )
+        .arg("labels", labels)
 }
 
 /// How loud an outbox entry's state is, if it needs the user.
@@ -269,17 +274,17 @@ pub enum Severity {
 }
 
 /// How an outbox entry's state reads, and how loud it is if it needs the user.
-pub fn outbox_status(entry: &OutboxEntry) -> (&'static str, Option<Severity>) {
-    let text = match entry.status {
-        OutboxStatus::Queued if entry.attempts > 0 => "Waiting to retry",
-        OutboxStatus::Queued => "Waiting to send",
-        OutboxStatus::Sending => "Sending…",
-        OutboxStatus::Accepted => "Sent · saving to Sent",
-        OutboxStatus::Unsaved => "Sent · not saved to Sent",
-        OutboxStatus::Unknown => "Not confirmed",
-        OutboxStatus::Failed => "Not sent",
-        OutboxStatus::Done => "Sent",
-    };
+pub fn outbox_status(entry: &OutboxEntry) -> (Text, Option<Severity>) {
+    let text = Text::key(match entry.status {
+        OutboxStatus::Queued if entry.attempts > 0 => "outbox.status.waiting_retry",
+        OutboxStatus::Queued => "outbox.status.waiting_send",
+        OutboxStatus::Sending => "outbox.status.sending",
+        OutboxStatus::Accepted => "outbox.status.accepted",
+        OutboxStatus::Unsaved => "outbox.status.unsaved",
+        OutboxStatus::Unknown => "outbox.status.unknown",
+        OutboxStatus::Failed => "outbox.status.failed",
+        OutboxStatus::Done => "outbox.status.done",
+    });
     let severity = entry.status.needs_user().then_some(match entry.status {
         OutboxStatus::Failed => Severity::Danger,
         _ => Severity::Warning,
@@ -288,20 +293,20 @@ pub fn outbox_status(entry: &OutboxEntry) -> (&'static str, Option<Severity>) {
 }
 
 /// What the list says when `source` lists nothing.
-pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> &'static str {
-    match source {
-        None => "No folder selected",
+pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
+    Text::key(match source {
+        None => "list.empty.no_folder",
         Some(Source::Inboxes | Source::Folder(_)) => match filter {
-            FlagFilter::All => "No messages",
-            FlagFilter::Read => "No read messages",
-            FlagFilter::Unread => "No unread messages",
-            FlagFilter::Flagged => "No flagged messages",
-            FlagFilter::Unflagged => "No unflagged messages",
+            FlagFilter::All => "list.empty.all",
+            FlagFilter::Read => "list.empty.read",
+            FlagFilter::Unread => "list.empty.unread",
+            FlagFilter::Flagged => "list.empty.flagged",
+            FlagFilter::Unflagged => "list.empty.unflagged",
         },
-        Some(Source::Search(_)) => "Nothing found",
-        Some(Source::Drafts(_)) => "No drafts",
-        Some(Source::Outbox(_)) => "Nothing waiting to be sent",
-    }
+        Some(Source::Search(_)) => "list.empty.search",
+        Some(Source::Drafts(_)) => "list.empty.drafts",
+        Some(Source::Outbox(_)) => "list.empty.outbox",
+    })
 }
 
 /// Which of six hues a sender's avatar takes, picked by the address so a sender keeps
@@ -321,6 +326,17 @@ mod tests {
 
     use super::*;
     use crate::fixtures;
+
+    #[test]
+    fn an_outbox_row_says_who_it_goes_to() {
+        let mut entry = fixtures::outbox_entry(1, 1, OutboxStatus::Queued);
+        entry.recipients = vec!["a@example.com".into(), "b@example.com".into()];
+        assert_eq!(
+            outbox_recipients(&entry),
+            Text::key("list.to_recipients")
+                .arg("recipients", Text::list(["a@example.com", "b@example.com"]))
+        );
+    }
 
     fn summary(id: i64, date: Option<i64>) -> MessageSummary {
         MessageSummary {
@@ -345,14 +361,14 @@ mod tests {
         let days = Days::new(&rows, &Calendar::now(&jiff::tz::TimeZone::UTC));
         let shape: Vec<_> = days
             .iter()
-            .map(|s| (s.label.clone(), s.start, s.len))
+            .map(|s| (s.label.sketch(), s.start, s.len))
             .collect();
         assert_eq!(
             shape,
             [
-                ("March 2, 2020".to_owned(), 0, 2),
-                ("March 1, 2020".to_owned(), 2, 1),
-                ("No date".to_owned(), 3, 2),
+                ("[format.day_other_year]".to_owned(), 0, 2),
+                ("[format.day_other_year]".to_owned(), 2, 1),
+                ("[format.no_date]".to_owned(), 3, 2),
             ]
         );
         let calendar = Calendar::now(&jiff::tz::TimeZone::UTC);
@@ -368,9 +384,12 @@ mod tests {
         let mut message = summary(1, None);
         message.to = vec![address("a@example.com"), address("b@example.com")];
         message.cc = vec![address("c@example.com")];
-        assert_eq!(recipients(&message), "a@example.com, b@example.com");
+        assert_eq!(
+            recipients(&message),
+            Text::list(["a@example.com", "b@example.com"])
+        );
         message.to.clear();
-        assert_eq!(recipients(&message), "c@example.com");
+        assert_eq!(recipients(&message), Text::list(["c@example.com"]));
     }
 
     #[test]

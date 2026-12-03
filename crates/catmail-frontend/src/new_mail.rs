@@ -9,6 +9,7 @@ use std::time::Duration;
 use catmail_core::{AccountId, MessageId, MessageSummary};
 
 use crate::format;
+use crate::i18n::Text;
 use crate::mailbox::Destination;
 use crate::mailbox::commands::one_account;
 
@@ -75,16 +76,29 @@ impl Target {
     }
 }
 
+/// A notification: its text as [`Text`] here, as the language shown once the GUI has
+/// translated it ([`Notice::map`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Notice {
+pub struct Notice<T = Text> {
     /// [`Target::tag`].
     pub tag: String,
-    /// Plain text.
-    pub title: String,
+    /// Plain text, once shown.
+    pub title: T,
     /// Plain text. Where it goes to a notification server that reads the body as markup
     /// (the XDG `body-markup` capability, on Linux), the GUI escapes it: passed on as it
     /// is, a subject's `<b>` would be bold, and its `<a href>` a link.
-    pub body: String,
+    pub body: T,
+}
+
+impl<T> Notice<T> {
+    /// The notice with its title and body made into another form, translated, say.
+    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Notice<U> {
+        Notice {
+            tag: self.tag,
+            title: f(self.title),
+            body: f(self.body),
+        }
+    }
 }
 
 /// What to show for `arrived`, newest first: a notification for each, the newest
@@ -97,10 +111,10 @@ pub fn notifications(arrived: &[MessageSummary]) -> Vec<Notice> {
             .map(|m| Notice {
                 tag: Target::Message(m.account_id, m.id).tag(),
                 title: match format::sender(&m.from) {
-                    "" => "(no sender)".into(),
-                    sender => sender.to_owned(),
+                    "" => Text::key("format.no_sender"),
+                    sender => sender.into(),
                 },
-                body: format::subject(m.subject.as_deref()).to_owned(),
+                body: format::subject(m.subject.as_deref()),
             })
             .collect();
     }
@@ -113,8 +127,8 @@ pub fn notifications(arrived: &[MessageSummary]) -> Vec<Notice> {
     }
     vec![Notice {
         tag: target.tag(),
-        title: format!("{} new messages", arrived.len()),
-        body: senders.join(", "),
+        title: Text::key("notification.new_messages").arg("count", arrived.len()),
+        body: Text::list(senders),
     }]
 }
 
@@ -164,19 +178,19 @@ mod tests {
         let shown = notifications(&[message(1, 8, "Bob", "Lunch"), message(1, 7, "Carol", "")]);
         let shown: Vec<_> = shown
             .iter()
-            .map(|n| (n.title.as_str(), n.body.as_str(), Target::from_tag(&n.tag)))
+            .map(|n| (n.title.clone(), n.body.clone(), Target::from_tag(&n.tag)))
             .collect();
         assert_eq!(
             shown,
             [
                 (
-                    "Carol",
-                    "(no subject)",
+                    "Carol".into(),
+                    Text::key("format.no_subject"),
                     Some(Target::Message(AccountId(1), MessageId(7)))
                 ),
                 (
-                    "Bob",
-                    "Lunch",
+                    "Bob".into(),
+                    "Lunch".into(),
                     Some(Target::Message(AccountId(1), MessageId(8)))
                 ),
             ]
@@ -193,8 +207,11 @@ mod tests {
         ];
         let shown = notifications(&arrived);
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].title, "4 new messages");
-        assert_eq!(shown[0].body, "Bob, Carol, Dave");
+        assert_eq!(
+            shown[0].title,
+            Text::key("notification.new_messages").arg("count", 4usize)
+        );
+        assert_eq!(shown[0].body, Text::list(["Bob", "Carol", "Dave"]));
         assert_eq!(
             Target::from_tag(&shown[0].tag),
             Some(Target::Inbox(AccountId(1)))
@@ -220,7 +237,7 @@ mod tests {
             .collect();
         assert_eq!(
             notifications(&many)[0].body,
-            "<A&B 1>, <A&B 2>, <A&B 3>, <A&B 4>"
+            Text::list(["<A&B 1>", "<A&B 2>", "<A&B 3>", "<A&B 4>"])
         );
     }
 

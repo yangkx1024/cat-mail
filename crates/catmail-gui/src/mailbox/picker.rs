@@ -18,6 +18,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::mailbox::listing;
 use crate::shell::Window;
+use crate::shell::i18n;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picking {
@@ -125,9 +126,9 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
     on_key_with("up", arrows, move |_| {
         highlighted.update(|h| *h = h.saturating_sub(1))
     });
-    let (title, placeholder) = match labels {
-        Some(_) => ("Labels", "Label"),
-        None => ("Move to", "Folder"),
+    let (title_key, placeholder_key) = match labels {
+        Some(_) => ("picker.labels_title", "picker.labels_placeholder"),
+        None => ("picker.move_title", "picker.move_placeholder"),
     };
     let row = move |entry: ReadSignal<(FolderId, String)>, ix: ReadSignal<usize>| {
         let pick = pick.clone();
@@ -150,8 +151,8 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
             .label(move || {
                 let name = entry.get().1;
                 SharedString::from(match labels {
-                    Some(_) if is_checked() => format!("{name}, checked"),
-                    Some(_) => format!("{name}, not checked"),
+                    Some(_) if is_checked() => i18n::tf("picker.checked", &[("name", &name)]),
+                    Some(_) => i18n::tf("picker.not_checked", &[("name", &name)]),
                     None => name,
                 })
             })
@@ -205,7 +206,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .child(
-                                    text(title)
+                                    text(move || i18n::t(title_key))
                                         .flex_1()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().popover_foreground),
@@ -215,7 +216,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                                 .child(
                                     icon_button(
                                         || Icon::XMark,
-                                        || "Close".to_owned(),
+                                        i18n::key("common.close"),
                                         || true,
                                         Size::Row,
                                         move || close_picker(w),
@@ -225,7 +226,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                         )
                         .child(
                             input()
-                                .placeholder(placeholder.to_owned())
+                                .placeholder(move || i18n::t(placeholder_key))
                                 .auto_focus(true)
                                 .on_change(move |text: &str| {
                                     query.set(text.to_owned());
@@ -247,10 +248,15 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                                     .child(when(
                                         move || shown.with(Vec::is_empty),
                                         move || {
-                                            text(commands::picker_empty_text(labels.is_some(), any))
-                                                .text_sm()
-                                                .p(px(16.0))
-                                                .text_color(move || theme().muted_foreground)
+                                            text(move || {
+                                                i18n::text(&commands::picker_empty_text(
+                                                    labels.is_some(),
+                                                    any,
+                                                ))
+                                            })
+                                            .text_sm()
+                                            .p(px(16.0))
+                                            .text_color(move || theme().muted_foreground)
                                         },
                                     )),
                             ),

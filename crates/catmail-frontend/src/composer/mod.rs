@@ -12,7 +12,6 @@
 
 pub mod rich_text;
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -25,6 +24,7 @@ use futures_channel::oneshot;
 
 use crate::confirm::Confirm;
 use crate::format;
+use crate::i18n::Text;
 use crate::mailbox::{AccountEntry, Place};
 use rich_text::Images;
 
@@ -127,9 +127,9 @@ pub fn new_message_account(place: Option<Place>, accounts: &[AccountEntry]) -> O
         .map(|entry| entry.account.id)
 }
 
-pub fn window_title(subject: &str) -> String {
+pub fn window_title(subject: &str) -> Text {
     match subject.trim() {
-        "" => "New message".into(),
+        "" => Text::key("composer.new_message"),
         subject => subject.into(),
     }
 }
@@ -223,10 +223,10 @@ impl Written {
 
 /// What the quote's bar says of it: who wrote the message answered, or that one is
 /// forwarded.
-pub fn quote_heading(quote: &Quote) -> String {
+pub fn quote_heading(quote: &Quote) -> Text {
     match &quote.head {
-        QuoteHead::Reply(attribution) => attribution.to_string(),
-        QuoteHead::Forward(_) => "Forwarded message".to_owned(),
+        QuoteHead::Reply(attribution) => attribution.to_string().into(),
+        QuoteHead::Forward(_) => Text::key("composer.forwarded_message"),
     }
 }
 
@@ -239,7 +239,7 @@ pub enum Field {
 }
 
 /// What a field needs changed, and which.
-pub type FieldError = (Field, String);
+pub type FieldError = (Field, Text);
 
 /// The text of the fields, as typed.
 #[derive(Debug, Clone)]
@@ -255,17 +255,17 @@ pub struct Fields<'a> {
 
 pub fn discard_confirm() -> Confirm {
     Confirm {
-        title: "Discard this draft?".into(),
-        description: "It is deleted here and from the server's Drafts folder.".into(),
-        action: "Discard",
+        title: Text::key("composer.discard_title"),
+        description: Text::key("composer.discard_desc"),
+        action: Text::key("common.discard"),
     }
 }
 
 pub fn draft_deletion(subject: Option<&str>) -> Confirm {
     Confirm {
-        title: format!("Delete the draft “{}”?", format::subject(subject)),
-        description: "Its copy in the server's Drafts folder is deleted too.".into(),
-        action: "Delete",
+        title: Text::key("draft.delete_title").arg("subject", format::subject(subject)),
+        description: Text::key("draft.delete_desc"),
+        action: Text::key("common.delete"),
     }
 }
 
@@ -277,8 +277,26 @@ pub fn unsendable(written: &Written, problem: Option<FieldError>) -> Option<Fiel
             .recipients()
             .next()
             .is_none()
-            .then(|| (Field::To, "Add at least one recipient.".into()))
+            .then(|| (Field::To, Text::key("composer.add_recipient")))
     })
+}
+
+/// What the composer's footer says of saving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveStatus {
+    Saving,
+    Saved,
+    Failed(String),
+}
+
+impl SaveStatus {
+    pub fn text(&self) -> Text {
+        match self {
+            SaveStatus::Saving => Text::key("composer.status.saving"),
+            SaveStatus::Saved => Text::key("composer.status.saved"),
+            SaveStatus::Failed(error) => Text::key("composer.status.not_saved").arg("error", error),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,7 +328,7 @@ pub enum AfterAttachment {
     Finish,
     /// The window doesn't end after all, for this reason: the message isn't what the
     /// user meant to send.
-    Stop(String),
+    Stop(Text),
     Nothing,
 }
 
@@ -370,7 +388,7 @@ impl Lifecycle {
         let mut field = |field: Field, text: &str, saved: &[Address]| match parse_addresses(text) {
             Ok(list) => list,
             Err(e) => {
-                problem.get_or_insert((field, error_text(&e)));
+                problem.get_or_insert((field, error_text(&e).into()));
                 saved.to_vec()
             }
         };
@@ -473,13 +491,10 @@ impl Lifecycle {
         };
         if failed && how != Finish::Discard {
             self.finishing = None;
-            AfterAttachment::Stop(
-                match how {
-                    Finish::Send => "Not sent: check the attachments first.",
-                    _ => "Left open: check the attachments first.",
-                }
-                .into(),
-            )
+            AfterAttachment::Stop(Text::key(match how {
+                Finish::Send => "composer.error.not_sent_attachments",
+                _ => "composer.error.left_open_attachments",
+            }))
         } else if self.busy() {
             AfterAttachment::Nothing
         } else {
@@ -532,26 +547,27 @@ impl Lifecycle {
 
     /// The window's end is back: on `Ok` it goes; on an error it stays, showing what this
     /// gives.
-    pub fn finish_ended(&mut self, result: Result<(), String>) -> Result<(), String> {
+    pub fn finish_ended(&mut self, result: Result<(), String>) -> Result<(), Text> {
         self.saving = false;
         let Err(e) = result else {
             return Ok(());
         };
         let how = self.finishing.take();
-        Err(match how {
-            Some(Finish::Send) => format!("Couldn't send: {e}"),
-            Some(Finish::Discard) => format!("Couldn't discard the draft: {e}"),
-            Some(Finish::Close) | None => format!("Couldn't save the draft: {e}"),
-        })
+        let key = match how {
+            Some(Finish::Send) => "composer.error.send",
+            Some(Finish::Discard) => "composer.error.discard",
+            Some(Finish::Close) | None => "composer.error.save",
+        };
+        Err(Text::key(key).arg("error", e))
     }
 
     /// What the window says of the saving, if anything.
-    pub fn status(&self) -> Option<Cow<'static, str>> {
+    pub fn status(&self) -> Option<SaveStatus> {
         let ending = self.finishing.is_some();
         match (&self.save_state, self.saving && !ending) {
-            (_, true) => Some("Saving…".into()),
-            (SaveState::Saved, _) if !self.dirty => Some("Draft saved".into()),
-            (SaveState::Failed(e), _) => Some(format!("Not saved: {e}").into()),
+            (_, true) => Some(SaveStatus::Saving),
+            (SaveState::Saved, _) if !self.dirty => Some(SaveStatus::Saved),
+            (SaveState::Failed(e), _) => Some(SaveStatus::Failed(e.clone())),
             _ => None,
         }
     }
@@ -804,15 +820,24 @@ mod tests {
         let saving = life.begin_save(with_subject("a")).unwrap();
         life.changed();
         assert_eq!(life.begin_save(with_subject("ab")), None);
-        assert_eq!(life.status().as_deref(), Some("Saving…"));
+        assert_eq!(
+            life.status().map(|s| s.text()),
+            Some(Text::key("composer.status.saving"))
+        );
         assert_eq!(
             life.save_ended(saving, Err("Offline.".into())),
             AfterSave::SaveLater
         );
-        assert_eq!(life.status().as_deref(), Some("Not saved: Offline."));
+        assert_eq!(
+            life.status().map(|s| s.text()),
+            Some(Text::key("composer.status.not_saved").arg("error", "Offline."))
+        );
         let saving = life.begin_save(with_subject("ab")).unwrap();
         assert_eq!(life.save_ended(saving, Ok(())), AfterSave::Nothing);
-        assert_eq!(life.status().as_deref(), Some("Draft saved"));
+        assert_eq!(
+            life.status().map(|s| s.text()),
+            Some(Text::key("composer.status.saved"))
+        );
         // What was saved needs no save.
         life.changed();
         assert_eq!(life.begin_save(with_subject("ab")), None);
@@ -825,7 +850,7 @@ mod tests {
         assert!(!life.finish(Finish::Send));
         assert_eq!(
             life.attachment_ended(true),
-            AfterAttachment::Stop("Not sent: check the attachments first.".into())
+            AfterAttachment::Stop(Text::key("composer.error.not_sent_attachments"))
         );
         assert_eq!(life.ending(), None);
         // A discard goes on regardless.
@@ -844,7 +869,7 @@ mod tests {
         assert!(steps.delete);
         assert_eq!(
             life.finish_ended(Err("gone".into())),
-            Err("Couldn't save the draft: gone".into())
+            Err(Text::key("composer.error.save").arg("error", "gone"))
         );
         assert_eq!(life.ending(), None);
     }
@@ -898,7 +923,10 @@ mod tests {
             "On 2026-11-03 10:00, A <a@example.com> wrote:"
         );
         quote.head = QuoteHead::Forward(Vec::new());
-        assert_eq!(quote_heading(&quote), "Forwarded message");
+        assert_eq!(
+            quote_heading(&quote),
+            Text::key("composer.forwarded_message")
+        );
     }
 
     #[test]
@@ -943,7 +971,7 @@ mod tests {
 
     #[test]
     fn titles_and_sentences() {
-        assert_eq!(window_title("  "), "New message");
+        assert_eq!(window_title("  "), Text::key("composer.new_message"));
         assert_eq!(window_title(" Hi "), "Hi");
         let e = catmail_core::Error::DraftNotFound(DraftId(1));
         let text = error_text(&e);

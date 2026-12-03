@@ -16,6 +16,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{MenuItem, set_tray, tray};
 use nsh_core::prelude::*;
 
+use crate::shell::i18n;
 use crate::{engine, shell};
 
 thread_local! {
@@ -77,12 +78,14 @@ fn count(unread: Signal<Option<u32>>) {
 fn show(unread: u32) {
     let look = PANEL.look(shell::APP_NAME, unread);
     let menu = MENU.iter().map(|entry| match *entry {
-        Some((label, command)) => MenuItem::new(label).on_select(move || shell::chose(command)),
+        Some(command) => {
+            MenuItem::new(i18n::text(&command.label())).on_select(move || shell::chose(command))
+        }
         None => MenuItem::separator(),
     });
     let mut icon = tray()
         .icon(ImageSrc::svg_markup(&look.icon))
-        .tooltip(look.tool_tip)
+        .tooltip(i18n::text(&look.tool_tip))
         .menu(menu);
     if let Some(title) = look.title {
         icon = icon.title([TrayTitleRun::new(title)]);

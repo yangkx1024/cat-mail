@@ -75,7 +75,7 @@ fn arrived(messages: Vec<MessageId>) {
         };
         // In order: the newest last, on top.
         for notice in notifications(&still_new) {
-            platform::show(notice);
+            platform::show(notice.map(|text| crate::shell::i18n::text_now(&text)));
         }
     });
 }
@@ -111,7 +111,7 @@ mod nsh {
     }
 
     /// Notifies, in place of the notification with the notice's tag if it still shows.
-    pub fn show(notice: Notice) {
+    pub fn show(notice: Notice<String>) {
         let shown = show_notification(Notification::new(notice.tag, notice.title, notice.body));
         drop(spawn(async {
             if !shown.await {

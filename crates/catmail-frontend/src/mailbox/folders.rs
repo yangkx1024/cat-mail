@@ -5,6 +5,8 @@ use catmail_core::{
     can_create_in, special_folder,
 };
 
+use crate::i18n::{self, Text};
+
 /// What a sidebar row draws, which the frontend maps to its icon set: a folder's role, a
 /// label, any other folder, and the places that aren't folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,7 +19,7 @@ pub enum FolderIcon {
 }
 
 /// A role's place among the folders with a role, which come first under an account in
-/// this order whatever their names and nesting ([`FolderRole::label`] names them). Drafts
+/// this order whatever their names and nesting (the role names them). Drafts
 /// has none: the sidebar's Drafts lists the drafts kept here, of which the server's Drafts
 /// folder holds copies.
 fn role_order(role: FolderRole) -> Option<u8> {
@@ -94,7 +96,6 @@ impl AccountFolders {
             {
                 labelled.push(role);
                 named_for_role.push(folder.id);
-                node.label = role.label().into();
             }
         }
         Self {
@@ -121,22 +122,31 @@ impl AccountFolders {
         out.into_iter()
     }
 
+    /// The sidebar label of `node`: the role's name for the folder named for its role, else
+    /// the folder's own leaf name.
+    pub fn node_label(&self, node: &FolderNode) -> Text {
+        if let Some(folder) = &node.folder
+            && let Some(role) = folder.role
+            && self.named_for_role.contains(&folder.id)
+        {
+            return i18n::folder_role(role);
+        }
+        (&node.label).into()
+    }
+
     /// Every selectable folder in sidebar order, named for a flat list where the tree's
     /// labels won't do (two may be alike, and subfolders of Drafts sit at the top): the
     /// folder the sidebar names for a role by that name, the rest by their path on the
     /// server (`Clients / Invoices`).
-    pub fn paths(&self) -> Vec<(&Folder, String)> {
+    pub fn paths(&self) -> Vec<(&Folder, Text)> {
         self.nodes()
             .filter_map(FolderNode::selectable)
             .map(|folder| {
-                let path = match (folder.role, folder.delimiter) {
-                    (Some(role), _) if self.named_for_role.contains(&folder.id) => {
-                        role.label().into()
+                let path = match folder.role {
+                    Some(role) if self.named_for_role.contains(&folder.id) => {
+                        i18n::folder_role(role)
                     }
-                    (_, Some(delimiter)) => {
-                        folder.name.split(delimiter).collect::<Vec<_>>().join(" / ")
-                    }
-                    (_, None) => folder.name.clone(),
+                    _ => server_path(folder).into(),
                 };
                 (folder, path)
             })
@@ -147,10 +157,10 @@ impl AccountFolders {
     /// order. A message shows these of its labels; the system labels are where it is
     /// listed, not what it is about.
     pub fn user_labels(&self) -> Vec<(FolderId, String)> {
-        self.paths()
-            .into_iter()
-            .filter(|(folder, _)| folder.is_user_label())
-            .map(|(folder, path)| (folder.id, path))
+        self.nodes()
+            .filter_map(FolderNode::selectable)
+            .filter(|folder| folder.is_user_label())
+            .map(|folder| (folder.id, server_path(folder)))
             .collect()
     }
 
@@ -296,6 +306,14 @@ fn folder_tree(folders: &[Folder]) -> Vec<FolderNode> {
     roots
 }
 
+/// The folder's path on the server, its levels apart: `Clients / Invoices`.
+fn server_path(folder: &Folder) -> String {
+    match folder.delimiter {
+        Some(delimiter) => folder.name.split(delimiter).collect::<Vec<_>>().join(" / "),
+        None => folder.name.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use catmail_core::{FolderId, FolderKind};
@@ -318,6 +336,17 @@ mod tests {
             role: Some(role),
             ..fixtures::folder(id, 1, name)
         }
+    }
+
+    /// The nodes as the sidebar names them ([`AccountFolders::node_label`]).
+    fn shown(account: &AccountFolders, nodes: &[FolderNode]) -> Vec<(String, Option<i64>)> {
+        nodes
+            .iter()
+            .map(|n| {
+                let label = account.node_label(n).sketch();
+                (label, n.folder.as_ref().map(|f| f.id.0))
+            })
+            .collect()
     }
 
     fn shape(nodes: &[FolderNode]) -> Vec<(String, Option<i64>, usize)> {
@@ -390,10 +419,20 @@ mod tests {
         assert_eq!(
             shape(&account.roles),
             [
-                ("Inbox".into(), Some(1), 1),
-                ("Sent".into(), Some(4), 0),
+                ("INBOX".into(), Some(1), 1),
+                ("已发送".into(), Some(4), 0),
                 ("Junk".into(), Some(8), 0),
                 ("Trash".into(), Some(2), 0),
+            ]
+        );
+        // Named for their role, whatever the server calls them.
+        assert_eq!(
+            shown(&account, &account.roles),
+            [
+                ("[folder.role.inbox]".into(), Some(1)),
+                ("[folder.role.sent]".into(), Some(4)),
+                ("[folder.role.junk]".into(), Some(8)),
+                ("[folder.role.trash]".into(), Some(2)),
             ]
         );
         assert_eq!(
@@ -439,13 +478,13 @@ mod tests {
         ]);
         // The system labels and the locations go by their role, as on any account.
         assert_eq!(
-            shape(&account.roles),
+            shown(&account, &account.roles),
             [
-                ("Inbox".into(), Some(1), 0),
-                ("All Mail".into(), Some(3), 0),
-                ("Important".into(), Some(5), 0),
-                ("Flagged".into(), Some(6), 0),
-                ("Trash".into(), Some(7), 0),
+                ("[folder.role.inbox]".into(), Some(1)),
+                ("[folder.role.all]".into(), Some(3)),
+                ("[folder.role.important]".into(), Some(5)),
+                ("[folder.role.flagged]".into(), Some(6)),
+                ("[folder.role.trash]".into(), Some(7)),
             ]
         );
         assert!(account.others.is_empty(), "{:?}", shape(&account.others));
@@ -504,8 +543,8 @@ mod tests {
         assert_eq!(
             paths,
             [
-                (1, "Inbox".into()),
-                (9, "Trash".into()),
+                (1, i18n::folder_role(FolderRole::Inbox)),
+                (9, i18n::folder_role(FolderRole::Trash)),
                 (10, "Old / Trash".into()),
                 (2, "Clients / Invoices".into()),
                 (3, "Personal / Invoices".into()),

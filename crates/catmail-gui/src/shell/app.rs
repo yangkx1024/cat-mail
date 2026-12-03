@@ -113,7 +113,7 @@ pub fn run(
         },
         ..Default::default()
     };
-    let code = crate::nsh_platform::run_app(AppSource::Rust(Root::of::<Catmail>()), options);
+    let code = crate::nsh_platform::run_app(AppSource::Rust(root()), options);
     finish();
     exit_code(code)
 }
@@ -167,10 +167,17 @@ pub(super) fn Catmail() -> impl IntoElement {
             }
         }
     });
+    let mut applied_language = settings().language;
+    crate::shell::i18n::apply(applied_language);
     restyle();
-    spawn(async {
+    spawn(async move {
         let (_, mut changes) = super::follow_settings();
         while changes.next().await.is_some() {
+            let now = settings().language;
+            if now != applied_language {
+                applied_language = now;
+                crate::shell::i18n::apply(now);
+            }
             restyle();
         }
     });
@@ -182,7 +189,7 @@ pub(super) fn Catmail() -> impl IntoElement {
         });
     }
     #[cfg(target_os = "macos")]
-    super::appkit::menu_bar();
+    effect(super::appkit::menu_bar);
     spawn(async move {
         // The main thread's part first: on Windows it can be asked for things from then
         // on, and on macOS it knows whether the launch was the login's.
@@ -439,7 +446,7 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
     if activate(id) {
         return;
     }
-    let title = window_title(&opening.draft.content.subject);
+    let title = crate::shell::i18n::text_now(&window_title(&opening.draft.content.subject));
     let (asks, close_requests) = mpsc::unbounded();
     // Made once, as it first opens.
     let start = RefCell::new(Some((opening, close_requests)));
@@ -684,10 +691,9 @@ pub(super) fn launch_for_test(parts: Parts) {
     MAIN_OPEN.store(false, Ordering::SeqCst);
 }
 
-/// The app's root, for a test to run.
-#[cfg(test)]
+/// The app's root, with its translations: for `run`, or a test to run.
 pub(super) fn root() -> Root {
-    Root::of::<Catmail>()
+    Root::of::<Catmail>().translations(crate::shell::i18n::translations())
 }
 
 #[cfg(test)]

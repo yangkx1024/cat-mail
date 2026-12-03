@@ -5,18 +5,18 @@
 
 use catmail_core::{NewAccount, NewIdentity, OAuthProvider, SecretString, Security, ServerConfig};
 
+use crate::i18n::Text;
+
 /// Security choices, in the order the forms show them.
-pub const SECURITY: [(Security, &str); 3] = [
-    (Security::Tls, "TLS"),
-    (Security::StartTls, "STARTTLS"),
-    (Security::Plain, "None"),
-];
+pub const SECURITIES: [Security; 3] = [Security::Tls, Security::StartTls, Security::Plain];
 
-/// Under the Security choice, when it is `Plain`.
-pub const PLAIN_WARNING: &str = "Unencrypted. Only for local test servers.";
-
-/// Under the Name field.
-pub const NAME_HELP: &str = "Shown to the people you write to.";
+pub fn security_label(security: Security) -> Text {
+    match security {
+        Security::Tls => "TLS".into(),
+        Security::StartTls => "STARTTLS".into(),
+        Security::Plain => Text::key("login.security_none"),
+    }
+}
 
 /// Who signs in, as typed.
 #[derive(Debug, Clone)]
@@ -57,7 +57,7 @@ pub struct ServerValues {
 impl ServerValues {
     /// An empty port means the usual one for the security mode, as in the CLI. The rest
     /// (an empty host, say) is the engine's to reject.
-    pub fn config(&self, default_port: fn(Security) -> u16) -> Result<ServerConfig, &'static str> {
+    pub fn config(&self, default_port: fn(Security) -> u16) -> Result<ServerConfig, Text> {
         let port = match self.port.trim() {
             "" => default_port(self.security),
             port => parse_port(port)?,
@@ -79,7 +79,7 @@ pub struct AccountValues {
 }
 
 impl AccountValues {
-    pub fn new_account(&self) -> Result<NewAccount, &'static str> {
+    pub fn new_account(&self) -> Result<NewAccount, Text> {
         let (email, display_name, username) = self.login.who();
         Ok(NewAccount {
             email,
@@ -99,7 +99,7 @@ pub struct IdentityValues {
 }
 
 impl IdentityValues {
-    pub fn new_identity(&self) -> Result<NewIdentity, &'static str> {
+    pub fn new_identity(&self) -> Result<NewIdentity, Text> {
         let (email, display_name, username) = self.login.who();
         Ok(NewIdentity {
             email,
@@ -111,12 +111,12 @@ impl IdentityValues {
 }
 
 /// A port as typed: a server's in the login form, the MCP server's in Settings › Agents.
-pub fn parse_port(text: &str) -> Result<u16, &'static str> {
+pub fn parse_port(text: &str) -> Result<u16, Text> {
     text.trim()
         .parse::<u16>()
         .ok()
         .filter(|&p| p != 0)
-        .ok_or("A port is a number from 1 to 65535.")
+        .ok_or(Text::key("login.port_invalid"))
 }
 
 /// A form's submission: whether one is running, and why the last one failed. The form
@@ -124,35 +124,45 @@ pub fn parse_port(text: &str) -> Result<u16, &'static str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
     busy: bool,
-    error: Option<String>,
-    /// What submitting does, for the error: "Couldn't sign in".
-    what: &'static str,
+    failed: Option<Failed>,
+    /// What a failed request says, its `%{error}` the request's error.
+    failure_key: &'static str,
+}
+
+/// Why the last submission didn't go through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Failed {
+    /// The values are wrong: this says how.
+    Values(Text),
+    /// The request failed, for this.
+    Request(String),
 }
 
 impl Submission {
-    /// `what` submitting does, to say what failed: "sign in".
-    pub fn new(what: &'static str) -> Self {
+    /// `failure_key` names what a failed request says (with `%{error}`): "Couldn't sign in:
+    /// %{error}".
+    pub fn new(failure_key: &'static str) -> Self {
         Self {
             busy: false,
-            error: None,
-            what,
+            failed: None,
+            failure_key,
         }
     }
 
     /// The request to run, unless one is already running. A problem with the values
     /// (`Err`) shows as the error instead.
-    pub fn begin<R>(&mut self, request: Result<R, &'static str>) -> Option<R> {
+    pub fn begin<R>(&mut self, request: Result<R, Text>) -> Option<R> {
         if self.busy {
             return None;
         }
         match request {
             Ok(request) => {
                 self.busy = true;
-                self.error = None;
+                self.failed = None;
                 Some(request)
             }
             Err(problem) => {
-                self.error = Some(problem.to_owned());
+                self.failed = Some(Failed::Values(problem));
                 None
             }
         }
@@ -162,7 +172,7 @@ impl Submission {
     pub fn ended<T, E: std::fmt::Display>(&mut self, result: Result<T, E>) -> Option<T> {
         self.busy = false;
         result
-            .inspect_err(|e| self.error = Some(format!("Couldn't {}: {e}", self.what)))
+            .inspect_err(|e| self.failed = Some(Failed::Request(e.to_string())))
             .ok()
     }
 
@@ -173,8 +183,12 @@ impl Submission {
         self.busy
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// Why the last submission didn't go through, while it says.
+    pub fn error(&self) -> Option<Text> {
+        self.failed.as_ref().map(|failed| match failed {
+            Failed::Values(problem) => problem.clone(),
+            Failed::Request(error) => Text::key(self.failure_key).arg("error", error),
+        })
     }
 }
 
@@ -187,7 +201,7 @@ pub struct SignInPage {
     providers: Vec<OAuthProvider>,
     step: Step,
     /// Why the last sign-in failed, over the buttons.
-    error: Option<String>,
+    error: Option<Text>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,8 +244,8 @@ impl SignInPage {
         &self.step
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn error(&self) -> Option<&Text> {
+        self.error.as_ref()
     }
 
     /// Whether the password form goes back to the choice: there was one.
@@ -290,7 +304,7 @@ impl SignInPage {
                 Some(address)
             }
             Err(problem) => {
-                self.error = Some(problem.to_owned());
+                self.error = Some(problem);
                 None
             }
         }
@@ -299,7 +313,7 @@ impl SignInPage {
     /// Signing in or adding the account failed: the choice again, with why.
     pub fn failed(&mut self, e: impl std::fmt::Display) {
         self.step = Step::Choose;
-        self.error = Some(format!("Couldn't sign in: {e}"));
+        self.error = Some(Text::key("error.sign_in").arg("error", e.to_string()));
     }
 
     fn go(&mut self, step: Step) {
@@ -327,16 +341,16 @@ impl AddressChoice {
     }
 
     /// Over the choice: what it is for, or why there is none.
-    pub fn note(&self) -> String {
+    pub fn note(&self) -> Text {
         let username = &self.username;
         if self.found.is_empty() {
-            format!("No address {username} sends as was found. Type the one to send as.")
+            Text::key("login.address.none_found").arg("username", username)
         } else {
-            format!("{username} can send as these addresses. Choose the one your mail is from.")
+            Text::key("login.address.choose").arg("username", username)
         }
     }
 
-    fn address(&self, other: &str) -> Result<String, &'static str> {
+    fn address(&self, other: &str) -> Result<String, Text> {
         if let Some(n) = self.chosen {
             return Ok(self.found[n].clone());
         }
@@ -344,27 +358,24 @@ impl AddressChoice {
         if other.contains('@') {
             Ok(other.to_owned())
         } else {
-            Err("Type the address to send as.")
+            Err(Text::key("login.address.required"))
         }
     }
 }
 
 /// A provider's button on the sign-in page.
-pub fn sign_in_with(provider: OAuthProvider) -> String {
-    format!("Sign in with {}", provider.name())
+pub fn sign_in_with(provider: OAuthProvider) -> Text {
+    Text::key("login.sign_in_with").arg("provider", provider.name())
 }
 
 /// While the browser has the provider's page.
-pub fn in_browser(provider: OAuthProvider) -> String {
-    format!(
-        "Continue in your browser: sign in to {} there, and come back.",
-        provider.name()
-    )
+pub fn in_browser(provider: OAuthProvider) -> Text {
+    Text::key("login.in_browser").arg("provider", provider.name())
 }
 
 /// The dialog that signs an account in again.
-pub fn sign_in_again_title(email: &str) -> String {
-    format!("Sign in to {email} again")
+pub fn sign_in_again_title(email: &str) -> Text {
+    Text::key("login.sign_in_again_title").arg("email", email)
 }
 
 #[cfg(test)]
@@ -456,7 +467,7 @@ mod tests {
             };
             assert_eq!(
                 values.new_account().unwrap_err(),
-                "A port is a number from 1 to 65535."
+                Text::key("login.port_invalid")
             );
         }
     }
@@ -481,20 +492,21 @@ mod tests {
 
     #[test]
     fn one_submission_at_a_time() {
-        let mut submit = Submission::new("sign in");
-        assert_eq!(submit.begin(Err("A port is a number")), None::<()>);
-        assert_eq!(submit.error(), Some("A port is a number"));
+        let mut submit = Submission::new("error.sign_in");
+        let invalid = Text::key("login.port_invalid");
+        assert_eq!(submit.begin(Err(invalid.clone())), None::<()>);
+        assert_eq!(submit.error(), Some(invalid));
         assert_eq!(submit.begin(Ok(1)), Some(1));
         assert!(submit.busy());
         assert_eq!(submit.error(), None, "a new try clears the old error");
         assert_eq!(submit.begin(Ok(2)), None, "one is running");
-        let failed: catmail_core::Result<()> = Err(catmail_core::Error::AuthFailed("no".into()));
-        assert_eq!(submit.ended(failed), None);
+        let error = catmail_core::Error::AuthFailed("no".into());
+        let said = error.to_string();
+        assert_eq!(submit.ended(Err::<(), _>(error)), None);
         assert!(!submit.busy());
-        assert!(
-            submit
-                .error()
-                .is_some_and(|e| e.starts_with("Couldn't sign in: "))
+        assert_eq!(
+            submit.error(),
+            Some(Text::key("error.sign_in").arg("error", said))
         );
         assert_eq!(submit.ended(Ok::<_, catmail_core::Error>(3)), Some(3));
     }
@@ -525,7 +537,10 @@ mod tests {
         assert_eq!(page.step(), &Step::Adding);
         page.failed("the server said no");
         assert_eq!(page.step(), &Step::Choose);
-        assert_eq!(page.error(), Some("Couldn't sign in: the server said no"));
+        assert_eq!(
+            page.error(),
+            Some(&Text::key("error.sign_in").arg("error", "the server said no"))
+        );
         page.in_browser(OAuthProvider::Google, "https://accounts".into());
         assert_eq!(page.error(), None, "a new try clears it");
     }
@@ -539,14 +554,17 @@ mod tests {
             panic!("{page:?}");
         };
         assert_eq!(choice.chosen(), Some(0), "the first, preselected");
-        assert!(choice.note().starts_with("a@gmail.com can send as"));
+        assert_eq!(
+            choice.note(),
+            Text::key("login.address.choose").arg("username", "a@gmail.com")
+        );
         page.choose_address(Some(1));
         assert_eq!(page.address_chosen("").as_deref(), Some("b@outlook.com"));
 
         page.signed_in("a@gmail.com", &found);
         page.choose_address(None);
         assert_eq!(page.address_chosen(" nope "), None);
-        assert_eq!(page.error(), Some("Type the address to send as."));
+        assert_eq!(page.error(), Some(&Text::key("login.address.required")));
         assert_eq!(
             page.address_chosen(" c@outlook.fr ").as_deref(),
             Some("c@outlook.fr")
@@ -562,7 +580,10 @@ mod tests {
             panic!("{page:?}");
         };
         assert_eq!(choice.chosen(), None);
-        assert!(choice.note().starts_with("No address a@gmail.com sends as"));
+        assert_eq!(
+            choice.note(),
+            Text::key("login.address.none_found").arg("username", "a@gmail.com")
+        );
         page.choose_address(Some(0));
         assert_eq!(
             page.address_chosen("a@outlook.com").as_deref(),

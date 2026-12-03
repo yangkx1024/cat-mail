@@ -20,6 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::i18n::{Language, Text};
 use theme::{DEFAULT_DARK, DEFAULT_LIGHT};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,24 +35,33 @@ pub enum Appearance {
 impl Appearance {
     pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Appearance::System => "System",
-            Appearance::Light => "Light",
-            Appearance::Dark => "Dark",
-        }
+    pub fn label(self) -> Text {
+        Text::key(match self {
+            Appearance::System => "settings.appearance.system",
+            Appearance::Light => "settings.appearance.light",
+            Appearance::Dark => "settings.appearance.dark",
+        })
     }
 }
 
-/// The text sizes offered, in pixels, with their names. The size is the window's `rem`,
-/// so it scales spacing and icons along with the text.
+/// The text sizes offered, in pixels, with their names' translation keys. The size is the
+/// window's `rem`, so it scales spacing and icons along with the text.
 pub const TEXT_SIZES: [(f32, &str); 5] = [
-    (14., "Smaller"),
-    (15., "Small"),
-    (16., "Default"),
-    (17., "Large"),
-    (18., "Larger"),
+    (14., "settings.appearance.text_size.smaller"),
+    (15., "settings.appearance.text_size.small"),
+    (16., "settings.appearance.text_size.default"),
+    (17., "settings.appearance.text_size.large"),
+    (18., "settings.appearance.text_size.larger"),
 ];
+
+/// The name of an offered text size, or "Custom" for any other size.
+pub fn text_size_label(size: f32) -> Text {
+    let key = TEXT_SIZES
+        .iter()
+        .find(|(offered, _)| *offered == size)
+        .map_or("settings.appearance.text_size.custom", |(_, key)| *key);
+    Text::key(key)
+}
 
 /// The text size of `Default`, in pixels.
 pub const DEFAULT_TEXT_SIZE: f32 = 16.;
@@ -59,6 +69,7 @@ pub const DEFAULT_TEXT_SIZE: f32 = 16.;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub language: Language,
     pub appearance: Appearance,
     /// Theme names, as the theme registry knows them.
     pub light_theme: String,
@@ -98,6 +109,7 @@ impl Default for McpSettings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: Language::System,
             appearance: Appearance::System,
             light_theme: DEFAULT_LIGHT.into(),
             dark_theme: DEFAULT_DARK.into(),
@@ -126,12 +138,13 @@ impl Settings {
 
 /// Under "Remote images" in Settings › Reading: what the cache is, and what it takes once
 /// measured.
-pub fn image_cache_help(size: Option<u64>) -> String {
-    let help = "Remote images you chose to show are kept on this computer and show again \
-                without being loaded.";
+pub fn image_cache_help(size: Option<u64>) -> Text {
     match size {
-        Some(size) => format!("{help} They take {}.", crate::format::size(size)),
-        None => help.to_owned(),
+        Some(size) => {
+            let formatted = crate::format::size(size);
+            Text::key("settings.reading.image_cache_help_size").arg("size", formatted)
+        }
+        None => Text::key("settings.reading.image_cache_help"),
     }
 }
 
@@ -351,6 +364,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(dir.path().to_path_buf());
         let settings = Settings {
+            language: Language::Fixed(crate::i18n::Locale::ZhHant),
             appearance: Appearance::Dark,
             dark_theme: "Nord".into(),
             text_size: 18.,

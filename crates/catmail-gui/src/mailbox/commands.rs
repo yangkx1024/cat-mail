@@ -4,7 +4,7 @@
 //! `picker.rs`'). What they apply to, what they change and what they say are
 //! `catmail_frontend::mailbox::commands`'; here they are run (`listing::run_change`).
 
-use catmail_core::{Flags, MessageSummary};
+use catmail_core::{Flags, FolderId, MessageSummary};
 use catmail_frontend::mailbox::commands::{self, Applies, Deletion, MessageCommand};
 
 use nsh_core::prelude::*;
@@ -17,6 +17,7 @@ use crate::icons::Icon;
 use crate::mailbox::listing;
 use crate::mailbox::picker::{Picker, Picking, open_picker};
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::toast::{Level, notify};
 
 /// What the commands do to the messages, for their buttons. Tracked: the buttons follow
@@ -68,9 +69,17 @@ fn move_to_folder(w: Window, messages: Vec<MessageSummary>) {
         w,
         Picker {
             kind: Picking::Move(messages),
-            folders,
+            folders: shown_names(folders),
         },
     );
+}
+
+/// The folders' names as shown now: the picker searches them as typed.
+fn shown_names(folders: Vec<(FolderId, i18n::Text)>) -> Vec<(FolderId, String)> {
+    folders
+        .into_iter()
+        .map(|(id, name)| (id, i18n::text_now(&name)))
+        .collect()
 }
 
 /// The message's account, if it has labels to edit: on Gmail.
@@ -175,7 +184,7 @@ pub fn group(
         let flags = move || applies.with(|a| a.flags());
         icon_button(
             move || command_icon(command, flags()),
-            move || command.label(flags()).to_owned(),
+            move || i18n::text(&command.label(flags())),
             move || applies.with(|a| a.enables(command)),
             size,
             move || run(w, command, untracked(messages)),

@@ -26,6 +26,7 @@ use nsh_core::prelude::*;
 use crate::engine::client;
 use crate::mailbox::listing;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::shell::tasks::off_thread;
 use crate::toast::{Level, notify, report};
 use crate::web;
@@ -345,17 +346,24 @@ fn save_attachment(w: Window, attachment: Attachment) {
             off_thread(move || std::fs::write(to, bytes))
                 .await
                 .unwrap_or_else(|| Err(std::io::Error::other("the writer went away")))
-                .map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+                .map_err(|e| {
+                    let p = path.display().to_string();
+                    i18n::tf_now("error.write_file", &[("path", &p), ("error", &e)])
+                })?;
             Ok::<_, String>(Some(path))
         }
         .await;
         match saved {
             Ok(Some(path)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                notify(w, Level::Info, format!("Saved “{name}”"));
+                notify(
+                    w,
+                    Level::Info,
+                    i18n::key("reader.saved_attachment").arg("name", name.to_string()),
+                );
             }
             Ok(None) => {}
-            Err(e) => report(w, &format!("Couldn't save “{name}”"), e),
+            Err(e) => report(w, i18n::key("error.save_attachment").arg("name", &name), e),
         }
     });
 }
@@ -365,7 +373,7 @@ fn save_attachment(w: Window, attachment: Attachment) {
 fn open_in_browser(w: Window) {
     let Some((title, html)) = w.local::<Reading>().with_untracked(|r| {
         let html = r.html.clone()?;
-        Some((r.header.subject.clone(), html))
+        Some((i18n::text_now(&r.header.subject()), html))
     }) else {
         return;
     };
@@ -378,15 +386,18 @@ fn open_in_browser(w: Window) {
                     notify(
                         w,
                         Level::Error,
-                        format!("Couldn't open the message in a browser: {e}"),
+                        i18n::key("error.open_in_browser").arg("error", e.to_string()),
                     );
                 }
             }
-            Err(e) => notify(
-                w,
-                Level::Error,
-                format!("Couldn't open the message in a browser: {e:#}"),
-            ),
+            Err(e) => {
+                let detail = format!("{e:#}");
+                notify(
+                    w,
+                    Level::Error,
+                    i18n::key("error.open_in_browser").arg("error", detail),
+                );
+            }
         }
     });
 }

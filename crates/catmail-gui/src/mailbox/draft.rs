@@ -19,6 +19,7 @@ use crate::mailbox::list::back_button;
 use crate::mailbox::listing;
 use crate::shell::Window;
 use crate::shell::chrome;
+use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
@@ -43,8 +44,8 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .child(separator(Size::Bar))
         .child(primary_button(
             Icon::PencilSquare,
-            || "Edit".to_owned(),
-            || "Edit".to_owned(),
+            i18n::key("common.edit"),
+            i18n::key("common.edit"),
             move || id().is_some(),
             move || {
                 if let Some(id) = untracked(id) {
@@ -55,7 +56,7 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .child(view().flex_1())
         .child(icon_button(
             || Icon::Trash,
-            || "Delete draft".to_owned(),
+            i18n::key("draft.delete_button"),
             move || id().is_some(),
             Size::Bar,
             move || {
@@ -72,7 +73,7 @@ fn confirm_delete(w: Window, id: DraftId, subject: Option<&str>) {
         if answer.await
             && let Err(e) = client().delete_draft(id).await
         {
-            report(w, "Couldn't delete the draft", e);
+            report(w, i18n::key("error.delete_draft"), e);
         }
     });
 }
@@ -81,11 +82,15 @@ fn confirm_delete(w: Window, id: DraftId, subject: Option<&str>) {
 /// recipients, attachments and text.
 fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
     let muted = move || theme().muted_foreground;
-    let lines = [("To", &draft.to), ("Cc", &draft.cc), ("Bcc", &draft.bcc)]
-        .into_iter()
-        .filter(|(_, list)| !list.is_empty())
-        .map(|(name, list)| fact(name, format::addresses(list)).into_element())
-        .collect::<Vec<_>>();
+    let lines = [
+        ("field.to", &draft.to),
+        ("field.cc", &draft.cc),
+        ("field.bcc", &draft.bcc),
+    ]
+    .into_iter()
+    .filter(|(_, list)| !list.is_empty())
+    .map(|(key, list)| fact(i18n::key(key), format::addresses(list)).into_element())
+    .collect::<Vec<_>>();
     let upload_error = draft.upload_error.clone().map(|error| {
         view()
             .gap(px(4.0))
@@ -95,7 +100,7 @@ fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
             .border_1()
             .border_color(move || theme().destructive)
             .child(
-                text("The server didn't save a copy of this draft")
+                text(|| i18n::t("draft.upload_failed"))
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().destructive),
@@ -139,6 +144,7 @@ fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
             }))
             .into_element()
     });
+    let subject = draft.subject.clone();
     scroll().flex_1().child(
         view()
             .px(px(24.0))
@@ -147,7 +153,7 @@ fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
             .gap(px(12.0))
             .children(upload_error)
             .child(
-                text(format::subject(Some(&draft.subject)).to_owned())
+                text(i18n::live(format::subject(Some(&subject))))
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .selectable_text()

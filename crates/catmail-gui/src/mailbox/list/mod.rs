@@ -32,6 +32,7 @@ use crate::mailbox::listing::{
 use crate::motion;
 use crate::shell::Window;
 use crate::shell::chrome;
+use crate::shell::i18n;
 
 use rows::{ROW_MARGIN_Y, Rows, item};
 pub use rows::{avatar_color, user_label_names};
@@ -77,7 +78,7 @@ pub fn pane_open(w: Window) -> bool {
 pub fn back_button(w: Window) -> View {
     icon_button(
         || Icon::ArrowLeft,
-        || "Back".to_owned(),
+        i18n::key("common.back"),
         || true,
         Size::Bar,
         move || w.local::<Selected>().set(Selected(None)),
@@ -164,9 +165,10 @@ pub fn list_column(w: Window) -> impl IntoElement {
                         if w.local::<Loading>().get().0 {
                             String::new()
                         } else {
-                            w.local::<Listing>()
-                                .with(|l| list::empty_text(l.source(), l.filter()))
-                                .to_owned()
+                            i18n::text(
+                                &w.local::<Listing>()
+                                    .with(|l| list::empty_text(l.source(), l.filter())),
+                            )
                         }
                     })
                     .text_sm()
@@ -307,11 +309,12 @@ fn sync_button(w: Window) -> impl IntoElement {
     crate::buttons::busy_icon_button(
         || Icon::ArrowPath,
         move || {
-            if syncing.get() {
-                "Syncing".to_owned()
+            i18n::t(if syncing.get() {
+                "list.syncing"
             } else {
-                "Sync now".to_owned()
-            }
+                "list.sync_now"
+            })
+            .to_owned()
         },
         move || accounts::has_accounts(w),
         move || syncing.get(),
@@ -365,7 +368,7 @@ fn header(w: Window) -> impl IntoElement {
                 .pr(px(4.0))
                 .child(when(lists_messages, move || check_all(w)))
                 .child(
-                    text(move || title.with(|t| t.0.clone()))
+                    text(move || title.with(|t| i18n::text(&t.0)))
                         .number_of_lines(1)
                         .flex_shrink(1.0)
                         .text_lg()
@@ -377,10 +380,12 @@ fn header(w: Window) -> impl IntoElement {
                     if has_checked(w) {
                         commands::buttons(w, move || checked_messages(w), Size::Bar).into_element()
                     } else {
-                        text(move || title.with(|t| t.1.clone().unwrap_or_default()))
-                            .text_xs()
-                            .text_color(move || theme().muted_foreground)
-                            .into_element()
+                        text(move || {
+                            title.with(|t| t.1.as_ref().map(i18n::text).unwrap_or_default())
+                        })
+                        .text_xs()
+                        .text_color(move || theme().muted_foreground)
+                        .into_element()
                     }
                 })),
         )
@@ -402,8 +407,8 @@ fn search_field(w: Window, search: ElementRef) -> impl IntoElement {
         .child(
             input()
                 .value(move || w.local::<SearchText>().with(|t| t.0.clone()))
-                .label("Search")
-                .placeholder("Search".to_owned())
+                .label(|| i18n::t("list.search"))
+                .placeholder(|| i18n::t("list.search"))
                 .on_change(move |text: &str| typed(w, text.to_owned()))
                 .on_focus(move || connect_ahead(w))
                 .element_ref(&search)
@@ -422,7 +427,7 @@ fn search_field(w: Window, search: ElementRef) -> impl IntoElement {
                     .rounded(px(10.0))
                     .text_color(move || theme().muted_foreground)
                     .hover(|s| s.text_color(move || theme().foreground))
-                    .label("Clear search")
+                    .label(|| i18n::t("list.clear_search"))
                     .on_press(move || clear_search_field(w, search))
                     .child(icon(|| Icon::XCircleSolid, 16.0))
             },
@@ -471,7 +476,7 @@ fn check_all(w: Window) -> impl IntoElement {
                         AdaptiveColor::TRANSPARENT
                     }
                 })
-                .label("Select all")
+                .label(|| i18n::t("list.select_all"))
                 .on_press(move || {
                     if all() {
                         w.local::<Checked>().set(Checked::default());
@@ -498,14 +503,14 @@ fn check_all(w: Window) -> impl IntoElement {
                 .px(px(4.0))
                 .rounded(px(6.0))
                 .hover(|s| s.bg(move || theme().accent))
-                .label("Filter")
-                .tooltip(crate::buttons::tooltip(|| "Filter".to_owned()))
+                .label(|| i18n::t("list.filter"))
+                .tooltip(crate::buttons::tooltip(|| i18n::t("list.filter")))
                 .on_press(move || {
                     let current = shown.get_untracked();
                     let items = list::FILTERS
                         .into_iter()
                         .map(|which| {
-                            MenuItem::new(list::filter_label(which))
+                            MenuItem::new(i18n::text_now(&list::filter_label(which)))
                                 .checked(which == current)
                                 .on_select(move || {
                                     if which != current {
@@ -537,7 +542,7 @@ fn check_all(w: Window) -> impl IntoElement {
                     }),
                 )
                 .child(when(filtered, move || {
-                    text(move || list::filter_label(shown.get()).to_owned())
+                    text(move || i18n::text(&list::filter_label(shown.get())))
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme().primary)

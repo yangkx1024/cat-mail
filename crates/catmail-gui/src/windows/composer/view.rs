@@ -18,6 +18,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::chrome;
+use crate::shell::i18n::{self, Label};
 use crate::toast;
 
 use super::{
@@ -78,7 +79,8 @@ pub fn composer(
         }
     });
     spawn(follow_identities(w, draft.id));
-    let title = computed(move || window_title(&w.local::<Typed>().with(|t| t.subject.clone())));
+    let title =
+        computed(move || i18n::text(&w.local::<Typed>().with(|t| window_title(&t.subject))));
     chrome::follow_title(title);
     // Ctrl+W is the window's, which asks the view to close.
     on_key("mod+enter", move |_| send(w));
@@ -110,7 +112,10 @@ pub fn composer(
 }
 
 fn error(w: Window) -> impl IntoElement {
-    let error = move || w.local::<Shown>().with(|s| s.error.clone());
+    let error = move || {
+        w.local::<Shown>()
+            .with(|s| s.error.as_ref().map(i18n::text))
+    };
     when(
         move || error().is_some(),
         move || {
@@ -132,14 +137,14 @@ fn error(w: Window) -> impl IntoElement {
     )
 }
 
-fn field_row(label: &'static str) -> View {
+fn field_row(label: impl Label) -> View {
     view()
         .flex_row()
         .items_center()
         .h(px(40.0))
         .gap(px(12.0))
         .child(
-            text(label)
+            text(label.into_label())
                 .w(px(64.0))
                 .flex_shrink_0()
                 .text_sm()
@@ -174,14 +179,14 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
         .flex_shrink_0()
         .px(px(20.0))
         .child(
-            field_row("From")
+            field_row(i18n::key("field.from"))
                 .border_b_1()
                 .border_color(border)
                 .child(from(w)),
         )
         .child(address_row(
             w,
-            "To",
+            i18n::key("field.to"),
             Field::To,
             typed.to,
             !focus_body,
@@ -194,7 +199,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
                         .rounded(px(6.0))
                         .on_press(move || show_cc_bcc(w))
                         .child(
-                            text("Cc, Bcc")
+                            text(|| i18n::t("composer.cc_bcc"))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || theme().foreground),
@@ -209,7 +214,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
             view()
                 .child(address_row(
                     w,
-                    "Cc",
+                    i18n::key("field.cc"),
                     Field::Cc,
                     typed.cc,
                     focus == Some(Field::Cc),
@@ -217,7 +222,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
                 ))
                 .child(address_row(
                     w,
-                    "Bcc",
+                    i18n::key("field.bcc"),
                     Field::Bcc,
                     typed.bcc,
                     focus == Some(Field::Bcc),
@@ -225,13 +230,13 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
                 ))
         }))
         .child(
-            field_row("Subject")
+            field_row(i18n::key("field.subject"))
                 .border_b_1()
                 .border_color(border)
                 .child(
                     header_input(w, typed.subject, |t, text| t.subject = text)
-                        .label("Subject")
-                        .placeholder("Subject".to_owned()),
+                        .label(|| i18n::t("field.subject"))
+                        .placeholder(|| i18n::t("field.subject")),
                 ),
         )
 }
@@ -275,12 +280,13 @@ fn from(w: Window) -> impl IntoElement {
 
 fn address_row(
     w: Window,
-    label: &'static str,
+    label: impl Label,
     field: Field,
     value: String,
     auto_focus: bool,
     trailing: AnyElement,
 ) -> impl IntoElement {
+    let label = label.into_label();
     let input_ref = element_ref();
     composing(w).borrow_mut().inputs[field_index(field)] = Some(input_ref);
     let error = move || {
@@ -300,7 +306,7 @@ fn address_row(
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            field_row(label)
+            field_row(label.clone())
                 .child(
                     header_input(w, value, on_change)
                         .label(label)
@@ -312,7 +318,7 @@ fn address_row(
         .child(when(
             move || error().is_some(),
             move || {
-                text(move || error().unwrap_or_default())
+                text(move || error().map(|e| i18n::text(&e)).unwrap_or_default())
                     // Under the field, past the label column and the row's gap.
                     .pl(px(76.0))
                     .pb(px(8.0))
@@ -327,7 +333,7 @@ fn body(w: Window, focus_body: bool) -> impl IntoElement {
         .editor(super::rich(w).session())
         .editable(move || !ending(w))
         .auto_focus(focus_body)
-        .accessibility_label(Some("Message".into()))
+        .accessibility_label(|| Some(i18n::t("composer.message_body").into()))
         .classes(rich::classes())
         .on_change(move |_: &_| text_changed(w))
         .on_selection_change(move |_: &_| formatting_moved(w))
@@ -381,7 +387,7 @@ fn attachment_chip(w: Window, attachment: ReadSignal<DraftAttachment>) -> impl I
         )
         .child(icon_button(
             || Icon::XMark,
-            move || format!("Remove {}", name()),
+            move || i18n::tf("composer.remove_attachment", &[("name", &name())]),
             move || !ending(w),
             Size::Row,
             move || remove_attachment(w, attachment.get_untracked().id),
@@ -402,21 +408,33 @@ fn footer(w: Window) -> impl IntoElement {
         .border_color(move || theme().border)
         .child(primary_button(
             Icon::PaperAirplane,
-            move || if sending() { "Sending" } else { "Send" }.to_owned(),
-            || format!("Send ({})", key_label("mod+enter")),
+            move || {
+                i18n::t(if sending() {
+                    "composer.sending"
+                } else {
+                    "composer.send"
+                })
+                .to_owned()
+            },
+            || {
+                i18n::tf(
+                    "composer.send_hint",
+                    &[("shortcut", &key_label("mod+enter"))],
+                )
+            },
             move || !ending(w),
             move || send(w),
         ))
         .child(icon_button(
             || Icon::PaperClip,
-            || "Attach files".to_owned(),
+            i18n::key("composer.attach_files"),
             move || !ending(w),
             Size::Bar,
             move || attach(w),
         ))
         .child(icon_button(
             || Icon::Photo,
-            || "Insert images".to_owned(),
+            i18n::key("composer.insert_images"),
             move || !ending(w),
             Size::Bar,
             move || insert_images(w),
@@ -426,7 +444,15 @@ fn footer(w: Window) -> impl IntoElement {
         .child(
             icon_button(
                 || Icon::Link,
-                || format!("Link ({})", key_label("mod+k")),
+                || {
+                    i18n::tf(
+                        "composer.format.with_shortcut",
+                        &[
+                            ("name", &i18n::t("composer.format.link")),
+                            ("shortcut", &key_label("mod+k")),
+                        ],
+                    )
+                },
                 move || !ending(w),
                 Size::Bar,
                 move || ask_link(w),
@@ -441,41 +467,53 @@ fn footer(w: Window) -> impl IntoElement {
         )
         .child(view().flex_1())
         .child(
-            text(move || status().unwrap_or_default().into_owned())
+            text(move || status().map(|s| i18n::text(&s.text())).unwrap_or_default())
                 .text_xs()
                 .text_color(move || theme().muted_foreground),
         )
         .child(icon_button(
             || Icon::Trash,
-            || "Discard draft".to_owned(),
+            i18n::key("composer.discard_draft"),
             move || !ending(w),
             Size::Bar,
             move || discard(w),
         ))
 }
 
-/// The formatting the bar has: the icon, the name, the key, the mark or node it puts
+/// The formatting the bar has: the icon, the name key, the key, the mark or node it puts
 /// on (or takes off) the selection, and the editor's command that does.
 const FORMATS: [(Icon, &str, &str, &str, &str); 5] = [
-    (Icon::Bold, "Bold", "mod+b", "bold", "toggleBold"),
-    (Icon::Italic, "Italic", "mod+i", "italic", "toggleItalic"),
+    (
+        Icon::Bold,
+        "composer.format.bold",
+        "mod+b",
+        "bold",
+        "toggleBold",
+    ),
+    (
+        Icon::Italic,
+        "composer.format.italic",
+        "mod+i",
+        "italic",
+        "toggleItalic",
+    ),
     (
         Icon::Underline,
-        "Underline",
+        "composer.format.underline",
         "mod+u",
         "underline",
         "toggleUnderline",
     ),
     (
         Icon::ListBullet,
-        "Bulleted list",
+        "composer.format.bulleted_list",
         "mod+shift+8",
         "bulletList",
         "toggleBulletList",
     ),
     (
         Icon::NumberedList,
-        "Numbered list",
+        "composer.format.numbered_list",
         "mod+shift+7",
         "orderedList",
         "toggleOrderedList",
@@ -485,7 +523,7 @@ const FORMATS: [(Icon, &str, &str, &str, &str); 5] = [
 /// One of [`FORMATS`]: on while the selection has its mark, or is in its node.
 fn format_button(
     w: Window,
-    (which, name, key, active, command): (
+    (which, name_key, key, active, command): (
         Icon,
         &'static str,
         &'static str,
@@ -495,7 +533,12 @@ fn format_button(
 ) -> View {
     icon_button(
         move || which,
-        move || format!("{name} ({})", key_label(key)),
+        move || {
+            i18n::tf(
+                "composer.format.with_shortcut",
+                &[("name", &i18n::t(name_key)), ("shortcut", &key_label(key))],
+            )
+        },
         move || !ending(w),
         Size::Bar,
         move || format(w, command),
@@ -534,10 +577,10 @@ fn link_form(w: Window, href: String) -> impl IntoElement {
         move || close_link_dialog(w),
         view()
             .gap(px(12.0))
-            .child(form::title("Link"))
+            .child(form::title(i18n::key("composer.format.link")))
             .child(
                 form::text_input()
-                    .label("Link")
+                    .label(|| i18n::t("composer.format.link"))
                     .default_value(href)
                     .placeholder("https://".to_owned())
                     .selected_range((0, length))
@@ -551,14 +594,14 @@ fn link_form(w: Window, href: String) -> impl IntoElement {
             .child(when(
                 move || refused.get(),
                 || {
-                    text("A link can't go there.")
+                    text(|| i18n::t("composer.link.invalid"))
                         .text_sm()
                         .text_color(move || theme().destructive)
                 },
             ))
             .child(form::actions(
                 Some(Rc::new(move || close_link_dialog(w))),
-                "Link",
+                i18n::key("composer.format.link"),
                 || false,
                 submit,
             )),

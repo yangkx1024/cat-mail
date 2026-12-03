@@ -89,11 +89,13 @@ pub fn came_back() {
 /// refuses it when the app may not notify (turned off, or never asked: the engine asks
 /// once it opens), and the update shows then as Sparkle would have shown it.
 fn remind(update: &AnyObject) {
-    let version = super::version(update);
+    let version = super::version(update).to_string();
+    tracing::info!(%version, "reminding of the update");
     WAITING.set(true);
-    let body = format!("catmail {version} is out. Click to see what's new and install it.");
     shell::in_app(move || {
-        let reminder = Notification::new(REMINDER, "Update available", body).silent(true);
+        let title = crate::shell::i18n::t_now("update.available_title");
+        let body = crate::shell::i18n::tf_now("update.sparkle_body", &[("version", &version)]);
+        let reminder = Notification::new(REMINDER, title, body).silent(true);
         let shown = show_notification(reminder);
         drop(spawn(async {
             if !shown.await {
@@ -102,7 +104,6 @@ fn remind(update: &AnyObject) {
             }
         }));
     });
-    tracing::info!(%version, "reminding of the update");
 }
 
 /// Takes the reminder away, if there is one.

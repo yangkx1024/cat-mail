@@ -13,6 +13,8 @@
 
 use std::fmt;
 
+use crate::i18n::Text;
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[path = "linux.rs"]
 mod platform;
@@ -51,7 +53,7 @@ mod platform {
     }
 
     pub fn restart() -> Result<(), Error> {
-        Err(Error("There's no newer version to start here.".into()))
+        Err(Error::NoNewer)
     }
 }
 
@@ -100,13 +102,16 @@ impl Update {
 
     /// The notification's title and body while the main window isn't open; `None` takes
     /// it back: being installed (from the window, which shows how it goes) or failed.
-    pub fn notice(&self) -> Option<(&'static str, &'static str)> {
+    pub fn notice(&self) -> Option<(Text, Text)> {
         match self {
             Self::Available => Some((
-                "Update available",
-                "A new version of catmail is ready to install.",
+                Text::key("update.available_title"),
+                Text::key("update.available_body"),
             )),
-            Self::Ready => Some(("Update ready", "Restart catmail to use the new version.")),
+            Self::Ready => Some((
+                Text::key("update.ready_title"),
+                Text::key("update.ready_body"),
+            )),
             Self::Installing(_) | Self::Failed(_) => None,
         }
     }
@@ -122,12 +127,14 @@ pub enum Button {
 }
 
 impl Button {
-    pub fn label(self) -> String {
+    pub fn label(self) -> Text {
         match self {
-            Self::Install => "Install update".to_owned(),
-            Self::Installing(Some(percent)) => format!("Updating {percent}%"),
-            Self::Installing(None) => "Updating".to_owned(),
-            Self::Restart => "Restart to update".to_owned(),
+            Self::Install => Text::key("update.install"),
+            Self::Installing(Some(percent)) => {
+                Text::key("update.updating_percent").arg("percent", percent)
+            }
+            Self::Installing(None) => Text::key("update.updating"),
+            Self::Restart => Text::key("update.restart"),
         }
     }
 }
@@ -146,26 +153,59 @@ pub enum Failure {
     Other(String),
 }
 
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Failure {
+    pub fn message(&self) -> Text {
         match self {
-            Self::Elsewhere => f.write_str(
-                "catmail can't install this update itself. Update it in your software center \
-                 or with flatpak update.",
-            ),
-            Self::NotAllowed => f.write_str(
-                "catmail isn't allowed to update itself. Update it in your software center or \
-                 with flatpak update.",
-            ),
-            Self::Other(why) => write!(f, "Couldn't install the update: {why}"),
+            Self::Elsewhere => Text::key("update.failure.elsewhere"),
+            Self::NotAllowed => Text::key("update.failure.not_allowed"),
+            Self::Other(why) => Text::key("update.failure.other").arg("error", why),
         }
     }
 }
 
+/// For logs: what the user is told is [`Failure::message`], in the GUI's language.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
 /// Why the newer version couldn't be started.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct Error(String);
+#[derive(Debug)]
+pub enum Error {
+    #[cfg(windows)]
+    OthersRunning,
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    NoNewer,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    NotInFlatpak,
+    #[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
+    Other(String),
+}
+
+impl Error {
+    pub fn message(&self) -> Text {
+        match self {
+            #[cfg(windows)]
+            Self::OthersRunning => Text::key("update.error.others_running"),
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            Self::NoNewer => Text::key("update.error.no_newer"),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Self::NotInFlatpak => Text::key("update.error.not_in_flatpak"),
+            #[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
+            Self::Other(message) => message.into(),
+        }
+    }
+}
+
+/// For logs: what the user is told is [`Error::message`], in the GUI's language.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests {
@@ -180,8 +220,14 @@ mod tests {
         assert_eq!(Update::Failed(Failure::NotAllowed).button(), None);
         assert_eq!(Update::Ready.button(), Some(Button::Restart));
         let installing = Update::Installing(Some(40)).button().unwrap();
-        assert_eq!(installing.label(), "Updating 40%");
-        assert_eq!(Button::Installing(None).label(), "Updating");
+        assert_eq!(
+            installing.label(),
+            Text::key("update.updating_percent").arg("percent", 40u8)
+        );
+        assert_eq!(
+            Button::Installing(None).label(),
+            Text::key("update.updating")
+        );
     }
 
     #[test]

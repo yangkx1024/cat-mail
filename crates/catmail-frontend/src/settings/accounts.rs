@@ -4,29 +4,29 @@
 use catmail_core::{Account, AccountAuth, Identity, IdentityId};
 
 use crate::confirm::Confirm;
+use crate::i18n::Text;
 use crate::mailbox::AccountEntry;
 
 pub fn remove_account(entry: &AccountEntry) -> Confirm {
-    let secret = match entry.account.auth {
-        AccountAuth::Password => "password",
-        AccountAuth::OAuth(_) => "sign-in",
+    let description = match entry.account.auth {
+        AccountAuth::Password => Text::key("settings.accounts.remove_account_password_desc"),
+        AccountAuth::OAuth(_) => Text::key("settings.accounts.remove_account_oauth_desc"),
     };
     Confirm {
-        title: format!("Remove “{}”?", entry.account.email),
-        description: format!(
-            "Its mail, drafts and outbox are deleted from this computer, and its {secret} \
-             from the keyring. Nothing changes on the server."
-        ),
-        action: "Remove",
+        title: Text::key("settings.accounts.remove_title").arg("email", &entry.account.email),
+        description,
+        action: Text::key("common.remove"),
     }
 }
 
 /// Under the account's address: how it signs in, its IMAP server for a password, which
 /// the user doesn't choose with a provider.
-pub fn signs_in(account: &Account) -> String {
+pub fn signs_in(account: &Account) -> Text {
     match account.auth {
-        AccountAuth::Password => account.imap.host.clone(),
-        AccountAuth::OAuth(provider) => format!("Signed in with {}", provider.name()),
+        AccountAuth::Password => (&account.imap.host).into(),
+        AccountAuth::OAuth(provider) => {
+            Text::key("settings.accounts.signed_in_with").arg("provider", provider.name())
+        }
     }
 }
 
@@ -39,12 +39,9 @@ pub fn remove_identity(entry: &AccountEntry, id: IdentityId) -> Option<Confirm> 
         .first()
         .map_or(&entry.account.email, |i| &i.email);
     Some(Confirm {
-        title: format!("Remove “{}”?", identity.email),
-        description: format!(
-            "Drafts from it will be sent from {default} instead, and its password is deleted \
-             from the keyring."
-        ),
-        action: "Remove",
+        title: Text::key("settings.accounts.remove_title").arg("email", &identity.email),
+        description: Text::key("settings.accounts.remove_address_desc").arg("default", default),
+        action: Text::key("common.remove"),
     })
 }
 
@@ -52,12 +49,12 @@ pub fn identity(entry: &AccountEntry, id: IdentityId) -> Option<&Identity> {
     entry.identities.iter().find(|i| i.id == id)
 }
 
-pub fn rename_title(identity: &Identity) -> String {
-    format!("Name for {}", identity.email)
+pub fn rename_title(identity: &Identity) -> Text {
+    Text::key("settings.accounts.rename_title").arg("email", &identity.email)
 }
 
-pub fn new_identity_title(entry: &AccountEntry) -> String {
-    format!("New address for {}", entry.account.email)
+pub fn new_identity_title(entry: &AccountEntry) -> Text {
+    Text::key("settings.accounts.new_address_title").arg("email", &entry.account.email)
 }
 
 /// The name a new address of the account starts with: the default's, most often the

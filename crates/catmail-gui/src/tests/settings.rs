@@ -1,5 +1,6 @@
 //! The settings, and running on without a window.
 
+use catmail_frontend::i18n::{Language, Locale};
 use catmail_frontend::settings::{Appearance, DEFAULT_TEXT_SIZE};
 use catmail_frontend::system::tray::Command;
 
@@ -89,4 +90,66 @@ fn renames_an_address_from_the_settings() {
     app.wait_for_gone(field, WAIT).unwrap();
     app.wait_for_within("Alice Liddell <alice@example.com>", WAIT)
         .unwrap();
+}
+
+#[test]
+fn settings_change_the_language() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.wait_for_within("label:Language", WAIT).unwrap();
+
+    // Switch to Simplified Chinese.
+    app.press("label:Language").unwrap();
+    app.choose_menu_item("简体中文").unwrap();
+    wait_until("the language is Simplified Chinese", || {
+        shell::settings().language == Language::Fixed(Locale::ZhHans)
+    });
+    app.wait_for_within("通用", WAIT).unwrap();
+    app.wait_for_within("收件箱", WAIT).unwrap();
+
+    // Switch to Japanese.
+    app.press("label:语言").unwrap();
+    app.choose_menu_item("日本語").unwrap();
+    wait_until("the language is Japanese", || {
+        shell::settings().language == Language::Fixed(Locale::Ja)
+    });
+    app.wait_for_within("一般", WAIT).unwrap();
+    app.wait_for_within("受信トレイ", WAIT).unwrap();
+
+    // Switch to Traditional Chinese.
+    app.press("label:言語").unwrap();
+    app.choose_menu_item("繁體中文").unwrap();
+    wait_until("the language is Traditional Chinese", || {
+        shell::settings().language == Language::Fixed(Locale::ZhHant)
+    });
+    app.wait_for_within("收件匣", WAIT).unwrap();
+
+    // Switch back to System (en-US in headless tests).
+    app.press("label:語言").unwrap();
+    app.choose_menu_item("跟隨系統").unwrap();
+    wait_until("the language follows the system", || {
+        shell::settings().language == Language::System
+    });
+    app.wait_for_within("General", WAIT).unwrap();
+    app.wait_for_within("Inbox", WAIT).unwrap();
+}
+
+#[test]
+fn follows_the_system_language_at_launch() {
+    {
+        let mail = TestMail::start();
+        let (mut desktop, main) = mail.open_with_locale(Some("ja-JP"));
+        let app = &mut desktop.app;
+        app.wait_for_within(&main.at("受信トレイ"), WAIT).unwrap();
+        app.wait_for_within(&main.at("作成"), WAIT).unwrap();
+    }
+    {
+        let mail = TestMail::start();
+        let (mut desktop, main) = mail.open_with_locale(Some("zh-Hant-TW"));
+        let app = &mut desktop.app;
+        app.wait_for_within(&main.at("收件匣"), WAIT).unwrap();
+        app.wait_for_within(&main.at("撰寫"), WAIT).unwrap();
+    }
 }

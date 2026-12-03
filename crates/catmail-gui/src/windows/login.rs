@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use catmail_core::{AccountAuth, AccountId, OAuthGrant, OAuthProvider, Security, Verify};
 use catmail_frontend::login::{
-    self, AccountValues, AddressChoice, IdentityValues, LoginValues, NAME_HELP, PLAIN_WARNING,
-    SECURITY, ServerValues, SignInPage, Step, Submission, sign_in_with,
+    self, AccountValues, AddressChoice, IdentityValues, LoginValues, SECURITIES, ServerValues,
+    SignInPage, Step, Submission, sign_in_with,
 };
+use catmail_frontend::mailbox::AccountEntry;
 use catmail_frontend::settings::accounts;
 use nsh_base::theme;
 use nsh_core::Checked;
@@ -25,6 +26,7 @@ use crate::engine::client;
 use crate::form::{self, change, field, modal, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell::chrome;
+use crate::shell::i18n::{self, Label};
 use crate::shell::theme::SelectableText as _;
 use crate::shell::{Scope, Window};
 
@@ -67,22 +69,26 @@ impl LoginFields {
         view()
             .gap(px(14.0))
             .child(field(
-                "Email",
+                i18n::key("login.email"),
                 None,
                 input(self.email)
                     .placeholder("you@example.com".to_owned())
                     .auto_focus(true),
             ))
-            .child(field("Password", None, input(self.password).masked(true)))
             .child(field(
-                "Name",
-                Some(NAME_HELP),
-                input(self.name).placeholder("Optional".to_owned()),
+                i18n::key("login.password"),
+                None,
+                input(self.password).masked(true),
             ))
             .child(field(
-                "Username",
+                i18n::key("login.name"),
+                Some(i18n::key("login.name_help")),
+                input(self.name).placeholder(|| i18n::t("common.optional")),
+            ))
+            .child(field(
+                i18n::key("login.username"),
                 None,
-                input(self.username).placeholder("Same as the email address".to_owned()),
+                input(self.username).placeholder(|| i18n::t("login.username_placeholder")),
             ))
     }
 }
@@ -90,7 +96,7 @@ impl LoginFields {
 /// The fields of one server, IMAP or SMTP.
 #[derive(Clone, Copy)]
 struct ServerFields {
-    title: &'static str,
+    title_key: &'static str,
     example_host: &'static str,
     default_port: fn(Security) -> u16,
     host: Signal<String>,
@@ -100,12 +106,12 @@ struct ServerFields {
 
 impl ServerFields {
     fn new(
-        title: &'static str,
+        title_key: &'static str,
         example_host: &'static str,
         default_port: fn(Security) -> u16,
     ) -> Self {
         Self {
-            title,
+            title_key,
             example_host,
             default_port,
             host: signal(String::new()),
@@ -130,6 +136,7 @@ impl ServerFields {
                 .on_submit(move |_: &str| submit())
         };
         let Self {
+            title_key,
             default_port,
             security,
             ..
@@ -137,7 +144,7 @@ impl ServerFields {
         view()
             .gap(px(10.0))
             .child(
-                text(self.title)
+                text(move || i18n::t(title_key))
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().foreground),
@@ -148,7 +155,7 @@ impl ServerFields {
                     .gap(px(12.0))
                     .child(
                         field(
-                            "Server",
+                            i18n::key("login.server"),
                             None,
                             input(self.host).placeholder(self.example_host.to_owned()),
                         )
@@ -156,7 +163,7 @@ impl ServerFields {
                     )
                     .child(
                         field(
-                            "Port",
+                            i18n::key("login.port"),
                             None,
                             // The new mode's usual port, when it changes.
                             input(self.port)
@@ -169,24 +176,27 @@ impl ServerFields {
                 view()
                     .gap(px(6.0))
                     .child(
-                        text("Security")
+                        text(|| i18n::t("login.security"))
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || theme().foreground),
                     )
-                    .child(view().flex_row().gap(px(16.0)).children(SECURITY.map(
-                        |(mode, label)| {
-                            radio(
-                                label,
-                                move || security.get() == mode,
-                                move || security.set(mode),
-                            )
-                        },
-                    )))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(16.0))
+                            .children(SECURITIES.map(|mode| {
+                                radio(
+                                    login::security_label(mode),
+                                    move || security.get() == mode,
+                                    move || security.set(mode),
+                                )
+                            })),
+                    )
                     .child(when(
                         move || security.get() == Security::Plain,
                         || {
-                            text(PLAIN_WARNING)
+                            text(|| i18n::t("login.plain_warning"))
                                 .text_xs()
                                 .text_color(move || theme().muted_foreground)
                         },
@@ -198,11 +208,11 @@ impl ServerFields {
 /// One of a choice's options: a dot, filled while `on` (checked, to screen readers), and
 /// its label.
 fn radio(
-    label: impl Into<String>,
+    label: impl Label,
     on: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> AnyElement {
-    let label = label.into();
+    let label = label.into_label();
     view()
         .flex_row()
         .items_center()
@@ -356,7 +366,7 @@ impl Flow {
 /// Opens the provider's page in the browser, and waits for it to come back.
 async fn in_the_browser(sign_in: &catmail_core::SignIn) -> Result<OAuthGrant, String> {
     if !open_url(sign_in.url().to_owned()).await {
-        return Err("the browser couldn't be opened".into());
+        return Err(i18n::t_now("error.open_browser"));
     }
     sign_in.finish().await.map_err(|e| e.to_string())
 }
@@ -379,7 +389,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
     let step = computed(move || page.with(|p| std::mem::discriminant(p.step())));
     // The password form's, which the corner's button waits for: the request is the
     // engine's (`form::submit`).
-    let submission = signal(Submission::new("sign in"));
+    let submission = signal(Submission::new("error.sign_in"));
     let has_choice = page.with_untracked(SignInPage::has_choice);
     let first = cancellable.then_some(Out::Leave);
     // None while the account is added, which can't be stopped.
@@ -394,7 +404,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
     let corner = move || {
         icon_button(
             || Icon::ArrowLeft,
-            || "Back".to_owned(),
+            i18n::key("common.back"),
             move || !submission.with(Submission::busy),
             Size::Bar,
             move || match out.get_untracked() {
@@ -436,7 +446,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
                                     // a password.
                                     Step::Adding => view()
                                         .items_center()
-                                        .child(busy_note("Signing in to the mail servers…"))
+                                        .child(busy_note(i18n::key("login.signing_in_servers")))
                                         .into_element(),
                                     Step::Password => password_form(w, submission).into_element(),
                                 }
@@ -470,14 +480,15 @@ fn ways(flow: Flow) -> impl IntoElement {
         )
         .child(way_button(
             Icon::Key,
-            "Sign in with password".into(),
+            i18n::key("login.sign_in_with_password"),
             move || page.update(SignInPage::with_password),
         ))
 }
 
 /// A way to sign in: a wide button, round as the forms' buttons are, its icon (the
 /// provider's logo, in its own colors) and its label together in the middle.
-fn way_button(icon_of: Icon, label: String, press: impl Fn() + 'static) -> impl IntoElement {
+fn way_button(icon_of: Icon, label: impl Label, press: impl Fn() + 'static) -> impl IntoElement {
+    let label = label.into_label();
     view()
         .flex_row()
         .items_center()
@@ -511,7 +522,7 @@ fn in_browser(provider: OAuthProvider, url: String) -> impl IntoElement {
         .gap(px(20.0))
         .child(busy_note(login::in_browser(provider)))
         .child(form::form_button(
-            "Open the page again",
+            i18n::key("login.open_page_again"),
             false,
             || false,
             move || {
@@ -543,29 +554,39 @@ fn address_choice(flow: Flow, choice: AddressChoice) -> impl IntoElement {
     let choices = view()
         .gap(px(10.0))
         .children(found.iter().enumerate().map(|(n, address)| {
+            let address = address.clone();
             radio(
-                address.clone(),
+                move || address.clone(),
                 move || chosen() == Some(n),
                 move || choose(Some(n)),
             )
         }));
     let another = if found.is_empty() {
-        field("Address to send as", None, another.auto_focus(true)).into_element()
+        field(
+            i18n::key("login.address.label"),
+            None,
+            another.auto_focus(true),
+        )
+        .into_element()
     } else {
         view()
             .gap(px(6.0))
             .child(radio(
-                "Another address".to_owned(),
+                i18n::key("login.address.another"),
                 move || chosen().is_none(),
                 move || choose(None),
             ))
-            .child(another.label("Another address").ml(px(22.0)))
+            .child(
+                another
+                    .label(|| i18n::t("login.address.another"))
+                    .ml(px(22.0)),
+            )
             .into_element()
     };
     view()
         .gap(px(16.0))
         .child(
-            text(choice.note())
+            text(move || i18n::text(&choice.note()))
                 .text_center()
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
@@ -574,7 +595,7 @@ fn address_choice(flow: Flow, choice: AddressChoice) -> impl IntoElement {
         .child(another)
         .child(page_error(page))
         .child(main_button(form::form_button(
-            "Continue",
+            i18n::key("common.continue"),
             true,
             || false,
             confirm,
@@ -582,7 +603,7 @@ fn address_choice(flow: Flow, choice: AddressChoice) -> impl IntoElement {
 }
 
 fn page_error(page: Signal<SignInPage>) -> impl IntoElement {
-    error_text(move || page.with(|p| p.error().map(str::to_owned)))
+    error_text(move || page.with(|p| p.error().map(i18n::text)))
 }
 
 /// Why the page's last try failed, while `message` says: in its middle, as its other
@@ -610,12 +631,12 @@ fn main_button(button: impl IntoElement) -> View {
 fn password_form(w: Window, submission: Signal<Submission>) -> impl IntoElement {
     let login = LoginFields::new(None);
     let imap = ServerFields::new(
-        "Incoming mail (IMAP)",
+        "login.imap_title",
         "imap.example.com",
         Security::default_imap_port,
     );
     let smtp = ServerFields::new(
-        "Outgoing mail (SMTP)",
+        "login.smtp_title",
         "smtp.example.com",
         Security::default_smtp_port,
     );
@@ -641,10 +662,13 @@ fn password_form(w: Window, submission: Signal<Submission>) -> impl IntoElement 
         .child(login.view(sign_in.clone()))
         .child(imap.view(sign_in.clone()))
         .child(smtp.view(sign_in.clone()))
-        .child(error_text(move || {
-            submission.with(|s| s.error().map(str::to_owned))
-        }))
-        .child(form::form_button("Sign in", true, busy, move || submit()))
+        .child(error_text(form::failure(submission)))
+        .child(form::form_button(
+            i18n::key("login.sign_in"),
+            true,
+            busy,
+            move || submit(),
+        ))
 }
 
 /// The form for another address of the account, while it is open.
@@ -669,31 +693,20 @@ pub fn identity_dialog(w: Window) -> impl IntoElement {
         };
         let entry = with_account(w, account, Clone::clone);
         match entry {
-            Some(entry) => identity_form(
-                w,
-                account,
-                accounts::new_identity_title(&entry),
-                accounts::new_identity_name(&entry),
-            )
-            .into_element(),
+            Some(entry) => identity_form(w, account, entry).into_element(),
             None => view().into_element(),
         }
     })
 }
 
-fn identity_form(
-    w: Window,
-    account: AccountId,
-    title: String,
-    name: Option<String>,
-) -> impl IntoElement {
-    let login = LoginFields::new(name);
+fn identity_form(w: Window, account: AccountId, entry: AccountEntry) -> impl IntoElement {
+    let login = LoginFields::new(accounts::new_identity_name(&entry));
     let smtp = ServerFields::new(
-        "Outgoing mail (SMTP)",
+        "login.smtp_title",
         "smtp.example.com",
         Security::default_smtp_port,
     );
-    let submission = signal(Submission::new("sign in"));
+    let submission = signal(Submission::new("error.sign_in"));
     let busy = move || submission.with(Submission::busy);
     let add: Rc<dyn Fn()> = Rc::new(move || {
         let values = IdentityValues {
@@ -722,7 +735,9 @@ fn identity_form(
         cancel,
         view()
             .gap(px(20.0))
-            .child(form::title(title))
+            .child(form::title(move || {
+                i18n::text(&accounts::new_identity_title(&entry))
+            }))
             .child(
                 scroll().max_h(px(520.0)).child(
                     view()
@@ -734,7 +749,7 @@ fn identity_form(
             .child(form::error(submission))
             .child(form::actions(
                 Some(Rc::new(cancel)),
-                "Add",
+                i18n::key("common.add"),
                 busy,
                 move || submit(),
             )),
@@ -780,7 +795,7 @@ fn again_form(
     email: String,
     provider: OAuthProvider,
 ) -> impl IntoElement {
-    let submission = signal(Submission::new("sign in"));
+    let submission = signal(Submission::new("error.sign_in"));
     let busy = move || submission.with(Submission::busy);
     let dialog = Scope::current();
     let start = move || {
@@ -802,15 +817,24 @@ fn again_form(
         move || close_sign_in_again(w),
         view()
             .gap(px(20.0))
-            .child(form::title(login::sign_in_again_title(&email)))
+            .child(form::title(move || {
+                i18n::text(&login::sign_in_again_title(&email))
+            }))
             .child(when(busy, move || busy_note(login::in_browser(provider))))
             .child(form::error(submission))
             .child(form::buttons(
                 Some(
-                    form::form_button("Cancel", false, || false, move || close_sign_in_again(w))
-                        .into_element(),
+                    form::form_button(
+                        i18n::key("common.cancel"),
+                        false,
+                        || false,
+                        move || close_sign_in_again(w),
+                    )
+                    .into_element(),
                 ),
-                Some(form::form_button("Sign in", true, busy, start).into_element()),
+                Some(
+                    form::form_button(i18n::key("login.sign_in"), true, busy, start).into_element(),
+                ),
             )),
     )
 }

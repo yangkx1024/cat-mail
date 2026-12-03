@@ -53,6 +53,7 @@ src/
                    locals.rs 窗口自己的状态（`Window` 句柄）；gtk.rs、appkit.rs、win32.rs 工具包的主线程，headless.rs 测试里的
     tasks.rs       另起线程的工作
     theme.rs       主题映射到 nsh（shadcn）的 token
+    i18n.rs        语言桥接：跟随 nsh 的 locale_settings()、应用语言设置、非响应式代码读取当前语言
     chrome.rs      窗口顶部：macOS 的一体式主窗口、写信窗口的标题栏、各栏顶部的工具栏
   mailbox/         主窗口
     mod.rs         引擎打开前留空、失败的原因、登录页或三栏、引擎事件的刷新
@@ -569,7 +570,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 ## 主题与设置
 
-- **设置**（关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、文字大小、打开即已读、远程图片缓存、MCP 服务）是这个
+- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、文字大小、打开即已读、远程图片缓存、MCP 服务）是这个
   前端的偏好，存在配置目录的 `settings.json`（`CATMAIL_CONFIG_DIR` 可换），不进引擎的数据库。读写在
   `catmail_frontend::settings`：写入经临时文件替换（rename 前 fsync），在后台按顺序进行，晚到的写不会把旧设置写回去。
   读的时候逐个值解析，解析不了的值（手改的、更新的版本写的）取默认，其余保留；这样的文件在被覆盖前先复制成
@@ -595,6 +596,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   `set_theme_overrides` 给每个视图。nsh 读不了的颜色值（手改坏的主题文件）跳过，那个 token 用 nsh 的默认值。
   旗标、头像、徽章、发件箱的警告都用 token，不写死颜色。
 - **跟随系统外观**是 nsh 自带的（Linux 上经 XDG portal）。
+- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）。文案属于 GUI：`catmail-frontend` 只返回 `i18n::Text`（翻译键加参数、原样显示的文本，或按语言的 `list.separator` 分隔的列表），不持有目录也不知道当前语言；目录 `crates/catmail-gui/locales/*.json` 用 `include_str!` 编进 `catmail-gui`，通过应用根的 `Root::translations` 交给 nsh（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，nsh 否则会回退到简体 `zh`），并用 `set_locale` 应用设置。默认 `Language::System` 由 nsh 按系统语言列表选取，未命中时回退英文；用户也可以在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图与 `effect` 中订阅语言，所有打开的窗口、列表日期分组、托盘菜单与 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即时生效；点击处理、异步任务、对话框与系统通知用不订阅的 `t_now` / `tf_now` / `text_now`。共用控件的文字参数是 `shell::i18n::Label`：`Text`、原样显示的 `String`，或读 signal 的闭包。macOS 打包在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
 - **远程图片缓存**属于引擎的数据目录，不是偏好：Settings › Reading 显示它占多少，"Clear image cache"清空。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
@@ -628,7 +630,7 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 
 ## 调试用的环境变量
 
-不改设置就能截图、检查：`CATMAIL_GUI_APPEARANCE=dark|light` 强制外观，`CATMAIL_GUI_OPEN=<序号>` 打开列表里第几封，
+不改设置就能截图、检查：`CATMAIL_GUI_APPEARANCE=dark|light` 强制外观，`CATMAIL_GUI_LANGUAGE=system|en|zh-Hans|zh-Hant|ja` 强制语言，`CATMAIL_GUI_OPEN=<序号>` 打开列表里第几封，
 `CATMAIL_GUI_HTML=<文件>` 用这个文件的 HTML 替换正文（检查页面能加载什么），`CATMAIL_GUI_SETTINGS` 一打开就开设置，
 `CATMAIL_GUI_UNFOLD` 展开所有账户。`CATMAIL_GUI_FRAMES` 让右栏每次开关后记一行动画的帧（`motion::meter_frames`）：
 第一帧等了多久、帧间隔的 p50 / p95 / 最大值、丢了几帧（间隔超过中位间隔（屏幕的刷新周期）的 1.5 倍算丢，n 倍丢 n - 1 帧），

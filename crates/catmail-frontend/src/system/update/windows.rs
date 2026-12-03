@@ -118,13 +118,10 @@ pub fn install_downloaded() -> bool {
 /// without its composers saving. What to tell the user, if not. Before quitting.
 pub fn can_restart() -> Result<(), Error> {
     if others_running() {
-        return Err(Error(OTHERS_RUNNING.into()));
+        return Err(Error::OthersRunning);
     }
     Ok(())
 }
-
-const OTHERS_RUNNING: &str = "Another copy of catmail is open. Quit it first: installing the update would close it \
-     without saving.";
 
 /// Whether another process runs from this installation's `current\`.
 fn others_running() -> bool {
@@ -171,9 +168,7 @@ pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> 
 /// process about to exit (the engine closed).
 pub fn restart() -> Result<(), Error> {
     // Not `--background`: the user restarted from the main window.
-    install_on_exit(Vec::new())?
-        .map(drop)
-        .ok_or_else(|| Error("There's no newer version to start here.".into()))
+    install_on_exit(Vec::new())?.map(drop).ok_or(Error::NoNewer)
 }
 
 /// Has `Update.exe` install the update downloaded once this process has exited, and start
@@ -187,11 +182,11 @@ fn install_on_exit(args: Vec<OsString>) -> Result<Option<String>, Error> {
     };
     // Again at the restart, since it was asked before quitting: one may have started.
     if others_running() {
-        return Err(Error(OTHERS_RUNNING.into()));
+        return Err(Error::OthersRunning);
     }
     manager
         .wait_exit_then_apply_updates(&update, false, true, args)
-        .map_err(|e| Error(e.to_string()))?;
+        .map_err(|e| Error::Other(e.to_string()))?;
     Ok(Some(update.Version))
 }
 

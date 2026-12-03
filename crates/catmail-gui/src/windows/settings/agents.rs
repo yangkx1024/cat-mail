@@ -23,6 +23,7 @@ use crate::form::{confirm_then, error, menu_field, submit, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell;
 use crate::shell::Window;
+use crate::shell::i18n::{self, Label};
 use crate::shell::tasks::off_thread;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
@@ -36,20 +37,22 @@ pub fn agents(w: Window) -> impl IntoElement {
     let made: Made = signal(None);
     view()
         .gap(px(16.0))
-        .child(section_title("Agents"))
+        .child(section_title(i18n::key("settings.nav.agents")))
         .child(server(w))
-        .child(part("Tokens").child(match shell::tokens() {
-            Some(tokens) => tokens_list(w, tokens, made).into_element(),
-            None => help(mcp::NO_CONFIG_DIR).into_element(),
-        }))
-        .child(part("Connect an agent").child(connecting(w, made)))
+        .child(
+            part(i18n::key("settings.agents.tokens")).child(match shell::tokens() {
+                Some(tokens) => tokens_list(w, tokens, made).into_element(),
+                None => help(i18n::key("settings.agents.no_config_dir")).into_element(),
+            }),
+        )
+        .child(part(i18n::key("settings.agents.connect")).child(connecting(w, made)))
 }
 
 /// A part of the section, with its heading: set apart by the space above it, more than
 /// what is inside a part has between its rows.
-fn part(heading: &'static str) -> View {
+fn part(heading: impl Label) -> View {
     view().gap(px(12.0)).pt(px(8.0)).child(
-        text(heading)
+        text(heading.into_label())
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .text_color(move || theme().foreground),
@@ -70,7 +73,7 @@ fn server(w: Window) -> impl IntoElement {
         .child(
             view()
                 .gap(px(6.0))
-                .child(toggle("Let AI agents connect over MCP", enabled, |on| {
+                .child(toggle(i18n::key("settings.agents.enable"), enabled, |on| {
                     shell::update_settings(|s| s.mcp.enabled = on)
                 }))
                 .child(when(enabled, move || status_line(status))),
@@ -80,7 +83,7 @@ fn server(w: Window) -> impl IntoElement {
 
 /// Under the switch while it is on: where agents connect, or why they can't.
 fn status_line(status: Signal<Status>) -> impl IntoElement {
-    text(move || status.with(Status::line))
+    text(move || status.with(|s| i18n::text(&s.line())))
         .text_xs()
         .selectable_text()
         // Lined up with the switch's label.
@@ -98,7 +101,7 @@ fn status_line(status: Signal<Status>) -> impl IntoElement {
 /// move the server.
 fn port_field(w: Window) -> impl IntoElement {
     let typed = signal(prefs(w, |s| s.mcp.port).to_string());
-    let error = signal(None::<&'static str>);
+    let error = signal(None::<i18n::Text>);
     let take = move || match parse_port(&typed.get_untracked()) {
         Ok(port) => {
             error.set(None);
@@ -115,14 +118,14 @@ fn port_field(w: Window) -> impl IntoElement {
                 .items_center()
                 .gap(px(12.0))
                 .child(
-                    text("Port")
+                    text(|| i18n::t("login.port"))
                         .text_sm()
                         .text_color(move || theme().foreground),
                 )
                 .child(
                     text_input()
                         .w(px(120.0))
-                        .label("Port")
+                        .label(|| i18n::t("login.port"))
                         .default_value(typed.get_untracked())
                         .on_change(move |text: &str| typed.set(text.to_owned()))
                         .on_submit(move |_: &str| take())
@@ -130,9 +133,9 @@ fn port_field(w: Window) -> impl IntoElement {
                 ),
         )
         .child(when(
-            move || error.get().is_some(),
+            move || error.with(Option::is_some),
             move || {
-                text(move || error.get().unwrap_or_default())
+                text(move || error.with(|e| e.as_ref().map(i18n::text).unwrap_or_default()))
                     .text_xs()
                     .text_color(move || theme().destructive)
             },
@@ -153,7 +156,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
             spawn(async move {
                 match off_thread(move || tokens.list()).await {
                     Some(Ok(read)) => list.set(read),
-                    Some(Err(e)) => report(w, "Couldn't read the tokens", e),
+                    Some(Err(e)) => report(w, i18n::key("error.read_tokens"), e),
                     None => {}
                 }
             });
@@ -163,7 +166,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
     // What the next token may do: reading only, with every account, unless chosen
     // otherwise (one account at most, here).
     let access = signal(Access::default());
-    let submission = signal(Submission::new("add the token"));
+    let submission = signal(Submission::new("error.add_token"));
     let busy = move || submission.with(Submission::busy);
     let add = {
         let tokens = tokens.clone();
@@ -210,15 +213,15 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                 .child(
                     text_input()
                         .flex_1()
-                        .label("Token name")
-                        .placeholder("Name, such as the agent's device")
+                        .label(|| i18n::t("settings.agents.token_name"))
+                        .placeholder(|| i18n::t("settings.agents.token_name_placeholder"))
                         .value(move || name.get())
                         .on_change(move |text: &str| name.set(text.to_owned()))
                         .on_submit(move |_: &str| add_on_enter()),
                 )
                 .child(labelled_button(
                     Icon::Plus,
-                    "Add token",
+                    i18n::key("settings.agents.add_token"),
                     true,
                     move || !busy() && !name.with(|n| n.trim().is_empty()),
                     add,
@@ -232,16 +235,18 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     menu_field(
-                        "What the agent may do",
-                        move || mcp::tier_label(access.with(|a| a.tier)).to_owned(),
+                        i18n::key("settings.agents.tier_label"),
+                        move || i18n::text(&mcp::tier_label(access.with(|a| a.tier))),
                         move || choose_tier(access),
                     )
                     .flex_1(),
                 )
                 .child(
                     menu_field(
-                        "Accounts",
-                        move || access.with(|a| mcp::accounts_label(a.accounts.as_deref())),
+                        i18n::key("settings.nav.accounts"),
+                        move || {
+                            access.with(|a| i18n::text(&mcp::accounts_label(a.accounts.as_deref())))
+                        },
                         move || choose_account(w, access),
                     )
                     .flex_1(),
@@ -255,7 +260,7 @@ fn choose_tier(access: Signal<Access>) {
     let items = Tier::ALL
         .into_iter()
         .map(|t| {
-            MenuItem::new(mcp::tier_label(t))
+            MenuItem::new(i18n::text_now(&mcp::tier_label(t)))
                 .checked(t == current)
                 .on_select(move || access.update(|a| a.tier = t))
         })
@@ -269,7 +274,7 @@ fn choose_account(w: Window, access: Signal<Access>) {
     let emails: Vec<String> = with_accounts(w, |list| {
         list.iter().map(|e| e.account.email.clone()).collect()
     });
-    let all = MenuItem::new(mcp::accounts_label(None))
+    let all = MenuItem::new(i18n::text_now(&mcp::accounts_label(None)))
         .checked(current.is_none())
         .on_select(move || access.update(|a| a.accounts = None));
     let items = std::iter::once(all)
@@ -299,7 +304,7 @@ fn token_row(
             w.spawn(async move {
                 let gone = name.clone();
                 if let Some(Err(e)) = off_thread(move || tokens.remove(&gone)).await {
-                    report(w, "Couldn't remove the token", e);
+                    report(w, i18n::key("error.remove_token"), e);
                     return;
                 }
                 if reads.try_get().is_none() {
@@ -330,15 +335,13 @@ fn token_row(
                         .text_color(move || theme().foreground),
                 )
                 .child(help(move || {
-                    mcp::token_line(
-                        &token.access,
-                        &format::date(Some(token.created_at), &clock(w)),
-                    )
+                    let made = format::date(Some(token.created_at), &clock(w)).unwrap_or_default();
+                    i18n::text(&mcp::token_line(&token.access, made))
                 })),
         )
         .child(icon_button(
             || Icon::Trash,
-            || "Remove token".to_owned(),
+            i18n::key("settings.agents.remove_token"),
             || true,
             Size::Row,
             remove,
@@ -371,9 +374,7 @@ fn made_token(made: Made) -> impl IntoElement {
                 )
                 .child(copy_button(move || untracked(secret))),
         )
-        .child(help(
-            "Agents send it as Authorization: Bearer <token>. It isn't shown again.",
-        ))
+        .child(help(i18n::key("settings.agents.bearer_help")))
 }
 
 /// Copies what `text_` gives, and shows it did: a check, for a moment. No check when the
@@ -390,7 +391,14 @@ fn copy_button(text_: impl Fn() -> String + 'static) -> impl IntoElement {
                 Icon::ClipboardDocument
             }
         },
-        move || if copied.get() { "Copied" } else { "Copy" }.to_owned(),
+        move || {
+            i18n::t(if copied.get() {
+                "common.copied"
+            } else {
+                "common.copy"
+            })
+            .to_owned()
+        },
         || true,
         Size::Row,
         move || {
@@ -428,17 +436,18 @@ fn connecting(w: Window, made: Made) -> impl IntoElement {
             .gap(px(16.0))
             .children(connect::examples(&url, token).map(|e| example(e).into_element()))
             .children(
-                secret
-                    .is_none()
-                    .then(|| help("Adding a token fills in <token>.").into_element()),
+                secret.is_none().then(|| {
+                    help(i18n::key("settings.agents.token_placeholder_help")).into_element()
+                }),
             )
-            .child(help(connect::REMOTE_NOTE))
+            .child(help(i18n::key("settings.agents.remote_note")))
             .into_element()
     })
 }
 
 fn example(example: Example) -> impl IntoElement {
     let commands = example.commands.clone();
+    let has_codex_note = example.note.is_some();
     view()
         .gap(px(6.0))
         .child(
@@ -466,5 +475,7 @@ fn example(example: Example) -> impl IntoElement {
                         .text_color(move || theme().foreground),
                 ),
         )
-        .children(example.note.map(|note| help(note).into_element()))
+        .children(
+            has_codex_note.then(|| help(i18n::key("settings.agents.codex_note")).into_element()),
+        )
 }

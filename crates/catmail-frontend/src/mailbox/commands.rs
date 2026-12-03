@@ -12,6 +12,7 @@ use catmail_core::{
 
 use crate::confirm::Confirm;
 use crate::format;
+use crate::i18n::Text;
 use crate::mailbox::{AccountEntry, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,16 +30,16 @@ impl MessageCommand {
     pub const MARKS: [MessageCommand; 2] = [Self::ToggleRead, Self::ToggleFlag];
 
     /// Its name, for messages that all have `flags`: a toggle says what it does to them.
-    pub fn label(self, flags: Flags) -> &'static str {
-        match self {
-            Self::Archive => "Archive",
-            Self::Delete => "Delete",
-            Self::Move => "Move to",
-            Self::ToggleRead if flags.contains(Flags::SEEN) => "Mark as unread",
-            Self::ToggleRead => "Mark as read",
-            Self::ToggleFlag if flags.contains(Flags::FLAGGED) => "Remove flag",
-            Self::ToggleFlag => "Flag",
-        }
+    pub fn label(self, flags: Flags) -> Text {
+        Text::key(match self {
+            Self::Archive => "command.archive",
+            Self::Delete => "command.delete",
+            Self::Move => "command.move_to",
+            Self::ToggleRead if flags.contains(Flags::SEEN) => "command.mark_unread",
+            Self::ToggleRead => "command.mark_read",
+            Self::ToggleFlag if flags.contains(Flags::FLAGGED) => "command.remove_flag",
+            Self::ToggleFlag => "command.flag",
+        })
     }
 }
 
@@ -137,22 +138,25 @@ pub enum Op {
 pub struct Change {
     pub ids: Vec<MessageId>,
     pub op: Op,
-    /// "archive the messages": "Couldn't archive the messages".
-    pub what: &'static str,
+    failure_key: &'static str,
 }
 
 impl Change {
     fn new(ids: Vec<MessageId>, op: Op, one: &'static str, many: &'static str) -> Self {
-        let what = if ids.len() == 1 { one } else { many };
-        Self { ids, op, what }
+        let failure_key = if ids.len() == 1 { one } else { many };
+        Self {
+            ids,
+            op,
+            failure_key,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
 
-    pub fn failure(&self) -> String {
-        format!("Couldn't {}", self.what)
+    pub fn failure(&self) -> Text {
+        Text::key(self.failure_key)
     }
 
     /// Whether the messages may leave the list: all but a change of flags (off the label
@@ -193,7 +197,7 @@ pub fn toggled(messages: &[MessageSummary], flag: Flags) -> Change {
     };
     let ids = messages.iter().map(|m| m.id).collect();
     let op = Op::Flags { add, remove };
-    Change::new(ids, op, "change the message", "change the messages")
+    Change::new(ids, op, "error.change_message", "error.change_messages")
 }
 
 /// Marking a message read, as opening it does.
@@ -202,7 +206,11 @@ pub fn mark_read(id: MessageId) -> Change {
         add: Flags::SEEN,
         remove: Flags::empty(),
     };
-    Change::new(vec![id], op, "mark the message as read", "")
+    Change {
+        ids: vec![id],
+        op,
+        failure_key: "error.mark_read",
+    }
 }
 
 /// Those of the messages Archive does anything to: their account has an Archive folder
@@ -216,8 +224,8 @@ pub fn archivable(messages: &[MessageSummary], accounts: &[AccountEntry]) -> Cha
     Change::new(
         ids,
         Op::Archive,
-        "archive the message",
-        "archive the messages",
+        "error.archive_message",
+        "error.archive_messages",
     )
 }
 
@@ -252,7 +260,7 @@ pub fn movable(
         None => (Vec::new(), None),
     };
     let op = Op::Move { shown_in, to };
-    Change::new(ids, op, "move the message", "move the messages")
+    Change::new(ids, op, "error.move_message", "error.move_messages")
 }
 
 /// The folders "Move to" offers for the messages, all of one account and listed in
@@ -263,7 +271,7 @@ pub fn move_targets(
     messages: &[MessageSummary],
     accounts: &[AccountEntry],
     source: Option<&Source>,
-) -> Option<Vec<(FolderId, String)>> {
+) -> Option<Vec<(FolderId, Text)>> {
     let (entry, shown_in) = moving(messages, accounts, source)?;
     let folders = &entry.folders;
     // Whether a move changes a message depends on its folder only: each once, not each
@@ -289,7 +297,11 @@ pub fn label_change(message: &MessageSummary, label: FolderId) -> Change {
         (vec![label], Vec::new())
     };
     let op = Op::Labels { add, remove };
-    Change::new(vec![message.id], op, "change the labels", "")
+    Change {
+        ids: vec![message.id],
+        op,
+        failure_key: "error.change_labels",
+    }
 }
 
 /// Which of a folder picker's entries, by name, show for what is typed.
@@ -300,12 +312,12 @@ pub fn picker_filter(query: &str) -> impl Fn(&str) -> bool + use<> {
 
 /// What a folder picker says when it lists nothing: "Labels" (`labels`) or "Move to",
 /// with `any` entries before filtering.
-pub fn picker_empty_text(labels: bool, any: bool) -> &'static str {
-    match (labels, any) {
-        (true, false) => "No labels",
-        (true, true) => "No label by that name",
-        (false, _) => "No folder by that name",
-    }
+pub fn picker_empty_text(labels: bool, any: bool) -> Text {
+    Text::key(match (labels, any) {
+        (true, false) => "picker.no_labels",
+        (true, true) => "picker.no_label_match",
+        (false, _) => "picker.no_folder_match",
+    })
 }
 
 /// Deleting some messages: each to Trash, or for good from Trash or without one, as the
@@ -341,49 +353,49 @@ pub fn deletion(messages: &[MessageSummary], accounts: &[AccountEntry]) -> Delet
     let confirm = match for_good[..] {
         [] => None,
         [message] => Some(Confirm {
-            title: format!(
-                "Delete “{}” for good?",
-                format::subject(message.subject.as_deref())
-            ),
-            description: "It is removed from the server and can't be brought back.".into(),
-            action: "Delete",
+            title: Text::key("command.delete_one_title")
+                .arg("subject", format::subject(message.subject.as_deref())),
+            description: Text::key("command.delete_one_desc"),
+            action: Text::key("common.delete"),
         }),
         _ => Some(Confirm {
-            title: format!("Delete {} messages for good?", for_good.len()),
-            description: "They are removed from the server and can't be brought back.".into(),
-            action: "Delete",
+            title: Text::key("command.delete_many_title").arg("count", for_good.len()),
+            description: Text::key("command.delete_many_desc"),
+            action: Text::key("common.delete"),
         }),
     };
     Deletion {
         change: Change::new(
             ids,
             Op::Delete(mode),
-            "delete the message",
-            "delete the messages",
+            "error.delete_message",
+            "error.delete_messages",
         ),
         confirm,
     }
 }
 
 /// What to tell the user about a change the server didn't make.
-pub fn refused_change(op: &PendingOp) -> String {
-    let subject = op.subject.as_deref().unwrap_or("a message");
+pub fn refused_change(op: &PendingOp) -> Text {
+    let subject = match &op.subject {
+        Some(subject) => subject.into(),
+        None => Text::key("command.refused.a_message"),
+    };
     match op.status {
-        OpStatus::Conflict => {
-            format!("A change to “{subject}” was dropped: the folder changed on the server first.")
-        }
+        OpStatus::Conflict => Text::key("command.refused.conflict").arg("subject", subject),
         _ => {
-            let verb = match op.kind {
-                OpKind::Flags { .. } | OpKind::Label { .. } => "change",
-                OpKind::Move { .. } => "move",
-                OpKind::Delete => "delete",
+            let key = match op.kind {
+                OpKind::Flags { .. } | OpKind::Label { .. } => "command.refused.change",
+                OpKind::Move { .. } => "command.refused.move",
+                OpKind::Delete => "command.refused.delete",
             };
-            format!(
-                "The server didn't {verb} “{subject}”, so it is as it was. {}",
-                op.last_error.as_deref().unwrap_or_default()
-            )
-            .trim_end()
-            .to_owned()
+            let base = Text::key(key).arg("subject", subject);
+            match op.last_error.as_deref().map(str::trim) {
+                Some(detail) if !detail.is_empty() => Text::key("command.refused.with_detail")
+                    .arg("what", base)
+                    .arg("detail", detail),
+                _ => base,
+            }
         }
     }
 }
@@ -429,10 +441,10 @@ mod tests {
         ];
         let change = archivable(&messages, &accounts);
         assert_eq!(ids(&change), [1, 3]);
-        assert_eq!(change.what, "archive the messages");
+        assert_eq!(change.failure(), Text::key("error.archive_messages"));
         assert_eq!(
-            archivable(&messages[..1], &accounts).what,
-            "archive the message"
+            archivable(&messages[..1], &accounts).failure(),
+            Text::key("error.archive_message")
         );
         assert!(archivable(&messages[1..2], &accounts).is_empty());
         let applies = Applies::of(&messages[..2], &accounts);
@@ -452,7 +464,10 @@ mod tests {
         // Looked at in Work, moved to INBOX: Work comes off. In All Mail it only gets INBOX.
         let listed = Source::Folder(work);
         let change = movable(&messages, &accounts, Some(&listed), inbox);
-        assert_eq!((ids(&change), change.what), (vec![1], "move the message"));
+        assert_eq!(
+            (ids(&change), change.failure()),
+            (vec![1], Text::key("error.move_message"))
+        );
         let to = inbox;
         assert_eq!(
             change.op,
@@ -520,19 +535,22 @@ mod tests {
         let one = delete(std::slice::from_ref(&to_trash));
         assert_eq!(one.change.op, Op::Delete(DeleteMode::ToTrash));
         assert_eq!(one.confirm, None);
-        assert_eq!(one.change.what, "delete the message");
+        assert_eq!(one.change.failure(), Text::key("error.delete_message"));
 
         let two = delete(&[to_trash, from_trash.clone()]);
         assert_eq!(two.change.op, Op::Delete(DeleteMode::ToTrash));
-        assert_eq!(two.confirm.unwrap().title, "Delete “Lunch” for good?");
-        assert_eq!(two.change.failure(), "Couldn't delete the messages");
+        assert_eq!(
+            two.confirm.unwrap().title,
+            Text::key("command.delete_one_title").arg("subject", "Lunch")
+        );
+        assert_eq!(two.change.failure(), Text::key("error.delete_messages"));
 
         let for_good = delete(&[from_trash, no_trash, message(4, 9, 91)]);
         assert_eq!(ids(&for_good.change), [2, 3], "not of an account not shown");
         assert_eq!(for_good.change.op, Op::Delete(DeleteMode::ByOutcome));
         assert_eq!(
             for_good.confirm.unwrap().title,
-            "Delete 2 messages for good?"
+            Text::key("command.delete_many_title").arg("count", 2usize)
         );
     }
 
@@ -544,12 +562,12 @@ mod tests {
         let flags = |add, remove| Op::Flags { add, remove };
         let toggle = toggled(&[read.clone(), unread.clone()], Flags::SEEN);
         assert_eq!(toggle.op, flags(Flags::SEEN, Flags::empty()));
-        assert_eq!(toggle.what, "change the messages");
+        assert_eq!(toggle.failure(), Text::key("error.change_messages"));
         // Marks don't take messages out of the list, or uncheck them.
         assert!(!toggle.may_remove() && !toggle.unchecks());
         let toggle = toggled(std::slice::from_ref(&read), Flags::SEEN);
         assert_eq!(toggle.op, flags(Flags::empty(), Flags::SEEN));
-        assert_eq!(toggle.what, "change the message");
+        assert_eq!(toggle.failure(), Text::key("error.change_message"));
         assert_eq!(
             mark_read(MessageId(2)).op,
             flags(Flags::SEEN, Flags::empty())
@@ -561,7 +579,7 @@ mod tests {
         assert_eq!(off.op, labels(vec![], vec![FolderId(34)]));
         let on = label_change(&read, FolderId(35));
         assert_eq!(on.op, labels(vec![FolderId(35)], vec![]));
-        assert_eq!(on.what, "change the labels");
+        assert_eq!(on.failure(), Text::key("error.change_labels"));
         // Off the label listed, the message leaves; it stays checked.
         assert!(on.may_remove() && !on.unchecks());
     }
@@ -569,13 +587,22 @@ mod tests {
     #[test]
     fn toggles_name_what_they_do() {
         let both = Flags::SEEN | Flags::FLAGGED;
-        assert_eq!(MessageCommand::ToggleRead.label(both), "Mark as unread");
+        assert_eq!(
+            MessageCommand::ToggleRead.label(both),
+            Text::key("command.mark_unread")
+        );
         assert_eq!(
             MessageCommand::ToggleRead.label(Flags::empty()),
-            "Mark as read"
+            Text::key("command.mark_read")
         );
-        assert_eq!(MessageCommand::ToggleFlag.label(both), "Remove flag");
-        assert_eq!(MessageCommand::ToggleFlag.label(Flags::SEEN), "Flag");
+        assert_eq!(
+            MessageCommand::ToggleFlag.label(both),
+            Text::key("command.remove_flag")
+        );
+        assert_eq!(
+            MessageCommand::ToggleFlag.label(Flags::SEEN),
+            Text::key("command.flag")
+        );
     }
 
     #[test]

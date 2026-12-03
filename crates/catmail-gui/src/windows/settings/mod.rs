@@ -16,6 +16,7 @@ use catmail_frontend::settings::{DEFAULT_TEXT_SIZE, Settings};
 use catmail_frontend::system::autostart::{self, State};
 use futures_util::StreamExt as _;
 use nsh_base::{SwitchElement, switch, theme};
+use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
 use crate::buttons::{Size, icon_button, menu_item};
@@ -23,6 +24,7 @@ use crate::form::{self, modal};
 use crate::icons::Icon;
 use crate::shell;
 use crate::shell::Window;
+use crate::shell::i18n::{self, Label, Language};
 use crate::shell::tasks::off_thread;
 use crate::toast::report;
 
@@ -90,11 +92,11 @@ enum Section {
 
 impl Section {
     const ALL: [(Section, &'static str, Icon); 5] = [
-        (Section::General, "General", Icon::Cog6Tooth),
-        (Section::Appearance, "Appearance", Icon::Swatch),
-        (Section::Accounts, "Accounts", Icon::UserCircle),
-        (Section::Reading, "Reading", Icon::EnvelopeOpen),
-        (Section::Agents, "Agents", Icon::Sparkles),
+        (Section::General, "settings.nav.general", Icon::Cog6Tooth),
+        (Section::Appearance, "settings.nav.appearance", Icon::Swatch),
+        (Section::Accounts, "settings.nav.accounts", Icon::UserCircle),
+        (Section::Reading, "settings.nav.reading", Icon::EnvelopeOpen),
+        (Section::Agents, "settings.nav.agents", Icon::Sparkles),
     ];
 }
 
@@ -124,10 +126,10 @@ fn settings_dialog(w: Window) -> impl IntoElement {
         .pr(px(12.0))
         .border_r_1()
         .border_color(move || theme().border)
-        .children(Section::ALL.map(|(which, label, glyph)| {
+        .children(Section::ALL.map(|(which, key, glyph)| {
             let selected = move || section.get() == which;
-            menu_item(move || glyph, label, selected)
-                .label(label)
+            menu_item(move || glyph, move || i18n::t(key), selected)
+                .label(move || SharedString::from(i18n::t(key)))
                 .on_press(move || section.set(which))
                 .into_element()
         }));
@@ -154,13 +156,13 @@ fn settings_dialog(w: Window) -> impl IntoElement {
                 view()
                     .flex_row()
                     .items_center()
-                    .child(form::title("Settings").flex_1())
+                    .child(form::title(i18n::key("settings.title")).flex_1())
                     // Taller than the title: it overhangs the row, so the title sits
                     // as far below the dialog's top as the content ends above its bottom.
                     .child(
                         icon_button(
                             || Icon::XMark,
-                            || "Close".to_owned(),
+                            i18n::key("common.close"),
                             || true,
                             Size::Bar,
                             move || close(w),
@@ -181,20 +183,20 @@ fn settings_dialog(w: Window) -> impl IntoElement {
     )
 }
 
-fn section_title(title: &'static str) -> Text {
-    text(title)
+fn section_title(title: impl Label) -> Text {
+    text(title.into_label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || theme().foreground)
 }
 
-fn help(text_: impl IntoReactive<SharedString>) -> Text {
-    text(text_)
+fn help(text_: impl Label) -> Text {
+    text(text_.into_label())
         .text_xs()
         .text_color(move || theme().muted_foreground)
 }
 
 fn toggle(
-    label: &'static str,
+    label: impl Label,
     checked: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(bool) + 'static,
 ) -> SwitchElement {
@@ -206,27 +208,63 @@ fn toggle(
         .gap(px(10.0))
         .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
         .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
-        .child(text(label).text_sm().text_color(move || theme().foreground))
+        .child(
+            text(label.into_label())
+                .text_sm()
+                .text_color(move || theme().foreground),
+        )
 }
 
-/// Whether the app opens at login, keeps running once its windows are closed, and tells
+/// Language, opening at login, keeping running once its windows are closed, and telling
 /// about new mail.
 fn general(w: Window) -> impl IntoElement {
     let at_login = autostart::available(shell::config_dir().as_deref());
     view()
         .gap(px(16.0))
-        .child(section_title("General"))
+        .child(section_title(i18n::key("settings.nav.general")))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(16.0))
+                .child(
+                    text(|| i18n::t("settings.general.language"))
+                        .flex_1()
+                        .text_sm()
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    form::menu_field(
+                        i18n::key("settings.general.language"),
+                        move || i18n::text(&prefs(w, |s| s.language).label()),
+                        move || choose_language(w),
+                    )
+                    .w(px(160.0)),
+                ),
+        )
         .child(when(move || at_login, move || open_at_login(w)))
         .child(toggle(
-            "Keep running after the window is closed",
+            i18n::key("settings.general.keep_running"),
             move || prefs(w, |s| s.keep_running),
             |on| shell::update_settings(|s| s.keep_running = on),
         ))
         .child(toggle(
-            "Notify about new mail",
+            i18n::key("settings.general.notify_new_mail"),
             move || prefs(w, |s| s.notify_new_mail),
             |on| shell::update_settings(|s| s.notify_new_mail = on),
         ))
+}
+
+fn choose_language(w: Window) {
+    let current = untracked(|| prefs(w, |s| s.language));
+    let items = Language::all()
+        .map(|language| {
+            MenuItem::new(i18n::text_now(&language.label()))
+                .checked(language == current)
+                .on_select(move || shell::update_settings(|s| s.language = language))
+        })
+        .collect();
+    drop(popup_menu(items));
 }
 
 /// The system's login item, read again as the section opens: System Settings may have
@@ -245,7 +283,7 @@ fn open_at_login(w: Window) -> impl IntoElement {
         busy.set(false);
     });
     toggle(
-        "Open at login",
+        i18n::key("settings.general.open_at_login"),
         move || on.get(),
         move |want| {
             on.set(want);
@@ -256,7 +294,7 @@ fn open_at_login(w: Window) -> impl IntoElement {
                 if let Some((now, done)) = off_thread(change).await {
                     on.set(now == State::On);
                     if let Err(e) = done {
-                        report(w, "Couldn't change opening at login", e);
+                        report(w, i18n::key("error.change_autostart"), e);
                     }
                 }
                 busy.set(false);

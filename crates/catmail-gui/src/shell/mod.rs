@@ -32,6 +32,7 @@ pub(crate) mod chrome;
 mod gtk;
 #[cfg(test)]
 pub mod headless;
+pub(crate) mod i18n;
 pub(crate) mod locals;
 pub(crate) mod tasks;
 pub(crate) mod theme;
@@ -59,6 +60,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use catmail_core::MailClient;
+use catmail_frontend::i18n::Text;
 use catmail_frontend::mailbox::{Ask, Asks, Destination, Place};
 use catmail_frontend::settings::mcp;
 use catmail_frontend::settings::theme::{DEFAULT_DARK, DEFAULT_LIGHT, Themes};
@@ -226,7 +228,9 @@ fn mcp_settings() -> McpSettings {
 /// the main thread's loop.
 fn serve_agents(client: MailClient) {
     let Some(tokens) = tokens() else {
-        mcp_said(mcp::Status::Failed(mcp::NO_CONFIG_DIR.into()));
+        mcp_said(mcp::Status::Failed(Text::key(
+            "settings.agents.no_config_dir",
+        )));
         return;
     };
     // Before reading them: a change while the host starts isn't missed.
@@ -238,7 +242,8 @@ fn serve_agents(client: MailClient) {
         }
         Err(e) => {
             tracing::error!(error = %e, "couldn't start the MCP server's thread");
-            mcp_said(mcp::Status::Failed(format!("Couldn't start serving: {e}.")));
+            let why = Text::key("error.mcp_start_serving").arg("error", e.to_string());
+            mcp_said(mcp::Status::Failed(why));
             return;
         }
     }
@@ -368,6 +373,27 @@ pub(crate) fn in_app(f: impl FnOnce() + Send + 'static) {
     });
 }
 
+/// [`in_app`], for what `f` gives: `None` if it never ran (the app has stopped). For what
+/// only the app has, such as its text in the language shown (`i18n::text_now`).
+#[cfg(target_os = "linux")]
+pub(crate) async fn from_app<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    asked(in_app, f).await
+}
+
+/// Has `run` run `f` (on its thread), and waits for what it gives: `None` if it never ran.
+async fn asked<R: Send + 'static>(
+    run: impl FnOnce(Job),
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    let (sent, answer) = oneshot::channel();
+    run(Box::new(move || {
+        let _ = sent.send(f());
+    }));
+    answer.await.ok()
+}
+
 /// The app's jobs, for its root to run: once.
 fn app_jobs() -> Option<mpsc::UnboundedReceiver<Job>> {
     with_jobs(|jobs| jobs.asked.take())
@@ -382,11 +408,7 @@ fn app_jobs() -> Option<mpsc::UnboundedReceiver<Job>> {
 /// the toolkit's queue ([`toolkit::invoke`]): from any thread, and in tests on the test's
 /// main thread, where what `f` starts with [`spawn`] has to run.
 async fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
-    let (sent, answer) = oneshot::channel();
-    toolkit::invoke(move || {
-        let _ = sent.send(f());
-    });
-    answer.await.ok()
+    asked(toolkit::invoke, f).await
 }
 
 /// What a test's app starts with, as a launch with no settings file: what the previous

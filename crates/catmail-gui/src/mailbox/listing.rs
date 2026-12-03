@@ -171,7 +171,7 @@ fn read(w: Window, fetch: Option<Fetch>) {
         };
         show_loading(w);
         if let Some(e) = error {
-            report(w, "Couldn't load the list", e);
+            report(w, crate::shell::i18n::key("error.load_list"), e);
         }
         show_loaded(w, loaded);
     });
@@ -370,7 +370,7 @@ pub fn run_change(w: Window, change: Change) {
     w.spawn(async move {
         let result = change.run(&client()).await;
         if let Err(e) = &result {
-            report(w, &change.failure(), e);
+            report(w, change.failure(), e);
         }
         if let Some(removal) = removal {
             removal_settled(w, removal, result.is_ok());

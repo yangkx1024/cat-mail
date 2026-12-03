@@ -3,15 +3,31 @@
 
 use std::time::Duration;
 
-use jiff::civil::Date;
+use jiff::civil::{Date, Weekday};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 
-/// What reads the same as in the CLI.
-pub use catmail_core::display::{addresses, names, sender, size, subject};
+use catmail_core::Address;
 
-/// The user's clock: the time zone and 12- or 24-hour time, the system's settings, else
-/// their region's. The CLI keeps the system's zone and 24-hour time, which scripts can
-/// read.
+use crate::i18n::Text;
+
+/// What reads the same as in the CLI.
+pub use catmail_core::display::{addresses, sender, size};
+
+/// The names alone (addresses where there is no name), in a list: `Bob, Carol`.
+pub fn names<'a>(list: impl IntoIterator<Item = &'a Address>) -> Text {
+    Text::list(list.into_iter().map(catmail_core::display::name))
+}
+
+/// The subject, or a placeholder for none (or only spaces).
+pub fn subject(subject: Option<&str>) -> Text {
+    match subject.map(str::trim) {
+        Some(subject) if !subject.is_empty() => subject.into(),
+        _ => Text::key("format.no_subject"),
+    }
+}
+
+/// The user's clock: the time zone, and 12- or 24-hour time. The CLI keeps the system's
+/// zone and 24-hour time, which scripts can read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Clock {
     pub zone: TimeZone,
@@ -24,22 +40,6 @@ pub enum Hours {
     TwentyFour,
     /// `2:05 PM`.
     Twelve,
-}
-
-impl Hours {
-    fn time(self) -> &'static str {
-        match self {
-            Hours::TwentyFour => "%H:%M",
-            Hours::Twelve => "%-I:%M %p",
-        }
-    }
-
-    fn date(self) -> &'static str {
-        match self {
-            Hours::TwentyFour => "%Y-%m-%d %H:%M",
-            Hours::Twelve => "%Y-%m-%d %-I:%M %p",
-        }
-    }
 }
 
 /// The zone a platform names: a tz database name (`Europe/Berlin`), or an offset from
@@ -68,23 +68,39 @@ fn offset_zone(name: &str) -> Option<TimeZone> {
     Some(TimeZone::fixed(offset))
 }
 
-impl Clock {
-    fn show(&self, timestamp: Option<i64>, format: &str) -> String {
-        zoned(timestamp, &self.zone)
-            .map(|t| t.strftime(format).to_string())
-            .unwrap_or_default()
-    }
-}
-
-/// The time of day, as a list row shows it under its day's heading: `14:05`.
-pub fn time(timestamp: Option<i64>, clock: &Clock) -> String {
-    clock.show(timestamp, clock.hours.time())
+/// The time of day, as a list row shows it under its day's heading: `14:05`, or `2:05 PM`
+/// in the language's order. `None` for no time.
+pub fn time(timestamp: Option<i64>, clock: &Clock) -> Option<Text> {
+    let t = zoned(timestamp, &clock.zone)?;
+    Some(time_of_day(&t, clock.hours))
 }
 
 /// A date and time in full, as the reader's header and the outbox show it:
-/// `2026-10-19 14:05`. Empty for none.
-pub fn date(timestamp: Option<i64>, clock: &Clock) -> String {
-    clock.show(timestamp, clock.hours.date())
+/// `2026-10-19 14:05`. `None` for no time.
+pub fn date(timestamp: Option<i64>, clock: &Clock) -> Option<Text> {
+    let t = zoned(timestamp, &clock.zone)?;
+    Some(match clock.hours {
+        Hours::TwentyFour => t.strftime("%Y-%m-%d %H:%M").to_string().into(),
+        Hours::Twelve => Text::key("format.date_time")
+            .arg("date", t.strftime("%Y-%m-%d").to_string())
+            .arg("time", time_of_day(&t, Hours::Twelve)),
+    })
+}
+
+fn time_of_day(t: &Zoned, hours: Hours) -> Text {
+    match hours {
+        Hours::TwentyFour => t.strftime("%H:%M").to_string().into(),
+        Hours::Twelve => Text::key("format.time_12h")
+            .arg("time", t.strftime("%-I:%M").to_string())
+            .arg(
+                "period",
+                Text::key(if t.hour() < 12 {
+                    "format.am"
+                } else {
+                    "format.pm"
+                }),
+            ),
+    }
 }
 
 /// The local calendar as of one moment, to put many rows under day headings with one
@@ -114,21 +130,47 @@ impl Calendar {
     }
 
     /// The heading over a day's rows: `Today`, `Yesterday`, the weekday and date this
-    /// year (`Monday, October 12`), with the year before that (`October 12, 2025`).
-    /// Rows without a date go under `No date`.
-    pub fn heading(&self, day: Option<Date>) -> String {
+    /// year (`Monday, October 12`), with the year before that (`October 12, 2025`). Rows
+    /// without a date go under `No date`.
+    pub fn heading(&self, day: Option<Date>) -> Text {
         let Some(day) = day else {
-            return "No date".into();
+            return Text::key("format.no_date");
         };
         if day == self.today {
-            "Today".into()
-        } else if self.today.yesterday().is_ok_and(|y| y == day) {
-            "Yesterday".into()
-        } else if day.year() == self.today.year() {
-            day.strftime("%A, %B %-d").to_string()
-        } else {
-            day.strftime("%B %-d, %Y").to_string()
+            return Text::key("format.today");
         }
+        if self.today.yesterday().is_ok_and(|y| y == day) {
+            return Text::key("format.yesterday");
+        }
+        let date = |key| {
+            Text::key(key)
+                .arg("month", Text::key(MONTHS[day.month() as usize - 1]))
+                .arg("day", day.day())
+        };
+        if day.year() == self.today.year() {
+            date("format.day_same_year").arg("weekday", Text::key(weekday(day.weekday())))
+        } else {
+            date("format.day_other_year").arg("year", day.year())
+        }
+    }
+}
+
+/// A month, as a date reads it: `October` in English, `10` where the number goes before
+/// `月`.
+const MONTHS: [&str; 12] = [
+    "month.1", "month.2", "month.3", "month.4", "month.5", "month.6", "month.7", "month.8",
+    "month.9", "month.10", "month.11", "month.12",
+];
+
+fn weekday(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Monday => "weekday.monday",
+        Weekday::Tuesday => "weekday.tuesday",
+        Weekday::Wednesday => "weekday.wednesday",
+        Weekday::Thursday => "weekday.thursday",
+        Weekday::Friday => "weekday.friday",
+        Weekday::Saturday => "weekday.saturday",
+        Weekday::Sunday => "weekday.sunday",
     }
 }
 
@@ -163,34 +205,51 @@ mod tests {
         }
     }
 
+    fn plain(text: &str) -> Option<Text> {
+        Some(text.into())
+    }
+
+    fn twelve(time: &str, period: &'static str) -> Text {
+        Text::key("format.time_12h")
+            .arg("time", time)
+            .arg("period", Text::key(period))
+    }
+
     #[test]
     fn times_follow_the_users_clock() {
         let beijing = clock(8, Hours::TwentyFour);
         let afternoon = Some(at("2026-10-19T14:05:00+08:00"));
-        assert_eq!(time(afternoon, &beijing), "14:05");
-        assert_eq!(date(afternoon, &beijing), "2026-10-19 14:05");
-        let twelve = clock(8, Hours::Twelve);
-        assert_eq!(time(afternoon, &twelve), "2:05 PM");
-        assert_eq!(date(afternoon, &twelve), "2026-10-19 2:05 PM");
+        assert_eq!(time(afternoon, &beijing), plain("14:05"));
+        assert_eq!(date(afternoon, &beijing), plain("2026-10-19 14:05"));
+        let hours12 = clock(8, Hours::Twelve);
+        assert_eq!(time(afternoon, &hours12), Some(twelve("2:05", "format.pm")));
         assert_eq!(
-            time(Some(at("2026-10-19T00:30:00+08:00")), &twelve),
-            "12:30 AM"
+            date(afternoon, &hours12),
+            Some(
+                Text::key("format.date_time")
+                    .arg("date", "2026-10-19")
+                    .arg("time", twelve("2:05", "format.pm"))
+            )
+        );
+        assert_eq!(
+            time(Some(at("2026-10-19T00:30:00+08:00")), &hours12),
+            Some(twelve("12:30", "format.am"))
         );
         assert_eq!(
             time(Some(at("2026-10-19T09:07:00+08:00")), &beijing),
-            "09:07"
+            plain("09:07")
         );
-        assert_eq!(date(None, &twelve), "");
+        assert_eq!(date(None, &hours12), None);
     }
 
     #[test]
     fn times_are_in_the_users_zone() {
         // One moment, in Berlin's summer time and in Beijing: another day there.
         let moment = Some(at("2026-10-19T19:30:00Z"));
-        assert_eq!(time(moment, &clock(2, Hours::TwentyFour)), "21:30");
+        assert_eq!(time(moment, &clock(2, Hours::TwentyFour)), plain("21:30"));
         assert_eq!(
             date(moment, &clock(8, Hours::TwentyFour)),
-            "2026-10-20 03:30"
+            plain("2026-10-20 03:30")
         );
     }
 
@@ -213,17 +272,39 @@ mod tests {
     #[test]
     fn day_headings_depend_on_how_long_ago() {
         let tz = TimeZone::fixed(jiff::tz::offset(8));
-        let calendar = Calendar::at(&"2026-10-19T15:00:00+08:00[+08:00]".parse().unwrap());
+        let now: Zoned = "2026-10-19T15:00:00+08:00[+08:00]".parse().unwrap();
+        let calendar = Calendar::at(&now);
         assert_eq!(calendar.tz, tz);
         let day = |s| calendar.heading(calendar.day(Some(at(s))));
-        assert_eq!(day("2026-10-19T01:30:00+08:00"), "Today");
+        let date = |weekday, month, day: i8| {
+            Text::key("format.day_same_year")
+                .arg("month", Text::key(month))
+                .arg("day", day)
+                .arg("weekday", Text::key(weekday))
+        };
+        assert_eq!(day("2026-10-19T01:30:00+08:00"), Text::key("format.today"));
         // Still the 18th in UTC+8, though the 19th in UTC: the day is the local one.
-        assert_eq!(day("2026-10-18T15:59:00Z"), "Yesterday");
-        assert_eq!(day("2026-10-18T16:01:00Z"), "Today");
-        assert_eq!(day("2026-10-17T23:59:00+08:00"), "Saturday, October 17");
-        assert_eq!(day("2026-01-01T00:00:00+08:00"), "Thursday, January 1");
-        assert_eq!(day("2025-12-31T09:00:00+08:00"), "December 31, 2025");
-        assert_eq!(calendar.heading(calendar.day(None)), "No date");
+        assert_eq!(day("2026-10-18T15:59:00Z"), Text::key("format.yesterday"));
+        assert_eq!(day("2026-10-18T16:01:00Z"), Text::key("format.today"));
+        assert_eq!(
+            day("2026-10-17T23:59:00+08:00"),
+            date("weekday.saturday", "month.10", 17)
+        );
+        assert_eq!(
+            day("2026-01-01T00:00:00+08:00"),
+            date("weekday.thursday", "month.1", 1)
+        );
+        assert_eq!(
+            day("2025-12-31T09:00:00+08:00"),
+            Text::key("format.day_other_year")
+                .arg("month", Text::key("month.12"))
+                .arg("day", 31i8)
+                .arg("year", 2025i16)
+        );
+        assert_eq!(
+            calendar.heading(calendar.day(None)),
+            Text::key("format.no_date")
+        );
     }
 
     #[test]

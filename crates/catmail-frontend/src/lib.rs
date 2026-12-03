@@ -23,6 +23,7 @@ mod fixtures;
 pub mod format;
 mod fs;
 pub mod html;
+pub mod i18n;
 pub mod login;
 pub mod mailbox;
 pub mod new_mail;
