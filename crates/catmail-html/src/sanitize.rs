@@ -165,10 +165,10 @@ pub fn without_sheet(html: &str) -> &str {
 /// own colors are moved for a dark page with that palette's colors, as Gmail and Outlook
 /// show mail written for white (`dark.rs`): in its style sheets, `style` attributes, and
 /// `bgcolor` and `color` attributes. A message with dark styles of its own is recolored
-/// all the same, all but those styles, which are for a dark page already: they still
-/// apply over the moved colors as they would over the message's own, and where they
-/// don't reach (often all but a rule or two, or nothing beyond `color-scheme`) its colors
-/// written for white would otherwise be left on a dark page.
+/// all the same: where they don't reach (often all but a rule or two, or nothing beyond
+/// `color-scheme`) its colors written for white would otherwise be left on a dark page.
+/// Those styles' backgrounds and text are moved as any, which leaves the ones written for
+/// a dark page as they are, but their lines aren't inverted (`css.rs`).
 ///
 /// Not for a message that sets colors with custom properties (`var()`): what a variable
 /// holds where it is used is up to the cascade, which only the engine knows, so no move
@@ -418,7 +418,9 @@ mod tests {
         );
         let dark = recolor_html(&adaptive).unwrap();
         assert!(
-            dark.starts_with("<style>@media (prefers-color-scheme: dark){.a{color:#eee;}}</style>"),
+            dark.starts_with(
+                "<style>@media (prefers-color-scheme: dark){.a{color:#eeeeee;}}</style>"
+            ),
             "{dark}"
         );
         assert!(!dark.contains("#333"), "{dark}");
@@ -490,6 +492,19 @@ mod tests {
         let dark = recolor_html(&scheme).unwrap();
         assert!(dark.contains("color-scheme:light dark"), "{dark}");
         assert!(!dark.contains("#141414"), "{dark}");
+        // A light background in its dark styles is made dark too, the text on it moved
+        // wherever it is set.
+        let card = sanitize_html(
+            r#"<style>@media (prefers-color-scheme: dark){.card{background:white}}</style><p class=card style="color:black">x</p>"#,
+        );
+        let dark = recolor_html(&card).unwrap();
+        assert!(
+            dark.starts_with(
+                "<style>@media (prefers-color-scheme: dark){.card{background:#202020;}}</style>"
+            ),
+            "{dark}"
+        );
+        assert!(dark.contains(r#"style="color:#e0e0e0;""#), "{dark}");
         // Its dark styles taking colors from variables, it is shown as written: moving
         // the text around them could leave it light on the white they keep.
         let custom = sanitize_html(

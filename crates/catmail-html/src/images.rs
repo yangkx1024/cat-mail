@@ -481,9 +481,9 @@ mod tests {
         let served = serve_images(&adaptive, "app:", Some(PALETTE));
         assert!(served.dark);
         assert!(
-            served
-                .html
-                .starts_with("<style>@media (prefers-color-scheme: dark){.a{color:#eee;}}</style>"),
+            served.html.starts_with(
+                "<style>@media (prefers-color-scheme: dark){.a{color:#eeeeee;}}</style>"
+            ),
             "{}",
             served.html
         );
