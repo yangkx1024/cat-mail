@@ -1,0 +1,48 @@
+---
+title: Linux へのインストール
+description: Flatpak で Linux に catmail をインストールするか、コマンドライン単体で利用する手順。
+sidebar:
+  label: Linux
+---
+
+x86_64 と ARM64（aarch64）に対応しています。
+
+## デスクトップアプリ
+
+Flatpak でインストールします：
+
+```sh
+flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+```
+
+必要な GNOME ランタイムは Flathub から自動で導入されます。インストール後、アプリ一覧から **catmail** を起動するか、`flatpak run net.yangkx.catmail` を実行してください。
+
+[GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) から `catmail-<バージョン>-<アーキテクチャ>.flatpak` をダウンロードし、`flatpak install --user` で入れることもできます。更新の仕組みは同じです。
+
+### アップデート
+
+`flatpak update` やソフトウェアセンターから自動で更新されます。新しいバージョンが出たときはアプリ内にも通知が届き、ワンクリックで更新・再起動できます。
+
+### Flatpak 内のコマンドライン
+
+Flatpak パッケージには `catmail` コマンドも含まれています：
+
+```sh
+flatpak run --command=catmail net.yangkx.catmail --help
+```
+
+## コマンドライン単体
+
+`catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz` をダウンロードし、`catmail` を `PATH` の通った場所へ置いてください。Ubuntu 22.04 以降（glibc 2.35+）が必要です。
+
+## パスワードの保存
+
+パスワードとサインイントークンは、デスクトップ環境のキーリング（GNOME Keyring や KeePassXC など）に保存されます。ほとんどの Linux デスクトップに標準で備わっています。
+
+## アンインストール
+
+```sh
+flatpak uninstall --user net.yangkx.catmail
+```
+
+メールと設定は `~/.var/app/net.yangkx.catmail/` に残ります。まとめて削除したい場合は `--delete-data` を付けてください。

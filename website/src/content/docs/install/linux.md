@@ -1,49 +1,43 @@
 ---
 title: Install on Linux
-description: Install catmail on Linux with Flatpak, or the command line on its own.
+description: Install catmail on Linux with Flatpak, or use the command line on its own.
 sidebar:
   label: Linux
 ---
 
-catmail runs on x86_64 and aarch64.
+Works on x86_64 and ARM64 (aarch64).
 
-## The app
+## Desktop app
 
-Install it from catmail's own Flatpak repository:
+Install with Flatpak:
 
 ```sh
 flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
 ```
 
-Flatpak installs the GNOME runtime it needs from Flathub too. Then start **catmail** from your
-applications, or run `flatpak run net.yangkx.catmail`.
+Flatpak pulls in the GNOME runtime it needs from Flathub automatically. Once installed, open **catmail** from your app launcher or run `flatpak run net.yangkx.catmail`.
 
-You can also download `catmail-<version>-<arch>.flatpak` from
-[GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) and install it with
-`flatpak install --user`. Both ways update the same way.
+You can also download `catmail-<version>-<arch>.flatpak` from [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) and install it with `flatpak install --user`. Both update the same way.
 
 ### Updates
 
-The app updates with `flatpak update` and in your software center. When a new version is out,
-catmail also tells you, and updates and restarts with one click.
+catmail updates through `flatpak update` and your software center. When a new version comes out, the app also notifies you and lets you update and restart in one click.
 
-### The command line in the Flatpak
+### Command line inside Flatpak
 
-The Flatpak includes the `catmail` command:
+The Flatpak already includes the `catmail` command:
 
 ```sh
 flatpak run --command=catmail net.yangkx.catmail --help
 ```
 
-## The command line on its own
+## Standalone command line
 
-Download `catmail-<version>-<arch>-linux.tar.gz` and put `catmail` on your `PATH`. It needs
-glibc 2.35 or later (Ubuntu 22.04 and later distributions).
+Download `catmail-<version>-<arch>-linux.tar.gz` and put `catmail` somewhere on your `PATH`. Needs Ubuntu 22.04 or newer (glibc 2.35+).
 
 ## Passwords
 
-Passwords and sign-in tokens are kept by a Secret Service provider, such as GNOME Keyring or
-KeePassXC. Most desktops come with one.
+Passwords and sign-in tokens are saved in your desktop's keyring (such as GNOME Keyring or KeePassXC). Most Linux desktops include one already.
 
 ## Uninstall
 
@@ -51,5 +45,4 @@ KeePassXC. Most desktops come with one.
 flatpak uninstall --user net.yangkx.catmail
 ```
 
-Your mail and settings stay in `~/.var/app/net.yangkx.catmail/`; add `--delete-data` to remove
-them too.
+Your mail and settings stay in `~/.var/app/net.yangkx.catmail/`. Add `--delete-data` to remove them too.

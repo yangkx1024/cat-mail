@@ -1,0 +1,436 @@
+---
+import { localePrefix, resolveLocale, type SiteLocale } from '../lib/i18n';
+
+interface Props {
+	locale?: string;
+}
+
+const locale: SiteLocale = resolveLocale(Astro.props.locale);
+const prefix = localePrefix(locale);
+const releasesUrl = 'https://github.com/yangkx1024/cat-mail/releases/latest';
+
+const data = {
+	en: {
+		releasesBtn: 'Open GitHub Releases',
+		releasesMeta: 'All downloads live on GitHub Releases (with SHA256SUMS). Once installed, catmail updates itself.',
+		downloadRelease: 'Get from Releases',
+		copy: 'Copy',
+		copied: 'Copied',
+		platforms: [
+			{
+				id: 'linux',
+				name: 'Linux',
+				badge: 'x86_64 · ARM64',
+				summary: 'Install with Flatpak. Updates automatically and includes the command line.',
+				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
+				cliNote: 'Standalone CLI: catmail-<version>-<arch>-linux.tar.gz',
+				guideLabel: 'Linux install guide',
+				guideHref: '/install/linux/',
+			},
+			{
+				id: 'macos',
+				name: 'macOS',
+				badge: 'Apple silicon · macOS 12+',
+				summary: 'Signed and notarized by Apple. Drag to Applications and it updates itself.',
+				artifact: 'catmail-<version>-aarch64.dmg',
+				cliNote: 'CLI: catmail-<version>-aarch64-macos.tar.gz',
+				guideLabel: 'macOS install guide',
+				guideHref: '/install/macos/',
+			},
+			{
+				id: 'windows',
+				name: 'Windows',
+				badge: 'x64 · ARM64 · Windows 10+',
+				summary: 'Installs for your user without admin rights, and updates itself.',
+				artifact: 'catmail-<version>-x86_64-setup.exe / aarch64-setup.exe',
+				cliNote: 'CLI: catmail-<version>-<arch>-windows.zip',
+				guideLabel: 'Windows install guide',
+				guideHref: '/install/windows/',
+			},
+		],
+	},
+	'zh-cn': {
+		releasesBtn: '前往 GitHub Releases',
+		releasesMeta: '所有安装包都在 GitHub Releases 上（附 SHA256SUMS 校验文件），装好后会自动更新。',
+		downloadRelease: '前往 Releases 下载',
+		copy: '复制',
+		copied: '已复制',
+		platforms: [
+			{
+				id: 'linux',
+				name: 'Linux',
+				badge: 'x86_64 · ARM64',
+				summary: '通过 Flatpak 安装，自动更新，自带命令行。',
+				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
+				cliNote: '独立命令行：catmail-<版本>-<架构>-linux.tar.gz',
+				guideLabel: '查看 Linux 安装说明',
+				guideHref: `${prefix}/install/linux/`,
+			},
+			{
+				id: 'macos',
+				name: 'macOS',
+				badge: 'Apple 芯片 · macOS 12+',
+				summary: '已通过 Apple 签名和公证，拖进“应用程序”即可，支持自动更新。',
+				artifact: 'catmail-<版本>-aarch64.dmg',
+				cliNote: '命令行：catmail-<版本>-aarch64-macos.tar.gz',
+				guideLabel: '查看 macOS 安装说明',
+				guideHref: `${prefix}/install/macos/`,
+			},
+			{
+				id: 'windows',
+				name: 'Windows',
+				badge: 'x64 · ARM64 · Windows 10+',
+				summary: '直接安装到当前用户，无需管理员权限，支持自动更新。',
+				artifact: 'catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe',
+				cliNote: '命令行：catmail-<版本>-<架构>-windows.zip',
+				guideLabel: '查看 Windows 安装说明',
+				guideHref: `${prefix}/install/windows/`,
+			},
+		],
+	},
+	'zh-tw': {
+		releasesBtn: '前往 GitHub Releases',
+		releasesMeta: '所有安裝包都在 GitHub Releases 上（附 SHA256SUMS 校驗檔），裝好後會自動更新。',
+		downloadRelease: '前往 Releases 下載',
+		copy: '複製',
+		copied: '已複製',
+		platforms: [
+			{
+				id: 'linux',
+				name: 'Linux',
+				badge: 'x86_64 · ARM64',
+				summary: '透過 Flatpak 安裝，自動更新，內建命令列工具。',
+				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
+				cliNote: '獨立命令列：catmail-<版本>-<架構>-linux.tar.gz',
+				guideLabel: '查看 Linux 安裝說明',
+				guideHref: `${prefix}/install/linux/`,
+			},
+			{
+				id: 'macos',
+				name: 'macOS',
+				badge: 'Apple 晶片 · macOS 12+',
+				summary: '已通過 Apple 簽章與公證，拖進「應用程式」即可，支援自動更新。',
+				artifact: 'catmail-<版本>-aarch64.dmg',
+				cliNote: '命令列：catmail-<版本>-aarch64-macos.tar.gz',
+				guideLabel: '查看 macOS 安裝說明',
+				guideHref: `${prefix}/install/macos/`,
+			},
+			{
+				id: 'windows',
+				name: 'Windows',
+				badge: 'x64 · ARM64 · Windows 10+',
+				summary: '直接安裝至目前使用者，不需管理員權限，支援自動更新。',
+				artifact: 'catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe',
+				cliNote: '命令列：catmail-<版本>-<架構>-windows.zip',
+				guideLabel: '查看 Windows 安裝說明',
+				guideHref: `${prefix}/install/windows/`,
+			},
+		],
+	},
+	ja: {
+		releasesBtn: 'GitHub Releases を開く',
+		releasesMeta: 'すべてのパッケージは GitHub Releases で配布しています（SHA256SUMS 付き）。インストール後は自動で更新されます。',
+		downloadRelease: 'Releases からダウンロード',
+		copy: 'コピー',
+		copied: 'コピー済み',
+		platforms: [
+			{
+				id: 'linux',
+				name: 'Linux',
+				badge: 'x86_64 · ARM64',
+				summary: 'Flatpak でインストール。自動更新に対応し、コマンドラインも同梱されています。',
+				command: 'flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref',
+				cliNote: '単体 CLI：catmail-<バージョン>-<アーキテクチャ>-linux.tar.gz',
+				guideLabel: 'Linux インストールガイド',
+				guideHref: `${prefix}/install/linux/`,
+			},
+			{
+				id: 'macos',
+				name: 'macOS',
+				badge: 'Apple シリコン · macOS 12+',
+				summary: 'Apple の署名・公証済み。「アプリケーション」にドラッグするだけで使え、自動更新されます。',
+				artifact: 'catmail-<バージョン>-aarch64.dmg',
+				cliNote: 'CLI：catmail-<バージョン>-aarch64-macos.tar.gz',
+				guideLabel: 'macOS インストールガイド',
+				guideHref: `${prefix}/install/macos/`,
+			},
+			{
+				id: 'windows',
+				name: 'Windows',
+				badge: 'x64 · ARM64 · Windows 10+',
+				summary: '管理者権限なしでユーザー向けにインストールでき、自動で更新されます。',
+				artifact: 'catmail-<バージョン>-x86_64-setup.exe / aarch64-setup.exe',
+				cliNote: 'CLI：catmail-<バージョン>-<アーキテクチャ>-windows.zip',
+				guideLabel: 'Windows インストールガイド',
+				guideHref: `${prefix}/install/windows/`,
+			},
+		],
+	},
+}[locale];
+---
+
+<div class="cm-dl-wrap not-content">
+	<div class="cm-dl-banner">
+		<p class="cm-dl-meta">{data.releasesMeta}</p>
+		<a href={releasesUrl} class="cm-btn cm-btn-primary" target="_blank" rel="noopener noreferrer">
+			{data.releasesBtn}
+			<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+		</a>
+	</div>
+
+	<div class="cm-dl-grid">
+		{
+			data.platforms.map((p) => (
+				<section class="cm-dl-card" id={p.id}>
+					<div class="cm-dl-head">
+						<h2>{p.name}</h2>
+						<span class="cm-dl-badge">{p.badge}</span>
+					</div>
+					<p class="cm-dl-summary">{p.summary}</p>
+					{p.command && (
+						<div class="cm-dl-cmd">
+							<code>{p.command}</code>
+							<button
+								type="button"
+								class="cm-copy-btn"
+								data-copy={p.command}
+								data-label={data.copy}
+								data-copied={data.copied}
+							>
+								{data.copy}
+							</button>
+						</div>
+					)}
+					{p.artifact && (
+						<div class="cm-dl-file">
+							<code>{p.artifact}</code>
+						</div>
+					)}
+					<p class="cm-dl-cli">{p.cliNote}</p>
+					<div class="cm-dl-links">
+						<a href={releasesUrl} class="cm-dl-action" target="_blank" rel="noopener noreferrer">
+							{data.downloadRelease}
+						</a>
+						<a href={p.guideHref} class="cm-dl-guide">
+							{p.guideLabel} →
+						</a>
+					</div>
+				</section>
+			))
+		}
+	</div>
+</div>
+
+<script>
+	document.querySelectorAll<HTMLButtonElement>('.cm-copy-btn').forEach((btn) => {
+		btn.addEventListener('click', async () => {
+			const text = btn.dataset.copy;
+			if (!text) return;
+			try {
+				await navigator.clipboard.writeText(text);
+				btn.textContent = btn.dataset.copied || 'Copied';
+				btn.dataset.state = 'copied';
+				setTimeout(() => {
+					btn.textContent = btn.dataset.label || 'Copy';
+					delete btn.dataset.state;
+				}, 1800);
+			} catch {
+				// Clipboard unavailable
+			}
+		});
+	});
+</script>
+
+<style>
+	.cm-dl-banner {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem 1.5rem;
+		padding: 1.15rem 1.35rem;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		margin-bottom: 1.5rem;
+	}
+
+	.cm-dl-meta {
+		margin: 0 !important;
+		flex: 1 1 18rem;
+		font-size: 0.925rem;
+		line-height: 1.55;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.6rem 1.1rem;
+		border-radius: 9px;
+		font-size: 0.875rem;
+		font-weight: 600;
+		text-decoration: none !important;
+		white-space: nowrap;
+		transition: background-color 0.15s ease;
+	}
+
+	.cm-btn-primary {
+		background: var(--cm-accent);
+		color: var(--sl-color-text-invert) !important;
+	}
+
+	.cm-btn-primary:hover {
+		background: var(--cm-accent-hover);
+	}
+
+	.cm-dl-grid {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		margin-bottom: 1.75rem;
+	}
+
+	.cm-dl-card {
+		padding: 1.35rem 1.45rem;
+		border-radius: var(--cm-radius-lg);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+	}
+
+	.cm-dl-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+
+	.cm-dl-head h2 {
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		font-size: 1.25rem !important;
+		font-weight: 650 !important;
+		color: var(--sl-color-white);
+	}
+
+	.cm-dl-badge {
+		font-family: var(--sl-font-mono);
+		font-size: 0.75rem;
+		padding: 0.18rem 0.55rem;
+		border-radius: 999px;
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-dl-summary {
+		margin: 0 !important;
+		font-size: 0.925rem;
+		color: var(--sl-color-text);
+	}
+
+	.cm-dl-cmd {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.65rem 0.75rem 0.65rem 0.85rem;
+		border-radius: var(--cm-radius-sm);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+	}
+
+	.cm-dl-file {
+		padding: 0.65rem 0.85rem;
+		border-radius: var(--cm-radius-sm);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		overflow-x: auto;
+	}
+
+	.cm-dl-cmd code {
+		background: transparent !important;
+		border: none !important;
+		padding: 0 !important;
+		font-size: 0.8rem;
+		line-height: 1.5;
+		overflow-wrap: anywhere;
+		color: var(--sl-color-white);
+	}
+
+	.cm-dl-file code {
+		background: transparent !important;
+		border: none !important;
+		padding: 0 !important;
+		font-size: 0.82rem;
+		white-space: nowrap;
+		color: var(--sl-color-white);
+	}
+
+	.cm-copy-btn {
+		flex-shrink: 0;
+		padding: 0.3rem 0.65rem;
+		border-radius: 6px;
+		border: 1px solid var(--cm-border-strong);
+		background: var(--cm-surface);
+		color: var(--sl-color-gray-1);
+		font-size: 0.75rem;
+		font-weight: 550;
+		cursor: pointer;
+		transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+	}
+
+	.cm-copy-btn:hover {
+		border-color: var(--cm-accent-border);
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-copy-btn[data-state='copied'] {
+		border-color: var(--cm-accent-border);
+		background: var(--cm-accent-soft);
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-dl-cli {
+		margin: 0 !important;
+		font-size: 0.825rem;
+		font-family: var(--sl-font-mono);
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-dl-links {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.85rem 1.25rem;
+		margin-top: 0.25rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--sl-color-hairline);
+		font-size: 0.875rem;
+	}
+
+	.cm-dl-action {
+		font-weight: 600;
+		color: var(--sl-color-text-accent);
+		text-decoration: none;
+	}
+
+	.cm-dl-action:hover {
+		text-decoration: underline;
+	}
+
+	.cm-dl-guide {
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+	}
+
+	.cm-dl-guide:hover {
+		color: var(--sl-color-white);
+	}
+</style>

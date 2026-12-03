@@ -1,0 +1,99 @@
+---
+import { Image } from 'astro:assets';
+import enLight from '../assets/screenshots/preview-en-light.png';
+import enDark from '../assets/screenshots/preview-en-dark.png';
+import zhCnLight from '../assets/screenshots/preview-zh-light.png';
+import zhCnDark from '../assets/screenshots/preview-zh-dark.png';
+import zhTwLight from '../assets/screenshots/preview-zh-tw-light.png';
+import zhTwDark from '../assets/screenshots/preview-zh-tw-dark.png';
+import jaLight from '../assets/screenshots/preview-ja-light.png';
+import jaDark from '../assets/screenshots/preview-ja-dark.png';
+import type { SiteLocale } from '../lib/i18n';
+
+interface Props {
+	locale: SiteLocale;
+}
+
+const { locale } = Astro.props;
+
+const shots = {
+	en: {
+		light: enLight,
+		dark: enDark,
+		alt: 'catmail desktop app screenshot showing the account and label sidebar, message list, and reading pane',
+	},
+	'zh-cn': {
+		light: zhCnLight,
+		dark: zhCnDark,
+		alt: 'catmail 桌面端主窗口截图：左侧账户与标签栏、中间邮件列表、右侧邮件正文与附件',
+	},
+	'zh-tw': {
+		light: zhTwLight,
+		dark: zhTwDark,
+		alt: 'catmail 桌面端主視窗截圖：左側帳號與標籤欄、中間郵件清單、右側郵件內文與附件',
+	},
+	ja: {
+		light: jaLight,
+		dark: jaDark,
+		alt: 'catmail デスクトップアプリの画面：左側にアカウントとラベル一覧、中央にメール一覧、右側に本文と添付ファイル',
+	},
+}[locale];
+---
+
+<figure class="cm-shot-wrap">
+	<div class="cm-shot-frame">
+		<Image
+			src={shots.light}
+			alt={shots.alt}
+			widths={[960, 1440, 2360]}
+			sizes="(max-width: 72rem) calc(100vw - 2rem), 1152px"
+			format="webp"
+			quality={90}
+			loading="eager"
+			decoding="sync"
+			fetchpriority="high"
+			class="cm-shot-img cm-shot-light"
+		/>
+		<Image
+			src={shots.dark}
+			alt={shots.alt}
+			widths={[960, 1440, 2360]}
+			sizes="(max-width: 72rem) calc(100vw - 2rem), 1152px"
+			format="webp"
+			quality={90}
+			loading="eager"
+			decoding="sync"
+			fetchpriority="high"
+			class="cm-shot-img cm-shot-dark"
+		/>
+	</div>
+</figure>
+
+<style>
+	.cm-shot-wrap {
+		margin: 2.75rem auto 0;
+		padding: 0;
+	}
+
+	.cm-shot-frame {
+		border-radius: 14px;
+		overflow: hidden;
+		border: 1px solid var(--cm-border);
+		background: var(--cm-surface);
+		box-shadow: var(--cm-shadow-window);
+	}
+
+	.cm-shot-img {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+
+	:global(:root[data-theme='light']) .cm-shot-dark {
+		display: none;
+	}
+
+	:global(:root:not([data-theme='light'])) .cm-shot-light {
+		display: none;
+	}
+</style>

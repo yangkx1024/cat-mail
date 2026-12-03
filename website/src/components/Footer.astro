@@ -1,0 +1,401 @@
+---
+import EditLink from '@astrojs/starlight/components/EditLink.astro';
+import LastUpdated from '@astrojs/starlight/components/LastUpdated.astro';
+import Pagination from './Pagination.astro';
+import { Image } from 'astro:assets';
+import lightLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-light.svg';
+import darkLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-dark.svg';
+import { LOCALES, localePrefix, localizedPath, resolveLocale } from '../lib/i18n';
+
+const { entry, locale: rawLocale } = Astro.locals.starlightRoute;
+const isSplash = entry.data.template === 'splash';
+const locale = resolveLocale(rawLocale);
+const prefix = localePrefix(locale);
+const pathname = Astro.url.pathname;
+
+const copy = {
+	en: {
+		tagline: 'Fast, private email for Linux, macOS and Windows.',
+		license: 'Open source under Apache 2.0 or MIT.',
+		columns: [
+			{
+				heading: 'Get catmail',
+				links: [
+					{ label: 'Download', href: '/download/' },
+					{ label: 'Linux (Flatpak)', href: '/install/linux/' },
+					{ label: 'macOS', href: '/install/macos/' },
+					{ label: 'Windows', href: '/install/windows/' },
+				],
+			},
+			{
+				heading: 'Guides',
+				links: [
+					{ label: 'Getting started', href: '/guides/getting-started/' },
+					{ label: 'Keyboard shortcuts', href: '/guides/keyboard-shortcuts/' },
+					{ label: 'Where your data is', href: '/guides/data-locations/' },
+				],
+			},
+			{
+				heading: 'Project',
+				links: [
+					{ label: 'Privacy policy', href: '/privacy/' },
+					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
+					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
+				],
+			},
+		],
+		privacy: 'Privacy policy',
+		download: 'Download',
+		guides: 'Guides',
+	},
+	'zh-cn': {
+		tagline: '轻快、顺手的跨平台邮箱，邮件只留在你的设备上。',
+		license: '以 Apache 2.0 或 MIT 许可开源。',
+		columns: [
+			{
+				heading: '获取',
+				links: [
+					{ label: '下载', href: `${prefix}/download/` },
+					{ label: 'Linux (Flatpak)', href: `${prefix}/install/linux/` },
+					{ label: 'macOS', href: `${prefix}/install/macos/` },
+					{ label: 'Windows', href: `${prefix}/install/windows/` },
+				],
+			},
+			{
+				heading: '文档',
+				links: [
+					{ label: '快速上手', href: `${prefix}/guides/getting-started/` },
+					{ label: '快捷键', href: `${prefix}/guides/keyboard-shortcuts/` },
+					{ label: '数据存放位置', href: `${prefix}/guides/data-locations/` },
+				],
+			},
+			{
+				heading: '项目',
+				links: [
+					{ label: '隐私政策', href: `${prefix}/privacy/` },
+					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
+					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
+				],
+			},
+		],
+		privacy: '隐私政策',
+		download: '下载',
+		guides: '使用指南',
+	},
+	'zh-tw': {
+		tagline: '輕快、順手的跨平台信箱，郵件只留在你的裝置上。',
+		license: '以 Apache 2.0 或 MIT 授權開源。',
+		columns: [
+			{
+				heading: '取得',
+				links: [
+					{ label: '下載', href: `${prefix}/download/` },
+					{ label: 'Linux (Flatpak)', href: `${prefix}/install/linux/` },
+					{ label: 'macOS', href: `${prefix}/install/macos/` },
+					{ label: 'Windows', href: `${prefix}/install/windows/` },
+				],
+			},
+			{
+				heading: '文件',
+				links: [
+					{ label: '快速上手', href: `${prefix}/guides/getting-started/` },
+					{ label: '快速鍵', href: `${prefix}/guides/keyboard-shortcuts/` },
+					{ label: '資料存放位置', href: `${prefix}/guides/data-locations/` },
+				],
+			},
+			{
+				heading: '專案',
+				links: [
+					{ label: '隱私政策', href: `${prefix}/privacy/` },
+					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
+					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
+				],
+			},
+		],
+		privacy: '隱私政策',
+		download: '下載',
+		guides: '使用指南',
+	},
+	ja: {
+		tagline: 'Linux、macOS、Windows で軽快に使えるメールアプリ。',
+		license: 'Apache 2.0 または MIT ライセンスのオープンソース。',
+		columns: [
+			{
+				heading: '入手',
+				links: [
+					{ label: 'ダウンロード', href: `${prefix}/download/` },
+					{ label: 'Linux (Flatpak)', href: `${prefix}/install/linux/` },
+					{ label: 'macOS', href: `${prefix}/install/macos/` },
+					{ label: 'Windows', href: `${prefix}/install/windows/` },
+				],
+			},
+			{
+				heading: 'ガイド',
+				links: [
+					{ label: 'はじめに', href: `${prefix}/guides/getting-started/` },
+					{ label: 'ショートカット', href: `${prefix}/guides/keyboard-shortcuts/` },
+					{ label: 'データの保存場所', href: `${prefix}/guides/data-locations/` },
+				],
+			},
+			{
+				heading: 'プロジェクト',
+				links: [
+					{ label: 'プライバシーポリシー', href: `${prefix}/privacy/` },
+					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
+					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
+				],
+			},
+		],
+		privacy: 'プライバシーポリシー',
+		download: 'ダウンロード',
+		guides: 'ガイド',
+	},
+}[locale];
+---
+
+{
+	isSplash ? (
+		<footer class="cm-site-footer">
+			<div class="cm-footer-grid">
+				<div class="cm-footer-brand">
+					<a href={prefix ? `${prefix}/` : '/'} class="cm-footer-logo">
+						<Image src={lightLogo} alt="" width={28} height={28} class="dark:sl-hidden" />
+						<Image src={darkLogo} alt="" width={28} height={28} class="light:sl-hidden" />
+						<span translate="no">catmail</span>
+					</a>
+					<p class="cm-footer-tagline">{copy.tagline}</p>
+					<p class="cm-footer-license">{copy.license}</p>
+					<div class="cm-footer-lang">
+						{LOCALES.filter((l) => l.code !== locale).map((l) => (
+							<a href={localizedPath(pathname, l.code)}>{l.label}</a>
+						))}
+					</div>
+				</div>
+				<div class="cm-footer-cols">
+					{copy.columns.map((col) => (
+						<div class="cm-footer-col">
+							<h2>{col.heading}</h2>
+							<ul>
+								{col.links.map((link) => (
+									<li>
+										<a
+											href={link.href}
+											target={link.external ? '_blank' : undefined}
+											rel={link.external ? 'noopener noreferrer' : undefined}
+										>
+											{link.label}
+										</a>
+									</li>
+								))}
+							</ul>
+						</div>
+					))}
+				</div>
+			</div>
+		</footer>
+	) : (
+		<footer class="sl-flex cm-doc-footer">
+			<div class="meta sl-flex">
+				<EditLink />
+				<LastUpdated />
+			</div>
+			<Pagination />
+			<div class="cm-doc-bottom">
+				<span>{copy.license}</span>
+				<div class="cm-doc-bottom-links">
+					<a href={`${prefix}/download/`}>{copy.download}</a>
+					<a href={`${prefix}/guides/getting-started/`}>{copy.guides}</a>
+					<a href={`${prefix}/privacy/`}>{copy.privacy}</a>
+					<a href="https://github.com/yangkx1024/cat-mail" target="_blank" rel="noopener noreferrer">
+						GitHub
+					</a>
+				</div>
+			</div>
+		</footer>
+	)
+}
+
+<style>
+	/* Landing footer */
+	.cm-site-footer {
+		margin-top: 5.5rem;
+		padding-top: 3rem;
+		padding-bottom: 1.5rem;
+		border-top: 1px solid var(--cm-border);
+	}
+
+	.cm-footer-grid {
+		display: grid;
+		gap: 2.5rem;
+		grid-template-columns: 1fr;
+	}
+
+	@media (min-width: 50rem) {
+		.cm-footer-grid {
+			grid-template-columns: minmax(0, 1.35fr) minmax(0, 2fr);
+			gap: 3rem;
+		}
+	}
+
+	.cm-footer-brand {
+		display: flex;
+		flex-direction: column;
+		gap: 0.65rem;
+	}
+
+	.cm-footer-logo {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6rem;
+		text-decoration: none;
+		color: var(--sl-color-white);
+		font-weight: 650;
+		font-size: 1.125rem;
+		letter-spacing: -0.025em;
+		width: fit-content;
+	}
+
+	.cm-footer-logo img {
+		border-radius: 6px;
+	}
+
+	.cm-footer-tagline {
+		margin: 0;
+		max-width: 34ch;
+		font-size: 0.9rem;
+		line-height: 1.6;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-footer-license {
+		margin: 0.25rem 0 0;
+		font-size: 0.8125rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.cm-footer-lang {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin-top: 0.35rem;
+	}
+
+	.cm-footer-lang a {
+		font-size: 0.8rem;
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+		padding: 0.2rem 0.55rem;
+		border-radius: 6px;
+		border: 1px solid var(--cm-border);
+		background: var(--cm-surface);
+		transition: border-color 0.15s ease, color 0.15s ease;
+	}
+
+	.cm-footer-lang a:hover {
+		border-color: var(--cm-accent-border);
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-footer-cols {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 1.5rem;
+	}
+
+	@media (max-width: 32rem) {
+		.cm-footer-cols {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+
+	.cm-footer-col h2 {
+		margin: 0 0 0.75rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		color: var(--sl-color-white);
+		border: none;
+		padding: 0;
+	}
+
+	.cm-footer-col ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+
+	.cm-footer-col a {
+		font-size: 0.875rem;
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+		transition: color 0.15s ease;
+	}
+
+	.cm-footer-col a:hover {
+		color: var(--sl-color-text-accent);
+	}
+
+	/* Doc footer */
+	.cm-doc-footer {
+		flex-direction: column;
+		gap: 1.15rem;
+		margin-top: 3rem;
+		padding-top: 1.25rem;
+		border-top: 1px solid var(--sl-color-hairline);
+	}
+
+	.meta {
+		gap: 0.5rem 2rem;
+		justify-content: space-between;
+		align-items: center;
+		flex-wrap: wrap;
+		margin-top: 0;
+		font-size: 0.8125rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.meta :global(a) {
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+		transition: color 0.15s ease;
+	}
+
+	.meta :global(a:hover) {
+		color: var(--sl-color-text-accent);
+	}
+
+	.meta > :global(p:only-child) {
+		margin-inline-start: auto;
+	}
+
+	.cm-doc-bottom {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem 1.5rem;
+		margin-top: 0.35rem;
+		padding-top: 1rem;
+		border-top: 1px solid var(--sl-color-hairline);
+		font-size: 0.8rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.cm-doc-bottom-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 1rem;
+	}
+
+	.cm-doc-bottom-links a {
+		color: var(--sl-color-gray-3);
+		text-decoration: none;
+	}
+
+	.cm-doc-bottom-links a:hover {
+		color: var(--sl-color-text-accent);
+	}
+</style>

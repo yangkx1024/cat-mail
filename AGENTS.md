@@ -175,9 +175,9 @@ are append-only: never modify a released file, add a new one.
   `.workspace = true`.
 - Project documentation (README, `docs/`, notes) is written in Chinese; code, comments,
   commit messages and this file are in English.
-- The website is in English (the root) and Chinese (`zh-cn/`): change both together. English
+- The website is in English (the root), Simplified Chinese (`zh-cn/`), Traditional Chinese (`zh-tw/`) and Japanese (`ja/`): change them together. English
   is the authoritative one; the privacy policy is what Google's review reads, and it must
-  stay true to what the code does. Write each Chinese paragraph on one line: a line break
+  stay true to what the code does. Write each Chinese and Japanese paragraph on one line: a line break
   inside it renders as a space between characters.
 
 ## Change notes

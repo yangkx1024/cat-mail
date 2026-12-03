@@ -409,13 +409,12 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 
 `website/`：项目网站，首页、下载、安装指南、使用指南和隐私政策（#448），部署在 `https://catmail.yangkx.net/`。
 Google 的受限权限审核要求首页和隐私政策放在已验证的域名下（见 [OAuth 登录](oauth.md#google)），所以英文是主语言，
-放在根路径；中文是翻译，放在 `/zh-cn/` 下，两者不一致时以英文为准。
+放在根路径；简体中文、繁体中文和日语翻译分别放在 `/zh-cn/`、`/zh-tw/`、`/ja/` 下，与英文不一致时以英文为准。
 
 - **Astro + Starlight**，不用 nsh 的 web 目标：nsh 打出的是单页应用，HTML 是空的，下载 wasm 后由引擎在浏览器里
   生成 DOM，搜索引擎看不到正文，关掉 JS 就是空白页。Starlight 自带文档侧栏、Pagefind 站内搜索、多语言和 sitemap。
-  页面都是 `website/src/content/docs/` 下的 Markdown，首页用 Starlight 的 `splash` 模板。图标直接读
-  `catmail-frontend/assets/app-icon/catmail.svg`（`public/favicon.svg` 是指向它的符号链接），不另存副本；强调色取默认
-  主题的蓝色（`theme.css`）。
+  页面都是 `website/src/content/docs/` 下的 Markdown/MDX，首页用 Starlight 的 `splash` 模板并覆写了页头、Hero 与页脚组件。图标直接读
+  `catmail-frontend/assets/app-icon/`（`catmail-light.svg` / `catmail-dark.svg` 随页面主题切换，`public/favicon.svg` 指向 `catmail.svg`），不另存副本；视觉配色从应用图标的暖白信封、橘色猫爪与深松石色派生（`theme.css`）。
 - **和更新源共用主机名**：`catmail.yangkx.net` 绑在 R2 bucket `catmail` 上，已经发布的版本会一直从
   `/flatpak/`、`/macos/`、`/windows/` 取更新，这三个路径要一直由 R2 提供。网站是一个只有静态资源的 Worker
   （`catmail-website`，`wrangler.jsonc`），路由在 Cloudflare 控制台里手动配：这三个路径各一条不挂 Worker 的路由，

@@ -10,8 +10,8 @@ on:
     branches: [main]
     paths: &website
       - "website/**"
-      # The icon, which the site reads from the app.
-      - "crates/catmail-frontend/assets/app-icon/catmail.svg"
+      # The icons, which the site reads from the app.
+      - "crates/catmail-frontend/assets/app-icon/*.svg"
       - ".github/workflows/website.yml"
   pull_request:
     paths: *website

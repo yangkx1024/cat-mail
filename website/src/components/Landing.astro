@@ -1,0 +1,797 @@
+---
+import { localePrefix, resolveLocale, type SiteLocale } from '../lib/i18n';
+
+interface Props {
+	locale?: string;
+}
+
+const locale: SiteLocale = resolveLocale(Astro.props.locale);
+const prefix = localePrefix(locale);
+
+const content = {
+	en: {
+		features: [
+			{
+				icon: 'native',
+				title: 'Light on your computer',
+				body: "Built with each system's own native interface instead of a bundled web browser. Close the window and it keeps checking mail in the background using barely any memory.",
+			},
+			{
+				icon: 'local',
+				title: 'Works offline',
+				body: "Your mail is saved right on your device. Read, search and organize without internet; changes sync when you're back online. Full-text search works in English, Chinese, Japanese and Korean.",
+			},
+			{
+				icon: 'privacy',
+				title: 'Private by default',
+				body: "Passwords stay in your system's keychain. Emails open without running scripts or loading remote images unless you ask. No catmail servers, no accounts, no tracking.",
+			},
+			{
+				icon: 'accounts',
+				title: 'Works with your accounts',
+				body: 'Sign in with Google or Microsoft in your browser, or connect any IMAP and SMTP account with a password. Gmail labels work just like you expect.',
+			},
+			{
+				icon: 'cli',
+				title: 'Full command line',
+				body: 'Prefer the terminal or writing scripts? Every action is available in the catmail command too, with JSON output when you need it.',
+			},
+			{
+				icon: 'mcp',
+				title: 'Connect AI assistants',
+				body: 'Let an AI assistant read, organize or draft mail on your computer. Off by default, limited to the accounts and actions you allow, and asks before sending.',
+			},
+		],
+		sections: {
+			featuresEyebrow: 'Why catmail',
+			featuresTitle: 'Simple, fast, and private.',
+			engineEyebrow: 'More than a desktop app',
+			engineTitle: 'Use the app, the terminal, or an AI assistant',
+			engineDesc:
+				'They all work on the same local mail store — switch between them or automate your inbox however you like.',
+			cliTitle: 'Command line',
+			cliBody: 'Check, search, reply and organize mail straight from your terminal or scripts.',
+			mcpTitle: 'AI assistants (MCP)',
+			mcpBody:
+				"Off until you turn it on, and runs only on your own device. You choose which accounts an assistant can touch and what it's allowed to do.",
+			mcpBadge: 'Local MCP',
+			mcpRows: [
+				{ k: 'Runs on', v: 'This device only (127.0.0.1)' },
+				{ k: 'By default', v: 'Off until you turn it on' },
+				{ k: 'Permissions', v: 'Read, organize, draft, or send' },
+				{ k: 'Before sending', v: 'Asks you to confirm every email' },
+			],
+			ctaTitle: 'Get catmail',
+			ctaDesc: 'Available for Linux, macOS and Windows, with automatic updates.',
+			platforms: [
+				{ name: 'Linux', detail: 'Flatpak · Intel & ARM', href: '/install/linux/' },
+				{ name: 'macOS', detail: 'Apple silicon · macOS 12+', href: '/install/macos/' },
+				{ name: 'Windows', detail: 'Installer · Windows 10+', href: '/install/windows/' },
+			],
+			ctaPrimary: 'Download',
+			ctaSecondary: 'Getting started',
+		},
+	},
+	'zh-cn': {
+		features: [
+			{
+				icon: 'native',
+				title: '轻快、不占内存',
+				body: '直接使用各系统自带的原生界面，不是套壳浏览器。关掉窗口后留在后台安静收信，只占很少内存。',
+			},
+			{
+				icon: 'local',
+				title: '断网也能读、能搜',
+				body: '邮件直接保存在你自己的电脑上。没网时照样看信、搜索、整理，连上网后自动同步；中文、日文、韩文正文都能直接搜。',
+			},
+			{
+				icon: 'privacy',
+				title: '默认保护隐私',
+				body: '密码只放在系统自带的钥匙串或凭据管理器里。看信不运行脚本，远程图片默认不加载、点一下才显示。没有中间服务器，也不收集数据。',
+			},
+			{
+				icon: 'accounts',
+				title: '支持常见邮箱',
+				body: 'Google 和 Microsoft 邮箱可在浏览器里直接登录，其他 IMAP / SMTP 邮箱填密码就能用。Gmail 的标签原样保留。',
+			},
+			{
+				icon: 'cli',
+				title: '自带命令行',
+				body: '习惯在终端里操作或写自动脚本？收信、搜信、发信和整理都能用 catmail 命令完成，也支持 JSON 输出。',
+			},
+			{
+				icon: 'mcp',
+				title: '安心接入 AI 助手',
+				body: '支持把本机邮箱接给 AI 助手读信、整理或写草稿。默认关闭，你可以限定它能看哪些邮箱、能做什么，发信前也会先问你。',
+			},
+		],
+		sections: {
+			featuresEyebrow: '为什么用 catmail',
+			featuresTitle: '快、省心、不打扰',
+			engineEyebrow: '不止是桌面应用',
+			engineTitle: '点鼠标、敲命令、交给 AI，全都可以',
+			engineDesc: '桌面端、命令行和 AI 助手共用同一份本地邮件，按你顺手的方式来用就好。',
+			cliTitle: '命令行',
+			cliBody: '在终端里直接查信、搜信、回复和归档，也方便接进你自己的脚本。',
+			mcpTitle: 'AI 助手接入（MCP）',
+			mcpBody: '默认关闭，开启后也只在本机运行。每把令牌都能限定账户和权限，发信前默认逐封给你确认。',
+			mcpBadge: '本机 MCP',
+			mcpRows: [
+				{ k: '运行范围', v: '仅限本机（127.0.0.1）' },
+				{ k: '默认状态', v: '关闭，手动开启后才生效' },
+				{ k: '权限控制', v: '只读 / 整理 / 写草稿 / 发信' },
+				{ k: '发信确认', v: '每封发出前先让你确认' },
+			],
+			ctaTitle: '下载 catmail',
+			ctaDesc: '支持 Linux、macOS 和 Windows，装好后自动更新。',
+			platforms: [
+				{ name: 'Linux', detail: 'Flatpak · 支持 x86_64 与 ARM', href: `${prefix}/install/linux/` },
+				{ name: 'macOS', detail: 'Apple 芯片 · macOS 12 及以上', href: `${prefix}/install/macos/` },
+				{ name: 'Windows', detail: '安装程序 · Windows 10 及以上', href: `${prefix}/install/windows/` },
+			],
+			ctaPrimary: '前往下载',
+			ctaSecondary: '快速上手',
+		},
+	},
+	'zh-tw': {
+		features: [
+			{
+				icon: 'native',
+				title: '輕快、不佔記憶體',
+				body: '直接使用各系統內建的原生介面，不是套殼瀏覽器。關掉視窗後留在背景安靜收信，只佔很少記憶體。',
+			},
+			{
+				icon: 'local',
+				title: '離線也能讀、能搜',
+				body: '郵件直接儲存在你自己的電腦上。沒網路時照樣看信、搜尋、整理，連上網後自動同步；中文、日文、韓文內文都能直接搜。',
+			},
+			{
+				icon: 'privacy',
+				title: '預設保護隱私',
+				body: '密碼只存在系統內建的鑰匙圈或認證管理員中。看信不執行指令碼，遠端圖片預設不載入、點一下才顯示。沒有中繼伺服器，也不蒐集資料。',
+			},
+			{
+				icon: 'accounts',
+				title: '支援常見信箱',
+				body: 'Google 與 Microsoft 信箱可在瀏覽器直接登入，其他 IMAP / SMTP 信箱填密碼就能用。Gmail 的標籤原樣保留。',
+			},
+			{
+				icon: 'cli',
+				title: '內建命令列工具',
+				body: '習慣在終端機操作或寫自動腳本？收信、搜尋、寄信和整理都能用 catmail 指令完成，並支援 JSON 輸出。',
+			},
+			{
+				icon: 'mcp',
+				title: '安心串接 AI 助手',
+				body: '可將本機信箱透過 MCP 接給 AI 助手讀信、整理或寫草稿。預設關閉，由你決定它能碰哪些帳號、能做什麼，寄出前也會先請你確認。',
+			},
+		],
+		sections: {
+			featuresEyebrow: '為什麼選擇 catmail',
+			featuresTitle: '快、省心、不打擾',
+			engineEyebrow: '不只是桌面應用',
+			engineTitle: '滑鼠操作、命令列、AI 助手，全都支援',
+			engineDesc: '桌面版、命令列與 AI 助手共用同一份本機郵件，怎麼順手就怎麼用。',
+			cliTitle: '命令列',
+			cliBody: '在終端機裡就能查信、搜尋、回覆與封存，也方便整合進你的腳本。',
+			mcpTitle: 'AI 助手串接（MCP）',
+			mcpBody: '預設關閉，開啟後也只在本機執行。每把權杖都能限定帳號與權限，寄信前預設逐封請你確認。',
+			mcpBadge: '本機 MCP',
+			mcpRows: [
+				{ k: '執行範圍', v: '僅限本機（127.0.0.1）' },
+				{ k: '預設狀態', v: '關閉，手動開啟後才生效' },
+				{ k: '權限控制', v: '唯讀 / 整理 / 寫草稿 / 寄信' },
+				{ k: '寄信確認', v: '每封寄出前先請你確認' },
+			],
+			ctaTitle: '下載 catmail',
+			ctaDesc: '支援 Linux、macOS 與 Windows，裝好後自動更新。',
+			platforms: [
+				{ name: 'Linux', detail: 'Flatpak · 支援 x86_64 與 ARM', href: `${prefix}/install/linux/` },
+				{ name: 'macOS', detail: 'Apple 晶片 · macOS 12 以上', href: `${prefix}/install/macos/` },
+				{ name: 'Windows', detail: '安裝程式 · Windows 10 以上', href: `${prefix}/install/windows/` },
+			],
+			ctaPrimary: '前往下載',
+			ctaSecondary: '快速上手',
+		},
+	},
+	ja: {
+		features: [
+			{
+				icon: 'native',
+				title: '軽快でメモリにやさしい',
+				body: 'ブラウザを丸ごと抱え込まず、各 OS 本来のネイティブ UI で動作します。ウィンドウを閉じても裏で静かに受信を続け、メモリ消費もごくわずかです。',
+			},
+			{
+				icon: 'local',
+				title: 'オフラインでも読んで探せる',
+				body: 'メールはあなたのパソコンにそのまま保存されます。圏外でも閲覧・検索・整理ができ、オンラインに戻ると自動で同期。日本語・中国語・韓国語の本文も全文検索できます。',
+			},
+			{
+				icon: 'privacy',
+				title: '標準でプライバシーを保護',
+				body: 'パスワードは OS のキーチェーン等に保存。メール閲覧時にスクリプトは動かず、外部画像も押したときだけ読み込みます。仲介サーバーも追跡もありません。',
+			},
+			{
+				icon: 'accounts',
+				title: 'いつものメールに対応',
+				body: 'Google や Microsoft アカウントはブラウザで安全にサインイン。その他の IMAP / SMTP メールもパスワードで使え、Gmail のラベルもそのまま扱えます。',
+			},
+			{
+				icon: 'cli',
+				title: 'コマンドライン完備',
+				body: 'ターミナル操作や自動化が好きですか？受信・検索・送信・整理まで catmail コマンドで完結し、スクリプト向けの JSON 出力にも対応しています。',
+			},
+			{
+				icon: 'mcp',
+				title: 'AI アシスタントを安全に連携',
+				body: 'ローカルの MCP 経由で、AI にメールの検索・整理・下書き作成を任せられます。初期設定ではオフで、対象アカウントと権限を細かく制限でき、送信前には必ず確認します。',
+			},
+		],
+		sections: {
+			featuresEyebrow: 'catmail の特徴',
+			featuresTitle: '速く、静かで、安心。',
+			engineEyebrow: 'デスクトップアプリだけじゃない',
+			engineTitle: 'アプリでも、ターミナルでも、AI でも',
+			engineDesc: 'すべてが同じローカルのメールデータを共有。普段使いも自動化も思いのままです。',
+			cliTitle: 'コマンドライン',
+			cliBody: 'ターミナルからメールの確認・検索・返信・アーカイブができ、スクリプトにも組み込めます。',
+			mcpTitle: 'AI アシスタント連携（MCP）',
+			mcpBody: '初期設定はオフで、有効にしてもこの端末内だけで動作します。アカウントと権限をトークンごとに指定でき、送信前には 1 通ずつ確認します。',
+			mcpBadge: 'ローカル MCP',
+			mcpRows: [
+				{ k: '動作範囲', v: 'この端末のみ（127.0.0.1）' },
+				{ k: '初期状態', v: 'オフ（手動で有効化）' },
+				{ k: '権限設定', v: '閲覧 / 整理 / 下書き / 送信' },
+				{ k: '送信前確認', v: '送信前に毎回内容を確認' },
+			],
+			ctaTitle: 'catmail をダウンロード',
+			ctaDesc: 'Linux、macOS、Windows に対応。インストール後は自動でアップデートされます。',
+			platforms: [
+				{ name: 'Linux', detail: 'Flatpak · x86_64 / ARM', href: `${prefix}/install/linux/` },
+				{ name: 'macOS', detail: 'Apple シリコン · macOS 12+', href: `${prefix}/install/macos/` },
+				{ name: 'Windows', detail: 'インストーラー · Windows 10+', href: `${prefix}/install/windows/` },
+			],
+			ctaPrimary: 'ダウンロード',
+			ctaSecondary: 'はじめに',
+		},
+	},
+}[locale];
+
+const { features, sections } = content;
+---
+
+<div class="cm-landing not-content">
+	<!-- Core Features -->
+	<section class="cm-section">
+		<div class="cm-section-head">
+			<p class="cm-kicker">{sections.featuresEyebrow}</p>
+			<h2 class="cm-section-title">{sections.featuresTitle}</h2>
+		</div>
+
+		<div class="cm-feature-grid">
+			{
+				features.map((f) => (
+					<div class="cm-feature-card">
+						<div class="cm-icon-badge" aria-hidden="true">
+							{f.icon === 'native' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="12" x="3" y="4" rx="2"/><line x1="2" x2="22" y1="20" y2="20"/></svg>
+							)}
+							{f.icon === 'local' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+							)}
+							{f.icon === 'privacy' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+							)}
+							{f.icon === 'accounts' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+							)}
+							{f.icon === 'cli' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+							)}
+							{f.icon === 'mcp' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m6.8 15-3.5 2"/><path d="m20.7 7-3.5 2"/><path d="M6.8 9 3.3 7"/><path d="m20.7 17-3.5-2"/><path d="M12 18v4"/><circle cx="12" cy="12" r="4"/></svg>
+							)}
+						</div>
+						<h3>{f.title}</h3>
+						<p>{f.body}</p>
+					</div>
+				))
+			}
+		</div>
+	</section>
+
+	<!-- CLI & MCP Dual Showcase -->
+	<section class="cm-section">
+		<div class="cm-section-head">
+			<p class="cm-kicker">{sections.engineEyebrow}</p>
+			<h2 class="cm-section-title">{sections.engineTitle}</h2>
+			<p class="cm-section-desc">{sections.engineDesc}</p>
+		</div>
+
+		<div class="cm-dual-grid">
+			<!-- CLI card -->
+			<div class="cm-panel">
+				<div class="cm-panel-head">
+					<h3>{sections.cliTitle}</h3>
+					<p>{sections.cliBody}</p>
+				</div>
+				<div class="cm-terminal" aria-hidden="true">
+					<div class="cm-term-bar">
+						<span></span><span></span><span></span>
+						<span class="cm-term-label">zsh</span>
+					</div>
+					<pre><code><span class="t-prompt">$</span> catmail ls INBOX --only unread -n 3
+<span class="t-dim">42  *  Lin Chen     Release v0.2.0 checklist    10:42</span>
+<span class="t-dim">41  *  GitHub       PR #448 merged              09:18</span>
+
+<span class="t-prompt">$</span> catmail search from:lin checklist --json
+<span class="t-accent">&#123;"id":42,"subject":"Release v0.2.0 checklist"&#125;</span>
+
+<span class="t-prompt">$</span> catmail reply 42 --body <span class="t-str">"Looks good, ship it!"</span></code></pre>
+				</div>
+			</div>
+
+			<!-- MCP card -->
+			<div class="cm-panel">
+				<div class="cm-panel-head">
+					<h3>{sections.mcpTitle}</h3>
+					<p>{sections.mcpBody}</p>
+				</div>
+				<div class="cm-mcp-card">
+					<div class="cm-mcp-header">
+						<span class="cm-mcp-status">
+							<span class="cm-status-dot"></span>
+							{sections.mcpBadge}
+						</span>
+						<code class="cm-mcp-cmd">catmail serve</code>
+					</div>
+					<dl class="cm-mcp-list">
+						{
+							sections.mcpRows.map((row) => (
+								<div class="cm-mcp-row">
+									<dt>{row.k}</dt>
+									<dd>{row.v}</dd>
+								</div>
+							))
+						}
+					</dl>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<!-- Download CTA Band -->
+	<section class="cm-cta-band">
+		<div class="cm-cta-top">
+			<h2>{sections.ctaTitle}</h2>
+			<p>{sections.ctaDesc}</p>
+		</div>
+
+		<div class="cm-platform-grid">
+			{
+				sections.platforms.map((p) => (
+					<a href={p.href} class="cm-platform-card cm-card-link">
+						<div class="cm-platform-name">
+							<span>{p.name}</span>
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+						</div>
+						<span class="cm-platform-detail">{p.detail}</span>
+					</a>
+				))
+			}
+		</div>
+
+		<div class="cm-cta-actions">
+			<a href={`${prefix}/download/`} class="cm-btn cm-btn-primary">
+				{sections.ctaPrimary}
+				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+			</a>
+			<a href={`${prefix}/guides/getting-started/`} class="cm-btn cm-btn-secondary">
+				{sections.ctaSecondary}
+			</a>
+		</div>
+	</section>
+</div>
+
+<style>
+	.cm-landing {
+		display: flex;
+		flex-direction: column;
+		gap: 5.25rem;
+		margin-top: 4.5rem;
+	}
+
+	.cm-section-head {
+		max-width: 42rem;
+		margin-bottom: 2.25rem;
+	}
+
+	.cm-kicker {
+		margin: 0 0 0.5rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-section-title {
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		font-size: clamp(1.65rem, 3vw, 2.25rem) !important;
+		line-height: 1.18 !important;
+		font-weight: 700 !important;
+		letter-spacing: -0.028em;
+		color: var(--sl-color-white);
+	}
+
+	.cm-section-desc {
+		margin: 0.85rem 0 0 !important;
+		font-size: 1rem;
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+	}
+
+	/* Feature Grid */
+	.cm-feature-grid {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 1.15rem;
+	}
+
+	@media (max-width: 60rem) {
+		.cm-feature-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+
+	@media (max-width: 38rem) {
+		.cm-feature-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.cm-feature-card {
+		display: flex;
+		flex-direction: column;
+		padding: 1.5rem;
+		border-radius: var(--cm-radius-lg);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		box-shadow: var(--cm-shadow-card);
+		transition: border-color 0.18s ease, transform 0.18s ease;
+	}
+
+	.cm-feature-card:hover {
+		border-color: var(--cm-accent-border);
+		transform: translateY(-2px);
+	}
+
+	.cm-icon-badge {
+		width: 40px;
+		height: 40px;
+		border-radius: 10px;
+		display: grid;
+		place-items: center;
+		background: var(--cm-accent-soft);
+		color: var(--sl-color-text-accent);
+		margin-bottom: 1.1rem;
+	}
+
+	.cm-feature-card h3 {
+		margin: 0 0 0.55rem !important;
+		font-size: 1.075rem !important;
+		font-weight: 650 !important;
+		letter-spacing: -0.015em;
+		color: var(--sl-color-white);
+	}
+
+	.cm-feature-card p {
+		margin: 0 !important;
+		font-size: 0.9125rem;
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+	}
+
+	/* Dual showcase */
+	.cm-dual-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.25rem;
+	}
+
+	@media (max-width: 54rem) {
+		.cm-dual-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.cm-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 1.25rem;
+		padding: 1.65rem;
+		border-radius: var(--cm-radius-lg);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		box-shadow: var(--cm-shadow-card);
+	}
+
+	.cm-panel-head h3 {
+		margin: 0 0 0.45rem !important;
+		font-size: 1.15rem !important;
+		font-weight: 650 !important;
+		color: var(--sl-color-white);
+	}
+
+	.cm-panel-head p {
+		margin: 0 !important;
+		font-size: 0.9125rem;
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+	}
+
+	/* Terminal frame — always dark deep pine for crisp contrast */
+	.cm-terminal {
+		margin-top: auto;
+		border-radius: var(--cm-radius-md);
+		background: #141c1a;
+		border: 1px solid #263430;
+		overflow: hidden;
+		color: #e6ebe8;
+	}
+
+	.cm-term-bar {
+		display: flex;
+		align-items: center;
+		gap: 0.38rem;
+		padding: 0.55rem 0.85rem;
+		background: #1b2523;
+		border-bottom: 1px solid #263430;
+	}
+
+	.cm-term-bar span:not(.cm-term-label) {
+		width: 9px;
+		height: 9px;
+		border-radius: 999px;
+		background: #384a45;
+	}
+
+	.cm-term-label {
+		margin-inline-start: auto;
+		font-family: var(--sl-font-mono);
+		font-size: 11px;
+		color: #7e928b;
+	}
+
+	.cm-terminal pre {
+		margin: 0 !important;
+		padding: 0.95rem 1rem !important;
+		background: transparent !important;
+		border: none !important;
+		overflow-x: auto;
+		font-family: var(--sl-font-mono);
+		font-size: 12.25px;
+		line-height: 1.65;
+	}
+
+	.cm-terminal code {
+		background: transparent !important;
+		border: none !important;
+		padding: 0 !important;
+		color: #e6ebe8;
+	}
+
+	.t-prompt {
+		color: #e5865a;
+		font-weight: 600;
+	}
+
+	.t-dim {
+		color: #93a7a0;
+	}
+
+	.t-accent {
+		color: #8fd1b5;
+	}
+
+	.t-str {
+		color: #f2c091;
+	}
+
+	/* MCP specification box */
+	.cm-mcp-card {
+		margin-top: auto;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		overflow: hidden;
+	}
+
+	.cm-mcp-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.65rem 0.95rem;
+		background: var(--cm-surface-elevated);
+		border-bottom: 1px solid var(--cm-border);
+		font-size: 12px;
+	}
+
+	.cm-mcp-status {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+
+	.cm-status-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 999px;
+		background: var(--cm-accent);
+	}
+
+	.cm-mcp-cmd {
+		font-family: var(--sl-font-mono);
+		font-size: 11.5px;
+		padding: 0.14rem 0.48rem;
+		border-radius: 6px;
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-mcp-list {
+		margin: 0;
+		padding: 0.25rem 0;
+	}
+
+	.cm-mcp-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 1rem;
+		padding: 0.65rem 0.95rem;
+		font-size: 0.85rem;
+	}
+
+	.cm-mcp-row + .cm-mcp-row {
+		border-top: 1px solid var(--sl-color-hairline);
+	}
+
+	.cm-mcp-row dt {
+		color: var(--cm-ink-muted);
+		font-weight: 500;
+		flex-shrink: 0;
+	}
+
+	.cm-mcp-row dd {
+		margin: 0;
+		font-size: 0.85rem;
+		color: var(--sl-color-white);
+		text-align: end;
+	}
+
+	/* CTA Band */
+	.cm-cta-band {
+		padding: clamp(1.75rem, 4vw, 3rem);
+		border-radius: 20px;
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		box-shadow: var(--cm-shadow-card);
+		display: flex;
+		flex-direction: column;
+		gap: 1.75rem;
+		text-align: center;
+	}
+
+	.cm-cta-top h2 {
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		font-size: clamp(1.5rem, 2.8vw, 2rem) !important;
+		font-weight: 700 !important;
+		letter-spacing: -0.025em;
+		color: var(--sl-color-white);
+	}
+
+	.cm-cta-top p {
+		margin: 0.6rem auto 0 !important;
+		max-width: 48ch;
+		font-size: 0.975rem;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-platform-grid {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 0.85rem;
+		text-align: start;
+	}
+
+	@media (max-width: 48rem) {
+		.cm-platform-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.cm-platform-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		padding: 1.05rem 1.15rem;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		text-decoration: none;
+		transition: border-color 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
+	}
+
+	.cm-platform-card:hover {
+		border-color: var(--cm-accent-border);
+		background: var(--cm-surface-elevated);
+		transform: translateY(-1px);
+	}
+
+	.cm-platform-name {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: 0.975rem;
+		font-weight: 650;
+		color: var(--sl-color-white);
+	}
+
+	.cm-platform-name svg {
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-platform-detail {
+		font-size: 0.8125rem;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-cta-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 0.75rem;
+	}
+
+	.cm-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.7rem 1.3rem;
+		border-radius: 10px;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		text-decoration: none;
+		transition: background-color 0.15s ease, border-color 0.15s ease;
+	}
+
+	.cm-btn-primary {
+		background: var(--cm-accent);
+		color: var(--sl-color-text-invert);
+	}
+
+	.cm-btn-primary:hover {
+		background: var(--cm-accent-hover);
+		color: var(--sl-color-text-invert);
+	}
+
+	.cm-btn-secondary {
+		background: var(--cm-surface-subtle);
+		color: var(--sl-color-white);
+		border: 1px solid var(--cm-border-strong);
+	}
+
+	.cm-btn-secondary:hover {
+		border-color: var(--cm-accent-border);
+		color: var(--sl-color-white);
+	}
+</style>

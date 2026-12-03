@@ -1,43 +1,43 @@
 ---
 title: 在 Linux 上安装
-description: 用 Flatpak 在 Linux 上安装 catmail，或者只装命令行。
+description: 用 Flatpak 在 Linux 上安装 catmail，或单独使用命令行。
 sidebar:
   label: Linux
 ---
 
-catmail 支持 x86_64 和 aarch64。
+支持 x86_64 和 ARM64（aarch64）。
 
-## 应用
+## 桌面应用
 
-从 catmail 自己的 Flatpak 仓库安装：
+用 Flatpak 安装：
 
 ```sh
 flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
 ```
 
-需要的 GNOME runtime，Flatpak 会一并从 Flathub 装上。装好后从应用列表里打开 **catmail**，或者运行 `flatpak run net.yangkx.catmail`。
+所需的 GNOME 运行时会自动从 Flathub 安装。装好后在应用列表里打开 **catmail**，或运行 `flatpak run net.yangkx.catmail`。
 
-也可以从 [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) 下载 `catmail-<版本>-<架构>.flatpak`，用 `flatpak install --user` 安装。两种方式的更新方式相同。
+也可以从 [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) 下载 `catmail-<版本>-<架构>.flatpak`，用 `flatpak install --user` 安装，后续更新方式相同。
 
 ### 更新
 
-应用随 `flatpak update` 和软件中心更新。有新版本时，catmail 也会提示你，点一下就能更新并重启。
+会随 `flatpak update` 和软件中心自动更新。有新版本时，应用内也会提示，点一下就能更新并重启。
 
-### Flatpak 里的命令行
+### 使用 Flatpak 里的命令行
 
-Flatpak 里带着 `catmail` 命令：
+Flatpak 已经自带 `catmail` 命令：
 
 ```sh
 flatpak run --command=catmail net.yangkx.catmail --help
 ```
 
-## 只装命令行
+## 单独安装命令行
 
-下载 `catmail-<版本>-<架构>-linux.tar.gz`，把 `catmail` 放到 `PATH` 里。需要 glibc 2.35 及以上（即 Ubuntu 22.04 及之后的发行版）。
+下载 `catmail-<版本>-<架构>-linux.tar.gz`，把 `catmail` 放到 `PATH` 中即可。需要 Ubuntu 22.04 及之后的发行版（glibc 2.35+）。
 
-## 密码
+## 密码存放
 
-密码和登录凭据由 Secret Service 的提供者保存，比如 GNOME 密钥环或 KeePassXC。大多数桌面环境都自带一个。
+密码和登录凭据保存在系统自带的密码管理工具中（如 GNOME 密钥环或 KeePassXC），大多数桌面环境都已自带。
 
 ## 卸载
 
@@ -45,4 +45,4 @@ flatpak run --command=catmail net.yangkx.catmail --help
 flatpak uninstall --user net.yangkx.catmail
 ```
 
-邮件和设置会留在 `~/.var/app/net.yangkx.catmail/` 里；加上 `--delete-data` 会把它们一起删掉。
+卸载后，邮件和设置会保留在 `~/.var/app/net.yangkx.catmail/`；加上 `--delete-data` 会一并删除。

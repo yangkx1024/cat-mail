@@ -1,48 +1,19 @@
 ---
 title: catmail
-description: A fast, local-first email client for Linux, macOS and Windows, with a native interface, a full command line and a built-in MCP server for AI agents.
+description: Fast, private email on Linux, macOS and Windows. Your mail stays on your device, with a command line and AI assistant support built in.
 template: splash
 hero:
-  tagline: A fast, local-first email client for Linux, macOS and Windows.
-  image:
-    file: ../../../../crates/catmail-frontend/assets/app-icon/catmail.svg
+  title: Fast, native email<br />that stays yours.
+  tagline: A lightweight email app for Linux, macOS and Windows. Your mail lives on your device, works offline, and comes with a command line and AI assistant support.
   actions:
     - text: Download
       link: /download/
-      icon: right-arrow
+      variant: primary
     - text: Source on GitHub
       link: https://github.com/yangkx1024/cat-mail
-      icon: external
-      variant: minimal
+      variant: secondary
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import Landing from '../../components/Landing.astro';
 
-<CardGrid>
-	<Card title="Native and light" icon="laptop">
-		Built in Rust on each system's own interface: GTK 4 on Linux, AppKit on macOS, Win32 on
-		Windows. No Electron, no bundled browser. Close the window and it keeps syncing in the
-		background with little memory.
-	</Card>
-	<Card title="Local first" icon="document">
-		Your mail lives in one SQLite database on your device. Read, search and organize offline;
-		changes go to the server when you're back online. Full-text search covers message bodies,
-		Chinese, Japanese and Korean included.
-	</Card>
-	<Card title="Private by design" icon="approve-check">
-		Passwords and sign-in tokens stay in the system keyring. Message HTML is sanitized, runs no
-		scripts and loads nothing from the network; remote images load only when you ask. There
-		are no catmail servers and no telemetry.
-	</Card>
-	<Card title="Gmail and Microsoft accounts" icon="star">
-		Any IMAP and SMTP account, with a password, or sign in with Google or Microsoft in your
-		browser. Gmail labels work as labels.
-	</Card>
-	<Card title="Command line" icon="seti:shell">
-		Every feature is in the `catmail` command too, with JSON output for scripts.
-	</Card>
-	<Card title="AI agents over MCP" icon="puzzle">
-		Let an AI agent read, organize, draft or send mail through a local MCP server, with tokens
-		limited to what you allow and to the accounts you pick.
-	</Card>
-</CardGrid>
+<Landing locale="en" />

@@ -1,0 +1,148 @@
+---
+import { resolveLocale } from '../lib/i18n';
+
+const locale = resolveLocale(Astro.locals.starlightRoute.locale);
+
+const labels = {
+	en: { trigger: 'Select theme', auto: 'Auto', light: 'Light', dark: 'Dark' },
+	'zh-cn': { trigger: '切换外观主题', auto: '跟随系统', light: '浅色', dark: '深色' },
+	'zh-tw': { trigger: '切換外觀主題', auto: '跟隨系統', light: '淺色', dark: '深色' },
+	ja: { trigger: 'テーマを選択', auto: '自動', light: 'ライト', dark: 'ダーク' },
+}[locale];
+---
+
+<cm-theme-select class="cm-dropdown-host">
+	<details class="cm-dropdown">
+		<summary class="cm-dd-trigger" aria-label={labels.trigger}>
+			<span class="cm-dd-icon" aria-hidden="true">
+				<!-- Auto (monitor) -->
+				<svg class="ic-auto" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+				<!-- Light (sun) -->
+				<svg class="ic-light" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+				<!-- Dark (moon) -->
+				<svg class="ic-dark" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+			</span>
+			<span class="cm-dd-current">
+				<span class="lbl-auto">{labels.auto}</span>
+				<span class="lbl-light">{labels.light}</span>
+				<span class="lbl-dark">{labels.dark}</span>
+			</span>
+			<svg class="cm-dd-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+		</summary>
+		<div class="cm-dd-menu" role="menu">
+			<button type="button" class="cm-dd-item" role="menuitemradio" data-theme-value="light" aria-checked="false">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+				<span>{labels.light}</span>
+				<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+			</button>
+			<button type="button" class="cm-dd-item" role="menuitemradio" data-theme-value="dark" aria-checked="false">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+				<span>{labels.dark}</span>
+				<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+			</button>
+			<button type="button" class="cm-dd-item" role="menuitemradio" data-theme-value="auto" aria-checked="true">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+				<span>{labels.auto}</span>
+				<svg class="cm-dd-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+			</button>
+		</div>
+	</details>
+</cm-theme-select>
+
+<script
+	is:inline
+	set:html={`(() => {
+		const raw = typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const pref = raw === 'light' || raw === 'dark' ? raw : 'auto';
+		document.querySelectorAll('cm-theme-select').forEach((el) => {
+			el.dataset.pref = pref;
+		});
+	})();`}
+></script>
+
+<script>
+	type Theme = 'auto' | 'dark' | 'light';
+	const storageKey = 'starlight-theme';
+
+	const parseTheme = (t: unknown): Theme =>
+		t === 'dark' || t === 'light' || t === 'auto' ? t : 'auto';
+
+	const loadTheme = (): Theme =>
+		parseTheme(typeof localStorage !== 'undefined' && localStorage.getItem(storageKey));
+
+	const getSystemTheme = (): 'light' | 'dark' =>
+		matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+
+	function applyTheme(theme: Theme): void {
+		document.documentElement.dataset.theme = theme === 'auto' ? getSystemTheme() : theme;
+		if (typeof localStorage !== 'undefined') {
+			localStorage.setItem(storageKey, theme === 'light' || theme === 'dark' ? theme : '');
+		}
+		document.querySelectorAll<HTMLElement>('cm-theme-select').forEach((el) => {
+			el.dataset.pref = theme;
+			el.querySelectorAll<HTMLButtonElement>('[data-theme-value]').forEach((btn) => {
+				const active = btn.dataset.themeValue === theme;
+				btn.setAttribute('aria-checked', String(active));
+				btn.classList.toggle('is-selected', active);
+			});
+		});
+	}
+
+	matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+		if (loadTheme() === 'auto') applyTheme('auto');
+	});
+
+	if (!customElements.get('cm-theme-select')) {
+		class CmThemeSelect extends HTMLElement {
+			connectedCallback() {
+				const details = this.querySelector('details');
+				applyTheme(loadTheme());
+
+				this.querySelectorAll<HTMLButtonElement>('[data-theme-value]').forEach((btn) => {
+					btn.addEventListener('click', () => {
+						applyTheme(parseTheme(btn.dataset.themeValue));
+						if (details) details.open = false;
+					});
+				});
+
+				details?.addEventListener('toggle', () => {
+					if (!details.open) return;
+					document.querySelectorAll<HTMLDetailsElement>('details.cm-dropdown[open]').forEach((other) => {
+						if (other !== details) other.open = false;
+					});
+				});
+
+				document.addEventListener('click', (e) => {
+					if (details?.open && e.target instanceof Node && !this.contains(e.target)) {
+						details.open = false;
+					}
+				});
+
+				this.addEventListener('keydown', (e) => {
+					if (e.key === 'Escape' && details?.open) {
+						details.open = false;
+						details.querySelector('summary')?.focus();
+					}
+				});
+			}
+		}
+		customElements.define('cm-theme-select', CmThemeSelect);
+	}
+</script>
+
+<style>
+	cm-theme-select[data-pref='light'] .ic-auto,
+	cm-theme-select[data-pref='light'] .ic-dark,
+	cm-theme-select[data-pref='light'] .lbl-auto,
+	cm-theme-select[data-pref='light'] .lbl-dark,
+	cm-theme-select[data-pref='dark'] .ic-auto,
+	cm-theme-select[data-pref='dark'] .ic-light,
+	cm-theme-select[data-pref='dark'] .lbl-auto,
+	cm-theme-select[data-pref='dark'] .lbl-light,
+	cm-theme-select:not([data-pref='light']):not([data-pref='dark']) .ic-light,
+	cm-theme-select:not([data-pref='light']):not([data-pref='dark']) .ic-dark,
+	cm-theme-select:not([data-pref='light']):not([data-pref='dark']) .lbl-light,
+	cm-theme-select:not([data-pref='light']):not([data-pref='dark']) .lbl-dark {
+		display: none;
+	}
+</style>

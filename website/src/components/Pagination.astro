@@ -1,0 +1,163 @@
+---
+const { dir, pagination } = Astro.locals.starlightRoute;
+const { prev, next } = pagination;
+const isRtl = dir === 'rtl';
+const hasAny = Boolean(prev || next);
+---
+
+{
+	hasAny && (
+		<nav
+			class="cm-pagination print:hidden"
+			dir={dir}
+			aria-label={Astro.locals.t('page.previousLink') + ' / ' + Astro.locals.t('page.nextLink')}
+		>
+			{prev ? (
+				<a href={prev.href} rel="prev" class="cm-page-link cm-page-prev">
+					<span class="cm-page-dir">
+						<svg
+							class="cm-page-arrow"
+							width="14"
+							height="14"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							{isRtl ? (
+								<>
+									<path d="M5 12h14" />
+									<path d="m12 5 7 7-7 7" />
+								</>
+							) : (
+								<>
+									<path d="M19 12H5" />
+									<path d="m12 19-7-7 7-7" />
+								</>
+							)}
+						</svg>
+						{Astro.locals.t('page.previousLink')}
+					</span>
+					<span class="cm-page-title">{prev.label}</span>
+				</a>
+			) : (
+				<div class="cm-page-spacer" aria-hidden="true" />
+			)}
+
+			{next ? (
+				<a href={next.href} rel="next" class="cm-page-link cm-page-next">
+					<span class="cm-page-dir">
+						{Astro.locals.t('page.nextLink')}
+						<svg
+							class="cm-page-arrow"
+							width="14"
+							height="14"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							{isRtl ? (
+								<>
+									<path d="M19 12H5" />
+									<path d="m12 19-7-7 7-7" />
+								</>
+							) : (
+								<>
+									<path d="M5 12h14" />
+									<path d="m12 5 7 7-7 7" />
+								</>
+							)}
+						</svg>
+					</span>
+					<span class="cm-page-title">{next.label}</span>
+				</a>
+			) : (
+				<div class="cm-page-spacer" aria-hidden="true" />
+			)}
+		</nav>
+	)
+}
+
+<style>
+	.cm-pagination {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.85rem;
+	}
+
+	@media (max-width: 34rem) {
+		.cm-pagination {
+			grid-template-columns: 1fr;
+		}
+		.cm-page-spacer {
+			display: none;
+		}
+	}
+
+	.cm-page-link {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		padding: 0.9rem 1.15rem;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		text-decoration: none;
+		transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+	}
+
+	.cm-page-next {
+		align-items: flex-end;
+		text-align: end;
+	}
+
+	.cm-page-link:hover {
+		border-color: var(--cm-accent-border);
+		background: var(--cm-surface-elevated);
+	}
+
+	.cm-page-dir {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		font-size: 0.775rem;
+		font-weight: 500;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-page-arrow {
+		color: var(--sl-color-gray-3);
+		transition: transform 0.16s ease, color 0.16s ease;
+	}
+
+	.cm-page-link:hover .cm-page-arrow {
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-page-prev:hover .cm-page-arrow {
+		transform: translateX(-2px);
+	}
+
+	.cm-page-next:hover .cm-page-arrow {
+		transform: translateX(2px);
+	}
+
+	.cm-page-title {
+		font-size: 0.975rem;
+		font-weight: 600;
+		line-height: 1.35;
+		color: var(--sl-color-white);
+		transition: color 0.15s ease;
+	}
+
+	.cm-page-link:hover .cm-page-title {
+		color: var(--sl-color-text-accent);
+	}
+</style>

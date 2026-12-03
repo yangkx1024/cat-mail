@@ -1,0 +1,167 @@
+---
+import LanguageSelect from './LanguageSelect.astro';
+import Search from '@astrojs/starlight/components/Search.astro';
+import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
+import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
+import ThemeSelect from './ThemeSelect.astro';
+import { localePrefix, resolveLocale } from '../lib/i18n';
+
+const { locale: rawLocale, hasSidebar } = Astro.locals.starlightRoute;
+const locale = resolveLocale(rawLocale);
+const prefix = localePrefix(locale);
+const pathname = Astro.url.pathname;
+
+const navCopy = {
+	en: { primary: 'Primary', quick: 'Quick navigation', download: 'Download', guides: 'Guides', privacy: 'Privacy', guidesShort: 'Guides', privacyShort: 'Privacy' },
+	'zh-cn': { primary: '主导航', quick: '快捷导航', download: '下载', guides: '使用指南', privacy: '隐私政策', guidesShort: '指南', privacyShort: '隐私' },
+	'zh-tw': { primary: '主導覽', quick: '快速導覽', download: '下載', guides: '使用指南', privacy: '隱私政策', guidesShort: '指南', privacyShort: '隱私' },
+	ja: { primary: 'メインナビゲーション', quick: 'クイックナビゲーション', download: 'ダウンロード', guides: 'ガイド', privacy: 'プライバシー', guidesShort: 'ガイド', privacyShort: 'プライバシー' },
+}[locale];
+
+const navLinks = [
+	{ label: navCopy.download, href: `${prefix}/download/`, match: [`${prefix}/download/`, `${prefix}/install/`] },
+	{ label: navCopy.guides, href: `${prefix}/guides/getting-started/`, match: [`${prefix}/guides/`] },
+	{ label: navCopy.privacy, href: `${prefix}/privacy/`, match: [`${prefix}/privacy/`] },
+];
+
+const isActive = (matches: string[]) => matches.some((m) => pathname.startsWith(m));
+---
+
+<div class="header">
+	<div class="left-group sl-flex">
+		<div class="title-wrapper sl-flex"><SiteTitle /></div>
+		<nav class="top-nav sl-hidden md:sl-flex print:hidden" aria-label={navCopy.primary}>
+			{
+				navLinks.map((item) => (
+					<a
+						href={item.href}
+						class:list={['top-nav-link', { active: isActive(item.match) }]}
+						aria-current={isActive(item.match) ? 'page' : undefined}
+					>
+						{item.label}
+					</a>
+				))
+			}
+		</nav>
+	</div>
+	<div class="search-wrap sl-flex print:hidden">
+		{
+			!hasSidebar && (
+				<nav class="mobile-splash-nav" aria-label={navCopy.quick}>
+					<a href={`${prefix}/guides/getting-started/`}>{navCopy.guidesShort}</a>
+					<a href={`${prefix}/privacy/`}>{navCopy.privacyShort}</a>
+				</nav>
+			)
+		}
+		<Search />
+	</div>
+	<div class="sl-hidden md:sl-flex print:hidden right-group">
+		<div class="sl-flex social-icons"><SocialIcons /></div>
+		<ThemeSelect />
+		<LanguageSelect />
+	</div>
+</div>
+
+<style>
+	.header {
+		display: flex;
+		gap: var(--sl-nav-gap);
+		justify-content: space-between;
+		align-items: center;
+		height: 100%;
+	}
+
+	.left-group {
+		align-items: center;
+		gap: 1.75rem;
+		min-width: 0;
+	}
+
+	.title-wrapper {
+		overflow: clip;
+		padding: 0.25rem;
+		margin: -0.25rem;
+		min-width: 0;
+		flex-shrink: 0;
+	}
+
+	.top-nav {
+		align-items: center;
+		gap: 0.25rem;
+	}
+
+	.top-nav-link {
+		padding: 0.35rem 0.65rem;
+		border-radius: var(--cm-radius-sm);
+		font-size: 0.875rem;
+		font-weight: 500;
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+		white-space: nowrap;
+		transition: color 0.15s ease, background-color 0.15s ease;
+	}
+
+	.top-nav-link:hover {
+		color: var(--sl-color-white);
+		background-color: var(--cm-pine-soft);
+	}
+
+	.top-nav-link.active {
+		color: var(--sl-color-text-accent);
+		background-color: var(--cm-accent-soft);
+	}
+
+	.search-wrap {
+		flex: 1;
+		justify-content: flex-end;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.mobile-splash-nav {
+		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+		font-size: 0.8125rem;
+		font-weight: 500;
+	}
+
+	.mobile-splash-nav a {
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.mobile-splash-nav a:hover {
+		color: var(--sl-color-text-accent);
+	}
+
+	.right-group,
+	.social-icons {
+		gap: 0.65rem;
+		align-items: center;
+	}
+
+	.social-icons::after {
+		content: '';
+		height: 1.5rem;
+		border-inline-end: 1px solid var(--sl-color-hairline-light);
+	}
+
+	@media (min-width: 50rem) {
+		.mobile-splash-nav {
+			display: none;
+		}
+
+		.header {
+			display: grid;
+			grid-template-columns: auto minmax(0, 1fr) auto;
+			align-items: center;
+			gap: 1.25rem;
+		}
+
+		.search-wrap {
+			justify-content: center;
+		}
+	}
+</style>
