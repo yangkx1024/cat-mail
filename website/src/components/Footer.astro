@@ -39,12 +39,14 @@ const copy = {
 				heading: 'Project',
 				links: [
 					{ label: 'Privacy policy', href: '/privacy/' },
+					{ label: 'Terms of use', href: '/terms/' },
 					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
 					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
 				],
 			},
 		],
 		privacy: 'Privacy policy',
+		terms: 'Terms of use',
 		download: 'Download',
 		guides: 'Guides',
 	},
@@ -73,12 +75,14 @@ const copy = {
 				heading: '项目',
 				links: [
 					{ label: '隐私政策', href: `${prefix}/privacy/` },
+					{ label: '使用条款', href: `${prefix}/terms/` },
 					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
 					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
 				],
 			},
 		],
 		privacy: '隐私政策',
+		terms: '使用条款',
 		download: '下载',
 		guides: '使用指南',
 	},
@@ -107,12 +111,14 @@ const copy = {
 				heading: '專案',
 				links: [
 					{ label: '隱私政策', href: `${prefix}/privacy/` },
+					{ label: '使用條款', href: `${prefix}/terms/` },
 					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
 					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
 				],
 			},
 		],
 		privacy: '隱私政策',
+		terms: '使用條款',
 		download: '下載',
 		guides: '使用指南',
 	},
@@ -141,12 +147,14 @@ const copy = {
 				heading: 'プロジェクト',
 				links: [
 					{ label: 'プライバシーポリシー', href: `${prefix}/privacy/` },
+					{ label: '利用規約', href: `${prefix}/terms/` },
 					{ label: 'GitHub', href: 'https://github.com/yangkx1024/cat-mail', external: true },
 					{ label: 'Releases', href: 'https://github.com/yangkx1024/cat-mail/releases/latest', external: true },
 				],
 			},
 		],
 		privacy: 'プライバシーポリシー',
+		terms: '利用規約',
 		download: 'ダウンロード',
 		guides: 'ガイド',
 	},
@@ -206,6 +214,7 @@ const copy = {
 					<a href={`${prefix}/download/`}>{copy.download}</a>
 					<a href={`${prefix}/guides/getting-started/`}>{copy.guides}</a>
 					<a href={`${prefix}/privacy/`}>{copy.privacy}</a>
+					<a href={`${prefix}/terms/`}>{copy.terms}</a>
 					<a href="https://github.com/yangkx1024/cat-mail" target="_blank" rel="noopener noreferrer">
 						GitHub
 					</a>

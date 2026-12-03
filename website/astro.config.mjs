@@ -49,6 +49,7 @@ export default defineConfig({
 					items: [{ autogenerate: { directory: 'guides' } }],
 				},
 				{ slug: 'privacy' },
+				{ slug: 'terms' },
 			],
 			customCss: ['./src/styles/theme.css'],
 		}),
