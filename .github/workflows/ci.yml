@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: &docs-only
+    paths-ignore: &not-rust
       - "**.md"
       - "docs/**"
       - ".agents/**"
       - "LICENSE-*"
+      - "website/**"
   pull_request:
-    paths-ignore: *docs-only
+    paths-ignore: *not-rust
 
 permissions:
   contents: read

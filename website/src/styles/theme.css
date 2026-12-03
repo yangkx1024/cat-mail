@@ -1,0 +1,13 @@
+/* The accent of the app's default themes (catmail-frontend `settings/theme/builtin.rs`,
+   the blue slot): dark is Starlight's default theme, light its override. */
+:root {
+	--sl-color-accent-low: #0c2d6b;
+	--sl-color-accent: #58a6ff;
+	--sl-color-accent-high: #cae8ff;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #ddf4ff;
+	--sl-color-accent: #0969da;
+	--sl-color-accent-high: #0a3069;
+}

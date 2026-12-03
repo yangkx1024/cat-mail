@@ -1,0 +1,36 @@
+---
+title: 快捷键
+description: catmail 主窗口和写信窗口的快捷键。
+sidebar:
+  order: 2
+---
+
+Mac 上把 `Ctrl` 换成 `Cmd`。
+
+## 主窗口
+
+| 操作 | 快捷键 |
+|---|---|
+| 新建邮件 | `Ctrl+N` |
+| 回复 / 全部回复 / 转发 | `Ctrl+R` / `Ctrl+Shift+R` / `Ctrl+Shift+F` |
+| 归档 | `E` |
+| 删除 | `Delete` |
+| 移动 | `Ctrl+Shift+M` |
+| 标签（Gmail） | `L` |
+| 标为已读或未读 | `Ctrl+Shift+U` |
+| 旗标 | `Ctrl+Shift+L` |
+| 勾选多封 | `X` |
+| 重命名文件夹 | `F2` |
+| 搜索 | `Ctrl+F` |
+| 立即同步 | `F5` 或 `Ctrl+Shift+N` |
+| 关闭读信区 | `Esc` |
+| 设置 | `Ctrl+,` |
+
+## 写信窗口
+
+| 操作 | 快捷键 |
+|---|---|
+| 发送 | `Ctrl+Enter` |
+| 添加附件 | `Ctrl+Shift+A` |
+| 插入链接 | `Ctrl+K` |
+| 关闭 | `Esc` |

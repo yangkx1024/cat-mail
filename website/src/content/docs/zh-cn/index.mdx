@@ -1,0 +1,40 @@
+---
+title: catmail
+description: 轻快、本地优先的邮件客户端，支持 Linux、macOS 和 Windows：原生界面、完整的命令行，内置给 AI agent 用的 MCP 服务。
+template: splash
+hero:
+  tagline: 轻快、本地优先的邮件客户端，支持 Linux、macOS 和 Windows。
+  image:
+    file: ../../../../../crates/catmail-frontend/assets/app-icon/catmail.svg
+  actions:
+    - text: 下载
+      link: /zh-cn/download/
+      icon: right-arrow
+    - text: GitHub 上的源码
+      link: https://github.com/yangkx1024/cat-mail
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+	<Card title="原生、轻量" icon="laptop">
+		用 Rust 编写，界面用各系统自己的控件：Linux 上是 GTK 4，macOS 上是 AppKit，Windows 上是 Win32。没有 Electron，不自带浏览器。关掉窗口后照样在后台同步，只占很少的内存。
+	</Card>
+	<Card title="本地优先" icon="document">
+		邮件存在你设备上的一个 SQLite 数据库里。离线也能读、能搜、能整理，联网后再把改动同步到服务器。全文搜索覆盖正文，中日韩文字也能搜。
+	</Card>
+	<Card title="隐私优先" icon="approve-check">
+		密码和登录凭据只存在系统的密钥环里。邮件的 HTML 先清洗再显示，不运行脚本，也不联网；远程图片要你点了才加载。没有 catmail 的服务器，也不收集任何使用数据。
+	</Card>
+	<Card title="Gmail 和 Microsoft 账户" icon="star">
+		任何 IMAP 和 SMTP 账户都能用密码登录，Google 和 Microsoft 账户也可以在浏览器里登录。Gmail 的标签就按标签处理。
+	</Card>
+	<Card title="命令行" icon="seti:shell">
+		所有功能在 `catmail` 命令里也都有，输出 JSON，方便写脚本。
+	</Card>
+	<Card title="经 MCP 接入 AI agent" icon="puzzle">
+		通过本机的 MCP 服务，让 AI agent 读信、整理、写草稿或发信；令牌只能做你允许的事，只能碰你选的账户。
+	</Card>
+</CardGrid>
