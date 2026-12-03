@@ -2,7 +2,7 @@
 title: 資料存放位置
 description: catmail 存放郵件、設定與紀錄檔的資料夾位置。
 sidebar:
-  order: 3
+  order: 7
 ---
 
 catmail 的所有資料都保存在你的裝置上，分為兩個資料夾：

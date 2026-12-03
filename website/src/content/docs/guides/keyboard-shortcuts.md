@@ -2,7 +2,7 @@
 title: Keyboard shortcuts
 description: The keyboard shortcuts of catmail's main window and composer.
 sidebar:
-  order: 2
+  order: 4
 ---
 
 On a Mac, use `Cmd` instead of `Ctrl`.

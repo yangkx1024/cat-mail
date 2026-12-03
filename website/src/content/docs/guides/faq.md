@@ -1,0 +1,63 @@
+---
+title: Questions and answers
+description: Answers to common questions about catmail.
+sidebar:
+  order: 8
+---
+
+## Does my mail go through a catmail server?
+
+No. catmail has no server: it talks to your mail provider directly, and keeps your mail, settings and
+log [on your device](/guides/data-locations/). The [privacy policy](/privacy/) lists everything it
+connects to.
+
+## Sign in with Google doesn't work for me
+
+While Google reviews catmail, signing in with Google works only for test users. Until then, add Gmail
+with an app password: see [Getting started](/guides/getting-started/#gmail).
+
+## My Gmail labels show as folders
+
+catmail shows Gmail's labels under **Labels** when Gmail lets IMAP see All Mail. If it doesn't, the
+sidebar says so and labels show as folders. In Gmail's settings, under **Labels**, turn on **Show in
+IMAP** for All Mail.
+
+## A message's images don't show
+
+catmail doesn't load anything from the internet when you open a message: remote images can tell the
+sender when and where you read it. To see them, choose **Show remote images** in the message.
+
+## The window is closed, but catmail is still running
+
+That's **Keep running after the window is closed**, on by default: catmail stays in the system tray
+or menu bar to keep your mail in sync and tell you about new mail. Quit it from the tray menu or with
+`Ctrl+Q` (`Cmd+Q` on a Mac), or turn the setting off in **Settings › General**.
+
+## The command line says another catmail is already using the folder
+
+Only one catmail can use your mail at a time, and the app is running, perhaps in the background.
+Quit it, or let your scripts use the app over [MCP](/guides/ai-agents/).
+`catmail mcp token` works either way.
+
+## A message in the outbox says "Delivery not confirmed"
+
+The connection dropped after the message reached your mail server but before the server confirmed
+it, so it may have arrived. catmail never sends it again on its own, so that nobody gets it twice.
+Check with a recipient, then choose **Mark as sent**, or **Send again** if it didn't arrive.
+
+## catmail can't save my password on Linux
+
+catmail keeps passwords in your desktop's keyring, through the Secret Service. Most desktops include
+one; on a minimal setup, install GNOME Keyring or KeePassXC (with its Secret Service integration
+turned on).
+
+## Windows warns me about the installer
+
+The installer isn't code-signed yet, so SmartScreen may warn you: click **More info**, then
+**Run anyway**. See [Install on Windows](/install/windows/).
+
+## Where do I report a problem?
+
+Open an issue on [GitHub](https://github.com/yangkx1024/cat-mail/issues). The log, `logs/catmail.log`
+in the [data folder](/guides/data-locations/), helps. It doesn't contain your messages, but it may
+name your accounts, so look through it before you attach it.

@@ -387,7 +387,7 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   页面的说明，也嵌进 appcast，在 Sparkle 的更新窗口里显示。`macos` job 生成 appcast
   时就要用，`publish` 在它之后才跑，所以放在 `version` job；generate-notes 要写权限，而 `macos` job 拿着签名的
   secrets，不给它写权限。
-- release 不是 draft 也不是 prerelease，并标成 latest：README 的下载链接 `releases/latest` 指向它。
+- release 不是 draft 也不是 prerelease，并标成 latest：网站下载页的链接 `releases/latest` 指向它。
 - 全在一次运行里：用 GITHUB_TOKEN 推的标签不会触发别的 workflow，所以不能靠"推标签触发构建"。也就没有
   按标签触发的入口，手动推的标签不会发布。
 - 先打标签再构建，包是从发布的那个提交构建的，日志里的 commit 就是它，不带 `-dirty`。代价是构建失败时
@@ -410,6 +410,8 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
 `website/`：项目网站，首页、下载、安装指南、使用指南、隐私政策和使用条款（#448），部署在 `https://catmail.yangkx.net/`。
 Google 的受限权限审核要求首页和隐私政策放在已验证的域名下（见 [OAuth 登录](oauth.md#google)），所以英文是主语言，
 放在根路径；简体中文、繁体中文和日语翻译分别放在 `/zh-cn/`、`/zh-tw/`、`/ja/` 下，与英文不一致时以英文为准。
+安装和使用说明只写在网站上（使用指南：设置、主题、快捷键、命令行、AI 智能体、数据存放位置、常见问题），README 的“使用”一节只放
+链接，免得两份越写越不一样。改了这些说明里写到的行为（界面上的名称、命令的选项），同一个 PR 里改网站。
 
 - **Astro + Starlight**，不用 nsh 的 web 目标：nsh 打出的是单页应用，HTML 是空的，下载 wasm 后由引擎在浏览器里
   生成 DOM，搜索引擎看不到正文，关掉 JS 就是空白页。Starlight 自带文档侧栏、Pagefind 站内搜索、多语言和 sitemap。

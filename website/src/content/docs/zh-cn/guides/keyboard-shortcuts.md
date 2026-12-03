@@ -2,7 +2,7 @@
 title: 快捷键
 description: catmail 主窗口和写信窗口的快捷键。
 sidebar:
-  order: 2
+  order: 4
 ---
 
 Mac 上把 `Ctrl` 换成 `Cmd`。

@@ -37,89 +37,14 @@
 
 ## 使用
 
-### 安装
+下载、安装和使用说明都在项目网站上（[English](https://catmail.yangkx.net/) · [简体中文](https://catmail.yangkx.net/zh-cn/) · [繁體中文](https://catmail.yangkx.net/zh-tw/) · [日本語](https://catmail.yangkx.net/ja/)）：
 
-从 [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) 下载：
-
-- **Linux（x86_64、aarch64）**
-  - 图形界面：运行 `flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref` 安装，之后随 `flatpak update` 和软件中心自动更新，应用里也会提示新版本、一键更新并重启（缺的 GNOME runtime 会从 Flathub 自动安装）。也可以下载 `catmail-<版本>-<架构>.flatpak`，用 `flatpak install --user` 安装，同样会自动更新。命令行一并打在包里：`flatpak run --command=catmail net.yangkx.catmail`。
-  - 命令行：`catmail-<版本>-<架构>-linux.tar.gz`（需 glibc 2.35 及以上，即 Ubuntu 22.04 及之后的发行版）。
-  - 密码存储需要 Secret Service 提供者（如 `gnome-keyring`、KeePassXC）。
-- **macOS（Apple 芯片，macOS 12 及以上，已签名并公证）**
-  - 图形界面：`catmail-<版本>-aarch64.dmg`，将 `catmail.app` 拖进“应用程序”（开机启动需 macOS 13 及以上）。
-  - 命令行：`catmail-<版本>-aarch64-macos.tar.gz`。
-  - 密码保存在系统钥匙串中。
-- **Windows（x64、ARM64，Windows 10 及以上）**
-  - 图形界面：运行 `catmail-<版本>-<架构>-setup.exe`，装在当前用户下，不需要管理员权限；之后应用里会提示新版本，下载后重启即可更新（多数是增量包）。安装包还没有代码签名，SmartScreen 拦下时点“更多信息 → 仍要运行”。缺 WebView2 运行时的 Windows 10 会先装上它。卸载在“已安装的应用”里，邮件、设置和密码保留。
-  - 命令行：`catmail-<版本>-<架构>-windows.zip`。
-  - 密码保存在 Windows 凭据管理器中。
-
-### 图形界面
-
-```sh
-catmail-gui
-```
-
-首次打开时选择登录方式：Sign in with Google / Microsoft 在浏览器里登录，Sign in with password 填写邮箱、密码和收发服务器。都是实际登录（IMAP 与 SMTP）成功后才保存账户。账户的登录失效时，侧栏底部会出现 Sign in again。之后的账户、发件身份、阅读、外观与 MCP 设置都在 **Settings** 中。
-
-常用快捷键（macOS 上将 `Ctrl` 换为 `Cmd`）：
-
-| 区域 | 操作 | 快捷键 |
-|---|---|---|
-| 主窗口 | 新建邮件 / 回复 / 全部回复 / 转发 | `Ctrl+N` / `Ctrl+R` / `Ctrl+Shift+R` / `Ctrl+Shift+F` |
-| 主窗口 | 归档 / 删除 / 移动 / 标签（Gmail） | `E` / `Delete` / `Ctrl+Shift+M` / `L` |
-| 主窗口 | 已读未读 / 旗标 / 勾选多封 / 重命名文件夹 | `Ctrl+Shift+U` / `Ctrl+Shift+L` / `X` / `F2` |
-| 主窗口 | 搜索 / 立即同步 / 关读信区 / 设置 | `Ctrl+F` / `F5`（或 `Ctrl+Shift+N`） / `Esc` / `Ctrl+,` |
-| 写信窗口 | 发送 / 添加附件 / 插入链接 / 关闭 | `Ctrl+Enter` / `Ctrl+Shift+A` / `Ctrl+K` / `Esc` |
-
-### 命令行
-
-```sh
-# 账户（交互输入密码；脚本里用 --password-stdin）
-catmail account add --email me@example.com --imap-host imap.example.com \
-    --smtp-host smtp.example.com --smtp-security starttls
-catmail account add --oauth microsoft   # 或 google：在浏览器里登录；没有浏览器时把跳转后的地址粘回终端
-catmail account reauth 1                # 登录失效时重新登录
-catmail account list --json
-
-# 同步与阅读
-catmail sync                    # 同步一次；catmail watch 持续同步直到 Ctrl-C
-catmail ls INBOX -n 20          # 最新 20 封（标记列：* 未读，! 星标，@ 附件）
-catmail ls INBOX --only unread  # 按标记过滤：unread / read / flagged / unflagged（search 也支持）
-catmail read 42 --save ~/下载    # 阅读并保存附件
-catmail search from:张三 季度报告
-
-# 写信与发信
-catmail compose --to li@example.com -s 周报 --body-file report.txt --attach 报表.xlsx --send
-catmail reply 42 --all --body '收到，谢谢！'
-catmail forward 42 --to li@example.com
-catmail draft list              # 草稿列表；catmail send <id> 发送
-catmail outbox                  # 未发完的邮件；flush / retry / mark-sent / cancel
-
-# 整理
-catmail mark 42 43 --read --flag
-catmail archive 42
-catmail mv 42 --to Archive
-catmail rm 42                   # 移到已删除；--permanent 永久删除
-catmail label 42 --add Work     # Gmail 标签
-catmail folder add 2026 --parent Archive
-
-# MCP：让 AI agent 经 127.0.0.1:8642/mcp 使用邮箱（开着图形界面时改在 Settings › Agents 中开启）
-catmail mcp token add laptop    # 生成令牌（只显示一次）；--tier read|organize|draft|send|send_unasked，--account 限定账户
-catmail serve                   # 常驻同步并提供 MCP；其他设备可经 tailscale serve 访问，见 docs/architecture/mcp.md
-```
-
-运行 `catmail <命令> --help` 查看全部选项；`--json` 结构与退出码说明见 [docs/architecture/cli.md](docs/architecture/cli.md)。
-
-> 同一个数据目录同时只能被一个进程打开：图形界面（含后台常驻时）运行期间，命令行不能访问同一个数据目录；MCP 令牌文件除外，`catmail mcp token` 随时可用。
-
-### 数据与配置目录
-
-| 平台 | 数据目录（`--data-dir` / `CATMAIL_DATA_DIR`） | 配置目录（`--config-dir` / `CATMAIL_CONFIG_DIR`） |
-|---|---|---|
-| Linux | `~/.local/share/catmail`（Flatpak：`~/.var/app/net.yangkx.catmail/data/catmail`） | `~/.config/catmail` |
-| macOS | `~/Library/Application Support/net.yangkx.catmail` | 同左 |
-| Windows | `%APPDATA%\yangkx\catmail\data` | `%APPDATA%\yangkx\catmail\config` |
+- [下载](https://catmail.yangkx.net/zh-cn/download/)，以及 [Linux](https://catmail.yangkx.net/zh-cn/install/linux/)、[macOS](https://catmail.yangkx.net/zh-cn/install/macos/)、[Windows](https://catmail.yangkx.net/zh-cn/install/windows/) 的安装说明
+- [快速上手](https://catmail.yangkx.net/zh-cn/guides/getting-started/)：添加账户，常见邮箱的应用专用密码
+- [设置](https://catmail.yangkx.net/zh-cn/guides/settings/)、[主题](https://catmail.yangkx.net/zh-cn/guides/themes/)、[快捷键](https://catmail.yangkx.net/zh-cn/guides/keyboard-shortcuts/)
+- [命令行](https://catmail.yangkx.net/zh-cn/guides/command-line/)：`--json` 的结构与退出码的细节见 [docs/architecture/cli.md](docs/architecture/cli.md)
+- [AI 智能体（MCP）](https://catmail.yangkx.net/zh-cn/guides/ai-agents/)
+- [数据存放位置](https://catmail.yangkx.net/zh-cn/guides/data-locations/)、[常见问题](https://catmail.yangkx.net/zh-cn/guides/faq/)
 
 ## 构建
 

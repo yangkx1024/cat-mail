@@ -2,7 +2,7 @@
 title: データの保存場所
 description: catmail がメール、設定、ログを保存するフォルダの場所。
 sidebar:
-  order: 3
+  order: 7
 ---
 
 catmail のデータはすべてお使いの端末にあり、2 つのフォルダに分かれています：
