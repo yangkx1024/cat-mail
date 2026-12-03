@@ -7,6 +7,8 @@ can show.
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-03
+
 - Settings has an About section: the version, with the commit it was built from, and a
   link to the project.
 - The text size setting and its Ctrl + / Ctrl − / Ctrl 0 shortcuts are gone: they no
