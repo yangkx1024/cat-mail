@@ -1,12 +1,13 @@
 name: Release
 
 # Run by hand on main, it releases: it sets the workspace version (the patch after the
-# current one, or the version given), commits that to main with the tag `v<version>`,
-# builds the macOS app, the Linux app as a Flatpak bundle (on the GNOME runtime, which
-# brings WebKitGTK), the Windows app's installer and the CLI for Linux, macOS and Windows
-# from the tag and publishes them as a GitHub release. What installed apps update from
-# goes to R2 first: the Flatpak repository, and the macOS and Windows apps' feeds. The
-# macOS packages are signed with the Developer ID and notarized, and the feeds signed,
+# current one, or the version given) and moves the notes written under Unreleased in
+# CHANGELOG.md under it, commits that to main with the tag `v<version>`, builds the macOS
+# app, the Linux app as a Flatpak bundle (on the GNOME runtime, which brings WebKitGTK),
+# the Windows app's installer and the CLI for Linux, macOS and Windows from the tag and
+# publishes them as a GitHub release. What installed apps update from goes to R2 first:
+# the Flatpak repository, and the macOS and Windows apps' feeds. The macOS packages are
+# signed with the Developer ID and notarized, and the feeds signed,
 # with the secrets of the `release` environment; pull requests can't have those and sign
 # ad hoc or with keys made for the run. Run with `build_only` (on any branch), and pull
 # requests that change the packaging, build them at the current version, uploaded as
@@ -30,6 +31,7 @@ on:
       - "packaging/**"
       - "crates/catmail-gui/build.rs"
       - ".github/workflows/release.yml"
+      - "CHANGELOG.md"
 
 permissions:
   contents: read
@@ -66,7 +68,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       ref: ${{ steps.version.outputs.ref }}
-      notes: ${{ steps.notes.outputs.notes }}
+      notes: ${{ steps.version.outputs.notes }}
       linux: ${{ steps.platforms.outputs.linux }}
       macos: ${{ steps.platforms.outputs.macos }}
       windows: ${{ steps.platforms.outputs.windows }}
@@ -75,7 +77,8 @@ jobs:
 
       # What to build, "true" or "false" for each: everything but for a pull request, which
       # builds the platforms whose packaging it changes: resvg.sh is macOS's and Windows',
-      # and catmail-gui's build script Windows'.
+      # catmail-gui's build script Windows' and release-notes.py Linux' (the metainfo). One
+      # that only changes CHANGELOG.md builds none: `version` checks the notes.
       - name: Platforms
         id: platforms
         env:
@@ -93,7 +96,7 @@ jobs:
             ! grep -qE "^(\.github/workflows/release\.yml|$2)$" <<< "$files" || changed=true
             echo "$1=$changed" | tee -a "$GITHUB_OUTPUT"
           }
-          changes linux 'packaging/linux/.*'
+          changes linux 'packaging/linux/.*|packaging/release-notes\.py'
           changes macos 'packaging/macos/.*|packaging/resvg\.sh'
           changes windows 'packaging/windows/.*|packaging/resvg\.sh|crates/catmail-gui/build\.rs'
 
@@ -108,6 +111,9 @@ jobs:
           die() { echo "error: $*" >&2; exit 1; }
           pkgid=$(cargo pkgid -p catmail-gui)
           current=${pkgid##*[#@]}
+          # The release notes, in every run: Markdown the Flatpak's metainfo can't show
+          # fails the pull request that writes it, not the release.
+          packaging/release-notes.py check "$current"
           [[ $BUILD_ONLY != true || -z $REQUESTED ]] ||
             die "a build-only run builds the current version $current, not $REQUESTED"
           if [[ $GITHUB_EVENT_NAME != workflow_dispatch || $BUILD_ONLY == true ]]; then
@@ -123,11 +129,23 @@ jobs:
           fi
           [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
             die "$version isn't a version like 1.2.3"
-          # The same version as now releases it as it is (the first release).
-          [[ $(printf '%s\n' "$current" "$version" | sort -V | tail -n 1) == "$version" ]] ||
-            die "$version is older than the current $current"
+          [[ $version != "$current" &&
+            $(printf '%s\n' "$current" "$version" | sort -V | tail -n 1) == "$version" ]] ||
+            die "$version isn't newer than the current $current"
           ! git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null ||
             die "v$version is already tagged"
+
+          # The notes, written by hand under Unreleased: once, for the release page and the
+          # update's window (the feeds), so the two say the same (the Flatpak's metainfo
+          # takes them from the changelog). Taken before anything is pushed: a release
+          # without them stops here and leaves nothing.
+          notes=$(packaging/release-notes.py release "$version" "$(date -u +%F)")
+          delimiter=notes-$(openssl rand -hex 16)
+          {
+            echo "notes<<$delimiter"
+            echo "$notes"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
 
           # Every crate takes the workspace's version; its line is the first `version`.
           sed -i "0,/^version = \".*\"$/s//version = \"$version\"/" Cargo.toml
@@ -135,45 +153,15 @@ jobs:
           pkgid=$(cargo pkgid -p catmail-gui)
           [[ ${pkgid##*[#@]} == "$version" ]] || die "Cargo.toml still says ${pkgid##*[#@]}"
 
-          # The AppStream release, newest first: the version GNOME Software and
-          # `flatpak remote-ls` show for the Flatpak.
-          metainfo=packaging/linux/net.yangkx.catmail.appdata.xml
-          if ! grep -qF "<release version=\"$version\"" "$metainfo"; then
-            sed -i "/^  <releases>$/a\\    <release version=\"$version\" date=\"$(date -u +%F)\"/>" \
-              "$metainfo"
-          fi
-          newest=$(sed -n 's/^ *<release version="\([^"]*\)".*/\1/p' "$metainfo" | head -n 1)
-          [[ $newest == "$version" ]] || die "$metainfo's newest release is ${newest:-none}"
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet; then
-            git commit -am "Release v$version"
-          fi
+          git commit -am "Release v$version"
           git tag -a "v$version" -m "catmail $version"
           # Atomic: if main moved since the run started, neither the commit nor the tag
           # lands, and the run can simply be started again.
           git push --atomic origin HEAD:refs/heads/main "refs/tags/v$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "ref=v$version" >> "$GITHUB_OUTPUT"
-
-      # GitHub's, from the pull requests since the last release: once, for both the
-      # release page and the update's window (the feed), so the two say the same.
-      - name: Release notes
-        id: notes
-        if: steps.version.outputs.ref != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.ref }}
-        run: |
-          notes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" \
-            --jq .body)
-          delimiter=notes-$(openssl rand -hex 16)
-          {
-            echo "notes<<$delimiter"
-            echo "$notes"
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux CLI (${{ matrix.arch }})

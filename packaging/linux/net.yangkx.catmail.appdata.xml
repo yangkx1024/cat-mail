@@ -25,10 +25,7 @@
     <category>Network</category>
     <category>Email</category>
   </categories>
-  <!-- Each release adds itself, newest first (the release workflow's version job). -->
-  <releases>
-    <release version="0.1.1" date="2026-12-03"/>
-    <release version="0.1.0" date="2026-12-02"/>
-  </releases>
+  <!-- Filled in from CHANGELOG.md when the Flatpak is built (packaging/release-notes.py). -->
+  <releases/>
   <content_rating type="oars-1.1"/>
 </component>
