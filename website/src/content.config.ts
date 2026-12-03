@@ -67,8 +67,6 @@ const ui = z.object({
 	'cm.nav.guides': z.string(),
 	'cm.nav.privacy': z.string(),
 	'cm.hero.highlights': z.string(),
-	'cm.copy': z.string(),
-	'cm.copied': z.string(),
 	'cm.footer.tagline': z.string(),
 	'cm.footer.license': z.string(),
 	'cm.footer.get': z.string(),

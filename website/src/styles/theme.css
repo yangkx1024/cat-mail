@@ -287,16 +287,57 @@ h1[data-page-title] {
 	border-bottom: 1px solid var(--sl-color-hairline);
 }
 
-/* Expressive Code block polish + prevent copy button overlapping text */
-.expressive-code .frame {
-	border-radius: var(--cm-radius-md) !important;
-	border: 1px solid var(--cm-border) !important;
-	box-shadow: none !important;
-	overflow: hidden;
+
+/* Code blocks' copy button: a word in a small bordered button, always shown and centred
+   on the right, as on the download page. Expressive Code draws an icon; its button's title
+   is the word (`expressiveCode.copyButtonTooltip` in content/i18n). The colors, padding and
+   wrapping are astro.config.mjs's `expressiveCode`. */
+.expressive-code .frame pre > code {
+	padding-inline-end: 5.5rem;
 }
 
-.expressive-code pre > code {
-	padding-inline-end: 3.5rem !important;
+.expressive-code .copy {
+	inset-block: 0;
+	inset-inline-end: 0.75rem;
+	align-items: center;
+}
+
+.expressive-code .copy button {
+	align-self: center;
+	width: auto;
+	height: auto;
+	padding: 0.3rem 0.65rem;
+	border: 1px solid var(--cm-border-strong);
+	border-radius: 6px;
+	background: var(--cm-surface);
+	opacity: 1;
+	color: var(--sl-color-gray-1);
+	font: 550 0.75rem/1.4 var(--__sl-font);
+	transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.expressive-code .copy button:hover {
+	border-color: var(--cm-accent-border);
+	color: var(--sl-color-text-accent);
+}
+
+.expressive-code .copy button::before {
+	content: attr(title);
+	position: static;
+	border: none;
+	opacity: 1;
+}
+
+.expressive-code .copy button::after,
+.expressive-code .copy button > div {
+	display: none;
+}
+
+.expressive-code .copy .feedback {
+	background: var(--cm-accent-soft);
+	color: var(--sl-color-text-accent);
+	font: 550 0.75rem/1.4 var(--__sl-font);
+	--tooltip-bg: var(--cm-accent-soft);
 }
 
 /* Asides / Callouts */

@@ -1,4 +1,6 @@
 {
+	"expressiveCode.copyButtonTooltip": "复制",
+	"expressiveCode.copyButtonCopied": "已复制",
 	"themeSelect.auto": "跟随系统",
 	"cm.nav.primary": "主导航",
 	"cm.nav.quick": "快捷导航",
@@ -6,8 +8,6 @@
 	"cm.nav.guides": "使用指南",
 	"cm.nav.privacy": "隐私政策",
 	"cm.hero.highlights": "核心特性",
-	"cm.copy": "复制",
-	"cm.copied": "已复制",
 	"cm.footer.tagline": "轻快、顺手的跨平台邮箱，邮件只留在你的设备上。",
 	"cm.footer.license": "以 Apache 2.0 或 MIT 许可开源。",
 	"cm.footer.get": "获取",

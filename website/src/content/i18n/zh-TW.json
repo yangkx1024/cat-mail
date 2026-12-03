@@ -1,4 +1,6 @@
 {
+	"expressiveCode.copyButtonTooltip": "複製",
+	"expressiveCode.copyButtonCopied": "已複製",
 	"themeSelect.auto": "跟隨系統",
 	"cm.nav.primary": "主導覽",
 	"cm.nav.quick": "快速導覽",
@@ -6,8 +8,6 @@
 	"cm.nav.guides": "使用指南",
 	"cm.nav.privacy": "隱私政策",
 	"cm.hero.highlights": "核心特色",
-	"cm.copy": "複製",
-	"cm.copied": "已複製",
 	"cm.footer.tagline": "輕快、順手的跨平台信箱，郵件只留在你的裝置上。",
 	"cm.footer.license": "以 Apache 2.0 或 MIT 授權開源。",
 	"cm.footer.get": "取得",

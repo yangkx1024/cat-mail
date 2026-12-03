@@ -1,11 +1,11 @@
 ---
+import { Code } from '@astrojs/starlight/components';
+
 // The download page's cards. Their copy is the page's `downloads` frontmatter (see
 // content.config.ts), so each language's text lives in its own download.mdx.
 const { downloads } = Astro.locals.starlightRoute.entry.data;
 if (!downloads) throw new Error('<DownloadCards /> needs `downloads` in the page frontmatter');
 const releasesUrl = 'https://github.com/yangkx1024/cat-mail/releases/latest';
-const copy = Astro.locals.t('cm.copy');
-const copied = Astro.locals.t('cm.copied');
 ---
 
 <div class="cm-dl-wrap not-content">
@@ -26,20 +26,7 @@ const copied = Astro.locals.t('cm.copied');
 						<span class="cm-dl-badge">{p.badge}</span>
 					</div>
 					<p class="cm-dl-summary">{p.summary}</p>
-					{p.command && (
-						<div class="cm-dl-cmd">
-							<code>{p.command}</code>
-							<button
-								type="button"
-								class="cm-copy-btn"
-								data-copy={p.command}
-								data-label={copy}
-								data-copied={copied}
-							>
-								{copy}
-							</button>
-						</div>
-					)}
+					{p.command && <Code code={p.command} lang="sh" />}
 					{p.file && (
 						<div class="cm-dl-file">
 							<code>{p.file}</code>
@@ -59,26 +46,6 @@ const copied = Astro.locals.t('cm.copied');
 		}
 	</div>
 </div>
-
-<script>
-	document.querySelectorAll<HTMLButtonElement>('.cm-copy-btn').forEach((btn) => {
-		btn.addEventListener('click', async () => {
-			const text = btn.dataset.copy;
-			if (!text) return;
-			try {
-				await navigator.clipboard.writeText(text);
-				btn.textContent = btn.dataset.copied || 'Copied';
-				btn.dataset.state = 'copied';
-				setTimeout(() => {
-					btn.textContent = btn.dataset.label || 'Copy';
-					delete btn.dataset.state;
-				}, 1800);
-			} catch {
-				// Clipboard unavailable
-			}
-		});
-	});
-</script>
 
 <style>
 	.cm-dl-banner {
@@ -173,33 +140,12 @@ const copied = Astro.locals.t('cm.copied');
 		color: var(--sl-color-text);
 	}
 
-	.cm-dl-cmd {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.65rem 0.75rem 0.65rem 0.85rem;
-		border-radius: var(--cm-radius-sm);
-		background: var(--cm-surface-subtle);
-		border: 1px solid var(--cm-border);
-	}
-
 	.cm-dl-file {
 		padding: 0.65rem 0.85rem;
 		border-radius: var(--cm-radius-sm);
 		background: var(--cm-surface-subtle);
 		border: 1px solid var(--cm-border);
 		overflow-x: auto;
-	}
-
-	.cm-dl-cmd code {
-		background: transparent !important;
-		border: none !important;
-		padding: 0 !important;
-		font-size: 0.8rem;
-		line-height: 1.5;
-		overflow-wrap: anywhere;
-		color: var(--sl-color-white);
 	}
 
 	.cm-dl-file code {
@@ -209,30 +155,6 @@ const copied = Astro.locals.t('cm.copied');
 		font-size: 0.82rem;
 		white-space: nowrap;
 		color: var(--sl-color-white);
-	}
-
-	.cm-copy-btn {
-		flex-shrink: 0;
-		padding: 0.3rem 0.65rem;
-		border-radius: 6px;
-		border: 1px solid var(--cm-border-strong);
-		background: var(--cm-surface);
-		color: var(--sl-color-gray-1);
-		font-size: 0.75rem;
-		font-weight: 550;
-		cursor: pointer;
-		transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
-	}
-
-	.cm-copy-btn:hover {
-		border-color: var(--cm-accent-border);
-		color: var(--sl-color-text-accent);
-	}
-
-	.cm-copy-btn[data-state='copied'] {
-		border-color: var(--cm-accent-border);
-		background: var(--cm-accent-soft);
-		color: var(--sl-color-text-accent);
 	}
 
 	.cm-dl-cli {

@@ -3,6 +3,26 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { locales } from './src/lib/locales.mjs';
 
+/**
+ * A code theme in the page's colors that leaves the code itself uncolored.
+ * @param {'dark' | 'light'} type
+ * @param {string} background
+ * @param {string} foreground
+ * @param {string} border
+ */
+function codeTheme(type, background, foreground, border) {
+	return {
+		name: `catmail-${type}`,
+		type,
+		colors: {
+			'editor.background': background,
+			'editor.foreground': foreground,
+			'titleBar.border': border,
+		},
+		tokenColors: [],
+	};
+}
+
 export default defineConfig({
 	// The site's own address: canonical links and the sitemap use it.
 	site: 'https://catmail.yangkx.net',
@@ -44,6 +64,26 @@ export default defineConfig({
 				{ slug: 'privacy' },
 				{ slug: 'terms' },
 			],
+			// Code blocks look like the download page's command: a flat box in the page's own
+			// colors (`--cm-surface-subtle`, `--sl-color-white` and `--cm-border` in theme.css),
+			// no terminal window around a one-line command, no syntax colors, long lines wrapped.
+			// The copy button's look is in theme.css.
+			expressiveCode: {
+				themes: [
+					codeTheme('dark', '#141b19', '#f4efe8', '#283531'),
+					codeTheme('light', '#f3ede3', '#1b2421', '#e4dbcd'),
+				],
+				useStarlightUiThemeColors: false,
+				defaultProps: { frame: 'none', wrap: true },
+				styleOverrides: {
+					borderRadius: '8px',
+					codeFontSize: '0.8rem',
+					codeLineHeight: '1.5',
+					codePaddingBlock: '0.65rem',
+					codePaddingInline: '0.85rem',
+					frames: { frameBoxShadowCssValue: 'none' },
+				},
+			},
 			customCss: ['./src/styles/theme.css'],
 		}),
 	],
