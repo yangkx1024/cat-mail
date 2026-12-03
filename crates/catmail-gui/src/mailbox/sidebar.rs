@@ -297,16 +297,21 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                     Size::Bar,
                     move || settings::open(w),
                 ))
-                .child(
-                    text(text_of_note)
-                        .number_of_lines(1)
-                        .flex_1()
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground)
-                        // All of it, when the line is cut short: every address that can't
-                        // send, say.
-                        .tooltip(tooltip(text_of_note)),
-                )
+                // Only while there is a note: an empty one would still show its tooltip,
+                // empty, under the pointer.
+                .child(view().flex_1().child(when(
+                    move || note.with(Option::is_some),
+                    move || {
+                        text(text_of_note)
+                            .test_id("sidebar-note")
+                            .number_of_lines(1)
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground)
+                            // All of it, when the line is cut short: every address that
+                            // can't send, say.
+                            .tooltip(tooltip(text_of_note))
+                    },
+                )))
                 // What the note asks for, when the user can do it from here.
                 .child(when(
                     move || sign_in_again.get().is_some(),

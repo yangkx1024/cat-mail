@@ -1,5 +1,5 @@
-//! The window's preferences: running in the background, appearance, themes, text size,
-//! reading, serving AI agents. They belong to the frontends, not to the engine, so they live in
+//! The window's preferences: running in the background, appearance, themes, reading,
+//! serving AI agents. They belong to the frontends, not to the engine, so they live in
 //! `settings.json` in the config directory instead of the database, next to the imported
 //! themes.
 //!
@@ -44,28 +44,6 @@ impl Appearance {
     }
 }
 
-/// The text sizes offered, in pixels, with their names' translation keys. The size is the
-/// window's `rem`, so it scales spacing and icons along with the text.
-pub const TEXT_SIZES: [(f32, &str); 5] = [
-    (14., "settings.appearance.text_size.smaller"),
-    (15., "settings.appearance.text_size.small"),
-    (16., "settings.appearance.text_size.default"),
-    (17., "settings.appearance.text_size.large"),
-    (18., "settings.appearance.text_size.larger"),
-];
-
-/// The name of an offered text size, or "Custom" for any other size.
-pub fn text_size_label(size: f32) -> Text {
-    let key = TEXT_SIZES
-        .iter()
-        .find(|(offered, _)| *offered == size)
-        .map_or("settings.appearance.text_size.custom", |(_, key)| *key);
-    Text::key(key)
-}
-
-/// The text size of `Default`, in pixels.
-pub const DEFAULT_TEXT_SIZE: f32 = 16.;
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -74,7 +52,6 @@ pub struct Settings {
     /// Theme names, as the theme registry knows them.
     pub light_theme: String,
     pub dark_theme: String,
-    pub text_size: f32,
     /// Opening a message marks it read (on the server too, through the operation queue).
     pub mark_read_on_open: bool,
     /// Closing the last window leaves the app running, syncing and sending, until it is
@@ -113,26 +90,11 @@ impl Default for Settings {
             appearance: Appearance::System,
             light_theme: DEFAULT_LIGHT.into(),
             dark_theme: DEFAULT_DARK.into(),
-            text_size: DEFAULT_TEXT_SIZE,
             mark_read_on_open: true,
             keep_running: true,
             notify_new_mail: true,
             mcp: McpSettings::default(),
         }
-    }
-}
-
-impl Settings {
-    /// The next text size up (`step` 1) or down (-1), staying within the offered sizes.
-    pub fn stepped_text_size(&self, step: isize) -> f32 {
-        let current = TEXT_SIZES
-            .iter()
-            .position(|(size, _)| *size >= self.text_size)
-            .unwrap_or(TEXT_SIZES.len() - 1);
-        let next = current
-            .saturating_add_signed(step)
-            .min(TEXT_SIZES.len() - 1);
-        TEXT_SIZES[next].0
     }
 }
 
@@ -347,16 +309,16 @@ mod tests {
     fn a_late_write_does_not_put_older_settings_back() {
         let dir = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(dir.path().to_path_buf());
-        let sized = |text_size| Settings {
-            text_size,
+        let themed = |dark_theme: &str| Settings {
+            dark_theme: dark_theme.into(),
             ..Settings::default()
         };
         // Two changes, two writes; the second runs first and writes the newest.
-        file.queue(sized(15.));
-        file.queue(sized(16.));
+        file.queue(themed("Nord"));
+        file.queue(themed("Dracula"));
         file.write_pending();
         file.write_pending();
-        assert_eq!(file.load().text_size, 16.);
+        assert_eq!(file.load().dark_theme, "Dracula");
     }
 
     #[test]
@@ -367,7 +329,6 @@ mod tests {
             language: Language::Fixed(crate::i18n::Locale::ZhHant),
             appearance: Appearance::Dark,
             dark_theme: "Nord".into(),
-            text_size: 18.,
             mark_read_on_open: false,
             mcp: McpSettings {
                 enabled: true,
@@ -440,7 +401,8 @@ mod tests {
 
     #[test]
     fn dropped_values_are_named() {
-        let (_, dropped, _) = parse(br#"{"appearance":"auto","mcp":{"port":-1},"text_size":16}"#);
+        let (_, dropped, _) =
+            parse(br#"{"appearance":"auto","mcp":{"port":-1},"keep_running":false}"#);
         assert_eq!(dropped, ["/appearance", "/mcp/port"]);
         let (_, dropped, _) = parse(br#"{"mcp":7}"#);
         assert_eq!(dropped, ["/mcp"]);
@@ -455,11 +417,11 @@ mod tests {
         // From a newer version: a setting, and one inside the MCP settings.
         std::fs::write(
             file.path(),
-            r#"{"text_size":18,"added_later":[1],"mcp":{"port":9000,"host":"::1"}}"#,
+            r#"{"dark_theme":"Nord","added_later":[1],"mcp":{"port":9000,"host":"::1"}}"#,
         )
         .unwrap();
         let mut settings = file.load();
-        settings.text_size = 14.;
+        settings.dark_theme = "Dracula".into();
         settings.mcp.enabled = true;
         file.queue(settings.clone());
         file.write_pending();
@@ -478,7 +440,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(dir.path().to_path_buf());
-        std::fs::write(file.path(), r#"{"text_size":18}"#).unwrap();
+        std::fs::write(file.path(), r#"{"dark_theme":"Nord"}"#).unwrap();
         let mode = |mode| std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(file.path(), mode(0o000)).unwrap();
         if std::fs::read(file.path()).is_ok() {
@@ -488,20 +450,6 @@ mod tests {
         file.queue(Settings::default());
         file.write_pending();
         std::fs::set_permissions(file.path(), mode(0o600)).unwrap();
-        assert_eq!(file.load().text_size, 18.);
-    }
-
-    #[test]
-    fn text_size_steps_stay_in_range() {
-        let at = |text_size| Settings {
-            text_size,
-            ..Settings::default()
-        };
-        assert_eq!(at(16.).stepped_text_size(1), 17.);
-        assert_eq!(at(16.).stepped_text_size(-1), 15.);
-        assert_eq!(at(18.).stepped_text_size(1), 18.);
-        assert_eq!(at(14.).stepped_text_size(-1), 14.);
-        // A size from a hand-edited file snaps to the offered ones.
-        assert_eq!(at(15.5).stepped_text_size(0), 16.);
+        assert_eq!(file.load().dark_theme, "Nord");
     }
 }

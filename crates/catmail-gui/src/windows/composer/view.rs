@@ -45,7 +45,6 @@ pub fn composer(
     let focus_body = *focus_body;
     let content = &draft.content;
     crate::windows::settings::follow(w);
-    crate::windows::settings::bind_keys(w, false);
     w.local::<Shared>()
         .set(Shared(Some(Rc::new(RefCell::new(Composing {
             editor: opening.editor.clone(),

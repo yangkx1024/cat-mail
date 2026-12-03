@@ -11,8 +11,7 @@ use image::ExtendedColorType;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use resvg::{tiny_skia, usvg};
 
-/// The app's icon, in its light version (`assets/app-icon/`, 512 × 512).
-const APP_ICON: &str = include_str!("../../assets/app-icon/catmail-light.svg");
+use super::APP_ICON;
 
 /// The sizes to draw it at, in pixels: the windows' at 100–200 % scaling (16–64) and the
 /// toasts' largest (96, at 300 %). Nothing shows a larger one: the file isn't the

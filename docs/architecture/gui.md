@@ -72,7 +72,7 @@ src/
   windows/         主窗口打开的窗口、对话框，和没有账户时代替它的登录页
     composer/      写信窗口：mod.rs 状态、保存发送关闭、附件、发件人、格式与图片；rich.rs 正文的编辑器；
                    quote.rs 引文；view.rs 窗口
-    settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs 各一节
+    settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs、about.rs 各一节
     login.rs       登录页（先选 Google、Microsoft 或密码）、发件身份的表单和重新登录的对话框
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
     tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
@@ -141,7 +141,6 @@ src/
     它建好之前交来的事排着队，建好后一起跑。Ctrl+C（debug 构建的控制台）。release 构建是 GUI 子系统，不开控制台窗口。
     `run_app` 之前把应用图标的 `.ico`（`catmail_frontend::system::app_icon`）交给 `AppOptions::icon`（窗口和 toast 的，见[后台运行](background.md#系统通知)）。
     打出来的包里 exe 自己带着图标（`build.rs`，见[打包](packaging.md#构建build-windowssh)），nsh 的窗口就用它，toast 仍用那个文件。
-- ⚠️ **文字大小**的设置现在不生效：nsh 只在嵌入的 `AppView` 上有 `set_font_scale`，`run_app` 不把视图交给应用。
 - **输入框失焦**：在输入框外按下时焦点离开输入框，像浏览器那样，作用于邮件的单键（E、X、L）才到得了视图。
   nsh 0.8.0 起三个平台都这样（longbridge/nsh#3846），之前 Linux 和 macOS 由外壳各用一个事件 monitor 补上（#248）。
 - **对话框开着时停掉列表的键**：nsh 的窗口键表先于对话框拿到按键，对话框打开时也不把焦点留在里面，所以
@@ -570,7 +569,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 ## 主题与设置
 
-- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、文字大小、打开即已读、远程图片缓存、MCP 服务）是这个
+- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、打开即已读、远程图片缓存、MCP 服务）是这个
   前端的偏好，存在配置目录的 `settings.json`（`CATMAIL_CONFIG_DIR` 可换），不进引擎的数据库。读写在
   `catmail_frontend::settings`：写入经临时文件替换（rename 前 fsync），在后台按顺序进行，晚到的写不会把旧设置写回去。
   读的时候逐个值解析，解析不了的值（手改的、更新的版本写的）取默认，其余保留；这样的文件在被覆盖前先复制成
@@ -585,7 +584,8 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - 设置放在 `catmail_frontend::settings::watched::Watched` 里：视图读当前值和开始跟随在同一把锁下，改设置、排队写文件、
   通知跟随者也在同一把锁下。两个窗口的线程同时改设置时，各视图按改的先后收到，最后停在最新的值上，文件写的
   也是最新的；读和跟随之间的修改不会漏掉。外壳里的 MCP 状态也用它。
-- **文字大小**：Ctrl + / Ctrl − / Ctrl 0 改设置里的值，Ctrl+, 打开设置。⚠️ 改了现在不生效（见[外壳](#外壳)）。
+- **Ctrl+,** 打开设置。没有文字大小的设置：`run_app` 不给应用调整字号（nsh 只在嵌入的 `AppView` 上有
+  `set_font_scale`），以前的设置不生效，已经去掉。
 - **主题都从终端调色板推导**（`catmail_frontend::settings::theme`）：背景、前景和 16 个 ANSI 色推导出全部颜色；内置主题
   也写成调色板。导入按内容识别 Alacritty、kitty、Ghostty、WezTerm、Windows Terminal、iTerm2、foot、Xresources、
   base16 / base24 和主题 JSON，结果写进主题目录（可手工修改，启动时读取）。主题文件的格式沿用 gpui-kit 的主题
@@ -602,6 +602,9 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   [MCP / GUI 托管](mcp.md#gui-托管)。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   确认文案在 `catmail_frontend::settings::accounts`。
+- **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
+  （`catmail_core::commit`，开发构建不问 git，只显示版本）、仓库地址（`Cargo.toml` 的 `repository`，点了在浏览器里打开）。
+  版本一行可以选中复制，报 bug 时用。
 
 ## 登录页
 
@@ -660,7 +663,7 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 
 应用里有些值抄自 nsh 的内部实现，nsh 改了不会报错，只会悄悄对不上。升级 nsh 时逐条看一遍：
 
-- nsh 给 `run_app` 的应用文字大小（引擎里的 `set_font_scale` 或等价的）以后，接上设置里的文字大小。
+- nsh 给 `run_app` 的应用文字大小（引擎里的 `set_font_scale` 或等价的）以后，可以再加文字大小的设置。
 - Windows 的 Ctrl+Q：nsh 不用应用菜单也接它（或让应用绑）以后，去掉 `win32.rs` 的 `WH_GETMESSAGE` hook。
 - Linux 的 SIGTERM 现在由 nsh 直接关窗口：nsh 让它也经过 `on_quit_request` 以后，写信窗口就能先存（见[后台运行 / 退出](background.md#退出)）。
 - nsh 的 Linux 通知在沙箱里走 portal、GNOME Shell 和 portal 的点击（`ActivateAction`）也回到应用以后，Linux 也换成

@@ -53,6 +53,7 @@ pub enum Icon {
     /// Google's "G", on its sign-in button.
     Google,
     InformationCircle,
+    InformationCircleSolid,
     Italic,
     Key,
     Link,
@@ -127,6 +128,7 @@ impl Icon {
             Icon::Cog6Tooth => Icon::Cog6ToothSolid,
             Icon::EnvelopeOpen => Icon::EnvelopeOpenSolid,
             Icon::Flag => Icon::FlagSolid,
+            Icon::InformationCircle => Icon::InformationCircleSolid,
             Icon::Sparkles => Icon::SparklesSolid,
             Icon::Star => Icon::StarSolid,
             Icon::Swatch => Icon::SwatchSolid,
@@ -167,6 +169,7 @@ impl Icon {
             Icon::FunnelSolid => hero!("solid", "funnel"),
             Icon::Google => include_str!("../assets/brands/google.svg"),
             Icon::InformationCircle => hero!("information-circle"),
+            Icon::InformationCircleSolid => hero!("solid", "information-circle"),
             Icon::Italic => hero!("italic"),
             Icon::Key => hero!("key"),
             Icon::Link => hero!("link"),
