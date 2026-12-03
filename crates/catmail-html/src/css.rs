@@ -113,6 +113,9 @@ struct Sheet<'s> {
     dark: bool,
     variables: bool,
     recolor: Option<DarkPalette>,
+    /// Inside the message's own dark styles: colors aren't moved, but what would stop
+    /// them from being moved still counts.
+    keep_colors: bool,
     /// The class of the element the rules are scoped to ([`sanitize_scoped`]).
     scope: Option<&'s str>,
 }
@@ -126,6 +129,7 @@ impl<'s> Sheet<'s> {
             dark: false,
             variables: false,
             recolor,
+            keep_colors: false,
             scope,
         }
     }
@@ -202,6 +206,7 @@ impl<'s> Sheet<'s> {
         }
         let selector = selector.css;
         let mut declarations = Declarations::new(self.recolor);
+        declarations.keep_colors = self.keep_colors;
         let _ = parser.parse_nested_block(|block| {
             declarations.parse(block);
             Ok::<_, ParseError<()>>(())
@@ -253,9 +258,9 @@ impl<'s> Sheet<'s> {
             name == "media" && query.contains("prefers-color-scheme") && query.contains("dark");
         let head = format!("@{name} {}{{", prelude.trim());
         let budget = self.budget.saturating_sub(self.out.len() + head.len() + 1);
+        let mut inner = Sheet::new(budget, self.recolor, self.scope);
         // The message's own dark styles are already for a dark page: their colors stay.
-        let recolor = self.recolor.filter(|_| !dark_query);
-        let mut inner = Sheet::new(budget, recolor, self.scope);
+        inner.keep_colors = self.keep_colors || dark_query;
         inner.rules = self.rules;
         inner.rules(block, depth + 1);
         self.rules = inner.rules;
@@ -403,6 +408,8 @@ struct Declarations {
     /// A value whose colors are moved uses a custom property.
     variables: bool,
     recolor: Option<DarkPalette>,
+    /// See [`Sheet::keep_colors`].
+    keep_colors: bool,
 }
 
 impl Declarations {
@@ -412,6 +419,7 @@ impl Declarations {
             dark: false,
             variables: false,
             recolor,
+            keep_colors: false,
         }
     }
 
@@ -423,6 +431,7 @@ impl Declarations {
                 p.expect_colon()?;
                 let mut value = Css {
                     recolor: self.recolor.and_then(|p| Some((p, Role::of(&name)?))),
+                    keep_colors: self.keep_colors,
                     ..Css::default()
                 };
                 copy_rest(p, &mut value, Context::Value).map_err(|()| ParseError::custom(()))?;
@@ -468,6 +477,8 @@ struct Css {
     last: TokenSerializationType,
     /// Moves the colors written, as used in the value of the property being written.
     recolor: Option<(DarkPalette, Role)>,
+    /// See [`Sheet::keep_colors`]: `recolor` only says the value takes colors.
+    keep_colors: bool,
     /// It recolors, and wrote a `var()`.
     variables: bool,
 }
@@ -531,6 +542,7 @@ fn copy<'i>(
 fn copy_rest(parser: &mut Parser<'_>, out: &mut Css, context: Context) -> Result<(), ()> {
     loop {
         if let Some((palette, role)) = out.recolor
+            && !out.keep_colors
             && let Ok(color) = parser.try_parse(parse_color)
         {
             out.color(palette.recolor(color, role))?;
@@ -834,6 +846,13 @@ mod tests {
             ),
             "@media screen{@media (prefers-color-scheme: dark){.a{color:#eee;}}}\
              @media (prefers-color-scheme: dark){@media (max-width:600px){.b{color:#eee;}}}"
+        );
+        // Colors from variables there still can't be moved, nor the rest around them.
+        assert!(
+            recolored_sheet(
+                ":root{--bg:white}@media (prefers-color-scheme: dark){.a{background:var(--bg)}}"
+            )
+            .colors_from_variables
         );
         // Light styles are moved like any.
         assert_eq!(

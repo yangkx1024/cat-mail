@@ -490,6 +490,14 @@ mod tests {
         let dark = recolor_html(&scheme).unwrap();
         assert!(dark.contains("color-scheme:light dark"), "{dark}");
         assert!(!dark.contains("#141414"), "{dark}");
+        // Its dark styles taking colors from variables, it is shown as written: moving
+        // the text around them could leave it light on the white they keep.
+        let custom = sanitize_html(
+            r#"<style>:root{--bg:white}@media (prefers-color-scheme: dark){.a{background:var(--bg)}}</style><p class=a style="color:black">x</p>"#,
+        );
+        let (html, dark) = clean_for(&custom, &|| None, Some(PALETTE));
+        assert!(dark);
+        assert_eq!(html, custom);
     }
 
     #[test]
