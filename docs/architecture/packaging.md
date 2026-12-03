@@ -437,5 +437,5 @@ Google 的受限权限审核要求首页和隐私政策放在已验证的域名�
 - **给搜索引擎和链接预览的**：
   - 各语言首页在 frontmatter 的 `head` 里写自己的 `<title>`：Starlight 的标题是“页面标题 | 站名”，首页就成了 `catmail | catmail`。
   - `src/routeData.ts`（Starlight 的 `routeMiddleware`）给每页加分享图：取该语言首页截图的上方，用 `getImage` 裁成 1200×630，截图换了就跟着换，不另存图片。在首页上它还把 `og:title` 换成首页的标题，并加上 `SoftwareApplication` 的结构化数据。
-  - `public/robots.txt` 指向站点地图。Cloudflare 托管的 robots.txt 只是一段说明，会加在它前面。
+  - `public/robots.txt` 指向站点地图。没有它时，Cloudflare 提供的是它托管的那份：只有一段内容信号的说明，全是注释。
 - 下载页只链接 `releases/latest`，不显示版本号：最新版本在 GitHub 上看（#448 第 3 步决定不做）。
