@@ -1,0 +1,213 @@
+---
+import { Image } from 'astro:assets';
+import lightLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-light.svg';
+import darkLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-dark.svg';
+import AppPreview from './AppPreview.astro';
+
+const { entry } = Astro.locals.starlightRoute;
+const { title = entry.data.title, tagline, actions = [] } = entry.data.hero || {};
+// The line above the title and the highlights below the buttons: the home page's `landing`.
+const { eyebrow, highlights = [] } = entry.data.landing ?? {};
+---
+
+<section class="cm-hero">
+	<div class="cm-hero-inner">
+		<div class="cm-hero-icon-wrap">
+			<Image
+				src={lightLogo}
+				alt=""
+				width={72}
+				height={72}
+				loading="eager"
+				class="cm-hero-icon dark:sl-hidden"
+			/>
+			<Image
+				src={darkLogo}
+				alt=""
+				width={72}
+				height={72}
+				loading="eager"
+				class="cm-hero-icon light:sl-hidden"
+			/>
+		</div>
+
+		{eyebrow && <p class="cm-eyebrow">{eyebrow}</p>}
+
+		<h1 id="_top" data-page-title class="cm-hero-title" set:html={title} />
+
+		{tagline && <p class="cm-hero-tagline" set:html={tagline} />}
+
+		{
+			actions.length > 0 && (
+				<div class="cm-hero-actions">
+					{actions.map(({ link: href, text, variant }) => {
+						const isPrimary = !variant || variant === 'primary';
+						const isExternal = href.startsWith('http');
+						return (
+							<a
+								href={href}
+								class:list={['cm-btn', isPrimary ? 'cm-btn-primary' : 'cm-btn-secondary']}
+								target={isExternal ? '_blank' : undefined}
+								rel={isExternal ? 'noopener noreferrer' : undefined}
+							>
+								<span>{text}</span>
+								{isPrimary ? (
+									<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+								) : isExternal ? (
+									<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+								) : null}
+							</a>
+						);
+					})}
+				</div>
+			)
+		}
+
+		{
+			highlights.length > 0 && (
+				<ul class="cm-spec-strip" aria-label={Astro.locals.t('cm.hero.highlights')}>
+					{highlights.map((item) => <li>{item}</li>)}
+				</ul>
+			)
+		}
+	</div>
+
+	<AppPreview />
+</section>
+
+<style>
+	.cm-hero {
+		padding-top: clamp(2.5rem, 6vw, 4.75rem);
+		padding-bottom: 1.5rem;
+		text-align: center;
+	}
+
+	.cm-hero-inner {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		max-width: 48rem;
+		margin-inline: auto;
+	}
+
+	.cm-hero-icon-wrap {
+		margin-bottom: 1.25rem;
+	}
+
+	.cm-hero-icon {
+		width: 68px;
+		height: 68px;
+		border-radius: 17px;
+		box-shadow: 0 8px 24px rgba(42, 33, 24, 0.14);
+	}
+
+	:global(:root:not([data-theme='light'])) .cm-hero-icon {
+		box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+	}
+
+	.cm-eyebrow {
+		margin: 0 0 0.9rem;
+		padding: 0.28rem 0.78rem;
+		border-radius: 999px;
+		border: 1px solid var(--cm-border);
+		background: var(--cm-surface);
+		font-size: 0.8125rem;
+		font-weight: 500;
+		color: var(--cm-ink-muted);
+		letter-spacing: 0.01em;
+	}
+
+	.cm-hero-title {
+		margin: 0;
+		font-size: clamp(2.25rem, 5.2vw, 3.65rem);
+		line-height: 1.08;
+		font-weight: 700;
+		letter-spacing: -0.032em;
+		color: var(--sl-color-white);
+		text-wrap: balance;
+	}
+
+	.cm-hero-tagline {
+		margin: 1.15rem 0 0;
+		max-width: 54ch;
+		font-size: clamp(1rem, 1.5vw, 1.15rem);
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+		text-wrap: balance;
+	}
+
+	.cm-hero-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 0.75rem;
+		margin-top: 1.85rem;
+	}
+
+	.cm-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.72rem 1.35rem;
+		border-radius: 10px;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		text-decoration: none;
+		transition: transform 0.15s ease, background-color 0.15s ease, border-color 0.15s ease,
+			box-shadow 0.15s ease;
+	}
+
+	.cm-btn:active {
+		transform: translateY(1px);
+	}
+
+	.cm-btn-primary {
+		background: var(--cm-accent);
+		color: var(--sl-color-text-invert);
+		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 6px 18px rgba(194, 86, 41, 0.24);
+	}
+
+	.cm-btn-primary:hover {
+		background: var(--cm-accent-hover);
+		color: var(--sl-color-text-invert);
+	}
+
+	.cm-btn-secondary {
+		background: var(--cm-surface);
+		color: var(--sl-color-white);
+		border: 1px solid var(--cm-border-strong);
+	}
+
+	.cm-btn-secondary:hover {
+		border-color: var(--cm-accent-border);
+		background: var(--cm-surface-elevated);
+		color: var(--sl-color-white);
+	}
+
+	.cm-spec-strip {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 0.45rem 1.35rem;
+		list-style: none;
+		margin: 1.65rem 0 0;
+		padding: 0;
+		font-size: 0.8125rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.cm-spec-strip li {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.cm-spec-strip li::before {
+		content: '';
+		width: 4px;
+		height: 4px;
+		border-radius: 999px;
+		background: var(--cm-accent);
+		opacity: 0.75;
+	}
+</style>

@@ -82,6 +82,12 @@
             inherit (default) RUST_SRC_PATH LD_LIBRARY_PATH;
             env = linkWithMold;
           };
+
+          # The project website (website/): Node for Astro and wrangler. Its own shell, as
+          # it shares nothing with the Rust build. The version website.yml sets up.
+          website = pkgs.mkShell {
+            packages = [ pkgs.nodejs_24 ];
+          };
         }
       );
 

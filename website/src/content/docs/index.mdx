@@ -1,0 +1,87 @@
+---
+title: catmail
+description: Fast, private email on Linux, macOS and Windows. Your mail stays on your device, with a command line and AI assistant support built in.
+template: splash
+hero:
+  title: Fast, native email<br />that stays yours.
+  tagline: A lightweight email app for Linux, macOS and Windows. Your mail lives on your device, works offline, and comes with a command line and AI assistant support.
+  actions:
+    - text: Download
+      link: /download/
+      variant: primary
+    - text: Source on GitHub
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · Open source
+  highlights:
+    - No Electron
+    - Works offline
+    - No tracking
+    - Free & open source
+  features:
+    kicker: Why catmail
+    title: Simple, fast, and private.
+    items:
+      - icon: native
+        title: Light on your computer
+        body: Built with each system's own native interface instead of a bundled web browser. Close the window and it keeps checking mail in the background using barely any memory.
+      - icon: local
+        title: Works offline
+        body: Your mail is saved right on your device. Read, search and organize without internet; changes sync when you're back online. Full-text search works in English, Chinese, Japanese and Korean.
+      - icon: privacy
+        title: Private by default
+        body: Passwords stay in your system's keychain. Emails open without running scripts or loading remote images unless you ask. No catmail servers, no accounts, no tracking.
+      - icon: accounts
+        title: Works with your accounts
+        body: Sign in with Google or Microsoft in your browser, or connect any IMAP and SMTP account with a password. Gmail labels work just like you expect.
+      - icon: cli
+        title: Full command line
+        body: Prefer the terminal or writing scripts? Every action is available in the catmail command too, with JSON output when you need it.
+      - icon: mcp
+        title: Connect AI assistants
+        body: Let an AI assistant read, organize or draft mail on your computer. Off by default, limited to the accounts and actions you allow, and by default asks before sending.
+  modes:
+    kicker: More than a desktop app
+    title: Use the app, the terminal, or an AI assistant
+    description: They all work on the same local mail store — switch between them or automate your inbox however you like.
+    cli:
+      title: Command line
+      body: Check, search, reply and organize mail straight from your terminal or scripts.
+    mcp:
+      title: AI assistants (MCP)
+      body: Off until you turn it on, and runs only on your own device. You choose which accounts an assistant can touch and what it's allowed to do.
+      badge: Local MCP
+      rows:
+        - label: Runs on
+          value: This device only (127.0.0.1)
+        - label: By default
+          value: Off until you turn it on
+        - label: Permissions
+          value: Read, organize, draft, or send
+        - label: Before sending
+          value: Asks you, unless you allow otherwise
+  get:
+    title: Get catmail
+    description: Available for Linux, macOS and Windows, with updates from within the app.
+    platforms:
+      - name: Linux
+        detail: Flatpak · Intel & ARM
+        link: /install/linux/
+      - name: macOS
+        detail: Apple silicon · macOS 12+
+        link: /install/macos/
+      - name: Windows
+        detail: Installer · Windows 10+
+        link: /install/windows/
+    primary:
+      text: Download
+      link: /download/
+    secondary:
+      text: Getting started
+      link: /guides/getting-started/
+---
+
+import Landing from '../../components/Landing.astro';
+
+<Landing />

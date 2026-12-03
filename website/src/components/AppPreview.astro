@@ -1,0 +1,76 @@
+---
+import { Image } from 'astro:assets';
+import enLight from '../assets/screenshots/preview-en-light.png';
+import enDark from '../assets/screenshots/preview-en-dark.png';
+import zhCnLight from '../assets/screenshots/preview-zh-light.png';
+import zhCnDark from '../assets/screenshots/preview-zh-dark.png';
+import zhTwLight from '../assets/screenshots/preview-zh-tw-light.png';
+import zhTwDark from '../assets/screenshots/preview-zh-tw-dark.png';
+import jaLight from '../assets/screenshots/preview-ja-light.png';
+import jaDark from '../assets/screenshots/preview-ja-dark.png';
+
+// The app in the page's language, by Starlight's locale (`root` is English).
+const shots = {
+	root: { light: enLight, dark: enDark },
+	'zh-cn': { light: zhCnLight, dark: zhCnDark },
+	'zh-tw': { light: zhTwLight, dark: zhTwDark },
+	ja: { light: jaLight, dark: jaDark },
+}[Astro.locals.starlightRoute.locale ?? 'root'];
+if (!shots) throw new Error(`no screenshots for ${Astro.locals.starlightRoute.locale}`);
+const alt = Astro.locals.t('cm.preview.alt');
+---
+
+<!-- Lazy, so the browser fetches only the one the theme shows: a hidden lazy image never loads. -->
+<figure class="cm-shot-wrap">
+	<div class="cm-shot-frame">
+		<Image
+			src={shots.light}
+			alt={alt}
+			widths={[960, 1440, 2360]}
+			sizes="(max-width: 72rem) calc(100vw - 2rem), 1152px"
+			format="webp"
+			quality={90}
+			loading="lazy"
+			class="cm-shot-img cm-shot-light"
+		/>
+		<Image
+			src={shots.dark}
+			alt={alt}
+			widths={[960, 1440, 2360]}
+			sizes="(max-width: 72rem) calc(100vw - 2rem), 1152px"
+			format="webp"
+			quality={90}
+			loading="lazy"
+			class="cm-shot-img cm-shot-dark"
+		/>
+	</div>
+</figure>
+
+<style>
+	.cm-shot-wrap {
+		margin: 2.75rem auto 0;
+		padding: 0;
+	}
+
+	.cm-shot-frame {
+		border-radius: 14px;
+		overflow: hidden;
+		border: 1px solid var(--cm-border);
+		background: var(--cm-surface);
+		box-shadow: var(--cm-shadow-window);
+	}
+
+	.cm-shot-img {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+
+	:global(:root[data-theme='light']) .cm-shot-dark {
+		display: none;
+	}
+
+	:global(:root:not([data-theme='light'])) .cm-shot-light {
+		display: none;
+	}
+</style>

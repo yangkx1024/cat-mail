@@ -1,0 +1,544 @@
+---
+// The home page below the hero. Its copy is the page's `landing` frontmatter (see
+// content.config.ts), so each language's text lives in its own index.mdx.
+const { landing } = Astro.locals.starlightRoute.entry.data;
+if (!landing) throw new Error('<Landing /> needs `landing` in the page frontmatter');
+const { features, modes, get } = landing;
+---
+
+<div class="cm-landing not-content">
+	<!-- Core Features -->
+	<section class="cm-section">
+		<div class="cm-section-head">
+			<p class="cm-kicker">{features.kicker}</p>
+			<h2 class="cm-section-title">{features.title}</h2>
+		</div>
+
+		<div class="cm-feature-grid">
+			{
+				features.items.map((f) => (
+					<div class="cm-feature-card">
+						<div class="cm-icon-badge" aria-hidden="true">
+							{f.icon === 'native' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="12" x="3" y="4" rx="2"/><line x1="2" x2="22" y1="20" y2="20"/></svg>
+							)}
+							{f.icon === 'local' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+							)}
+							{f.icon === 'privacy' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+							)}
+							{f.icon === 'accounts' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+							)}
+							{f.icon === 'cli' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+							)}
+							{f.icon === 'mcp' && (
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m6.8 15-3.5 2"/><path d="m20.7 7-3.5 2"/><path d="M6.8 9 3.3 7"/><path d="m20.7 17-3.5-2"/><path d="M12 18v4"/><circle cx="12" cy="12" r="4"/></svg>
+							)}
+						</div>
+						<h3>{f.title}</h3>
+						<p>{f.body}</p>
+					</div>
+				))
+			}
+		</div>
+	</section>
+
+	<!-- CLI & MCP Dual Showcase -->
+	<section class="cm-section">
+		<div class="cm-section-head">
+			<p class="cm-kicker">{modes.kicker}</p>
+			<h2 class="cm-section-title">{modes.title}</h2>
+			<p class="cm-section-desc">{modes.description}</p>
+		</div>
+
+		<div class="cm-dual-grid">
+			<!-- CLI card -->
+			<div class="cm-panel">
+				<div class="cm-panel-head">
+					<h3>{modes.cli.title}</h3>
+					<p>{modes.cli.body}</p>
+				</div>
+				<div class="cm-terminal" aria-hidden="true">
+					<div class="cm-term-bar">
+						<span></span><span></span><span></span>
+						<span class="cm-term-label">zsh</span>
+					</div>
+					<pre><code><span class="t-prompt">$</span> catmail ls INBOX --only unread -n 2
+<span class="t-dim">ID       DATE              FROM      SUBJECT
+42  *    2026-12-03 10:42  Lin Chen  Release checklist
+41  *    2026-12-03 09:18  GitHub    PR #449 merged</span>
+
+<span class="t-prompt">$</span> catmail search from:lin checklist --json
+<span class="t-accent">&#123;"messages":[&#123;"id":42,"subject":"Release checklist",…&#125;]&#125;</span>
+
+<span class="t-prompt">$</span> catmail reply 42 --body <span class="t-str">"Looks good, ship it!"</span> --send</code></pre>
+				</div>
+			</div>
+
+			<!-- MCP card -->
+			<div class="cm-panel">
+				<div class="cm-panel-head">
+					<h3>{modes.mcp.title}</h3>
+					<p>{modes.mcp.body}</p>
+				</div>
+				<div class="cm-mcp-card">
+					<div class="cm-mcp-header">
+						<span class="cm-mcp-status">
+							<span class="cm-status-dot"></span>
+							{modes.mcp.badge}
+						</span>
+						<code class="cm-mcp-cmd">catmail serve</code>
+					</div>
+					<dl class="cm-mcp-list">
+						{
+							modes.mcp.rows.map((row) => (
+								<div class="cm-mcp-row">
+									<dt>{row.label}</dt>
+									<dd>{row.value}</dd>
+								</div>
+							))
+						}
+					</dl>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<!-- Download CTA Band -->
+	<section class="cm-cta-band">
+		<div class="cm-cta-top">
+			<h2>{get.title}</h2>
+			<p>{get.description}</p>
+		</div>
+
+		<div class="cm-platform-grid">
+			{
+				get.platforms.map((p) => (
+					<a href={p.link} class="cm-platform-card cm-card-link">
+						<div class="cm-platform-name">
+							<span>{p.name}</span>
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+						</div>
+						<span class="cm-platform-detail">{p.detail}</span>
+					</a>
+				))
+			}
+		</div>
+
+		<div class="cm-cta-actions">
+			<a href={get.primary.link} class="cm-btn cm-btn-primary">
+				{get.primary.text}
+				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+			</a>
+			<a href={get.secondary.link} class="cm-btn cm-btn-secondary">
+				{get.secondary.text}
+			</a>
+		</div>
+	</section>
+</div>
+
+<style>
+	.cm-landing {
+		display: flex;
+		flex-direction: column;
+		gap: 5.25rem;
+		margin-top: 4.5rem;
+	}
+
+	.cm-section-head {
+		max-width: 42rem;
+		margin-bottom: 2.25rem;
+	}
+
+	.cm-kicker {
+		margin: 0 0 0.5rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-section-title {
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		font-size: clamp(1.65rem, 3vw, 2.25rem) !important;
+		line-height: 1.18 !important;
+		font-weight: 700 !important;
+		letter-spacing: -0.028em;
+		color: var(--sl-color-white);
+	}
+
+	.cm-section-desc {
+		margin: 0.85rem 0 0 !important;
+		font-size: 1rem;
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+	}
+
+	/* Feature Grid */
+	.cm-feature-grid {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 1.15rem;
+	}
+
+	@media (max-width: 60rem) {
+		.cm-feature-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+
+	@media (max-width: 38rem) {
+		.cm-feature-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.cm-feature-card {
+		display: flex;
+		flex-direction: column;
+		padding: 1.5rem;
+		border-radius: var(--cm-radius-lg);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		box-shadow: var(--cm-shadow-card);
+		transition: border-color 0.18s ease, transform 0.18s ease;
+	}
+
+	.cm-feature-card:hover {
+		border-color: var(--cm-accent-border);
+		transform: translateY(-2px);
+	}
+
+	.cm-icon-badge {
+		width: 40px;
+		height: 40px;
+		border-radius: 10px;
+		display: grid;
+		place-items: center;
+		background: var(--cm-accent-soft);
+		color: var(--sl-color-text-accent);
+		margin-bottom: 1.1rem;
+	}
+
+	.cm-feature-card h3 {
+		margin: 0 0 0.55rem !important;
+		font-size: 1.075rem !important;
+		font-weight: 650 !important;
+		letter-spacing: -0.015em;
+		color: var(--sl-color-white);
+	}
+
+	.cm-feature-card p {
+		margin: 0 !important;
+		font-size: 0.9125rem;
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+	}
+
+	/* Dual showcase */
+	.cm-dual-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.25rem;
+	}
+
+	@media (max-width: 54rem) {
+		.cm-dual-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.cm-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 1.25rem;
+		padding: 1.65rem;
+		border-radius: var(--cm-radius-lg);
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		box-shadow: var(--cm-shadow-card);
+	}
+
+	.cm-panel-head h3 {
+		margin: 0 0 0.45rem !important;
+		font-size: 1.15rem !important;
+		font-weight: 650 !important;
+		color: var(--sl-color-white);
+	}
+
+	.cm-panel-head p {
+		margin: 0 !important;
+		font-size: 0.9125rem;
+		line-height: 1.65;
+		color: var(--cm-ink-muted);
+	}
+
+	/* Terminal frame — always dark deep pine for crisp contrast */
+	.cm-terminal {
+		margin-top: auto;
+		border-radius: var(--cm-radius-md);
+		background: #141c1a;
+		border: 1px solid #263430;
+		overflow: hidden;
+		color: #e6ebe8;
+	}
+
+	.cm-term-bar {
+		display: flex;
+		align-items: center;
+		gap: 0.38rem;
+		padding: 0.55rem 0.85rem;
+		background: #1b2523;
+		border-bottom: 1px solid #263430;
+	}
+
+	.cm-term-bar span:not(.cm-term-label) {
+		width: 9px;
+		height: 9px;
+		border-radius: 999px;
+		background: #384a45;
+	}
+
+	.cm-term-label {
+		margin-inline-start: auto;
+		font-family: var(--sl-font-mono);
+		font-size: 11px;
+		color: #7e928b;
+	}
+
+	.cm-terminal pre {
+		margin: 0 !important;
+		padding: 0.95rem 1rem !important;
+		background: transparent !important;
+		border: none !important;
+		overflow-x: auto;
+		font-family: var(--sl-font-mono);
+		font-size: 12.25px;
+		line-height: 1.65;
+	}
+
+	.cm-terminal code {
+		background: transparent !important;
+		border: none !important;
+		padding: 0 !important;
+		color: #e6ebe8;
+	}
+
+	.t-prompt {
+		color: #e5865a;
+		font-weight: 600;
+	}
+
+	.t-dim {
+		color: #93a7a0;
+	}
+
+	.t-accent {
+		color: #8fd1b5;
+	}
+
+	.t-str {
+		color: #f2c091;
+	}
+
+	/* MCP specification box */
+	.cm-mcp-card {
+		margin-top: auto;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		overflow: hidden;
+	}
+
+	.cm-mcp-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.65rem 0.95rem;
+		background: var(--cm-surface-elevated);
+		border-bottom: 1px solid var(--cm-border);
+		font-size: 12px;
+	}
+
+	.cm-mcp-status {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+
+	.cm-status-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 999px;
+		background: var(--cm-accent);
+	}
+
+	.cm-mcp-cmd {
+		font-family: var(--sl-font-mono);
+		font-size: 11.5px;
+		padding: 0.14rem 0.48rem;
+		border-radius: 6px;
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-mcp-list {
+		margin: 0;
+		padding: 0.25rem 0;
+	}
+
+	.cm-mcp-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 1rem;
+		padding: 0.65rem 0.95rem;
+		font-size: 0.85rem;
+	}
+
+	.cm-mcp-row + .cm-mcp-row {
+		border-top: 1px solid var(--sl-color-hairline);
+	}
+
+	.cm-mcp-row dt {
+		color: var(--cm-ink-muted);
+		font-weight: 500;
+		flex-shrink: 0;
+	}
+
+	.cm-mcp-row dd {
+		margin: 0;
+		font-size: 0.85rem;
+		color: var(--sl-color-white);
+		text-align: end;
+	}
+
+	/* CTA Band */
+	.cm-cta-band {
+		padding: clamp(1.75rem, 4vw, 3rem);
+		border-radius: 20px;
+		background: var(--cm-surface);
+		border: 1px solid var(--cm-border);
+		box-shadow: var(--cm-shadow-card);
+		display: flex;
+		flex-direction: column;
+		gap: 1.75rem;
+		text-align: center;
+	}
+
+	.cm-cta-top h2 {
+		margin: 0 !important;
+		padding: 0 !important;
+		border: none !important;
+		font-size: clamp(1.5rem, 2.8vw, 2rem) !important;
+		font-weight: 700 !important;
+		letter-spacing: -0.025em;
+		color: var(--sl-color-white);
+	}
+
+	.cm-cta-top p {
+		margin: 0.6rem auto 0 !important;
+		max-width: 48ch;
+		font-size: 0.975rem;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-platform-grid {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 0.85rem;
+		text-align: start;
+	}
+
+	@media (max-width: 48rem) {
+		.cm-platform-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.cm-platform-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		padding: 1.05rem 1.15rem;
+		border-radius: var(--cm-radius-md);
+		background: var(--cm-surface-subtle);
+		border: 1px solid var(--cm-border);
+		text-decoration: none;
+		transition: border-color 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
+	}
+
+	.cm-platform-card:hover {
+		border-color: var(--cm-accent-border);
+		background: var(--cm-surface-elevated);
+		transform: translateY(-1px);
+	}
+
+	.cm-platform-name {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: 0.975rem;
+		font-weight: 650;
+		color: var(--sl-color-white);
+	}
+
+	.cm-platform-name svg {
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-platform-detail {
+		font-size: 0.8125rem;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-cta-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 0.75rem;
+	}
+
+	.cm-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.7rem 1.3rem;
+		border-radius: 10px;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		text-decoration: none;
+		transition: background-color 0.15s ease, border-color 0.15s ease;
+	}
+
+	.cm-btn-primary {
+		background: var(--cm-accent);
+		color: var(--sl-color-text-invert);
+	}
+
+	.cm-btn-primary:hover {
+		background: var(--cm-accent-hover);
+		color: var(--sl-color-text-invert);
+	}
+
+	.cm-btn-secondary {
+		background: var(--cm-surface-subtle);
+		color: var(--sl-color-white);
+		border: 1px solid var(--cm-border-strong);
+	}
+
+	.cm-btn-secondary:hover {
+		border-color: var(--cm-accent-border);
+		color: var(--sl-color-white);
+	}
+</style>

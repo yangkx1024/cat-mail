@@ -1,0 +1,50 @@
+---
+title: 下載
+description: 下載 Linux、macOS 與 Windows 版的 catmail。
+downloads:
+  intro: 所有安裝包都在 GitHub Releases 上（附 SHA256SUMS 校驗檔），裝好後有新版本會提示你，在應用程式內就能更新。
+  releases: 前往 GitHub Releases
+  fromReleases: 前往 Releases 下載
+  platforms:
+    - id: linux
+      name: Linux
+      badge: x86_64 · ARM64
+      summary: 透過 Flatpak 安裝，可用 Flatpak 或在應用程式內更新，內建命令列工具。
+      command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+      cli:
+        label: 獨立命令列：
+        file: catmail-<版本>-<架構>-linux.tar.gz
+      guide:
+        text: 查看 Linux 安裝說明
+        link: /zh-tw/install/linux/
+    - id: macos
+      name: macOS
+      badge: Apple 晶片 · macOS 12+
+      summary: 已通過 Apple 簽章與公證，拖進「應用程式」即可，在應用程式內更新。
+      file: catmail-<版本>-aarch64.dmg
+      cli:
+        label: 命令列：
+        file: catmail-<版本>-aarch64-macos.tar.gz
+      guide:
+        text: 查看 macOS 安裝說明
+        link: /zh-tw/install/macos/
+    - id: windows
+      name: Windows
+      badge: x64 · ARM64 · Windows 10+
+      summary: 直接安裝至目前使用者，不需管理員權限，在應用程式內更新。
+      file: catmail-<版本>-x86_64-setup.exe / aarch64-setup.exe
+      cli:
+        label: 命令列：
+        file: catmail-<版本>-<架構>-windows.zip
+      guide:
+        text: 查看 Windows 安裝說明
+        link: /zh-tw/install/windows/
+---
+
+import DownloadCards from '../../../components/DownloadCards.astro';
+
+<DownloadCards />
+
+## 原始碼
+
+catmail 是開源軟體，依 Apache 2.0 或 MIT 授權任選其一。自行建置請參閱 [README](https://github.com/yangkx1024/cat-mail#构建)。

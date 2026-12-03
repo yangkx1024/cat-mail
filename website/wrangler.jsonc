@@ -1,0 +1,13 @@
+// The site as a Worker with static assets only. No routes here: they're set by hand, so a
+// deploy can't touch the update feeds' paths (docs/architecture/packaging.md, "网站").
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "catmail-website",
+	"compatibility_date": "2026-12-01",
+	"assets": {
+		"directory": "./dist",
+		"not_found_handling": "404-page"
+	},
+	// A preview address on workers.dev, to check a deploy before the routes point at it.
+	"workers_dev": true
+}

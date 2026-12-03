@@ -1,0 +1,87 @@
+---
+title: catmail
+description: 輕快、順手的跨平台信箱，支援 Linux、macOS 與 Windows。郵件直接存在你的電腦上，離線也能讀能搜，內建命令列與 AI 助手串接。
+template: splash
+hero:
+  title: 輕快、順手，<br />只屬於你的信箱
+  tagline: 支援 Linux、macOS 與 Windows 的輕量郵件應用。郵件直接存在你自己的電腦上，離線也能讀能搜，還內建命令列與 AI 助手串接。
+  actions:
+    - text: 下載 catmail
+      link: /zh-tw/download/
+      variant: primary
+    - text: GitHub 原始碼
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · 開源免費
+  highlights:
+    - 非套殼網頁
+    - 離線也能用
+    - 無追蹤、無廣告
+    - 開源免費
+  features:
+    kicker: 為什麼選擇 catmail
+    title: 快、省心、不打擾
+    items:
+      - icon: native
+        title: 輕快、不佔記憶體
+        body: 直接使用各系統內建的原生介面，不是套殼瀏覽器。關掉視窗後留在背景安靜收信，只佔很少記憶體。
+      - icon: local
+        title: 離線也能讀、能搜
+        body: 郵件直接儲存在你自己的電腦上。沒網路時照樣看信、搜尋、整理，連上網後自動同步；中文、日文、韓文內文都能直接搜。
+      - icon: privacy
+        title: 預設保護隱私
+        body: 密碼只存在系統內建的鑰匙圈或認證管理員中。看信不執行指令碼，遠端圖片預設不載入、點一下才顯示。沒有中繼伺服器，也不蒐集資料。
+      - icon: accounts
+        title: 支援常見信箱
+        body: Google 與 Microsoft 信箱可在瀏覽器直接登入，其他 IMAP / SMTP 信箱填密碼就能用。Gmail 的標籤原樣保留。
+      - icon: cli
+        title: 內建命令列工具
+        body: 習慣在終端機操作或寫自動腳本？收信、搜尋、寄信和整理都能用 catmail 指令完成，並支援 JSON 輸出。
+      - icon: mcp
+        title: 安心串接 AI 助手
+        body: 可將本機信箱透過 MCP 接給 AI 助手讀信、整理或寫草稿。預設關閉，由你決定它能碰哪些帳號、能做什麼，寄出前預設先請你確認。
+  modes:
+    kicker: 不只是桌面應用
+    title: 滑鼠操作、命令列、AI 助手，全都支援
+    description: 桌面版、命令列與 AI 助手共用同一份本機郵件，怎麼順手就怎麼用。
+    cli:
+      title: 命令列
+      body: 在終端機裡就能查信、搜尋、回覆與封存，也方便整合進你的腳本。
+    mcp:
+      title: AI 助手串接（MCP）
+      body: 預設關閉，開啟後也只在本機執行。每把權杖都能限定帳號與權限，寄信前預設逐封請你確認。
+      badge: 本機 MCP
+      rows:
+        - label: 執行範圍
+          value: 僅限本機（127.0.0.1）
+        - label: 預設狀態
+          value: 關閉，手動開啟後才生效
+        - label: 權限控制
+          value: 唯讀 / 整理 / 寫草稿 / 寄信
+        - label: 寄信確認
+          value: 預設每封寄出前先請你確認
+  get:
+    title: 下載 catmail
+    description: 支援 Linux、macOS 與 Windows，裝好後可在應用程式內更新。
+    platforms:
+      - name: Linux
+        detail: Flatpak · 支援 x86_64 與 ARM
+        link: /zh-tw/install/linux/
+      - name: macOS
+        detail: Apple 晶片 · macOS 12 以上
+        link: /zh-tw/install/macos/
+      - name: Windows
+        detail: 安裝程式 · Windows 10 以上
+        link: /zh-tw/install/windows/
+    primary:
+      text: 前往下載
+      link: /zh-tw/download/
+    secondary:
+      text: 快速上手
+      link: /zh-tw/guides/getting-started/
+---
+
+import Landing from '../../../components/Landing.astro';
+
+<Landing />

@@ -1,0 +1,87 @@
+---
+title: catmail
+description: 轻快、顺手的跨平台邮箱客户端，支持 Linux、macOS 和 Windows。邮件直接存在你的电脑上，断网也能读能搜，自带命令行和 AI 助手接入。
+template: splash
+hero:
+  title: 轻快、顺手，<br />只属于你的邮箱
+  tagline: 支持 Linux、macOS 和 Windows 的轻量邮件应用。邮件直接存在你自己的电脑上，断网也能读能搜，还自带命令行与 AI 助手接入。
+  actions:
+    - text: 下载 catmail
+      link: /zh-cn/download/
+      variant: primary
+    - text: GitHub 源码
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · 开源免费
+  highlights:
+    - 非套壳网页
+    - 断网也能用
+    - 无追踪、无广告
+    - 开源免费
+  features:
+    kicker: 为什么用 catmail
+    title: 快、省心、不打扰
+    items:
+      - icon: native
+        title: 轻快、不占内存
+        body: 直接使用各系统自带的原生界面，不是套壳浏览器。关掉窗口后留在后台安静收信，只占很少内存。
+      - icon: local
+        title: 断网也能读、能搜
+        body: 邮件直接保存在你自己的电脑上。没网时照样看信、搜索、整理，连上网后自动同步；中文、日文、韩文正文都能直接搜。
+      - icon: privacy
+        title: 默认保护隐私
+        body: 密码只放在系统自带的钥匙串或凭据管理器里。看信不运行脚本，远程图片默认不加载、点一下才显示。没有中间服务器，也不收集数据。
+      - icon: accounts
+        title: 支持常见邮箱
+        body: Google 和 Microsoft 邮箱可在浏览器里直接登录，其他 IMAP / SMTP 邮箱填密码就能用。Gmail 的标签原样保留。
+      - icon: cli
+        title: 自带命令行
+        body: 习惯在终端里操作或写自动脚本？收信、搜信、发信和整理都能用 catmail 命令完成，也支持 JSON 输出。
+      - icon: mcp
+        title: 安心接入 AI 助手
+        body: 支持把本机邮箱接给 AI 助手读信、整理或写草稿。默认关闭，你可以限定它能看哪些邮箱、能做什么，发信前默认先问你。
+  modes:
+    kicker: 不止是桌面应用
+    title: 点鼠标、敲命令、交给 AI，全都可以
+    description: 桌面端、命令行和 AI 助手共用同一份本地邮件，按你顺手的方式来用就好。
+    cli:
+      title: 命令行
+      body: 在终端里直接查信、搜信、回复和归档，也方便接进你自己的脚本。
+    mcp:
+      title: AI 助手接入（MCP）
+      body: 默认关闭，开启后也只在本机运行。每把令牌都能限定账户和权限，发信前默认逐封给你确认。
+      badge: 本机 MCP
+      rows:
+        - label: 运行范围
+          value: 仅限本机（127.0.0.1）
+        - label: 默认状态
+          value: 关闭，手动开启后才生效
+        - label: 权限控制
+          value: 只读 / 整理 / 写草稿 / 发信
+        - label: 发信确认
+          value: 默认每封发出前先问你
+  get:
+    title: 下载 catmail
+    description: 支持 Linux、macOS 和 Windows，装好后可在应用内更新。
+    platforms:
+      - name: Linux
+        detail: Flatpak · 支持 x86_64 与 ARM
+        link: /zh-cn/install/linux/
+      - name: macOS
+        detail: Apple 芯片 · macOS 12 及以上
+        link: /zh-cn/install/macos/
+      - name: Windows
+        detail: 安装程序 · Windows 10 及以上
+        link: /zh-cn/install/windows/
+    primary:
+      text: 前往下载
+      link: /zh-cn/download/
+    secondary:
+      text: 快速上手
+      link: /zh-cn/guides/getting-started/
+---
+
+import Landing from '../../../components/Landing.astro';
+
+<Landing />

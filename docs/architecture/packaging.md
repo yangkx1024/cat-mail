@@ -404,3 +404,32 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   macOS 的包照样签名、公证，也出更新包、增量包和 appcast（下载地址是 R2 上的更新源，没发布时那里没有），
   用来在发布前看 appcast 对不对；配合 `CATMAIL_UPDATE_FEED` 试升级时，把 artifact `macos-updates` 放到那个更新源，
   appcast 里的下载地址换成它的（EdDSA 签名是包的，换地址不影响）。本地没有签名身份时，要一个能分发的包就用它。
+
+## 网站
+
+`website/`：项目网站，首页、下载、安装指南、使用指南、隐私政策和使用条款（#448），部署在 `https://catmail.yangkx.net/`。
+Google 的受限权限审核要求首页和隐私政策放在已验证的域名下（见 [OAuth 登录](oauth.md#google)），所以英文是主语言，
+放在根路径；简体中文、繁体中文和日语翻译分别放在 `/zh-cn/`、`/zh-tw/`、`/ja/` 下，与英文不一致时以英文为准。
+
+- **Astro + Starlight**，不用 nsh 的 web 目标：nsh 打出的是单页应用，HTML 是空的，下载 wasm 后由引擎在浏览器里
+  生成 DOM，搜索引擎看不到正文，关掉 JS 就是空白页。Starlight 自带文档侧栏、Pagefind 站内搜索、多语言和 sitemap。
+  页面都是 `website/src/content/docs/` 下的 Markdown/MDX，首页用 Starlight 的 `splash` 模板并覆写了页头、Hero、页脚
+  和两个下拉菜单（主题、语言）；分页用 Starlight 自己的，只在 `theme.css` 里改样式。文字都按语言放在内容里，组件只管排版：
+  首页和下载页的文案是各语言 `index.mdx` / `download.mdx` 的 frontmatter（`landing`、`downloads`，结构在
+  `content.config.ts` 里校验），导航、页脚这些界面文字在 `src/content/i18n/<lang>.json`（Starlight 的 UI 翻译，
+  用 `Astro.locals.t` 取）。语言列表只在 `src/lib/locales.mjs` 一处，`astro.config.mjs` 和语言菜单都读它。图标直接读
+  `catmail-frontend/assets/app-icon/`（`catmail-light.svg` / `catmail-dark.svg` 随页面主题切换，`public/favicon.svg` 指向 `catmail.svg`），不另存副本；视觉配色从应用图标的暖白信封、橘色猫爪与深松石色派生（`theme.css`）。
+- **和更新源共用主机名**：`catmail.yangkx.net` 绑在 R2 bucket `catmail` 上，已经发布的版本会一直从
+  `/flatpak/`、`/macos/`、`/windows/` 取更新，这三个路径要一直由 R2 提供。网站是一个只有静态资源的 Worker
+  （`catmail-website`，`wrangler.jsonc`），路由在 Cloudflare 控制台里手动配：这三个路径各一条不挂 Worker 的路由，
+  其余（`catmail.yangkx.net/*`）指向网站。Pages 的自定义域名要占用整个主机名，所以不用 Pages。
+- **部署不碰路由**：`wrangler.jsonc` 里不写 `routes`，wrangler 只发布配置里列出的路由，控制台里配的不会被改掉或删掉。
+  部署的 token 只有账户的 Workers Scripts 编辑权限，没有 zone 的权限，改不了路由和缓存规则。
+  `workers_dev` 开着：部署后先在 workers.dev 的地址上看。
+- **CI**（`.github/workflows/website.yml`）：一个 job，`npm audit`、`astro check`、构建；在 main 上接着用 `website`
+  environment 里的 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 执行 `wrangler deploy`，不再另开 job 重装依赖。
+- **依赖**：npm，`package-lock.json` 锁定版本，Dependabot 每周检查（`cargo deny` 管不到它们）。`overrides` 把 wrangler 的
+  miniflare 锁定的 `ws` 升到修复了 GHSA-37g9-w4hg-h9qr 的 8.23.1；miniflare 自己升级后去掉。
+- `public/.well-known/microsoft-identity-association.json`：Entra 应用注册的发布者域名（`catmail.yangkx.net`）的验证文件，
+  列着 `catmail-core` 的 `MICROSOFT_CLIENT_ID`，换 client id 时一起改（见 [OAuth 登录](oauth.md#microsoft)）。
+- 下载页现在只链接 `releases/latest`，还不显示版本号（#448 第 3 步）。

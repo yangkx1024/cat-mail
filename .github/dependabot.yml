@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # The website's npm dependencies, which `cargo deny` doesn't see. Rust dependencies are
+  # checked by audit.yml and bumped by hand.
+  - package-ecosystem: npm
+    directory: /website
+    schedule:
+      interval: weekly
+    groups:
+      website:
+        patterns: ["*"]

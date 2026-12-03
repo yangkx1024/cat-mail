@@ -40,3 +40,6 @@ jobs:
       # working toolchain, and the structure check.
       - name: Dev shell
         run: nix develop -c sh -c 'cargo --version && command -v deslop-please'
+
+      - name: Website shell
+        run: nix develop .#website -c node --version

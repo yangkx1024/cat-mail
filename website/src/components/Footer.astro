@@ -1,0 +1,293 @@
+---
+import EditLink from '@astrojs/starlight/components/EditLink.astro';
+import LastUpdated from '@astrojs/starlight/components/LastUpdated.astro';
+import Pagination from '@astrojs/starlight/components/Pagination.astro';
+import { Image } from 'astro:assets';
+import lightLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-light.svg';
+import darkLogo from '../../../crates/catmail-frontend/assets/app-icon/catmail-dark.svg';
+import { LANGUAGES, localePrefix, localizedPath } from '../lib/i18n';
+
+const { entry, locale } = Astro.locals.starlightRoute;
+const { t } = Astro.locals;
+const isSplash = entry.data.template === 'splash';
+const prefix = localePrefix(locale);
+const pathname = Astro.url.pathname;
+const github = 'https://github.com/yangkx1024/cat-mail';
+
+const columns = [
+	{
+		heading: t('cm.footer.get'),
+		links: [
+			{ label: t('cm.footer.download'), href: `${prefix}/download/` },
+			{ label: 'Linux (Flatpak)', href: `${prefix}/install/linux/` },
+			{ label: 'macOS', href: `${prefix}/install/macos/` },
+			{ label: 'Windows', href: `${prefix}/install/windows/` },
+		],
+	},
+	{
+		heading: t('cm.footer.guides'),
+		links: [
+			{ label: t('cm.footer.gettingStarted'), href: `${prefix}/guides/getting-started/` },
+			{ label: t('cm.footer.shortcuts'), href: `${prefix}/guides/keyboard-shortcuts/` },
+			{ label: t('cm.footer.dataLocations'), href: `${prefix}/guides/data-locations/` },
+		],
+	},
+	{
+		heading: t('cm.footer.project'),
+		links: [
+			{ label: t('cm.footer.privacy'), href: `${prefix}/privacy/` },
+			{ label: t('cm.footer.terms'), href: `${prefix}/terms/` },
+			{ label: 'GitHub', href: github, external: true },
+			{ label: t('cm.footer.releases'), href: `${github}/releases/latest`, external: true },
+		],
+	},
+];
+---
+
+{
+	isSplash ? (
+		<footer class="cm-site-footer">
+			<div class="cm-footer-grid">
+				<div class="cm-footer-brand">
+					<a href={prefix ? `${prefix}/` : '/'} class="cm-footer-logo">
+						<Image src={lightLogo} alt="" width={28} height={28} class="dark:sl-hidden" />
+						<Image src={darkLogo} alt="" width={28} height={28} class="light:sl-hidden" />
+						<span translate="no">catmail</span>
+					</a>
+					<p class="cm-footer-tagline">{t('cm.footer.tagline')}</p>
+					<p class="cm-footer-license">{t('cm.footer.license')}</p>
+					<div class="cm-footer-lang">
+						{LANGUAGES.filter((l) => l.locale !== locale).map((l) => (
+							<a href={localizedPath(pathname, locale, l.locale)}>{l.label}</a>
+						))}
+					</div>
+				</div>
+				<div class="cm-footer-cols">
+					{columns.map((col) => (
+						<div class="cm-footer-col">
+							<h2>{col.heading}</h2>
+							<ul>
+								{col.links.map((link) => (
+									<li>
+										<a
+											href={link.href}
+											target={link.external ? '_blank' : undefined}
+											rel={link.external ? 'noopener noreferrer' : undefined}
+										>
+											{link.label}
+										</a>
+									</li>
+								))}
+							</ul>
+						</div>
+					))}
+				</div>
+			</div>
+		</footer>
+	) : (
+		<footer class="sl-flex cm-doc-footer">
+			<div class="meta sl-flex">
+				<EditLink />
+				<LastUpdated />
+			</div>
+			<Pagination />
+			<div class="cm-doc-bottom">
+				<span>{t('cm.footer.license')}</span>
+				<div class="cm-doc-bottom-links">
+					<a href={`${prefix}/download/`}>{t('cm.nav.download')}</a>
+					<a href={`${prefix}/guides/getting-started/`}>{t('cm.nav.guides')}</a>
+					<a href={`${prefix}/privacy/`}>{t('cm.footer.privacy')}</a>
+					<a href={`${prefix}/terms/`}>{t('cm.footer.terms')}</a>
+					<a href={github} target="_blank" rel="noopener noreferrer">
+						GitHub
+					</a>
+				</div>
+			</div>
+		</footer>
+	)
+}
+
+<style>
+	/* Landing footer */
+	.cm-site-footer {
+		margin-top: 5.5rem;
+		padding-top: 3rem;
+		padding-bottom: 1.5rem;
+		border-top: 1px solid var(--cm-border);
+	}
+
+	.cm-footer-grid {
+		display: grid;
+		gap: 2.5rem;
+		grid-template-columns: 1fr;
+	}
+
+	@media (min-width: 50rem) {
+		.cm-footer-grid {
+			grid-template-columns: minmax(0, 1.35fr) minmax(0, 2fr);
+			gap: 3rem;
+		}
+	}
+
+	.cm-footer-brand {
+		display: flex;
+		flex-direction: column;
+		gap: 0.65rem;
+	}
+
+	.cm-footer-logo {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6rem;
+		text-decoration: none;
+		color: var(--sl-color-white);
+		font-weight: 650;
+		font-size: 1.125rem;
+		letter-spacing: -0.025em;
+		width: fit-content;
+	}
+
+	.cm-footer-logo img {
+		border-radius: 6px;
+	}
+
+	.cm-footer-tagline {
+		margin: 0;
+		max-width: 34ch;
+		font-size: 0.9rem;
+		line-height: 1.6;
+		color: var(--cm-ink-muted);
+	}
+
+	.cm-footer-license {
+		margin: 0.25rem 0 0;
+		font-size: 0.8125rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.cm-footer-lang {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin-top: 0.35rem;
+	}
+
+	.cm-footer-lang a {
+		font-size: 0.8rem;
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+		padding: 0.2rem 0.55rem;
+		border-radius: 6px;
+		border: 1px solid var(--cm-border);
+		background: var(--cm-surface);
+		transition: border-color 0.15s ease, color 0.15s ease;
+	}
+
+	.cm-footer-lang a:hover {
+		border-color: var(--cm-accent-border);
+		color: var(--sl-color-text-accent);
+	}
+
+	.cm-footer-cols {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 1.5rem;
+	}
+
+	@media (max-width: 32rem) {
+		.cm-footer-cols {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+
+	.cm-footer-col h2 {
+		margin: 0 0 0.75rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		color: var(--sl-color-white);
+		border: none;
+		padding: 0;
+	}
+
+	.cm-footer-col ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+
+	.cm-footer-col a {
+		font-size: 0.875rem;
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+		transition: color 0.15s ease;
+	}
+
+	.cm-footer-col a:hover {
+		color: var(--sl-color-text-accent);
+	}
+
+	/* Doc footer */
+	.cm-doc-footer {
+		flex-direction: column;
+		gap: 1.15rem;
+		margin-top: 3rem;
+		padding-top: 1.25rem;
+		border-top: 1px solid var(--sl-color-hairline);
+	}
+
+	.meta {
+		gap: 0.5rem 2rem;
+		justify-content: space-between;
+		align-items: center;
+		flex-wrap: wrap;
+		margin-top: 0;
+		font-size: 0.8125rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.meta :global(a) {
+		color: var(--cm-ink-muted);
+		text-decoration: none;
+		transition: color 0.15s ease;
+	}
+
+	.meta :global(a:hover) {
+		color: var(--sl-color-text-accent);
+	}
+
+	.meta > :global(p:only-child) {
+		margin-inline-start: auto;
+	}
+
+	.cm-doc-bottom {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem 1.5rem;
+		margin-top: 0.35rem;
+		padding-top: 1rem;
+		border-top: 1px solid var(--sl-color-hairline);
+		font-size: 0.8rem;
+		color: var(--sl-color-gray-3);
+	}
+
+	.cm-doc-bottom-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 1rem;
+	}
+
+	.cm-doc-bottom-links a {
+		color: var(--sl-color-gray-3);
+		text-decoration: none;
+	}
+
+	.cm-doc-bottom-links a:hover {
+		color: var(--sl-color-text-accent);
+	}
+</style>
