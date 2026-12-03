@@ -1,7 +1,7 @@
 //! The Settings dialog: appearance (light or dark, the theme for each, importing a terminal
-//! color scheme, text size), accounts and the addresses they send as, reading (with the
-//! cache of remote images), agents (the MCP server, its tokens), and what this build is.
-//! The settings are `shell`'s, shared by every window; the themes and their import are
+//! color scheme), accounts and the addresses they send as, reading (with the cache of
+//! remote images), agents (the MCP server, its tokens), and what this build is. The
+//! settings are `shell`'s, shared by every window; the themes and their import are
 //! `catmail_frontend::settings::theme`'s, the wording of Accounts `catmail_frontend::settings::accounts`'.
 //!
 //! General: opening at login (the system's, `catmail_frontend::system::autostart`), running in the
@@ -13,7 +13,7 @@ mod agents;
 mod appearance;
 mod reading;
 
-use catmail_frontend::settings::{DEFAULT_TEXT_SIZE, Settings};
+use catmail_frontend::settings::Settings;
 use catmail_frontend::system::autostart::{self, State};
 use futures_util::StreamExt as _;
 use nsh_base::{SwitchElement, switch, theme};
@@ -52,23 +52,9 @@ fn prefs<R>(w: Window, f: impl FnOnce(&Settings) -> R) -> R {
     w.local::<Prefs>().with(|p| f(&p.0))
 }
 
-/// Ctrl + and Ctrl − change the text size anywhere, Ctrl 0 puts it back;
-/// in the mailbox, Ctrl+, opens the dialog.
-pub fn bind_keys(w: Window, mailbox: bool) {
-    if mailbox {
-        on_key("mod+,", move |_| open(w));
-    }
-    for key in ["mod+=", "mod+plus", "mod+shift+="] {
-        on_key(key, |_| step_text_size(1));
-    }
-    on_key("mod+minus", |_| step_text_size(-1));
-    on_key("mod+0", |_| {
-        shell::update_settings(|s| s.text_size = DEFAULT_TEXT_SIZE);
-    });
-}
-
-fn step_text_size(step: isize) {
-    shell::update_settings(|s| s.text_size = s.stepped_text_size(step));
+/// In the mailbox, Ctrl+, opens the dialog.
+pub fn bind_keys(w: Window) {
+    on_key("mod+,", move |_| open(w));
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]

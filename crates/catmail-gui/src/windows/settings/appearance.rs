@@ -1,17 +1,16 @@
-//! Settings › Appearance: light or dark, the theme for each, importing a terminal color
-//! scheme as one, and the text size.
+//! Settings › Appearance: light or dark, the theme for each, and importing a terminal
+//! color scheme as one.
 
 use std::rc::Rc;
 
 use catmail_frontend::mailbox::folders::FolderIcon;
+use catmail_frontend::settings::Appearance;
 use catmail_frontend::settings::theme::{
     ImportCandidate, Rgb, Rgba, Swatch, TerminalPalette, ThemeEntry, file_name, import_title,
     read_import,
 };
-use catmail_frontend::settings::{Appearance, TEXT_SIZES, text_size_label};
 use nsh_base::theme;
 use nsh_core::Color;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::element::open_path;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::geometry::relative;
@@ -95,7 +94,6 @@ fn themes_pane(
             move |entry, _| theme_card(w, entry.get_untracked(), dark),
         ))
     };
-    let text_size = move || prefs(w, |s| text_size_label(s.text_size));
     view()
         .gap(px(24.0))
         .pb(px(8.0))
@@ -142,51 +140,6 @@ fn themes_pane(
                 )
                 .child(help(i18n::key("settings.appearance.import_help"))),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(16.0))
-                .pt(px(16.0))
-                .border_t_1()
-                .border_color(move || theme().border)
-                .child(
-                    view()
-                        .flex_1()
-                        .gap(px(2.0))
-                        .child(section_title(i18n::key("settings.appearance.text_size")))
-                        .child(help(|| {
-                            i18n::tf(
-                                "settings.appearance.text_size_help",
-                                &[
-                                    ("plus", &key_label("mod+plus")),
-                                    ("minus", &key_label("mod+minus")),
-                                ],
-                            )
-                        })),
-                )
-                .child(
-                    form::menu_field(
-                        i18n::key("settings.appearance.text_size"),
-                        text_size(),
-                        move || choose_text_size(w),
-                    )
-                    .w(px(160.0)),
-                ),
-        )
-}
-
-fn choose_text_size(w: Window) {
-    let current = untracked(|| prefs(w, |s| s.text_size));
-    let items = TEXT_SIZES
-        .iter()
-        .map(|&(size, key)| {
-            MenuItem::new(i18n::t(key))
-                .checked(size == current)
-                .on_select(move || shell::update_settings(|s| s.text_size = size))
-        })
-        .collect();
-    drop(popup_menu(items));
 }
 
 fn choose_theme(name: String, dark: bool) {

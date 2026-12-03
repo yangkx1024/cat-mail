@@ -70,7 +70,6 @@ catmail-gui
 | 主窗口 | 归档 / 删除 / 移动 / 标签（Gmail） | `E` / `Delete` / `Ctrl+Shift+M` / `L` |
 | 主窗口 | 已读未读 / 旗标 / 勾选多封 / 重命名文件夹 | `Ctrl+Shift+U` / `Ctrl+Shift+L` / `X` / `F2` |
 | 主窗口 | 搜索 / 立即同步 / 关读信区 / 设置 | `Ctrl+F` / `F5`（或 `Ctrl+Shift+N`） / `Esc` / `Ctrl+,` |
-| 全局 | 放大 / 缩小 / 重置字号 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | 写信窗口 | 发送 / 添加附件 / 插入链接 / 关闭 | `Ctrl+Enter` / `Ctrl+Shift+A` / `Ctrl+K` / `Esc` |
 
 ### 命令行

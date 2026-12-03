@@ -1,7 +1,7 @@
 //! The settings, and running on without a window.
 
 use catmail_frontend::i18n::{Language, Locale};
-use catmail_frontend::settings::{Appearance, DEFAULT_TEXT_SIZE};
+use catmail_frontend::settings::Appearance;
 use catmail_frontend::system::tray::Command;
 
 use super::{TestMail, WAIT, wait_until};
@@ -21,20 +21,6 @@ fn settings_change_the_appearance() {
     app.press("label:Light").unwrap();
     wait_until("the settings are light", || {
         shell::settings().appearance == Appearance::Light
-    });
-}
-
-#[test]
-fn the_text_size_keys_step_it_and_put_it_back() {
-    let mail = TestMail::start();
-    let (mut desktop, _main) = mail.open();
-    desktop.app.press_key("mod+=").unwrap();
-    wait_until("the text is larger", || {
-        shell::settings().text_size > DEFAULT_TEXT_SIZE
-    });
-    desktop.app.press_key("mod+0").unwrap();
-    wait_until("the text is as it was", || {
-        shell::settings().text_size == DEFAULT_TEXT_SIZE
     });
 }
 
