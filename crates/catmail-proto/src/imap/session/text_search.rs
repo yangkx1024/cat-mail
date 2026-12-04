@@ -46,10 +46,12 @@ impl Session {
     /// UIDs of messages in the selected mailbox that match every one of `terms`,
     /// ascending, as the server matches them (see [`TextSearch`]): a substring of the
     /// whole message or of the field, on most servers; without terms, nothing matches.
-    /// Non-ASCII text goes with `CHARSET UTF-8`, which not every server takes: one that
-    /// doesn't refuses the command (`BADCHARSET`, or a plain NO). `None` if the server is
-    /// known not to search text. Every message matching may also mean it ignored the
-    /// text: what it found is its answer once [`heeds_text`](Self::heeds_text) says so.
+    /// Non-ASCII text goes with `CHARSET UTF-8` ([`needs_charset`]), which not every
+    /// server takes: one that doesn't refuses the command
+    /// ([`Error::BadCharset`](crate::imap::Error::BadCharset), or a plain NO). `None` if
+    /// the server is known not to search text. Every message matching may also mean it
+    /// ignored the text: what it found is its answer once
+    /// [`heeds_text`](Self::heeds_text) says so.
     pub async fn uid_search_text(&mut self, terms: &[SearchTerm]) -> Result<Option<Vec<u32>>> {
         self.search_text(terms).await
     }
@@ -81,15 +83,14 @@ impl Session {
         if terms.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let charset = terms.iter().any(|t| !t.text.is_ascii());
-        let search = search_text_command(terms, syntax, charset)?;
+        let search = search_text_command(terms, syntax, needs_charset(terms))?;
         self.uid_search(search).await.map(Some)
     }
 
     /// Asks the same way as `terms` for text no message has: a server that heeds the
     /// text finds nothing. Remembered for the connection, either way.
     async fn ignores_text(&mut self, terms: &[SearchTerm]) -> Result<bool> {
-        let charset = terms.iter().any(|t| !t.text.is_ascii());
+        let charset = needs_charset(terms);
         let nowhere = uuid::Uuid::new_v4().simple().to_string();
         let control: Vec<SearchTerm> = terms
             .iter()
@@ -105,11 +106,22 @@ impl Session {
     }
 }
 
+/// Whether searching for `terms` names a charset (`CHARSET UTF-8`), which a server that
+/// only searches US-ASCII refuses ([`Error::BadCharset`](crate::imap::Error::BadCharset)):
+/// whether any of their text isn't ASCII. Without one, IMAP's default is US-ASCII.
+pub fn needs_charset(terms: &[SearchTerm]) -> bool {
+    terms.iter().any(|t| !t.text.is_ascii())
+}
+
 /// `UID SEARCH` for `terms`, with `CHARSET UTF-8` if `charset`: one key per term, which
 /// IMAP ANDs; on Gmail, one X-GM-RAW query, in which the terms are ANDed too. A term's text never holds a `"` (it opens and closes
 /// phrases), so quoting it is safe in Gmail's syntax.
 fn search_text_command(terms: &[SearchTerm], syntax: TextSearch, charset: bool) -> Result<Command> {
     let mut search = Command::new("UID SEARCH");
+    // Never left out, nor US-ASCII named instead, for a server that refuses UTF-8: one
+    // such (Exchange) then answers non-ASCII text with nothing found, not an error, which
+    // would read as the text being in no message: a rule's words not to have would be
+    // taken as missing from every message whose body isn't here.
     if charset {
         search = search.raw("CHARSET UTF-8");
     }

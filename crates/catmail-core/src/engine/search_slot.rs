@@ -3,8 +3,8 @@
 
 use std::time::Instant;
 
-use catmail_proto::imap::Session;
-use catmail_types::AccountId;
+use catmail_proto::imap::{Session, needs_charset};
+use catmail_types::{AccountId, SearchTerm};
 use tokio::sync::MutexGuard;
 
 use crate::Error;
@@ -49,28 +49,49 @@ pub(crate) struct Held {
     /// until a sync of every folder gets through after that, as each try counts against
     /// the account.
     refused: Option<Instant>,
-    /// The server turned out unable to search text, or to ignore it: asking it again
+    /// What text the server turned out to search: asking it about other text again
     /// would only cost the round trips. One recorded on connecting as unable to isn't
     /// connected to at all (see `Folders::searched_on_server`): this is for one found out
-    /// on a search's own first connection, and for one ignoring the text, which is only
-    /// ever kept here.
-    unsearchable: bool,
+    /// on a search's own first connection, and for what only searches find out, kept only
+    /// here.
+    searches: Searches,
+}
+
+/// What text a server searches, as far as searches found out: each less than the one
+/// before, so what was found out stays the most of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Searches {
+    #[default]
+    Any,
+    /// Only US-ASCII: it refused `CHARSET UTF-8` (`BADCHARSET`), as Exchange does.
+    Ascii,
+    /// None: it can't, or ignores the text.
+    Nothing,
 }
 
 impl Held {
-    /// Whether the account's server may be asked now; the log says why not. `waits_out`:
-    /// whether sync waits out a rejected login or the account over its limit; `synced`:
-    /// when a sync of every folder last got through. Forgets a refusal that a sync got
-    /// past since.
+    /// Whether the account's server may be asked about `terms` now; the log says why not.
+    /// `waits_out`: whether sync waits out a rejected login or the account over its limit;
+    /// `synced`: when a sync of every folder last got through. Forgets a refusal that a
+    /// sync got past since.
     pub fn may_ask(
         &mut self,
         account: AccountId,
+        terms: &[SearchTerm],
         waits_out: bool,
         synced: Option<Instant>,
     ) -> bool {
-        if self.unsearchable {
-            tracing::debug!(%account, "not asking the server: it can't search text");
-            return false;
+        match self.searches {
+            Searches::Any => {}
+            Searches::Ascii if !needs_charset(terms) => {}
+            Searches::Ascii => {
+                tracing::debug!(%account, "not asking the server: it only searches ASCII text");
+                return false;
+            }
+            Searches::Nothing => {
+                tracing::debug!(%account, "not asking the server: it can't search text");
+                return false;
+            }
         }
         let synced_since = |at| synced.is_some_and(|synced| synced > at);
         if waits_out || self.refused.is_some_and(|at| !synced_since(at)) {
@@ -100,9 +121,10 @@ impl Held {
     }
 
     /// Takes back the connection lent with [`take`](Self::take), or made meanwhile, after
-    /// a search ended: with `error`, and having found the server `unsearchable` or not.
-    pub fn ended(&mut self, session: Option<Session>, error: Option<&Error>, unsearchable: bool) {
-        let mut keep = !unsearchable;
+    /// a search ended: with `error`, and having found out what the server `searches`.
+    pub fn ended(&mut self, session: Option<Session>, error: Option<&Error>, searches: Searches) {
+        // Kept for ASCII text.
+        let mut keep = searches != Searches::Nothing;
         if let Some(e) = error {
             // Left in the middle of a command, or broken.
             if matches!(e, Error::Cancelled) || e.breaks_connection() {
@@ -110,9 +132,7 @@ impl Held {
             }
             self.note_refusal(e);
         }
-        if unsearchable {
-            self.unsearchable = true;
-        }
+        self.searches = self.searches.max(searches);
         self.session = session.filter(|_| keep);
     }
 

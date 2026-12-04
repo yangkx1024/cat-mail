@@ -291,6 +291,18 @@ impl Connection {
                         limit,
                     });
                 }
+                Step::Done(
+                    _,
+                    outcome @ Outcome {
+                        code: Some(ResponseCode::BadCharset(_)),
+                        ..
+                    },
+                ) => {
+                    return Err(Error::BadCharset {
+                        command: command.name,
+                        text: text(&outcome),
+                    });
+                }
                 // Also a NO before all of the command was sent (an APPEND refused before
                 // its message): the rest is simply not sent.
                 Step::Done(_, outcome) => {

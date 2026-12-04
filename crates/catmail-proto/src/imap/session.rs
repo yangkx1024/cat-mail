@@ -25,7 +25,7 @@ use crate::{TlsConfig, net};
 
 mod text_search;
 
-pub use text_search::TextSearch;
+pub use text_search::{TextSearch, needs_charset};
 
 /// How [`Session::login`] introduces us (ID, RFC 2971).
 const CLIENT_NAME: &str = "catmail";
