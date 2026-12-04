@@ -149,6 +149,7 @@ async fn a_send_the_user_declines_stays_a_draft() {
         assert_eq!(declined["isError"], json!(true), "{declined}");
         let text = declined["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with("declined: "), "{text}");
+        assert_eq!(declined["_meta"][crate::tools::KIND_META], "declined");
     }
     assert!(f.outbox().await.is_empty());
 }
@@ -197,6 +198,7 @@ async fn a_client_that_cant_ask_sends_only_with_a_token_that_needs_no_asking() {
     assert_eq!(refused["isError"], json!(true), "{refused}");
     let text = refused["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("cannot_ask: "), "{text}");
+    assert_eq!(refused["_meta"][crate::tools::KIND_META], "cannot_ask");
     assert!(f.outbox().await.is_empty());
 
     let unasked = f.token_of("unasked", Tier::SendUnasked);

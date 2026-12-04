@@ -67,11 +67,11 @@ impl Mail {
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
-            return Err(Failed("invalid: no messages given".into()));
+            return Err(Failed::invalid("no messages given"));
         }
         if ids.len() > MAX_MESSAGES {
-            return Err(Failed(format!(
-                "invalid: at most {MAX_MESSAGES} messages at a time"
+            return Err(Failed::invalid(format!(
+                "at most {MAX_MESSAGES} messages at a time"
             )));
         }
         let found = self
@@ -156,7 +156,7 @@ impl Mail {
             }
         }
         if add.is_empty() && remove.is_empty() {
-            return Err(Failed("invalid: say `read`, `starred` or both".into()));
+            return Err(Failed::invalid("say `read`, `starred` or both"));
         }
         self.change(&p.messages, |ids| self.client.set_flags(ids, add, remove))
             .await
@@ -218,7 +218,7 @@ impl Mail {
     )]
     async fn label(&self, Parameters(p): Parameters<LabelParams>) -> Result<Json<Changed>, Failed> {
         if p.add.is_empty() && p.remove.is_empty() {
-            return Err(Failed("invalid: no labels to add or remove".into()));
+            return Err(Failed::invalid("no labels to add or remove"));
         }
         let labels = |ids: Vec<i64>| async move {
             let mut folders = Vec::new();

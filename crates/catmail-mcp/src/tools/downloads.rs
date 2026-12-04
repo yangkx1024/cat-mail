@@ -55,7 +55,7 @@ impl Mail {
 }
 
 pub(super) fn over_limit(e: OverLimit) -> Failed {
-    Failed(format!("over_limit: {e}"))
+    Failed::over_limit(format!("{e}"))
 }
 
 /// What downloading the message's body takes: nothing once it is here.

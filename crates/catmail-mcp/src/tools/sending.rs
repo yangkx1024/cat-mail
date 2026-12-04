@@ -190,8 +190,8 @@ impl Mail {
             .as_ref()
             .is_some_and(|a| *a != ElicitationAction::Accept)
         {
-            return Err(Failed(format!(
-                "declined: the user didn't send draft {}; it stays in Drafts",
+            return Err(Failed::declined(format!(
+                "the user didn't send draft {}; it stays in Drafts",
                 id.0
             )));
         }
@@ -201,11 +201,10 @@ impl Mail {
             Some(revision) => self.client.send_previewed(id, revision).await?,
             None if unasked => self.client.send_draft(id).await?,
             None if !can_ask(&context) => {
-                return Err(Failed(
-                    "cannot_ask: this client can't ask the user to confirm sending (MCP \
+                return Err(Failed::cannot_ask(
+                    "this client can't ask the user to confirm sending (MCP \
                      elicitation). The draft stays in Drafts for the user to send, or they \
-                     can give this agent a token that sends without asking"
-                        .into(),
+                     can give this agent a token that sends without asking",
                 ));
             }
             // Not asked yet, or asked too long ago (or by a host since stopped).

@@ -195,7 +195,7 @@ impl Mail {
         let (account, criteria) = match (p.criteria, p.rule) {
             (Some(criteria), None) => {
                 let Some(account) = p.account else {
-                    return Err(Failed("invalid: give `account` with `criteria`".into()));
+                    return Err(Failed::invalid("give `account` with `criteria`"));
                 };
                 let account = self.accounts(Some(account)).await?[0].id;
                 (account, criteria.criteria())
@@ -206,15 +206,15 @@ impl Mail {
                 if let Some(account) = p.account {
                     let account = self.accounts(Some(account)).await?[0].id;
                     if account != rule.account_id {
-                        return Err(Failed(format!(
-                            "invalid: rule {id} is of account {}, not {account}",
+                        return Err(Failed::invalid(format!(
+                            "rule {id} is of account {}, not {account}",
                             rule.account_id
                         )));
                     }
                 }
                 (rule.account_id, rule.spec.criteria)
             }
-            _ => return Err(Failed("invalid: give `criteria` or `rule`".into())),
+            _ => return Err(Failed::invalid("give `criteria` or `rule`")),
         };
         let limit = p.limit.unwrap_or(DEFAULT_PREVIEW).clamp(1, MAX_PREVIEW);
         let preview = self

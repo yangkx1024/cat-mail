@@ -80,6 +80,49 @@ async fn other_paths_and_browser_pages_are_turned_away() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// The paths the log keeps text at are written by hand, apart from the tools' arguments:
+/// each has to name text a tool takes, or renaming an argument would drop it from the
+/// log unseen. Read from the snapshot, which `the_tools_agents_see` keeps true.
+#[test]
+fn what_the_log_keeps_is_text_the_tools_take() {
+    let tools: Value = serde_json::from_str(TOOLS_SNAPSHOT).unwrap();
+    let mut keeping = 0;
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let schema = &tool["inputSchema"];
+        // A list's items are at the list's path; a struct of its own is in `$defs`.
+        fn resolved<'a>(schema: &'a Value, mut at: &'a Value) -> &'a Value {
+            loop {
+                if let Some(of) = at["$ref"].as_str() {
+                    at = &schema["$defs"][of.rsplit('/').next().unwrap()];
+                } else if at["items"].is_object() {
+                    at = &at["items"];
+                } else {
+                    return at;
+                }
+            }
+        }
+        let kept = crate::tools::kept(name);
+        keeping += usize::from(!kept.is_empty());
+        if tool["annotations"]["readOnlyHint"] == json!(true) {
+            assert!(kept.is_empty(), "{name} is not logged");
+        }
+        for path in kept {
+            let mut at = resolved(schema, schema);
+            for key in *path {
+                at = resolved(schema, &at["properties"][key]);
+            }
+            let text = match &at["type"] {
+                Value::Array(types) => types.contains(&json!("string")),
+                one => one == "string",
+            };
+            assert!(text, "{name} takes no text at {path:?}: {at}");
+        }
+    }
+    // Every tool that keeps any is one of these.
+    assert_eq!(keeping, 5);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tools_agents_see() {
     let f = Fixture::new(ServeOptions::default()).await;
