@@ -147,13 +147,14 @@ async fn a_rule_is_previewed_in_its_own_account() {
 #[test]
 fn whom_a_rule_looks_for_is_not_logged() {
     let arguments = json!({
-        "account": 1, "name": "Boss",
+        "account": 1, "name": "Mail from boss@example.com",
         "criteria": {"from": "boss@example.com", "to": "me@example.com", "has_attachment": true},
         "actions": {"mark_read": true},
     });
     let logged = crate::tools::logged(arguments.as_object());
     assert!(!logged.contains("example.com"), "{logged}");
     assert!(logged.contains(r#""from":"<16 chars>""#), "{logged}");
+    assert!(logged.contains(r#""name":"<26 chars>""#), "{logged}");
     assert!(logged.contains(r#""has_attachment":true"#), "{logged}");
     // Logged before it is checked: a shape that is no criteria's is no exception.
     let arguments = json!({

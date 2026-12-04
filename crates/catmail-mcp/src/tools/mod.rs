@@ -1,9 +1,9 @@
 //! The tools agents call, on the host's [`MailClient`]: listing, searching and reading
 //! mail (which never marks it read on the server) and syncing; with a token of the
-//! organize tier, marking, moving, archiving, labelling and moving to Trash; with one of
-//! the draft tier, writing drafts; drafting rules for the user to apply with the organize tier; with one of a send tier, sending them, asking the user
-//! first unless they said not to. Each call is limited to what its
-//! token allows ([`Scope`]) and may use ([`Limits`]).
+//! organize tier, marking, moving, archiving, labelling, moving to Trash and drafting
+//! rules for the user to apply; with one of the draft tier, writing drafts; with one of a
+//! send tier, sending them, asking the user first unless they said not to. Each call is
+//! limited to what its token allows ([`Scope`]) and may use ([`Limits`]).
 
 mod downloads;
 mod drafts;
@@ -314,7 +314,9 @@ pub(crate) fn logged(arguments: Option<&JsonObject>) -> String {
     let logged: JsonObject = arguments
         .into_iter()
         .flatten()
-        .map(|(key, value)| (key.clone(), redacted(key, value, true)))
+        // A `name` of its own is a rule's, often whom it looks for ("Mail from …"); a
+        // file's is in `attachments`.
+        .map(|(key, value)| (key.clone(), redacted(key, value, key != "name")))
         .collect();
     Value::Object(logged).to_string()
 }

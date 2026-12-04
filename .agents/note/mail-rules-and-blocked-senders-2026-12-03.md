@@ -50,6 +50,13 @@ catmail 里 Apply 才生效。项目已发布（0.1.x），表结构走新的迁
   草稿被拒绝以后面那次为准（会再存一次），改动被拒绝相加（已撤销、不再试）。`replayed_first` 的类型是只含可相加计数的
   `ReplayCounts`，不是 `ReplayReport`：后者的 `pending`、`drafts_failed`、`error` 在预同步里总是空的，直接调用
   `apply_rule` 的前端会误读。
+- **`/code-review` 之后**：普通 IMAP 上别的客户端（或服务器不给新 UID 时 catmail 自己）把信移回收件箱，信拿到新 UID，规则
+  和屏蔽会再跑一次，把用户救回来的信又移走。先做了"投递时间早于游标读出时的本地时间（`folders.uidnext_at`，余量 10 分钟）
+  就不算到达"，又换掉：要拿本地时钟比服务器的时间，偏差超过余量会漏处理新信，余量之内（被规则移走几分钟后就救回来，最常见的
+  情形）又认不出。改为看账户里别的文件夹有没有 Message-ID 和 INTERNALDATE 都相同的一封（MOVE、COPY 保留投递时间；再投递
+  一次的有自己的时间），只比服务器给的值、不碰时钟，认不出时退回原来的行为。同一轮：`preview_rule` 对不成立的条件报错而非
+  "0 封"；屏蔽跳过没有域名的发件人、一个都屏蔽不了时报错；MCP 日志里规则的名字也只记字数。服务器索引晚于投递时"不包含"
+  的误判没验证，记在 #462。
 - **Windows 上 CLI 的主线程栈设为 8 MiB**（`catmail-cli/build.rs`）：debug 构建里 clap 建整棵命令树就要约 1 MiB，
   main 上已需 0.9–1 MiB，加了 `rules` 等子命令后超过 Windows 默认的 1 MiB，CI 里 `catmail --help` 也栈溢出
   （0xC00000FD）。与 macOS、Linux 的 8 MiB 对齐，而不是去压 clap 的栈用量。

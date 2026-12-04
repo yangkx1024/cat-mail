@@ -53,3 +53,9 @@ CREATE TABLE blocked_senders (
     address    TEXT PRIMARY KEY, -- lowercase; 'a@b.c', or '@b.c' for the whole domain
     blocked_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT, WITHOUT ROWID;
+
+-- A message's copies in an account by Message-ID: one arriving in INBOX that another
+-- folder has, delivered at the same time, was moved there (restored from Trash, say),
+-- and rules, which ran when it arrived, don't run on it again (Messages::arrived).
+CREATE INDEX messages_message_id ON messages (account_id, message_id_hdr)
+    WHERE message_id_hdr IS NOT NULL;

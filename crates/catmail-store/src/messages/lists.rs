@@ -124,6 +124,11 @@ static ARRIVED: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT m.id FROM messages m
          WHERE m.id IN (SELECT value FROM json_each(:ids)) AND {IN_INBOX} AND m.uid >= :from
+           AND NOT EXISTS (SELECT 1 FROM messages o
+                           WHERE o.account_id = m.account_id
+                             AND o.message_id_hdr = m.message_id_hdr
+                             AND o.internal_date = m.internal_date
+                             AND o.folder_id <> m.folder_id)
          ORDER BY m.id"
     )
 });
@@ -254,8 +259,11 @@ impl Messages<'_> {
     }
 
     /// Of the rows `ids`, those that arrived in `inbox`: at UID `from_uid` or above (the
-    /// folder's UIDNEXT before they came), read or not. What rules are run on; the new
-    /// mail of [`new_mail`](Self::new_mail) is those of them still unread there after.
+    /// folder's UIDNEXT before they came), read or not. Not one another folder of the
+    /// account has, with the same Message-ID and delivered at the same time: it was moved
+    /// there (MOVE and COPY keep when it was delivered), not delivered; a copy delivered
+    /// again (by a mailing list, say) has a time of its own. What rules are run on; the
+    /// new mail of [`new_mail`](Self::new_mail) is those of them still unread there after.
     pub fn arrived(
         &self,
         ids: &[MessageId],

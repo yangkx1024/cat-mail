@@ -1592,14 +1592,82 @@ async fn drafted_rules_wait_for_the_user() {
     );
 }
 
+/// Mail moved back to INBOX (restored from Trash or Junk by another client, say) gets a
+/// new UID there but keeps the time it was delivered: rules and blocks, which ran when it
+/// arrived, don't run on it again. A copy delivered again is mail like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_moved_back_to_inbox_is_not_sorted_again() {
+    let mut state = rules_state();
+    for (mailbox, from, subject) in [
+        ("Shopping", "deals@shop.example", "Bargains"),
+        ("Shopping", "deals@shop.example", "Deals"),
+        ("Junk", "spam@bad.example", "Rescued"),
+    ] {
+        state
+            .mailbox_mut(mailbox)
+            .append(&mail(from, subject, "Hi"), &[]);
+    }
+    let env = env(state).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    let c = &env.client;
+    c.create_rule(
+        env.account,
+        rule(
+            |c| c.from = "shop.example".into(),
+            |a| a.folder = Some(shopping),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(c.block_address("spam@bad.example".into()).await.unwrap());
+    {
+        let mut st = env.fake.state();
+        for (mailbox, subject) in [("Shopping", "Bargains"), ("Junk", "Rescued")] {
+            let from = st.mailbox_mut(mailbox);
+            let at = from
+                .messages
+                .iter()
+                .position(|m| String::from_utf8_lossy(&m.raw).contains(subject))
+                .unwrap();
+            let moved = from.messages.remove(at);
+            let inbox = st.inbox();
+            let uid = inbox.append(&moved.raw, &[]);
+            inbox.message_mut(uid).internal_date = moved.internal_date;
+        }
+        // The same message again, as a mailing list might deliver it: delivered now.
+        st.inbox()
+            .append(&mail("deals@shop.example", "Deals", "Hi"), &[]);
+    }
+    let report = env.sync().await;
+    assert_eq!(folder_report(&report, "INBOX").sorted, 1);
+    assert_eq!(env.subjects("Shopping").await, ["Deals", "Deals"]);
+    let mut inbox = env.subjects("INBOX").await;
+    inbox.sort();
+    assert_eq!(inbox, ["Bargains", "Rescued", "one"]);
+    assert!(env.subjects("Junk").await.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn blocking_a_sender_moves_the_message_to_junk() {
     let mut state = rules_state();
     state
         .inbox()
         .append(&mail("Spam <spam@bad.example>", "Win", "Click"), &[]);
+    state
+        .inbox()
+        .append(&mail("Cron <root@localhost>", "Backup done", "ok"), &[]);
     let env = env(state).await;
     env.sync().await;
+    // A sender without a domain can't be blocked: nothing is done.
+    let cron = env.id_of("INBOX", "Backup done").await;
+    let refused = env.client.block_sender(cron).await;
+    assert!(
+        matches!(refused, Err(Error::InvalidInput(_))),
+        "{refused:?}"
+    );
+    assert!(env.client.blocked_senders().await.unwrap().is_empty());
+    assert_eq!(env.subjects("Junk").await, Vec::<String>::new());
     let win = env.id_of("INBOX", "Win").await;
     env.client.block_sender(win).await.unwrap();
     let blocked = env.client.blocked_senders().await.unwrap();

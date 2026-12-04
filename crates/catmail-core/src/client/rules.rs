@@ -296,9 +296,11 @@ async fn preview(
     limit: u32,
     ask_servers: bool,
 ) -> Result<RulePreview> {
-    if criteria.is_empty() {
-        return Err(Error::InvalidInput("a rule needs a condition".into()));
-    }
+    // As a rule would be refused for them: matching takes nothing then, which isn't
+    // the answer.
+    criteria
+        .check()
+        .map_err(|problem| Error::InvalidInput(problem.to_string()))?;
     known(&engine, account).await?;
     let ids = in_inbox(&engine, account, criteria, ask_servers)
         .await?
@@ -460,27 +462,41 @@ async fn unblock(engine: Arc<Engine>, address: String) -> Result<bool> {
 }
 
 /// Blocks the senders of the message, and moves it to its account's Junk folder unless
-/// it is there already or there is none.
+/// it is there already or there is none. A From address that can't be blocked (no
+/// domain, as `root@localhost`) is left out; with none that can, nothing is done.
 async fn block_sender(engine: Arc<Engine>, message: MessageId) -> Result<ChangeReport> {
-    let report = ops::change(&engine, move |db| {
+    let (report, added) = ops::change_with(&engine, move |db| {
         let m = db
             .messages()
             .headers(message)?
             .ok_or(catmail_store::Error::MessageNotFound(message))?;
+        let senders: Vec<&str> = (m.summary.from.iter())
+            .map(|from| from.email.as_str())
+            .filter(|email| BlockedSender::normalize(email).is_some())
+            .collect();
+        if senders.is_empty() {
+            return Err(catmail_store::Error::Invalid(
+                "the message has no sender that can be blocked".into(),
+            ));
+        }
         let at = now();
-        for from in &m.summary.from {
-            db.rules().block(&from.email, at)?;
+        let mut added = false;
+        for sender in senders {
+            added |= db.rules().block(sender, at)?;
         }
         let folders = db.folders().list(m.summary.account_id)?;
-        match special_folder(&folders, FolderRole::Junk) {
+        let moved = match special_folder(&folders, FolderRole::Junk) {
             Some(junk) if junk.id != m.summary.folder_id => {
-                db.ops().move_messages(&[message], None, junk.id, at)
+                db.ops().move_messages(&[message], None, junk.id, at)?
             }
-            _ => Ok(catmail_store::Touched::new()),
-        }
+            _ => catmail_store::Touched::new(),
+        };
+        Ok((moved, added))
     })
     .await?;
-    engine.emit(Event::BlockedChanged);
+    if added {
+        engine.emit(Event::BlockedChanged);
+    }
     Ok(report)
 }
 
