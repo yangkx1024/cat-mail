@@ -244,7 +244,8 @@ impl Mail {
         description = "Drafts a rule for an account's arriving mail, or a change to one \
                        of its rules (`replaces`). The draft does nothing until the user \
                        reviews and applies it in catmail; tell them so. Try the conditions \
-                       with `preview_rule` first. An account holds at most 20 drafts.",
+                       with `preview_rule` first. You keep at most 20 drafts in an \
+                       account: discard one you no longer need to make room.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

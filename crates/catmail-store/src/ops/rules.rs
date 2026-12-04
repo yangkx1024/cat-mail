@@ -133,8 +133,8 @@ impl<'c> Rules<'c> {
     }
 
     /// A draft of a rule, proposed by the MCP token `proposed_by`: a new rule, or one to
-    /// replace the account's active rule `replaces`. Refused once the account holds
-    /// [`MAX_RULE_DRAFTS`].
+    /// replace the account's active rule `replaces`. Refused once `proposed_by` keeps
+    /// [`MAX_RULE_DRAFTS`] in the account.
     pub fn draft(
         &self,
         account: AccountId,
@@ -150,8 +150,12 @@ impl<'c> Rules<'c> {
         }
         let drafts: usize = self
             .conn
-            .prepare_cached("SELECT count(*) FROM rules WHERE account_id = ?1 AND state = 'draft'")?
-            .query_row([account.0], |r| r.get::<_, i64>(0))? as usize;
+            .prepare_cached(
+                "SELECT count(*) FROM rules
+                 WHERE account_id = ?1 AND state = 'draft' AND proposed_by = ?2",
+            )?
+            .query_row(params![account.0, proposed_by], |r| r.get::<_, i64>(0))?
+            as usize;
         if drafts >= MAX_RULE_DRAFTS {
             return Err(Error::TooManyRuleDrafts);
         }
@@ -1097,6 +1101,10 @@ mod tests {
             .store
             .write(|db| db.rules().draft(account, &draft, "agent", None));
         assert!(matches!(more, Err(Error::TooManyRuleDrafts)));
+        // Another agent's allowance is its own: it can't discard the first one's drafts.
+        fx.store
+            .write(|db| db.rules().draft(account, &draft, "other agent", None))
+            .unwrap();
     }
 
     #[test]

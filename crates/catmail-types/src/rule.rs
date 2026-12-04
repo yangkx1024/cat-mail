@@ -26,8 +26,10 @@ impl fmt::Display for RuleId {
     }
 }
 
-/// The most rules drafts an account holds waiting for the user, so that an agent can't
-/// bury the ones worth looking at.
+/// The most drafts of rules one MCP token keeps waiting for the user in an account, so
+/// that an agent can't bury the ones worth looking at. Each token's own: an agent can only
+/// discard its own drafts, and one that filled a shared allowance would leave the others
+/// waiting for the user.
 pub const MAX_RULE_DRAFTS: usize = 20;
 
 /// Which mail a rule takes: every field filled in must match.
@@ -71,8 +73,8 @@ impl RuleCriteria {
     }
 
     /// Fails if it takes every message, or if some text in it reads as no words at all
-    /// (`subject:`): matching would leave that condition out, and take more than
-    /// what was asked for.
+    /// (`subject:`, or only punctuation as `$$$`): matching would leave that condition
+    /// out, and take more than what was asked for.
     pub fn check(&self) -> Result<(), RuleProblem> {
         let alternatives = [&self.from, &self.to]
             .into_iter()
@@ -80,7 +82,7 @@ impl RuleCriteria {
         let texts = [&self.subject, &self.has_words, &self.not_words]
             .into_iter()
             .map(String::as_str)
-            .filter(|s| has_text(s));
+            .filter(|s| !s.trim().is_empty());
         if alternatives.chain(texts).any(|s| !has_terms(s)) {
             return Err(RuleProblem::NoWords);
         }
@@ -92,7 +94,7 @@ impl RuleCriteria {
 
     /// The alternatives of `from` or `to`, without blank ones.
     pub fn alternatives(list: &str) -> impl Iterator<Item = &str> {
-        list.split(',').map(str::trim).filter(|s| has_text(s))
+        list.split(',').map(str::trim).filter(|s| !s.is_empty())
     }
 
     /// Whether it has words to have or not to have, which may be in the body: arriving
@@ -283,7 +285,8 @@ impl fmt::Display for RuleProblem {
         f.write_str(match self {
             Self::NoCriteria => "a rule needs at least one criterion",
             Self::NoWords => {
-                "a condition has no words to look for (only a field name like `subject:`)"
+                "a condition has no words to look for (only a field name like `subject:`, or \
+                 only punctuation)"
             }
             Self::NoActions => "a rule needs at least one action",
             Self::TwoDestinations => {
@@ -450,10 +453,6 @@ impl RuleOutcome {
 }
 
 /// Whether `s` holds a word, not only blanks and punctuation.
-fn has_text(s: &str) -> bool {
-    s.chars().any(char::is_alphanumeric)
-}
-
 /// Whether `s` reads as words to look for, as a search reads it.
 fn has_terms(s: &str) -> bool {
     !crate::SearchTerm::parse(s).is_empty()
@@ -587,6 +586,10 @@ mod tests {
             ("has", "subject:"),
             ("subject", "to:"),
             ("from", "shop, from:"),
+            // Indexed as no words: "from shop, has $$$" would take all shop's mail.
+            ("has", "$$$"),
+            ("subject", "!!"),
+            ("from", "shop, --"),
         ] {
             let mut criteria = RuleCriteria::default();
             match field {

@@ -95,8 +95,8 @@ impl MailClient {
 
     /// A draft of a rule, proposed by the MCP token `proposed_by`: a new rule, or a
     /// change to the active rule `replaces`. It never runs until the user activates it
-    /// ([`activate_rule`](Self::activate_rule)). Refused once the account holds
-    /// [`MAX_RULE_DRAFTS`](catmail_types::MAX_RULE_DRAFTS).
+    /// ([`activate_rule`](Self::activate_rule)). Refused once `proposed_by` keeps
+    /// [`MAX_RULE_DRAFTS`](catmail_types::MAX_RULE_DRAFTS) in the account.
     pub async fn draft_rule(
         &self,
         account: AccountId,

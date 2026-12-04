@@ -190,10 +190,7 @@ fn fields_expression(criteria: &RuleCriteria) -> Option<String> {
             .collect();
         (!alternatives.is_empty()).then(|| alternatives.join(" OR "))
     };
-    // Blank as `RuleCriteria::check` sees it: no word, only punctuation if anything.
-    let subject = (criteria.subject.chars().any(char::is_alphanumeric))
-        .then(|| in_field(&criteria.subject, SearchField::Subject))
-        .flatten();
+    let subject = in_field(&criteria.subject, SearchField::Subject);
     let groups: Vec<String> = [
         one_of(&criteria.from, SearchField::From),
         one_of(&criteria.to, SearchField::To),

@@ -106,9 +106,10 @@ pub enum Error {
     #[error("rule {0} not found")]
     RuleNotFound(catmail_types::RuleId),
 
-    /// The account holds as many drafts of rules as it may; the user's review makes room.
+    /// The token keeps as many drafts of rules in the account as it may; discarding one,
+    /// or the user's review, makes room.
     #[error(
-        "the account has {} drafts of rules waiting for the user already",
+        "you have {} drafts of rules in the account waiting for the user already",
         catmail_types::MAX_RULE_DRAFTS
     )]
     TooManyRuleDrafts,

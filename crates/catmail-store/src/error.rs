@@ -30,12 +30,12 @@ pub enum Error {
     #[error("{0}")]
     Conflict(String),
 
-    /// The account holds as many drafts of rules as it may ([`MAX_RULE_DRAFTS`]); the
-    /// user's review makes room.
+    /// The token keeps as many drafts of rules in the account as it may
+    /// ([`MAX_RULE_DRAFTS`]); discarding one, or the user's review, makes room.
     ///
     /// [`MAX_RULE_DRAFTS`]: catmail_types::MAX_RULE_DRAFTS
     #[error(
-        "the account has {} drafts of rules waiting for the user already",
+        "you have {} drafts of rules in the account waiting for the user already",
         catmail_types::MAX_RULE_DRAFTS
     )]
     TooManyRuleDrafts,
