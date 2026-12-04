@@ -305,6 +305,9 @@ pub struct Faults {
     /// Refuse to open a mailbox on a connection that hasn't sent ID yet, as NetEase
     /// does: `NO EXAMINE Unsafe Login. Please contact kefu@188.com for help`.
     pub require_id: bool,
+    /// Refuse to open this mailbox with `NO`, as a server does with one it can't serve
+    /// now.
+    pub refuse_open: Option<String>,
     /// Replace the first untagged response line containing this text with one no
     /// parser accepts, e.g. `"* SEARCH"` or `"* LIST"`. Fires once.
     pub garble: Option<String>,
@@ -476,6 +479,7 @@ impl Default for Faults {
             id: true,
             id_refusal: None,
             require_id: false,
+            refuse_open: None,
             garble: None,
             omit: None,
             split_fetch: false,
@@ -1487,6 +1491,12 @@ async fn handle(
             out += &format!(
                 "{tag} NO {command} Unsafe Login. Please contact kefu@188.com for help\r\n"
             );
+        }
+        "EXAMINE" | "SELECT"
+            if lock(state).faults.refuse_open.as_deref()
+                == args.first().map(Tok::text).as_deref() =>
+        {
+            out += &format!("{tag} NO [UNAVAILABLE] {command} failed\r\n");
         }
         "EXAMINE" | "SELECT" => {
             let st = lock(state);

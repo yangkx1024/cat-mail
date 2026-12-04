@@ -418,11 +418,12 @@ fn what_a_draft_says_is_left_out_of_the_log() {
 #[test]
 fn what_the_log_keeps_of_an_agent_s_text_is_cut_short() {
     let long = "é".repeat(5000);
-    let logged = crate::tools::logged(json!({"to": [long], "name": "a\nb"}).as_object());
+    let arguments = json!({"to": [long], "attachments": [{"name": "a\nb"}]});
+    let logged = crate::tools::logged(arguments.as_object());
     assert!(!logged.contains('\n'), "{logged}");
     let logged: Value = serde_json::from_str(&logged).unwrap();
     assert_eq!(logged["to"][0], format!("{}…", "é".repeat(200)));
-    assert_eq!(logged["name"], "a\nb");
+    assert_eq!(logged["attachments"][0]["name"], "a\nb");
     assert_eq!(crate::tools::capped("short"), "short");
     assert_eq!(crate::tools::capped(&"x".repeat(200)), "x".repeat(200));
 }

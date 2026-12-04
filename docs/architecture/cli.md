@@ -61,6 +61,19 @@ types 加变体会编译失败）。
 做（不进队列），连不上就失败、退出码 1。文件夹按名字找（与 `ls` 相同）；Gmail 上是标签。`--json` 输出
 `{"folder": …}`，结构同 `ls` 的文件夹，`rm` 的是删除前的样子。规则见[文件夹与标签的管理](folders.md)。
 
+## 规则与屏蔽
+
+`catmail rules [list|add|edit|rm|mv|enable|disable|run|preview|drafts|apply|discard]`，`catmail block <地址>`、
+`unblock <地址>`、`blocked`。规则的文件夹按名字找；没给 `--name` 时用条件和动作拼一个。`edit` 照 `add` 的选项整条重写，
+位置、开关、命中次数不变。`preview` 默认也问服务器正文里的字词，`--local` 只看本地（有"不包含"的词时，正文没下载的邮件不算匹配）。`apply` 审核 agent 起草的规则：在 stderr
+打出起草的令牌、要改的旧规则、条件、动作和收件箱里匹配的数量，读到 `y` 才生效（`--yes` 不问），生效的是打出来的那个
+revision，期间被 agent 改过就 `Conflict`。`--json` 输出 `{"rule": …}`、`{"rules": […]}`、`{"blocked": […]}`，预览是
+`{"total", "messages"}`。规则改了邮件的（`run`、`--apply-to-inbox`）先同步收件箱再匹配（离线时失败，`apply --apply-to-inbox` 的草稿保持不变；其后的回放总包括规则所在的账户，这次同步做的回放并进它的结果，有被拒绝的
+命令同样以失败退出），之后照 `mark` 一样立即回放；`--json` 仍是一个文档：
+`run` 输出 `{"messages", "accounts"}`（收件箱里匹配了几封，和 `ops flush` 那样按账户的回放结果），`add` / `apply` 带
+`--apply-to-inbox` 时输出 `{"rule", "applied": {"messages", "accounts"}}`。文字输出说的也是匹配的邮件封数（已读的再"标为已读"也算），不是 op 数。设计见
+[规则与屏蔽](rules.md)。
+
 ## `serve` 与 MCP 令牌
 
 `catmail serve` 像 GUI 一样常驻：引擎用 `MailClientBuilder::resident()`（后台同步、预取正文、后台发信、GC，

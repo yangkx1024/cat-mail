@@ -29,13 +29,16 @@
 //! Neither sees what the other is fetching until it is stored, so together they may go a
 //! batch over the budget: well within the margin to the server's limit, and only once, as
 //! the next batch or sync reads what was used.
+//!
+//! What the rules read is fetched earlier still ([`ahead`]): before the arriving mail is
+//! stored, to be stored with it, whether the engine prefetches or not.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use catmail_proto::imap::{self, Session};
-use catmail_store::{NewBody, Usage};
+use catmail_store::{Db, Messages, NewBody, Usage};
 use catmail_types::{AccountId, Event, FolderId, MessageId};
 use tokio::sync::broadcast::{
     self,
@@ -624,6 +627,128 @@ impl Arrivals {
             }
             if let Some(e) = broke {
                 return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bodies of mail arriving in the folder sync has open, fetched before it is stored
+/// ([`ahead`]) for the rules to read: stored with it ([`store`](Self::store)), in the
+/// transaction the rules run in.
+#[derive(Default)]
+pub(crate) struct Ahead {
+    bodies: Vec<(u32, NewBody)>,
+    bytes: u64,
+    /// The server said the account went over its download limit.
+    over_limit: bool,
+    /// What left the connection unusable: sync stores what it has, then fails with it.
+    pub broke: Option<Error>,
+}
+
+/// Fetches the bodies of the messages `wanted` (UID and RFC822.SIZE) in the folder open
+/// on `session`, sync's, as the prefetch would, within its budget: the usual one if the
+/// engine doesn't prefetch, as the server's limit is there all the same. One the server
+/// won't hand out, or past the budget, goes without. Fails only for what the database
+/// does; what leaves the connection unusable ends the fetching, in [`Ahead::broke`].
+pub(crate) async fn ahead(
+    engine: &Arc<Engine>,
+    session: &mut Session,
+    account: AccountId,
+    wanted: &[(u32, Option<u32>)],
+) -> Result<Ahead> {
+    let mut ahead = Ahead::default();
+    if wanted.is_empty() {
+        return Ok(ahead);
+    }
+    let settings = engine.settings().prefetch.unwrap_or_default();
+    let day = today();
+    let (usage, gmail) = engine
+        .read(move |db| {
+            let gmail = db.accounts().get(account)?.map(|a| a.gmail_server);
+            Ok((db.prefetch().usage(account, day)?, gmail))
+        })
+        .await?;
+    let Some(gmail) = gmail else {
+        return Ok(ahead);
+    };
+    let (mut used, budget, gmail) = match Allowance::of(&settings, &usage, gmail, now()) {
+        Allowance::Open {
+            used,
+            budget,
+            gmail,
+        } => (used, budget, gmail),
+        Allowance::Paused(wait) => {
+            tracing::info!(%account, ?wait, messages = wanted.len(),
+                "the server's download limit was reached; rules go without arriving mail's bodies");
+            return Ok(ahead);
+        }
+    };
+    let (limits, began) = (limits(&settings, engine), Instant::now());
+    for &(uid, size) in wanted {
+        if used >= budget {
+            tracing::info!(%account, used, budget,
+                "today's budget for bodies is used up; rules go without arriving mail's bodies");
+            break;
+        }
+        match body::fetch(session, uid, size, limits).await {
+            Ok(Some(fetched)) => {
+                let bytes = fetched.len();
+                let storage = engine.storage();
+                let body = blocking(move || content::parse(&storage, fetched)).await?;
+                ahead.bodies.push((uid, body));
+                (ahead.bytes, used) = (ahead.bytes + bytes, used + bytes);
+            }
+            // Expunged since: not stored either.
+            Ok(None) => {}
+            Err(e @ Error::OverLimit(_)) => {
+                tracing::warn!(%account, uid, error = %e, wait = ?OVER_LIMIT,
+                    used_today = used, budget, gmail,
+                    "the server says the account went over its download limit; prefetch paused");
+                ahead.over_limit = true;
+                ahead.broke = Some(e);
+                break;
+            }
+            Err(e) if e.breaks_connection() => {
+                ahead.broke = Some(e);
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(%account, uid, error = %e,
+                    "can't fetch arriving mail's body; rules go without it");
+            }
+        }
+    }
+    tracing::info!(%account, wanted = wanted.len(), fetched = ahead.bodies.len(),
+        bytes = ahead.bytes, took = ?began.elapsed(), "fetched arriving mail's bodies for the rules");
+    Ok(ahead)
+}
+
+impl Ahead {
+    /// Stores the bodies with the messages at their UIDs in location `folder` of the
+    /// account, stored by `messages` just before, in the same transaction; and what they
+    /// used of the day's budget.
+    pub fn store(
+        &self,
+        db: &Db<'_>,
+        messages: &Messages<'_>,
+        account: AccountId,
+        folder: FolderId,
+    ) -> catmail_store::Result<()> {
+        let uids: Vec<u32> = self.bodies.iter().map(|(uid, _)| *uid).collect();
+        let rows: HashMap<u32, MessageId> = messages.at_uids(folder, &uids)?.into_iter().collect();
+        for (uid, body) in &self.bodies {
+            if let Some(&id) = rows.get(uid) {
+                messages.store_body(id, body)?;
+            }
+        }
+        if self.bytes > 0 || self.over_limit {
+            let now = now();
+            db.prefetch()
+                .add_used(account, now.div_euclid(DAY), self.bytes)?;
+            if self.over_limit {
+                db.prefetch()
+                    .pause(account, now + OVER_LIMIT.as_secs() as i64)?;
             }
         }
         Ok(())

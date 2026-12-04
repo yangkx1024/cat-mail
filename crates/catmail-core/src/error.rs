@@ -103,6 +103,17 @@ pub enum Error {
     #[error("outbox entry {0} not found")]
     OutboxNotFound(catmail_types::OutboxId),
 
+    #[error("rule {0} not found")]
+    RuleNotFound(catmail_types::RuleId),
+
+    /// The token keeps as many drafts of rules in the account as it may; discarding one,
+    /// or the user's review, makes room.
+    #[error(
+        "you have {} drafts of rules in the account waiting for the user already",
+        catmail_types::MAX_RULE_DRAFTS
+    )]
+    TooManyRuleDrafts,
+
     /// Something with the same identity is stored already, e.g. an account with that
     /// address.
     #[error("{0} already exists")]
@@ -117,6 +128,14 @@ pub enum Error {
     /// folder got a new UIDVALIDITY. The next sync brings it up to date.
     #[error("{0}; sync the account and try again")]
     OutOfSync(&'static str),
+
+    /// A folder that had to be synced first wasn't: the server refused something about
+    /// it, as the folder's sync report says (INBOX, before a rule is applied to it).
+    #[error("couldn't sync {folder} first: {error}")]
+    FolderNotSynced {
+        folder: String,
+        error: ReportedError,
+    },
 
     /// The account was removed while the operation ran.
     #[error("cancelled")]
@@ -191,7 +210,7 @@ impl Error {
             Self::OutgoingServer(e) | Self::Attach { error: e, .. } => e.kind(),
             Self::AuthFailed(_) | Self::SignInRejected(_) => K::Auth,
             Self::Reauthorize(_) => K::Reauthorize,
-            Self::OverLimit(_) => K::OverLimit,
+            Self::OverLimit(_) | Self::TooManyRuleDrafts => K::OverLimit,
             Self::Unsupported(_)
             | Self::InvalidInput(_)
             | Self::NoDataDir
@@ -207,11 +226,13 @@ impl Error {
             | Self::DraftNotFound(_)
             | Self::DraftAttachmentNotFound(_)
             | Self::OutboxNotFound(_)
+            | Self::RuleNotFound(_)
             | Self::Cancelled => K::NotFound,
             Self::AlreadyExists(_) | Self::Conflict(_) | Self::AlreadyRunning(_) | Self::Closed => {
                 K::Conflict
             }
             Self::OutOfSync(_) => K::OutOfSync,
+            Self::FolderNotSynced { error, .. } => error.kind,
             Self::Tls(_) | Self::Secrets(_) | Self::Task(_) | Self::Io(_) => K::Internal,
         }
     }
@@ -223,6 +244,7 @@ impl Error {
         match self {
             Self::Smtp(SmtpError(e)) => !e.is_permanent(),
             Self::OutgoingServer(e) => e.is_transient(),
+            Self::FolderNotSynced { error, .. } => error.transient,
             _ => matches!(self.kind(), ErrorKind::Network | ErrorKind::OverLimit),
         }
     }
@@ -327,6 +349,8 @@ impl From<catmail_store::Error> for Error {
             E::AlreadyExists(what) => Self::AlreadyExists(what),
             E::Conflict(text) => Self::Conflict(text),
             E::MessageNotFound(id) => Self::MessageNotFound(id),
+            E::RuleNotFound(id) => Self::RuleNotFound(id),
+            E::TooManyRuleDrafts => Self::TooManyRuleDrafts,
             E::Invalid(text) => Self::InvalidInput(text),
             other => Self::Store(StoreError(other)),
         }

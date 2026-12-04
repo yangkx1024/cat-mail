@@ -17,7 +17,7 @@ use catmail_mcp::Tokens;
 use clap::{Parser, Subcommand};
 
 use crate::cmd::{
-    account, compose, folder, gc, identity, mcp, ops, outbox, read, search, sync, watch,
+    account, compose, folder, gc, identity, mcp, ops, outbox, read, rules, search, sync, watch,
 };
 use crate::output::{errln, printable_text};
 
@@ -124,6 +124,21 @@ enum Command {
         #[command(subcommand)]
         command: Option<outbox::OutboxCommand>,
     },
+    /// Rules sorting arriving mail, and the drafts of them AI agents proposed
+    /// [default: list]
+    Rules {
+        #[command(subcommand)]
+        command: Option<rules::RulesCommand>,
+    },
+    /// Send an address's mail (or `@domain`'s) to Junk, in every account
+    Block {
+        /// e.g. spam@example.com or @example.com
+        address: String,
+    },
+    /// Stop sending an address's mail to Junk
+    Unblock { address: String },
+    /// List the blocked addresses
+    Blocked,
     /// Delete stored bodies and attachments that nothing refers to any more
     Gc,
 }
@@ -220,6 +235,13 @@ async fn run() -> Result<()> {
             let command = command.unwrap_or(outbox::OutboxCommand::List);
             outbox::outbox(&client, command, cli.json).await
         }
+        Command::Rules { command } => {
+            let command = command.unwrap_or(rules::RulesCommand::List { account: None });
+            rules::rules(&client, command, cli.json).await
+        }
+        Command::Block { address } => rules::block(&client, address, cli.json).await,
+        Command::Unblock { address } => rules::unblock(&client, address, cli.json).await,
+        Command::Blocked => rules::blocked(&client, cli.json).await,
         Command::Gc => gc::gc(&client, cli.json).await,
     }
 }

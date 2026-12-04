@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::Result;
 use catmail_core::{
-    AccountId, DeleteMode, Flags, MailClient, MessageId, PendingOpId, ReplayReport,
+    AccountId, DeleteMode, Flags, MailClient, MessageId, PendingOpId, ReplayCounts, ReplayReport,
 };
 use clap::{ArgGroup, Args, Subcommand};
 
@@ -232,65 +232,117 @@ async fn by_account(
 
 /// Makes the accounts' queued changes on the server, all at once. Fails unless every
 /// change was made, saying why; with [`Outcome::Queued`] if nothing was refused.
-async fn replay(
+pub(crate) async fn replay(
     client: &MailClient,
     accounts: impl IntoIterator<Item = AccountId>,
     json: bool,
 ) -> Result<()> {
-    let mut replays = tokio::task::JoinSet::new();
-    for account in accounts {
-        let client = client.clone();
-        replays.spawn(async move { (account, client.replay_pending(account).await) });
+    let replays = Replays::of(client, accounts).await;
+    if json {
+        json::print_keyed("accounts", &replays.json())?;
     }
-    let (mut results, mut errors): (Vec<(AccountId, ReplayReport)>, _) = (Vec::new(), Vec::new());
-    let mut outcome = Outcome::Queued;
-    for (account, replayed) in replays.join_all().await {
-        match replayed {
-            Ok(report) => {
-                // The server wasn't reached, or not to the end: the changes left wait
-                // for the next try. What it refused before is counted below.
-                if let Some(e) = &report.error {
-                    if !e.transient {
-                        outcome = Outcome::Failed;
+    replays.finish()
+}
+
+/// What making the accounts' queued changes on the server came to, for a command that
+/// prints it with something else ([`replay`] prints it alone).
+pub(crate) struct Replays {
+    results: Vec<(AccountId, ReplayReport)>,
+    outcome: Outcome,
+    errors: Vec<String>,
+}
+
+impl Replays {
+    /// Makes the accounts' queued changes on the server, all at once.
+    pub(crate) async fn of(
+        client: &MailClient,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) -> Self {
+        let mut replays = tokio::task::JoinSet::new();
+        for account in accounts {
+            let client = client.clone();
+            replays.spawn(async move { (account, client.replay_pending(account).await) });
+        }
+        let mut done = Self {
+            results: Vec::new(),
+            outcome: Outcome::Queued,
+            errors: Vec::new(),
+        };
+        for (account, replayed) in replays.join_all().await {
+            match replayed {
+                Ok(report) => {
+                    // The server wasn't reached, or not to the end: the changes left wait
+                    // for the next try. What it refused before is counted below.
+                    if let Some(e) = &report.error {
+                        if !e.transient {
+                            done.outcome = Outcome::Failed;
+                        }
+                        done.errors.push(format!("account {account}: {e}"));
                     }
-                    errors.push(format!("account {account}: {e}"));
+                    done.results.push((account, report));
                 }
-                results.push((account, report));
+                Err(e) => {
+                    done.outcome = Outcome::Failed;
+                    done.errors.push(format!("account {account}: {e}"));
+                }
             }
-            Err(e) => {
-                outcome = Outcome::Failed;
-                errors.push(format!("account {account}: {e}"));
+        }
+        done.results.sort_by_key(|(account, _)| *account);
+        done
+    }
+
+    /// Adds what an earlier replay of `account` did, one a sync the command needed made
+    /// (a rule's, of INBOX), to what replaying it here did: in the command's wake all the
+    /// same ([`ReplayReport::add`]). Replay the account here too, for what that one left.
+    pub(crate) fn add(&mut self, account: AccountId, earlier: ReplayCounts) {
+        match self.results.iter_mut().find(|(a, _)| *a == account) {
+            Some((_, report)) => report.add(earlier),
+            // Its replay here failed outright (an error already): what the earlier did.
+            None => {
+                let mut report = ReplayReport::default();
+                report.add(earlier);
+                self.results.push((account, report));
+                self.results.sort_by_key(|(account, _)| *account);
             }
         }
     }
-    results.sort_by_key(|(account, _)| *account);
-    if json {
-        let accounts: Vec<_> = results
+
+    /// Each account's, as `--json` prints it under `accounts`.
+    pub(crate) fn json(&self) -> Vec<JsonReplay> {
+        self.results
             .iter()
             .map(|(account, r)| JsonReplay::new(account.0, r))
-            .collect();
-        json::print_keyed("accounts", &accounts)?;
+            .collect()
     }
-    let failed: u32 = results.iter().map(|(_, r)| r.failed).sum();
-    let pending: u32 = results.iter().map(|(_, r)| r.pending).sum();
-    if failed > 0 {
-        outcome = Outcome::Failed;
-        errors.push(refused_changes(failed));
+
+    /// Fails unless every change was made, saying why.
+    pub(crate) fn finish(self) -> Result<()> {
+        let Self {
+            results,
+            mut outcome,
+            mut errors,
+        } = self;
+        let failed: u32 = results.iter().map(|(_, r)| r.failed).sum();
+        let pending: u32 = results.iter().map(|(_, r)| r.pending).sum();
+        if failed > 0 {
+            outcome = Outcome::Failed;
+            errors.push(refused_changes(failed));
+        }
+        let drafts_failed: u32 = results.iter().map(|(_, r)| r.drafts_failed).sum();
+        if drafts_failed > 0 {
+            outcome = Outcome::Failed;
+            errors.push(refused_drafts(drafts_failed));
+        }
+        if !errors.is_empty() || pending > 0 {
+            errors.push(format!(
+                "changes not made on the server yet are kept, and made by {NEXT_FLUSH}"
+            ));
+        }
+        if !errors.is_empty() {
+            return Err(Exit::new(outcome, errors.join("\n")).into());
+        }
+        Ok(())
     }
-    let drafts_failed: u32 = results.iter().map(|(_, r)| r.drafts_failed).sum();
-    if drafts_failed > 0 {
-        outcome = Outcome::Failed;
-        errors.push(refused_drafts(drafts_failed));
-    }
-    if !errors.is_empty() || pending > 0 {
-        errors.push(format!(
-            "changes not made on the server yet are kept, and made by {NEXT_FLUSH}"
-        ));
-    }
-    if !errors.is_empty() {
-        return Err(Exit::new(outcome, errors.join("\n")).into());
-    }
-    Ok(())
 }
 
 /// What makes on the server whatever couldn't be made there yet.

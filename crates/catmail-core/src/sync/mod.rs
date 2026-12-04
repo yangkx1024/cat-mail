@@ -22,26 +22,28 @@
 
 pub(crate) mod folders;
 pub(crate) mod ops;
+mod rules;
 pub(crate) mod watch;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use catmail_proto::imap::{
     ChangedFlags, FetchedMessage, Items, ListedMailbox, MailboxStatus, Session,
 };
-use catmail_store::{Db, FolderSyncState, NewMessage, Reconciled, RemoteFolder};
+use catmail_store::{Db, FolderSyncState, NewMessage, Reconciled, RemoteFolder, RulesRun};
 use catmail_types::{
     AccountId, AccountMode, Event, Folder, FolderId, FolderKind, FolderRole, FolderSyncReport,
-    ReplayReport, SyncReport,
+    ReplayCounts, ReplayReport, SyncReport,
 };
 
 use crate::drafts::draft_sync::Uploads;
 use crate::engine::Engine;
 use crate::engine::connection::with_session;
 use crate::engine::status::Activity;
+use crate::task::{lock, now};
 use crate::{Error, Result, body::prefetch, engine::connection, engine::events};
 
 /// Stored messages per flags FETCH, and per transaction, on a server that can't say
@@ -55,7 +57,25 @@ pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> 
         .cancellation(account_id)
         .run(async {
             let mut session = connection::connect(&engine, account_id).await?;
-            let report = run(&engine, &mut session, account_id, Uploads::All).await?;
+            let mut report = run(&engine, &mut session, account_id, Uploads::All).await?;
+            // What rules did to arriving mail, made on the server before this one-off
+            // sync ends: a resident engine is woken to, but nothing may run after this.
+            if report.folders.iter().any(|f| f.sorted > 0) {
+                let permit = engine.sync_permit(account_id).await;
+                let mut replayed = ops::Replayed::default();
+                let replay = ops::replay_queued(
+                    &engine,
+                    &mut session,
+                    account_id,
+                    Uploads::Settled,
+                    &mut replayed,
+                );
+                let result = permit.run(replay).await;
+                // What it did before failing too: a change refused is undone, and the
+                // sync's report must say so.
+                add_replayed(&engine, &mut report, replayed.folders).await?;
+                result?;
+            }
             session.logout().await;
             Ok(report)
         })
@@ -64,8 +84,33 @@ pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> 
     result
 }
 
+/// Adds the ops replayed after the folders were synced to their folders' reports. Not
+/// the drafts uploaded: one refused before is refused again, and would count twice.
+async fn add_replayed(
+    engine: &Arc<Engine>,
+    report: &mut SyncReport,
+    replayed: HashMap<FolderId, ReplayReport>,
+) -> Result<()> {
+    for (id, replayed) in replayed {
+        let at = report.folders.iter().position(|f| f.folder == id);
+        let folder = match at {
+            Some(at) => &mut report.folders[at],
+            None => {
+                let state = engine.read(move |db| db.folders().sync_state(id)).await?;
+                let name = state.map(|f| f.name).unwrap_or_default();
+                report.folders.push(FolderSyncReport::new(id, name));
+                report.folders.last_mut().expect("just pushed")
+            }
+        };
+        folder.ops_applied += replayed.applied;
+        folder.ops_failed += replayed.failed;
+    }
+    Ok(())
+}
+
 /// Syncs one folder, after making queued local changes (and settled drafts) on the
-/// server, unless it completed a sync less than `max_age` ago. `None` if it didn't sync:
+/// server, unless it completed a sync less than `max_age` ago; then what rules did to
+/// arriving mail. `None` if it didn't sync:
 /// the folder was fresh enough or can't hold messages. On Gmail that is a sync of the
 /// three locations, whichever folder it is, and a label's report is theirs together.
 /// Only a sync that went to the server says anything about it in the account's status.
@@ -74,6 +119,19 @@ pub(crate) async fn sync_one(
     folder: FolderId,
     max_age: Duration,
 ) -> Result<Option<FolderSyncReport>> {
+    let synced = sync_one_replayed(engine, folder, max_age).await?;
+    Ok(synced.map(|(report, _)| report))
+}
+
+/// [`sync_one`], with what its replays made of the whole account's queue: a folder's
+/// report counts only the changes made in it, but a replay is of every folder's, and a
+/// command a sync goes before (applying a rule) answers for all of them, as a replay in
+/// its wake would ([`ReplayReport::add`]).
+pub(crate) async fn sync_one_replayed(
+    engine: Arc<Engine>,
+    folder: FolderId,
+    max_age: Duration,
+) -> Result<Option<(FolderSyncReport, ReplayCounts)>> {
     let account = engine
         .read(move |db| db.folders().account_of(folder))
         .await?
@@ -106,14 +164,27 @@ pub(crate) async fn sync_one(
             }
             // Safe to run again on a new connection if a reused one turns out dead: what
             // was replayed is no longer pending, and the sync resumes from what it stored.
+            // What every try replayed adds up, as in `ops::replay_account`: the refusals of
+            // one that failed are committed, and the next doesn't see them.
+            let total = Arc::new(Mutex::new(ReplayCounts::default()));
             let synced = with_session(&engine, account, {
-                let engine = engine.clone();
+                let (engine, total) = (engine.clone(), total.clone());
                 async move |session| {
                     // Local changes first, as for a full sync.
                     let mut replayed = ops::Replayed::default();
-                    ops::replay_queued(&engine, session, account, Uploads::Settled, &mut replayed)
-                        .await?;
-                    if gmail {
+                    let result = ops::replay_queued(
+                        &engine,
+                        session,
+                        account,
+                        Uploads::Settled,
+                        &mut replayed,
+                    )
+                    .await;
+                    lock(&total).add(replayed.counts());
+                    result?;
+                    // Whether rules sorted arriving mail, in any location synced: a
+                    // location's report is its own only (Trash's, not All Mail's).
+                    let (mut report, sorted) = if gmail {
                         let reports = sync_locations(
                             &engine,
                             session,
@@ -122,20 +193,48 @@ pub(crate) async fn sync_one(
                             &replayed.folders,
                         )
                         .await?;
-                        return Ok(report_on(&current, reports));
+                        let sorted = reports.iter().any(|r| r.sorted > 0);
+                        (report_on(&current, reports), sorted)
+                    } else {
+                        let state = engine
+                            .read(move |db| db.folders().sync_state(folder))
+                            .await?
+                            .ok_or(Error::FolderNotFound(folder))?;
+                        let replayed = replayed.folders.get(&folder);
+                        let mut unit = Unit::new(AccountMode::Standard);
+                        let report =
+                            sync_reported(&engine, session, account, &state, replayed, &mut unit)
+                                .await?;
+                        let sorted = report.sorted > 0;
+                        (report, sorted)
+                    };
+                    // What rules did to arriving mail, made on the server before the sync
+                    // ends, as `sync_account` does: a resident engine is woken to, but a
+                    // one-off one may run nothing after this. Wherever it went, in this
+                    // report: the one there is.
+                    if sorted {
+                        let mut replayed = ops::Replayed::default();
+                        let result = ops::replay_queued(
+                            &engine,
+                            session,
+                            account,
+                            Uploads::Settled,
+                            &mut replayed,
+                        )
+                        .await;
+                        let counts = replayed.counts();
+                        report.ops_applied += counts.applied;
+                        report.ops_failed += counts.failed;
+                        lock(&total).add(counts);
+                        result?;
                     }
-                    let state = engine
-                        .read(move |db| db.folders().sync_state(folder))
-                        .await?
-                        .ok_or(Error::FolderNotFound(folder))?;
-                    let replayed = replayed.folders.get(&folder);
-                    let mut unit = Unit::new(AccountMode::Standard);
-                    sync_reported(&engine, session, account, &state, replayed, &mut unit).await
+                    Ok(report)
                 }
             })
             .await;
             engine.report(account, Activity::Sync, &synced);
-            synced.map(Some)
+            let total = *lock(&total);
+            synced.map(|report| Some((report, total)))
         })
         .await
 }
@@ -532,6 +631,7 @@ fn report_on(folder: &Folder, reports: Vec<FolderSyncReport>) -> FolderSyncRepor
         on.removed += r.removed;
         on.ops_applied += r.ops_applied;
         on.ops_failed += r.ops_failed;
+        on.sorted += r.sorted;
         on.uidvalidity_changed |= r.uidvalidity_changed;
         on.error = on.error.or(r.error);
     }
@@ -815,41 +915,76 @@ async fn fetch_new(
 ) -> Result<bool> {
     let mut complete = true;
     let mut arrivals = prefetch::Arrivals::new(engine);
+    // Rules run on what arrives here, if anything does.
+    let arriving = match arrived_from {
+        Some(_) if !uids.is_empty() => rules::arriving(engine, account, id).await?,
+        _ => None,
+    };
     for batch in uids.rchunks(engine.settings().tuning.fetch_batch) {
-        let fetched: Vec<NewMessage> = session
-            .fetch_summaries(batch, items)
-            .await?
-            .into_iter()
-            .map(new_message)
-            .collect();
+        let fetched: Arc<Vec<NewMessage>> = Arc::new(
+            session
+                .fetch_summaries(batch, items)
+                .await?
+                .into_iter()
+                .map(new_message)
+                .collect(),
+        );
         complete &= fetched.len() == batch.len();
-        let (upserted, mut touched, new_mail) = engine
+        // The bodies the rules read, stored with the headers: words in them count.
+        let mut ahead = match (arrived_from, arriving) {
+            (Some(from), Some(true)) => {
+                let wanted = rules::wanted(engine, account, id, from, fetched.clone()).await?;
+                prefetch::ahead(engine, session, account, &wanted).await?
+            }
+            _ => prefetch::Ahead::default(),
+        };
+        let broke = ahead.broke.take();
+        let (upserted, mut touched, new_mail, ruled) = engine
             .write(move |db| {
                 let messages = db.messages();
                 let upserted = messages.upsert(account, id, &fetched)?;
+                ahead.store(db, &messages, account, id)?;
                 // Only rows inserted: one that moved here (on Gmail) was stored before.
                 let mut new_mail = Vec::new();
+                let mut ruled = RulesRun::default();
                 if let Some(from) = arrived_from
                     && !upserted.added.is_empty()
                     && let Some((inbox, _)) = db.folders().by_role(account, FolderRole::Inbox)?
                 {
+                    // Rules first: what they take out of INBOX or mark read, and what
+                    // blocked senders sent, is no news. Read now: what runs is what the
+                    // user sees, whatever they changed while bodies were fetched.
+                    if arriving.is_some() {
+                        let arrived = messages.arrived(&upserted.added, from, inbox)?;
+                        let rules = db.rules().runnable(account)?;
+                        ruled = db.rules().run(account, inbox, &arrived, &rules, now())?;
+                    }
                     new_mail = messages.new_mail(&upserted.added, from, inbox)?;
+                    new_mail.retain(|m| !ruled.blocked.contains(m));
                 }
-                Ok((upserted, messages.touched_labels(), new_mail))
+                Ok((upserted, messages.touched_labels(), new_mail, ruled))
             })
             .await?;
         complete &= upserted.held == 0;
         report.added += (upserted.added.len() + upserted.moved) as u32;
+        report.sorted += ruled.sorted as u32;
         // On Gmail, the labels showing them and the locations they moved from.
         touched.extend(upserted.moved_from);
         // Before the background prefetch hears of them.
         arrivals.claim(engine, &new_mail);
         emit_changed(engine, account, [id].into_iter().chain(touched));
+        if !ruled.touched.is_empty() {
+            events::announce(engine, &ruled.touched);
+        }
         if !new_mail.is_empty() {
             engine.emit(Event::NewMail {
                 account,
                 messages: new_mail,
             });
+        }
+        // Once what was fetched is stored: the rest waits for the next sync.
+        if let Some(e) = broke {
+            return Err(e);
         }
     }
     // Their bodies once every header is stored, after the news: a failure here mustn't

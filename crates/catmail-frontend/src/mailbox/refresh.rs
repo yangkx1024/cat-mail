@@ -54,6 +54,9 @@ impl Refresh {
             | Event::PendingOpsChanged { .. }
             | Event::ChangesRefused { .. }
             | Event::MessageSent { .. }
+            // Settings reads these, and the reader whether its sender is blocked.
+            | Event::RulesChanged { .. }
+            | Event::BlockedChanged
             // Comes with `MessagesChanged`.
             | Event::NewMail { .. } => Self::default(),
         }

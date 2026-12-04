@@ -35,9 +35,10 @@ pub use error::{Error, Result};
 pub use folders::{FolderSyncState, Folders, RemoteFolder};
 pub use identities::{Identities, Sending, SmtpAnnounced};
 pub use messages::{
-    AttachmentSource, Attachments, MessageLocation, Messages, NewAttachment, NewBody, NewMessage,
-    Prefetch, StaleBody, Upserted, Usage,
+    AttachmentSource, Attachments, Candidates, MessageLocation, Messages, NewAttachment, NewBody,
+    NewMessage, Prefetch, StaleBody, Upserted, Usage, WordsFound,
 };
+pub use ops::rules::{Rules, RulesRun};
 pub use ops::{CopyCheckpoint, Moved, PendingOps, ReplayFolder, ReplayKind, ReplayOp};
 pub use outbox::{NewOutboxEntry, Outbox, OutboxJob};
 pub use private::{create_private_dir, private_file_options};
@@ -51,7 +52,10 @@ const BLOB_REFERENCES: &str = "
     UNION ALL SELECT raw_blob_hash FROM outbox";
 
 /// In order; see [`migrate`].
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_rules.sql"),
+];
 
 /// Read connections, opened with the store; further concurrent reads wait for one to
 /// come back.
@@ -197,8 +201,23 @@ impl<'c> Db<'c> {
         PendingOps::new(self.conn)
     }
 
+    /// Runs `f` and undoes whatever it changed, keeping what it returns: to see what a
+    /// change would make of the data, inside a write transaction (the rest of which it
+    /// leaves as it was).
+    pub fn rolled_back<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("SAVEPOINT rolled_back")?;
+        let out = f(self);
+        self.conn
+            .execute_batch("ROLLBACK TO rolled_back; RELEASE rolled_back")?;
+        out
+    }
+
     pub fn prefetch(&self) -> Prefetch<'c> {
         Prefetch::new(self.conn)
+    }
+
+    pub fn rules(&self) -> Rules<'c> {
+        Rules::new(self.conn)
     }
 
     /// Every blob some row refers to, for [`BlobStore::collect_garbage`]. A new

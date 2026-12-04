@@ -7,7 +7,9 @@ use catmail_core::{
 };
 use catmail_testkit::{FakeMailbox, Previews, ServerState, SmtpState};
 
+#[path = "../common/mod.rs"]
 mod common;
+mod rules;
 
 use common::{
     Env, GMAIL_OVER_LIMIT, drain, env, env_added, env_built, folder_report, new_mail,

@@ -138,12 +138,12 @@ tailnet 里的设备连得上，同一局域网内是直连。catmail 因此不�
 
 | 层级 | 工具 |
 |---|---|
-| 只读 | `list_accounts`、`list_folders`、`list_messages`、`search`（本地，可选再问服务器）、`read_message`（纯文本，按字数截断）、`read_attachment`、`list_drafts`、`list_outbox`、`list_pending`、`sync` |
-| 整理 | `mark`（已读、星标）、`move`、`archive`、`label`（Gmail）、`trash`，之后立即回放队列 |
+| 只读 | `list_accounts`、`list_folders`、`list_messages`、`search`（本地，可选再问服务器）、`read_message`（纯文本，按字数截断）、`read_attachment`、`list_drafts`、`list_outbox`、`list_pending`、`sync`、`list_rules`、`preview_rule` |
+| 整理 | `mark`（已读、星标）、`move`、`archive`、`label`（Gmail）、`trash`，之后立即回放队列；`draft_rule`、`update_rule_draft`、`discard_rule_draft`（只起草，用户在 catmail 里 Apply 才生效，见[规则与屏蔽](rules.md#agent-起草的规则)） |
 | 草稿 | `create_draft`、`reply`、`forward`、`update_draft`、`attach`、`remove_attachment`、`prepare_upload` |
 | 发信、不问就发信 | `send_draft` |
 
-不提供：永久删除、删除文件夹、删除草稿、增删账户和身份、`retry_outbox`、`mark_outbox_sent`（`unknown` 只由
+不提供：永久删除、删除文件夹、删除草稿、增删账户和身份、让规则生效 / 删除 / 停用 / 排序、屏蔽发件人、`retry_outbox`、`mark_outbox_sent`（`unknown` 只由
 用户处理，见[草稿与发信](sending.md)）。删除草稿也算永久删除：草稿可能是用户自己写的；agent 写坏了可以
 `update_draft` 改掉。
 
@@ -164,11 +164,14 @@ tailnet 里的设备连得上，同一局域网内是直连。catmail 因此不�
 - **`trash` 只移到废纸篓，从不永久删除**：引擎的 `DeleteMode::OnlyToTrash`，有一封已在废纸篓或账户没有废纸篓
   就整个拒绝、一封也不动。在同一个事务里判断，不是工具先查再删：两步之间同步可能把邮件移进废纸篓。
 - **改动的日志**：不是只读的工具（`readOnlyHint` 不为 true，`sync` 也算）每次调用记一行 info：令牌的名字、工具、
-  参数、结果（`done` 或错误的文字）。字符串只留下 `from`、`to`、`cc`、`bcc` 和文件名（`name`），其余（主题、正文、附件内容，以及以后的工具加的
-  字段）都换成字数（`tools::logged`）：那是邮件本身，又可能很长；记的是 agent 给谁写了什么样的信。按留下的
-  字段写，而不是按要藏的：新字段缺省就不进日志。留下的字符串和结果各截到 200 字（截过的以 `…` 结尾）：一个请求
-  可以有 16 MB。结果带引号记（`?outcome`，换行等转义成 `\n`），参数本来就是 JSON：错误会复述 agent 给的文字
-  （比如文件名），tracing 的输出不转义换行，原样记就能伪造出一行日志。
+  参数、结果（见下）。字符串只留下 `from`、`to`、`cc`、`bcc` 和附件的文件名（`attachments` 里的 `name`），其余（主题、正文、
+  附件内容，以及以后的工具加的字段）都换成字数。规则的条件（`criteria`，包括其中的 `from`、`to`）和顶层的 `name`（规则的名字，
+  agent 常按条件起，如 "Mail from …"）也只记字数：写的是规则要找的人，不是信发给谁（`tools::logged`）：那是邮件本身，又可能很长；记的是 agent 给谁写了什么样的信。按留下的
+  字段写，而不是按要藏的：新字段缺省就不进日志。留下的字符串各截到 200 字（截过的以 `…` 结尾）：一个请求
+  可以有 16 MB。结果只记 `done`、`asking the user`，或失败的类别（`failed: not_found`，即 `Failed` 开头的那个），
+  不记文字（`tools::logged_outcome`）：错误会复述 agent 给的东西，rmcp 对解析不了的参数还会把它们包成工具的失败，原样带着
+  读不了的那个值（规则条件里的地址、草稿的主题）。agent 在响应里读得到全文；与参数一样按留下的写，新的失败方式不会把文字
+  带回日志。
 - **工具里没有路径**：路径指的是常驻设备上的文件，对远程 agent 没有意义，还能用来读那台机器上的任意
   文件。附件以内容传入、传出（base64，有大小上限），或由 agent 自己把文件上传过来（见下文）。
 
