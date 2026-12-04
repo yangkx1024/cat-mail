@@ -48,6 +48,12 @@ pub enum Error {
     #[error("{command} failed: the server takes at most {limit} messages in one command")]
     MessageLimit { command: &'static str, limit: u32 },
 
+    /// The server refused a command for the charset it named (`NO [BADCHARSET]`): a
+    /// SEARCH with `CHARSET UTF-8` on one that only searches US-ASCII text, as Exchange
+    /// does. The connection is still usable.
+    #[error("{command} failed: the server doesn't take the charset ({text})")]
+    BadCharset { command: &'static str, text: String },
+
     /// The server stopped short at its limit on messages in one command (`OK
     /// [MESSAGELIMIT]`, RFC 9738) without saying where, or not further down than the time
     /// before: the rest can't be asked for. What it answered is only part of the result,
@@ -87,6 +93,7 @@ impl Error {
             Self::AuthFailed(_) => ErrorKind::Auth,
             Self::Command { .. }
             | Self::MessageLimit { .. }
+            | Self::BadCharset { .. }
             | Self::Truncated(_)
             | Self::Incomplete(_) => ErrorKind::Refused,
             Self::InvalidServerName(_)
@@ -106,6 +113,7 @@ impl Error {
                 self,
                 Self::Command { .. }
                     | Self::MessageLimit { .. }
+                    | Self::BadCharset { .. }
                     | Self::Truncated(_)
                     | Self::Incomplete(_)
                     | Self::InvalidServerName(_)

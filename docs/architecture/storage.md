@@ -216,6 +216,15 @@ id 和 `list_date`，截到一页之后才为这一页取摘要（标签子查�
   搜索不连接、不登录，引擎重启后也一样（#223）。考虑过把连接和登录拆开、搜索先只看问候语，但那要改所有连接
   共用的入口，只为搜索一个调用方。对照搜索发现的无视文字只记在 `SearchSlot` 里，引擎运行期间不再问：它不是
   问候语认出来的，不存进数据库。
+- **只搜 ASCII 的服务器**（Exchange，含 Outlook.com，#463）：带 `CHARSET UTF-8` 的 SEARCH 回
+  `NO [BADCHARSET (US-ASCII)]`（[MS-STANXIMAP] SEARCH 一节写明只支持 US-ASCII），中文搜不了；英文照常。proto 把
+  `BADCHARSET` 认成 `imap::Error::BadCharset`，搜索记进 `SearchSlot`（`Searches::Ascii`），引擎运行期间含非 ASCII
+  字符的搜索（`needs_charset`）不再问这个账户，一条命令也不发，规则的预览和应用也一样；只含 ASCII 的照常问。凭
+  `BADCHARSET` 这个标准回答认，不凭问候语认 Exchange：别的服务器这样回答也适用。和无视文字一样只记在 `SearchSlot`，
+  不存进数据库：不是问候语认出来的。**不能退回不带 CHARSET 或声明 US-ASCII 再发中文**：Exchange 那样不报错、答空，
+  规则会把"搜不到"当作"确认不含"，对没下载正文的邮件动手（#462 担心的那种误判）。考虑过对 Microsoft 账户改用 Graph 的 `$search`（支持
+  Unicode），要多申请 `Mail.Read`，搜索另走一套、结果还要对回 IMAP 的 UID，先不做。界面不单独提示：Coremail
+  不能按文字搜也不提示，本地结果照常显示。
 - **服务器不支持也不算错。** 拒绝 SEARCH（`BADCHARSET` 或 NO / BAD）就不再搜这个账户的其他文件夹（每个都会拒）；
   打不开的文件夹跳过；连不上、断线只记日志。登录被拒或超限的账户不去问（每次都算一次失败的登录）：同步记下的看
   `Engine::waits_out`，搜索自己遇到的（同步之后密码才失效）记在 `SearchSlot` 里，等之后一次完整同步成功才再问，和预取

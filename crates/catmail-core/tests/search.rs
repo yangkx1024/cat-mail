@@ -122,6 +122,11 @@ async fn a_server_refusing_the_charset_adds_nothing() {
     assert_eq!(found.unwrap(), []);
     // It would in every folder.
     assert_eq!(env.searches(start).len(), 1);
+    // Nor is it asked about such text again: it would only refuse once more.
+    let start = env.log_len();
+    let found = env.client.search_server(SearchQuery::new("报告")).await;
+    assert_eq!(found.unwrap(), []);
+    assert_eq!(env.commands_since(start), Vec::<String>::new());
     // ASCII needs no charset.
     assert_eq!(
         env.search_both(SearchQuery::new("pelican")).await,

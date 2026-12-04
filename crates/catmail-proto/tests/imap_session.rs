@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use catmail_proto::Credentials;
 use catmail_proto::TlsConfig;
-use catmail_proto::imap::{ChangedFlags, CopyUid, Error, Items, Session, UidStatus};
+use catmail_proto::imap::{ChangedFlags, CopyUid, Error, Items, Session, UidStatus, needs_charset};
 use catmail_testkit::{FakeImap, FakeMailbox, ServerState, TestCert};
-use catmail_types::{Flags, FolderRole, GmailLabel, Security, ServerConfig};
+use catmail_types::{Flags, FolderRole, GmailLabel, SearchTerm, Security, ServerConfig};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1788,4 +1788,32 @@ async fn a_server_that_says_zero_where_it_stopped_fails_the_command() {
     assert!(uids(&fake, "Archive").is_empty());
     // The connection is fine.
     assert_eq!(session.uid_search_uids(&[1, 2]).await.unwrap(), [1, 2]);
+}
+
+#[tokio::test]
+async fn a_server_refusing_utf_8_refuses_only_the_search() {
+    let mut state = sample_state();
+    state.faults.refuse_search_charset = true;
+    let fake = FakeImap::start(state).await;
+    let mut session = login(&fake).await;
+    session.examine("INBOX").await.unwrap();
+    let terms = SearchTerm::parse("你好");
+    assert!(needs_charset(&terms));
+    let err = session.uid_search_text(&terms).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::BadCharset {
+                command: "UID SEARCH",
+                ..
+            }
+        ) && !err.is_fatal(),
+        "{err}"
+    );
+    let terms = SearchTerm::parse("body");
+    assert!(!needs_charset(&terms));
+    assert_eq!(
+        session.uid_search_text(&terms).await.unwrap(),
+        Some(vec![1])
+    );
 }

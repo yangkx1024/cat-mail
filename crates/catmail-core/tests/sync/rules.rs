@@ -249,6 +249,35 @@ async fn rule_previews_ask_the_server_about_bodies() {
     assert_eq!(preview(false).await.unwrap().total, 0);
 }
 
+/// A server that only searches ASCII text refuses Chinese words: a preview goes by the
+/// bodies here, and isn't asked about such words again.
+#[tokio::test(flavor = "multi_thread")]
+async fn rule_previews_go_without_a_server_refusing_the_charset() {
+    let mut state = rules_state();
+    state.inbox().append(
+        &mail("billing@acme.example", "Your bill", "本月对账单"),
+        &[],
+    );
+    state.faults.refuse_search_charset = true;
+    let env = env(state).await;
+    env.sync().await;
+    let words = |has: &str, not: &str| RuleCriteria {
+        subject: "bill".into(),
+        has_words: has.into(),
+        not_words: not.into(),
+        ..Default::default()
+    };
+    let preview = |criteria| env.client.preview_rule(env.account, criteria, 10, true);
+    let start = env.fake.state().log.len();
+    assert_eq!(preview(words("对账单", "")).await.unwrap().total, 0);
+    // Nor are words not to have taken for missing for want of an answer.
+    assert_eq!(preview(words("", "退款")).await.unwrap().total, 0);
+    let searches = env.searches(start);
+    assert_eq!(searches.len(), 1, "{searches:?}");
+    // ASCII words are asked about as ever.
+    assert_eq!(preview(words("", "refund")).await.unwrap().total, 1);
+}
+
 /// Arriving mail's bodies are fetched before the rules run, which find words in them as
 /// a local search would, Chinese ones included: the server isn't asked, which here
 /// can't search text at all.

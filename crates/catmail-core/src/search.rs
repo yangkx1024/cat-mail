@@ -15,10 +15,11 @@
 //! searches up on the server. The connection is closed once no search used it for
 //! [`IDLE`].
 //!
-//! A server that can't search the text (one refusing `CHARSET UTF-8`, as some do) or
-//! can't be reached adds nothing: the local results are all there are. One that can't
-//! search text at all ([`Session::uid_search_text`] or [`Session::heeds_text`] says) isn't
-//! asked again. Nor are
+//! A server that can't search the text or can't be reached adds nothing: the local results
+//! are all there are. One that can't search text at all ([`Session::uid_search_text`] or
+//! [`Session::heeds_text`] says) isn't asked again; one refusing `CHARSET UTF-8`
+//! (`BADCHARSET`: Exchange only searches US-ASCII) isn't asked again about text that
+//! isn't ASCII ([`needs_charset`]). Both only for the engine's life. Nor are
 //! accounts asked whose login was rejected, or that went over their limit, until a sync
 //! gets through: each try would count against them.
 
@@ -26,12 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use catmail_proto::imap::Session;
+use catmail_proto::imap::{self, Session, needs_charset};
 use catmail_store::FolderSyncState;
 use catmail_types::{AccountId, FolderId, MessageId, SearchQuery, SearchTerm};
 use futures_util::future::join_all;
 
 use crate::engine::Engine;
+use crate::engine::search_slot::Searches;
 use crate::{Error, Result, engine::connection};
 
 /// How long the search connection stays open after the last search: long enough for the
@@ -191,7 +193,13 @@ async fn connect_account_ahead(engine: &Arc<Engine>, account: AccountId) {
     let Some(mut held) = slot.try_lock() else {
         return;
     };
-    if !held.may_ask(account, engine.waits_out(account), engine.synced(account)) {
+    // About no text: any server that searches some is logged in to.
+    if !held.may_ask(
+        account,
+        &[],
+        engine.waits_out(account),
+        engine.synced(account),
+    ) {
         return;
     }
     // Held meanwhile: a search starting now waits for this connection, not one of its own.
@@ -202,7 +210,7 @@ async fn connect_account_ahead(engine: &Arc<Engine>, account: AccountId) {
         result = connection::on_session(engine, account, &mut session, async |_| Ok(())) => result,
         () = cancellation.cancelled() => Err(Error::Cancelled),
     };
-    held.ended(session, result.as_ref().err(), false);
+    held.ended(session, result.as_ref().err(), Searches::Any);
     match result {
         Ok(()) => {}
         Err(Error::Cancelled) => return,
@@ -233,7 +241,12 @@ async fn in_account(
     // An abandoned search finishes its command first.
     let mut held = slot.lock().await;
     if abandoned.is_set()
-        || !held.may_ask(account, engine.waits_out(account), engine.synced(account))
+        || !held.may_ask(
+            account,
+            terms,
+            engine.waits_out(account),
+            engine.synced(account),
+        )
     {
         return Progress::default();
     }
@@ -249,10 +262,10 @@ async fn in_account(
     let syntax = session
         .as_ref()
         .map(|s| tracing::field::debug(s.text_search()));
-    let charset = terms.iter().any(|t| !t.text.is_ascii());
+    let charset = needs_charset(terms);
     let error = result.err();
     progress.answered = error.is_none();
-    held.ended(session, error.as_ref(), progress.unsearchable);
+    held.ended(session, error.as_ref(), progress.searches);
     // What tells "the server found nothing" (matched) from "it found only what is here"
     // (found), and where the time went: opening folders or the server searching them.
     tracing::info!(%account, searched = progress.searched, of = folders.len(),
@@ -279,7 +292,8 @@ struct Progress {
     opened: usize,
     examine: Duration,
     search: Duration,
-    unsearchable: bool,
+    /// What text the server turned out to search: left at `Any` unless it refused some.
+    searches: Searches,
     /// The search ended without an error: each folder not searched (fewer than asked
     /// for) was still left out for a reason, logged.
     answered: bool,
@@ -349,10 +363,11 @@ async fn in_folders(
                 return Ok(Searched::Abandoned);
             }
             let began = Instant::now();
-            let refused = |e: catmail_proto::imap::Error| -> Result<Searched> {
-                match e.is_fatal() {
-                    false => Ok(Searched::Refused(e.into())),
-                    true => Err(e.into()),
+            let refused = |e: imap::Error| -> Result<Searched> {
+                match e {
+                    e @ imap::Error::BadCharset { .. } => Ok(Searched::AsciiOnly(e.into())),
+                    e if !e.is_fatal() => Ok(Searched::Refused(e.into())),
+                    e => Err(e.into()),
                 }
             };
             let uids = match s.uid_search_text(&terms).await {
@@ -415,9 +430,15 @@ async fn in_folders(
                     "the server refused to search; no more of its folders searched");
                 return Ok(());
             }
+            Searched::AsciiOnly(e) => {
+                tracing::info!(%account, folder, error = %e,
+                    "the server only searches ASCII text; not asked about other text again");
+                progress.searches = Searches::Ascii;
+                return Ok(());
+            }
             Searched::Unsearchable => {
                 tracing::info!(%account, folder, "the server can't search text; not asked again");
-                progress.unsearchable = true;
+                progress.searches = Searches::Nothing;
                 return Ok(());
             }
         }
@@ -440,6 +461,9 @@ enum Searched {
     Unopened(Error),
     /// The server wouldn't search it.
     Refused(Error),
+    /// The server refused `CHARSET UTF-8`, as it would in any folder: it only searches
+    /// ASCII text.
+    AsciiOnly(Error),
     /// The server can't search text, in any folder.
     Unsearchable,
 }
