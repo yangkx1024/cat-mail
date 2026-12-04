@@ -86,8 +86,8 @@ impl MailClient {
     /// takes: INBOX as the server has it, synced first (queued changes made there first
     /// too), not as this device last saw it. The server follows as with
     /// [`set_flags`](Self::set_flags). Fails if the sync does, and with
-    /// [`Error::InvalidInput`](crate::Error::InvalidInput) if the rule can do nothing in
-    /// the account now ([`RuleProblem::NothingToDo`](catmail_types::RuleProblem::NothingToDo)).
+    /// [`Error::InvalidInput`](crate::Error::InvalidInput) if the rule can't do all it says in
+    /// the account now ([`RuleProblem::ActionGone`](catmail_types::RuleProblem::ActionGone)).
     pub async fn apply_rule(&self, id: RuleId) -> Result<RuleApplied> {
         let engine = self.engine()?;
         self.shared.rt.run(apply(engine, id)).await
@@ -162,6 +162,8 @@ impl MailClient {
     }
 
     /// Blocks an address, or `@domain` for all of a domain's. False if it was already.
+    /// Not one of the user's own (an account's, or an identity's), or their domain:
+    /// [`Error::InvalidInput`](crate::Error::InvalidInput).
     pub async fn block_address(&self, address: String) -> Result<bool> {
         let engine = self.engine()?;
         self.shared.rt.run(block_address(engine, address)).await
@@ -323,7 +325,7 @@ async fn apply(engine: Arc<Engine>, id: RuleId) -> Result<RuleApplied> {
     let account = rule.account_id;
     // Before asking the server anything (Rules::apply checks it again, as it acts).
     let folders = engine.read(move |db| db.folders().list(account)).await?;
-    (rule.spec.actions.doable(&folders)).map_err(|p| Error::InvalidInput(p.to_string()))?;
+    (rule.doable(&folders)).map_err(|p| Error::InvalidInput(p.to_string()))?;
     let replayed_first = sync_inbox(&engine, account).await?;
     apply_synced(engine, id, replayed_first).await
 }
@@ -463,20 +465,26 @@ async fn unblock(engine: Arc<Engine>, address: String) -> Result<bool> {
 
 /// Blocks the senders of the message, and moves it to its account's Junk folder unless
 /// it is there already or there is none. A From address that can't be blocked (no
-/// domain, as `root@localhost`) is left out; with none that can, nothing is done.
+/// domain, as `root@localhost`), or that is the user's own, is left out; with none that
+/// can, nothing is done.
 async fn block_sender(engine: Arc<Engine>, message: MessageId) -> Result<ChangeReport> {
     let (report, added) = ops::change_with(&engine, move |db| {
         let m = db
             .messages()
             .headers(message)?
             .ok_or(catmail_store::Error::MessageNotFound(message))?;
-        let senders: Vec<&str> = (m.summary.from.iter())
-            .map(|from| from.email.as_str())
-            .filter(|email| BlockedSender::normalize(email).is_some())
-            .collect();
+        let mut senders = Vec::new();
+        for from in &m.summary.from {
+            let email = from.email.as_str();
+            if BlockedSender::normalize(email).is_some() && !db.rules().is_own(email)? {
+                senders.push(email);
+            }
+        }
         if senders.is_empty() {
             return Err(catmail_store::Error::Invalid(
-                "the message has no sender that can be blocked".into(),
+                "the message has no sender that can be blocked (it is from you, or from no \
+                 address with a domain)"
+                    .into(),
             ));
         }
         let at = now();

@@ -36,7 +36,7 @@ use catmail_proto::imap::{
 use catmail_store::{Db, FolderSyncState, NewMessage, Reconciled, RemoteFolder, RulesRun};
 use catmail_types::{
     AccountId, AccountMode, Event, Folder, FolderId, FolderKind, FolderRole, FolderSyncReport,
-    GmailLabel, ReplayCounts, ReplayReport, SyncReport,
+    ReplayCounts, ReplayReport, SyncReport,
 };
 
 use crate::drafts::draft_sync::Uploads;
@@ -915,34 +915,30 @@ async fn fetch_new(
 ) -> Result<bool> {
     let mut complete = true;
     let mut arrivals = prefetch::Arrivals::new(engine);
-    // Run on what arrives here, if anything does.
-    let rules = match arrived_from {
+    // Rules run on what arrives here, if anything does.
+    let arriving = match arrived_from {
         Some(_) if !uids.is_empty() => rules::arriving(engine, account, id).await?,
         _ => None,
     };
     for batch in uids.rchunks(engine.settings().tuning.fetch_batch) {
-        let fetched: Vec<NewMessage> = session
-            .fetch_summaries(batch, items)
-            .await?
-            .into_iter()
-            .map(new_message)
-            .collect();
+        let fetched: Arc<Vec<NewMessage>> = Arc::new(
+            session
+                .fetch_summaries(batch, items)
+                .await?
+                .into_iter()
+                .map(new_message)
+                .collect(),
+        );
         complete &= fetched.len() == batch.len();
         // The bodies the rules read, stored with the headers: words in them count.
-        let mut ahead = match (arrived_from, &rules) {
-            (Some(from), Some(rules)) => {
-                // On Gmail, only what arrives in INBOX: not the user's own sent mail.
-                let inbox = GmailLabel::System(FolderRole::Inbox);
-                let arriving = fetched
-                    .iter()
-                    .filter(|m| m.state.uid >= from)
-                    .filter(|m| m.state.labels.as_ref().is_none_or(|l| l.contains(&inbox)));
-                let wanted = rules::wanted(rules, arriving);
+        let mut ahead = match (arrived_from, arriving) {
+            (Some(from), Some(true)) => {
+                let wanted = rules::wanted(engine, account, id, from, fetched.clone()).await?;
                 prefetch::ahead(engine, session, account, &wanted).await?
             }
             _ => prefetch::Ahead::default(),
         };
-        let (rules, broke) = (rules.clone(), ahead.broke.take());
+        let broke = ahead.broke.take();
         let (upserted, mut touched, new_mail, ruled) = engine
             .write(move |db| {
                 let messages = db.messages();
@@ -956,10 +952,12 @@ async fn fetch_new(
                     && let Some((inbox, _)) = db.folders().by_role(account, FolderRole::Inbox)?
                 {
                     // Rules first: what they take out of INBOX or mark read, and what
-                    // blocked senders sent, is no news.
-                    if let Some(rules) = &rules {
+                    // blocked senders sent, is no news. Read now: what runs is what the
+                    // user sees, whatever they changed while bodies were fetched.
+                    if arriving.is_some() {
                         let arrived = messages.arrived(&upserted.added, from, inbox)?;
-                        ruled = db.rules().run(account, inbox, &arrived, rules, now())?;
+                        let rules = db.rules().runnable(account)?;
+                        ruled = db.rules().run(account, inbox, &arrived, &rules, now())?;
                     }
                     new_mail = messages.new_mail(&upserted.added, from, inbox)?;
                     new_mail.retain(|m| !ruled.blocked.contains(m));

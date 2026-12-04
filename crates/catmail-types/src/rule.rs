@@ -101,18 +101,6 @@ impl RuleCriteria {
         has_terms(&self.has_words) || has_terms(&self.not_words)
     }
 
-    /// Whether its sizes let through a message of `size` (RFC822.SIZE): as matching does,
-    /// one of no known size passes neither bound.
-    pub fn fits_size(&self, size: Option<u32>) -> bool {
-        let larger = self
-            .larger_than
-            .is_none_or(|l| size.is_some_and(|s| u64::from(s) > l));
-        let smaller = self
-            .smaller_than
-            .is_none_or(|l| size.is_some_and(|s| u64::from(s) < l));
-        larger && smaller
-    }
-
     /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
     /// terms, and the rest as words to have.
     pub fn from_search(text: &str) -> Self {
@@ -190,16 +178,6 @@ impl RuleActions {
             .folder
             .filter(|&id| rule_folders(folders).any(|f| f.id == id));
         usable
-    }
-
-    /// These actions as far as the account with `folders` can take them
-    /// ([`usable`](Self::usable)), unless that leaves none.
-    pub fn doable(&self, folders: &[Folder]) -> Result<Self, RuleProblem> {
-        let usable = self.usable(folders);
-        match usable.is_empty() {
-            true => Err(RuleProblem::NothingToDo),
-            false => Ok(usable),
-        }
     }
 
     pub fn from_bits(bits: u32, folder: Option<FolderId>) -> Self {
@@ -295,9 +273,9 @@ pub enum RuleProblem {
     NoTrash,
     /// The folder or label isn't one of the account's a rule may use.
     BadFolder,
-    /// Applying a rule none of whose actions the account can take now: its folder was
-    /// deleted, or the Archive, Junk or Trash it needs is gone.
-    NothingToDo,
+    /// Running or applying a rule one of whose actions the account can't take now: its
+    /// folder was deleted, or the Archive, Junk or Trash it needs is gone.
+    ActionGone,
 }
 
 impl fmt::Display for RuleProblem {
@@ -315,9 +293,9 @@ impl fmt::Display for RuleProblem {
             Self::NoJunk => "the account has no Junk folder",
             Self::NoTrash => "the account has no Trash folder",
             Self::BadFolder => "the folder isn't one of the account's a rule can move mail to",
-            Self::NothingToDo => {
-                "the rule can do nothing in its account now (its folder was deleted, or the \
-                 Archive, Junk or Trash folder it needs is gone): edit it first"
+            Self::ActionGone => {
+                "the rule can't do all it says in its account now (its folder was deleted, or \
+                 the Archive, Junk or Trash folder it needs is gone): edit it first"
             }
         })
     }
@@ -363,8 +341,8 @@ pub struct Rule {
     pub spec: RuleSpec,
     /// Off: kept, but not run. Only for an active rule.
     pub enabled: bool,
-    /// Its folder (`actions.folder`) was deleted: that action is skipped until the rule
-    /// is given another.
+    /// Its folder (`actions.folder`) was deleted: the rule does nothing until it is given
+    /// another ([`doable`](Self::doable)).
     pub folder_lost: bool,
     /// A draft's: the name of the MCP token that drafted it.
     pub proposed_by: Option<String>,
@@ -375,6 +353,21 @@ pub struct Rule {
     /// Messages it took, and when it last took one (unix seconds).
     pub hits: u64,
     pub last_hit_at: Option<i64>,
+}
+
+impl Rule {
+    /// Whether the account with `folders` can do all the rule says now: its folder wasn't
+    /// deleted, and it has the Archive, Junk or Trash its actions need
+    /// ([`RuleActions::usable`]). One that can't does nothing, rather than the rest of it:
+    /// moving mail to a folder deleted since and marking it read would leave it read in
+    /// INBOX, unannounced, where the user never looks for it.
+    pub fn doable(&self, folders: &[Folder]) -> Result<(), RuleProblem> {
+        let actions = &self.spec.actions;
+        match !self.folder_lost && actions.usable(folders) == *actions {
+            true => Ok(()),
+            false => Err(RuleProblem::ActionGone),
+        }
+    }
 }
 
 /// The messages in an account's INBOX that a rule takes: the newest, and how many.
@@ -402,7 +395,8 @@ pub struct RuleApplied {
 
 /// What the rules a message matched do with it together, folded in their order
 /// ([`add`](Self::add)): flags and labels add up, and the mail goes where the first rule
-/// sending it somewhere says.
+/// sending it somewhere says, on Gmail as on a standard account (archiving there is out
+/// of INBOX, a place as Spam and Trash are; a label is not).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleOutcome {
     pub mark_read: bool,
@@ -429,9 +423,9 @@ impl RuleOutcome {
             {
                 self.labels.push(label);
             }
-            self.archive |= actions.archive;
-            if !self.junk && !self.trash {
-                (self.junk, self.trash) = (actions.junk, !actions.junk && actions.trash);
+            if !self.archive && !self.junk && !self.trash {
+                (self.archive, self.junk, self.trash) =
+                    (actions.archive, actions.junk, actions.trash);
             }
             return;
         }
@@ -517,20 +511,6 @@ impl BlockedSender {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sizes_bound_as_matching_does() {
-        let between = RuleCriteria {
-            larger_than: Some(100),
-            smaller_than: Some(200),
-            ..Default::default()
-        };
-        assert!(between.fits_size(Some(150)));
-        assert!(!between.fits_size(Some(100)));
-        assert!(!between.fits_size(Some(200)));
-        assert!(!between.fits_size(None), "of no known size");
-        assert!(RuleCriteria::default().fits_size(None));
-    }
 
     fn folder(id: i64, role: Option<FolderRole>, kind: FolderKind) -> Folder {
         Folder {
@@ -719,11 +699,22 @@ mod tests {
         );
         gmail.add(&actions(|a| a.junk = true), true);
         gmail.add(&actions(|a| a.trash = true), true);
+        // Archived by the first to say where it goes, as a standard account would.
         assert_eq!(
             gmail,
             RuleOutcome {
                 labels: vec![FolderId(5), FolderId(7)],
                 archive: true,
+                ..RuleOutcome::default()
+            }
+        );
+        let mut spam = RuleOutcome::default();
+        spam.add(&actions(|a| a.junk = true), true);
+        spam.add(&actions(|a| a.archive = true), true);
+        spam.add(&actions(|a| a.trash = true), true);
+        assert_eq!(
+            spam,
+            RuleOutcome {
                 junk: true,
                 ..RuleOutcome::default()
             }

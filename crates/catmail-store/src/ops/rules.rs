@@ -4,7 +4,7 @@
 //! makes its changes as the user's are made ([`PendingOps`]): locally at once, queued
 //! for the server.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use catmail_types::{
     AccountId, Address, BlockedSender, DeleteMode, Flags, Folder, FolderId, FolderRole,
@@ -282,10 +282,11 @@ impl<'c> Rules<'c> {
         let mut outcomes: BTreeMap<MessageId, RuleOutcome> = BTreeMap::new();
         let mut hits = Vec::new();
         for rule in rules {
-            let actions = rule.spec.actions.usable(&folders);
-            if actions.is_empty() {
+            // One that can't do all it says does nothing (Rule::doable).
+            if rule.doable(&folders).is_err() {
                 continue;
             }
+            let actions = &rule.spec.actions;
             let taken = Messages::new(self.conn).matching(
                 Candidates::Ids(&rest),
                 &rule.spec.criteria,
@@ -296,7 +297,7 @@ impl<'c> Rules<'c> {
             }
             hits.push((rule.id, taken.len()));
             for id in taken {
-                outcomes.entry(id).or_default().add(&actions, gmail);
+                outcomes.entry(id).or_default().add(actions, gmail);
             }
         }
         self.record_hits(&hits, now)?;
@@ -306,15 +307,60 @@ impl<'c> Rules<'c> {
         Ok(run)
     }
 
+    /// Of `arrived`, mail that just came to the account's INBOX `inbox`, those whose bodies
+    /// `rules` may need to decide on them: not from a blocked sender, and taken by a rule
+    /// with words as far as the rest of its criteria go. Matched as [`run`](Self::run)
+    /// matches, so the bodies fetched for it are what it reads. Whether a message has
+    /// attachments isn't asked: storing its body may change what is known of that.
+    pub fn reading_bodies(
+        &self,
+        account: AccountId,
+        arrived: &[MessageId],
+        rules: &[Rule],
+    ) -> Result<Vec<MessageId>> {
+        let blocked = self.blocked_among(arrived)?;
+        let rest: Vec<MessageId> = (arrived.iter())
+            .filter(|id| !blocked.contains(id))
+            .copied()
+            .collect();
+        if rest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let folders = Folders::new(self.conn).list(account)?;
+        let none = WordsFound::default();
+        let mut wanted = BTreeSet::new();
+        for rule in rules {
+            let criteria = &rule.spec.criteria;
+            if !criteria.reads_bodies() || rule.doable(&folders).is_err() {
+                continue;
+            }
+            let rest_of_it = RuleCriteria {
+                has_words: String::new(),
+                not_words: String::new(),
+                has_attachment: false,
+                ..criteria.clone()
+            };
+            match rest_of_it.is_empty() {
+                true => wanted.extend(&rest),
+                false => wanted.extend(Messages::new(self.conn).matching(
+                    Candidates::Ids(&rest),
+                    &rest_of_it,
+                    &none,
+                )?),
+            }
+        }
+        Ok(wanted.into_iter().collect())
+    }
+
     /// Does what `rule` does to `messages` in the account's INBOX `inbox` (asked by the
     /// user, for mail that was there before the rule), counting them as its hits.
     /// `matched` is the rule as `messages` were matched to it, a while before (the server
     /// was asked meanwhile): a rule changed since is a conflict, rather than its actions
     /// done to what other criteria took. Those of `messages` moved out of INBOX since are
     /// left where they went. With how many messages it matched in INBOX, changed or not.
-    /// A rule that can do nothing in the account now is refused
-    /// ([`RuleProblem::NothingToDo`](catmail_types::RuleProblem::NothingToDo)), rather than
-    /// said to match none.
+    /// A rule that can't do all it says in the account now is refused
+    /// ([`RuleProblem::ActionGone`](catmail_types::RuleProblem::ActionGone)), rather than
+    /// said to match none or doing the rest.
     pub fn apply(
         &self,
         rule: RuleId,
@@ -330,10 +376,9 @@ impl<'c> Rules<'c> {
             ));
         }
         let folders = Folders::new(self.conn).list(rule.account_id)?;
-        let actions = (rule.spec.actions.doable(&folders))
-            .map_err(|problem| Error::Invalid(problem.to_string()))?;
+        (rule.doable(&folders)).map_err(|problem| Error::Invalid(problem.to_string()))?;
         let mut outcome = RuleOutcome::default();
-        outcome.add(&actions, is_gmail(&folders));
+        outcome.add(&rule.spec.actions, is_gmail(&folders));
         let messages = Messages::new(self.conn).in_inbox(messages, inbox)?;
         let messages = messages.as_slice();
         if messages.is_empty() {
@@ -360,10 +405,18 @@ impl<'c> Rules<'c> {
     }
 
     /// Blocks `address`, normalized ([`BlockedSender::normalize`]). False if it was
-    /// blocked already.
+    /// blocked already. Not one of the user's own addresses, or a domain one of them is
+    /// in: their mail to themselves, and what they sent, would go to Junk.
     pub fn block(&self, address: &str, now: i64) -> Result<bool> {
         let address = BlockedSender::normalize(address)
             .ok_or_else(|| Error::Invalid(format!("`{address}` is no address or @domain")))?;
+        if let Some(own) = (self.own_addresses()?.into_iter())
+            .find(|own| BlockedSender::entries_for(own).any(|e| e == address))
+        {
+            return Err(Error::Invalid(format!(
+                "`{address}` would block your own address {own}"
+            )));
+        }
         Ok(self
             .conn
             .prepare_cached(
@@ -372,6 +425,22 @@ impl<'c> Rules<'c> {
             )?
             .execute(params![address, now])?
             > 0)
+    }
+
+    /// Whether `email` is one of the user's own: an account's, or an identity's it sends
+    /// as.
+    pub fn is_own(&self, email: &str) -> Result<bool> {
+        let email = email.to_lowercase();
+        Ok(self.own_addresses()?.contains(&email))
+    }
+
+    /// The addresses of every account and identity, lowercase.
+    fn own_addresses(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT lower(email) FROM accounts UNION SELECT lower(email) FROM identities",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// False if it wasn't blocked.
@@ -792,6 +861,44 @@ mod tests {
     }
 
     #[test]
+    fn bodies_are_read_for_what_the_rest_of_a_rule_takes() {
+        let fx = setup();
+        fx.create(&spec(
+            criteria(|c| (c.from, c.not_words) = ("shop.example".into(), "sale".into())),
+            |a| a.mark_read = true,
+        ));
+        // Words alone: every arrival's body may hold them, if not too large.
+        fx.create(&spec(
+            criteria(|c| (c.has_words, c.smaller_than) = ("invoice".into(), Some(2500))),
+            |a| a.flag = true,
+        ));
+        // Without words, nothing to read.
+        fx.create(&spec(criteria(|c| c.subject = "news".into()), |a| {
+            a.archive = true
+        }));
+        let (account, inbox) = (fx.account, fx.f["INBOX"]);
+        let reading = fx
+            .store
+            .write(|db| {
+                db.rules().block("@bad.example", 1)?;
+                let added = db.messages().upsert(
+                    account,
+                    inbox,
+                    &[
+                        mail(1, "deals@shop.example", "Deals"),
+                        mail(2, "bob@example.com", "News"),
+                        mail(3, "deals@shop.example", "Big deals"),
+                        mail(4, "deals@bad.example", "Win"),
+                    ],
+                )?;
+                let rules = db.rules().runnable(account)?;
+                db.rules().reading_bodies(account, &added.added, &rules)
+            })
+            .unwrap();
+        assert_eq!(reading, [MessageId(1), MessageId(2), MessageId(3)]);
+    }
+
+    #[test]
     fn blocked_senders_go_to_junk_before_any_rule() {
         let fx = setup();
         fx.create(&spec(criteria(|c| c.from = "example".into()), |a| {
@@ -825,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_skips_the_folder_deleted_under_it() {
+    fn a_rule_does_nothing_once_its_folder_is_deleted() {
         let fx = setup();
         let to_shopping = spec(criteria(|c| c.subject = "hello".into()), |a| {
             (a.folder, a.mark_read) = (Some(fx.f["Shopping"]), true)
@@ -858,12 +965,10 @@ mod tests {
             .unwrap();
         assert!(lost.folder_lost);
         assert_eq!(lost.spec.actions.folder, None);
+        // Not even marking read: the mail would stay in INBOX read, unannounced.
         fx.arrive(&[mail(1, "a@example.com", "Hello")]);
-        assert_eq!(
-            fx.whereabouts()["Hello"],
-            (fx.f["INBOX"], Flags::SEEN.bits())
-        );
-        // Left with nothing to do, it is no rule to apply: not one that matched nothing.
+        assert_eq!(fx.whereabouts()["Hello"], (fx.f["INBOX"], 0));
+        // Nor is it a rule to apply: not one that matched nothing, or did the rest.
         let (lost, inbox) = (
             fx.store.read(|db| db.rules().get(only_shopping.id)),
             fx.f["INBOX"],

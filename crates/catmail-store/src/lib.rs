@@ -201,6 +201,17 @@ impl<'c> Db<'c> {
         PendingOps::new(self.conn)
     }
 
+    /// Runs `f` and undoes whatever it changed, keeping what it returns: to see what a
+    /// change would make of the data, inside a write transaction (the rest of which it
+    /// leaves as it was).
+    pub fn rolled_back<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("SAVEPOINT rolled_back")?;
+        let out = f(self);
+        self.conn
+            .execute_batch("ROLLBACK TO rolled_back; RELEASE rolled_back")?;
+        out
+    }
+
     pub fn prefetch(&self) -> Prefetch<'c> {
         Prefetch::new(self.conn)
     }
