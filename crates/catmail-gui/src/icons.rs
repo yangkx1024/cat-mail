@@ -120,6 +120,9 @@ impl From<FolderIcon> for Icon {
 }
 
 impl Icon {
+    /// A blocked sender, and blocking one: Junk's, where their mail goes.
+    pub const BLOCKED: Icon = Icon::Folder(FolderIcon::Role(FolderRole::Junk));
+
     /// The filled icon, for a selected row;
     /// one with no filled form stays as it is.
     pub fn solid(self) -> Self {
@@ -128,6 +131,7 @@ impl Icon {
             Icon::Cog6Tooth => Icon::Cog6ToothSolid,
             Icon::EnvelopeOpen => Icon::EnvelopeOpenSolid,
             Icon::Flag => Icon::FlagSolid,
+            Icon::Funnel => Icon::FunnelSolid,
             Icon::InformationCircle => Icon::InformationCircleSolid,
             Icon::Sparkles => Icon::SparklesSolid,
             Icon::Star => Icon::StarSolid,

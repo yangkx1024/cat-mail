@@ -14,6 +14,7 @@ mod outbox;
 pub mod panes;
 mod picker;
 mod reader;
+mod rules;
 pub mod sidebar;
 mod update;
 
@@ -94,6 +95,7 @@ fn mailbox(w: Window) -> impl IntoElement {
     sidebar::load(w);
     // Those refused while no window was open.
     commands::report_refused_changes(w);
+    crate::windows::rules::load(w);
     spawn(watch_events(w));
     effect(move || {
         let place = w.local::<SelectedPlace>().with(|s| s.0);
@@ -148,6 +150,7 @@ fn mailbox(w: Window) -> impl IntoElement {
         .child(settings::dialog(w))
         .child(login::identity_dialog(w))
         .child(login::sign_in_again_dialog(w))
+        .child(crate::windows::rules::dialog::dialog(w))
         .child(form::name_dialog(w))
 }
 
@@ -182,6 +185,7 @@ fn on_event(w: Window, event: Option<&Event>) {
     let refresh = Refresh::after(event, shown.as_ref(), &sidebar::shown_folders(w));
     let refresh = throttle(w).borrow_mut().ask(refresh);
     read_again(w, refresh);
+    crate::windows::rules::on_event(w, event);
     match event {
         Some(&Event::AccountStatusChanged { account }) => sidebar::status_changed(w, account),
         Some(&Event::DraftsChanged { account }) => sidebar::count_drafts(w, account),

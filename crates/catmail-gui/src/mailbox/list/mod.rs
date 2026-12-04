@@ -29,6 +29,7 @@ use crate::mailbox::listing::{
     Checked, ListRef, Loading, SearchText, Selected, SelectedPlace, checked_messages, clear_search,
     filter, keyed, load_more, settle, toggle_checked, typed,
 };
+use crate::mailbox::rules;
 use crate::motion;
 use crate::shell::Window;
 use crate::shell::chrome;
@@ -507,17 +508,26 @@ fn check_all(w: Window) -> impl IntoElement {
                 .tooltip(crate::buttons::tooltip(|| i18n::t("list.filter")))
                 .on_press(move || {
                     let current = shown.get_untracked();
-                    let items = list::FILTERS
-                        .into_iter()
-                        .map(|which| {
-                            MenuItem::new(i18n::text_now(&list::filter_label(which)))
-                                .checked(which == current)
-                                .on_select(move || {
-                                    if which != current {
-                                        filter(w, which);
-                                    }
-                                })
-                        })
+                    let filters = list::FILTERS.into_iter().map(|which| {
+                        MenuItem::new(i18n::text_now(&list::filter_label(which)))
+                            .checked(which == current)
+                            .on_select(move || {
+                                if which != current {
+                                    filter(w, which);
+                                }
+                            })
+                    });
+                    // What a search finds, a rule can take as it arrives.
+                    let searching = w
+                        .local::<Listing>()
+                        .with_untracked(|l| matches!(l.source(), Some(Source::Search(_))));
+                    let rule = [
+                        MenuItem::separator(),
+                        MenuItem::new(i18n::t_now("list.rule_from_search"))
+                            .on_select(move || rules::from_search(w)),
+                    ];
+                    let items = filters
+                        .chain(rule.into_iter().filter(|_| searching))
                         .collect();
                     // Nothing waits on it closing.
                     drop(popup_menu(items));

@@ -2,7 +2,8 @@
 //! the message list lists, each account as the sidebar shows it, and what the tray and
 //! the notifications ask of it ([`Asks`]). Its panes' models are inside it: the sidebar's
 //! folders ([`folders`]) and what it reads ([`sidebar`]), the list's rows ([`list`]), the
-//! commands on messages ([`commands`]), what the reading pane says ([`reader`]), and which
+//! commands on messages ([`commands`]), what the reading pane says ([`reader`]), the rules
+//! that sort arriving mail as their dialog and Settings show them ([`rules`]), and which
 //! engine events read what again ([`refresh`]).
 
 mod asks;
@@ -11,6 +12,7 @@ pub mod folders;
 pub mod list;
 pub mod reader;
 pub mod refresh;
+pub mod rules;
 pub mod sidebar;
 
 use std::collections::HashMap;

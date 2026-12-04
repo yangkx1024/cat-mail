@@ -297,6 +297,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                     Size::Bar,
                     move || settings::open(w),
                 ))
+                .child(drafts_button(w))
                 // Only while there is a note: an empty one would still show its tooltip,
                 // empty, under the pointer.
                 .child(view().flex_1().child(when(
@@ -542,4 +543,37 @@ fn fold_label(open: bool, name: &str) -> String {
         "sidebar.expand"
     };
     i18n::tf(key, &[("name", &name)])
+}
+
+/// Beside the settings' button while drafts of rules AI agents proposed wait for a
+/// review: how many, opening Settings where they are.
+fn drafts_button(w: Window) -> impl IntoElement {
+    let waiting = computed(move || {
+        w.local::<crate::windows::rules::Rules>()
+            .with(|r| catmail_frontend::mailbox::rules::waiting(&r.0))
+    });
+    when(move || waiting.get() > 0, move || drafts_pill(w, waiting))
+}
+
+fn drafts_pill(w: Window, waiting: Memo<usize>) -> impl IntoElement {
+    let name = move || i18n::tf("sidebar.rules_to_review", &[("count", &waiting.get())]);
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded(px(11.0))
+        .bg(move || theme().primary)
+        .label(name)
+        .tooltip(tooltip(name))
+        .on_press(move || settings::open_rules(w))
+        .child(icon(|| Icon::Sparkles, 12.0).text_color(move || theme().primary_foreground))
+        .child(
+            text(move || waiting.get().to_string())
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().primary_foreground),
+        )
 }

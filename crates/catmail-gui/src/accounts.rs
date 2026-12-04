@@ -35,6 +35,18 @@ pub fn with_account<T>(w: Window, id: AccountId, f: impl FnOnce(&AccountEntry) -
     with_accounts(w, |a| AccountEntry::find(a, id).map(f))
 }
 
+/// `f` with account `id` as the sidebar has it, or `None`. Tracked: for what a view shows
+/// of the account.
+pub fn with_entry<T>(w: Window, id: AccountId, f: impl FnOnce(Option<&AccountEntry>) -> T) -> T {
+    w.local::<Accounts>()
+        .with(|a| f(AccountEntry::find(a.list(), id)))
+}
+
+/// The first account, which something new is for until another is chosen.
+pub fn first_account(w: Window) -> Option<AccountId> {
+    with_accounts(w, |a| a.first().map(|e| e.account.id))
+}
+
 /// Whether an account is syncing every folder, as the engine says.
 pub fn syncing(w: Window) -> bool {
     w.local::<Accounts>()

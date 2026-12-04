@@ -1,6 +1,7 @@
 //! The Settings dialog: appearance (light or dark, the theme for each, importing a terminal
 //! color scheme), accounts and the addresses they send as, reading (with the cache of
-//! remote images), agents (the MCP server, its tokens), and what this build is. The
+//! remote images), the rules that sort arriving mail and the blocked senders, agents (the
+//! MCP server, its tokens), and what this build is. The
 //! settings are `shell`'s, shared by every window; the themes and their import are
 //! `catmail_frontend::settings::theme`'s, the wording of Accounts `catmail_frontend::settings::accounts`'.
 //!
@@ -12,6 +13,7 @@ mod accounts;
 mod agents;
 mod appearance;
 mod reading;
+mod rules;
 
 use catmail_frontend::settings::Settings;
 use catmail_frontend::system::autostart::{self, State};
@@ -60,12 +62,40 @@ pub fn bind_keys(w: Window) {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct SettingsOpen(bool);
 
+/// The section shown, while the dialog is open.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown(Section);
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self(Section::General)
+    }
+}
+
 pub fn open(w: Window) {
+    // `CATMAIL_GUI_SETTINGS=appearance` (or `accounts`, `reading`, `rules`, `agents`,
+    // `about`) shows that section first, for looking at it without a mouse (screenshots).
+    let first = match std::env::var("CATMAIL_GUI_SETTINGS").as_deref() {
+        Ok("appearance") => Section::Appearance,
+        Ok("accounts") => Section::Accounts,
+        Ok("reading") => Section::Reading,
+        Ok("rules") => Section::Rules,
+        Ok("agents") => Section::Agents,
+        Ok("about") => Section::About,
+        _ => Section::General,
+    };
+    w.local::<Shown>().set(Shown(first));
     w.local::<SettingsOpen>().set(SettingsOpen(true));
 }
 
 pub fn close(w: Window) {
     w.local::<SettingsOpen>().set(SettingsOpen(false));
+}
+
+/// Opens the dialog at the rules, where the drafts AI agents proposed wait.
+pub fn open_rules(w: Window) {
+    open(w);
+    w.local::<Shown>().set(Shown(Section::Rules));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,16 +104,18 @@ enum Section {
     Appearance,
     Accounts,
     Reading,
+    Rules,
     Agents,
     About,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str, Icon); 6] = [
+    const ALL: [(Section, &'static str, Icon); 7] = [
         (Section::General, "settings.nav.general", Icon::Cog6Tooth),
         (Section::Appearance, "settings.nav.appearance", Icon::Swatch),
         (Section::Accounts, "settings.nav.accounts", Icon::UserCircle),
         (Section::Reading, "settings.nav.reading", Icon::EnvelopeOpen),
+        (Section::Rules, "settings.nav.rules", Icon::Funnel),
         (Section::Agents, "settings.nav.agents", Icon::Sparkles),
         (
             Section::About,
@@ -101,17 +133,8 @@ pub fn dialog(w: Window) -> impl IntoElement {
 }
 
 fn settings_dialog(w: Window) -> impl IntoElement {
-    // `CATMAIL_GUI_SETTINGS=appearance` (or `accounts`, `reading`, `agents`, `about`) shows
-    // that section first, for looking at it without a mouse (screenshots).
-    let first = match std::env::var("CATMAIL_GUI_SETTINGS").as_deref() {
-        Ok("appearance") => Section::Appearance,
-        Ok("accounts") => Section::Accounts,
-        Ok("reading") => Section::Reading,
-        Ok("agents") => Section::Agents,
-        Ok("about") => Section::About,
-        _ => Section::General,
-    };
-    let section = signal(first);
+    let shown = w.local::<Shown>();
+    let section = computed(move || shown.get().0);
     // The sections' menu down the left, 160 px wide.
     let nav = view()
         .w(px(160.0))
@@ -124,7 +147,7 @@ fn settings_dialog(w: Window) -> impl IntoElement {
             let selected = move || section.get() == which;
             menu_item(move || glyph, move || i18n::t(key), selected)
                 .label(move || SharedString::from(i18n::t(key)))
-                .on_press(move || section.set(which))
+                .on_press(move || shown.set(Shown(which)))
                 .into_element()
         }));
     // Made again only when another section is chosen: what a section reads as it is
@@ -137,6 +160,7 @@ fn settings_dialog(w: Window) -> impl IntoElement {
             Section::Appearance => appearance::appearance(w).into_element(),
             Section::Accounts => accounts_section(w).into_element(),
             Section::Reading => reading::reading(w).into_element(),
+            Section::Rules => rules::rules(w).into_element(),
             Section::Agents => agents::agents(w).into_element(),
             Section::About => about::about().into_element(),
         })
@@ -190,24 +214,54 @@ fn help(text_: impl Label) -> Text {
         .text_color(move || theme().muted_foreground)
 }
 
-fn toggle(
-    label: impl Label,
+/// A part of a section, with its heading: set apart by the space above it, more than
+/// what is inside a part has between its rows.
+fn part(heading: impl Label) -> View {
+    view().gap(px(12.0)).pt(px(8.0)).child(
+        text(heading.into_label())
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || theme().foreground),
+    )
+}
+
+/// The switch every setting that is on or off has.
+fn switch_(
     checked: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(bool) + 'static,
 ) -> SwitchElement {
     switch()
         .checked(checked)
         .on_change(move |on: &bool| change(*on))
+        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
+        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
+}
+
+fn toggle(
+    label: impl Label,
+    checked: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> SwitchElement {
+    switch_(checked, change)
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
-        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
         .child(
             text(label.into_label())
                 .text_sm()
                 .text_color(move || theme().foreground),
         )
+}
+
+/// A [`toggle`] with nothing beside it, in a row that says what it turns on: `name` is
+/// for screen readers.
+fn bare_toggle(
+    name: impl Label,
+    checked: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> SwitchElement {
+    let name = name.into_label();
+    switch_(checked, change).accessibility_label(move || Some(SharedString::from(name())))
 }
 
 /// Language, opening at login, keeping running once its windows are closed, and telling

@@ -8,7 +8,7 @@ use catmail_frontend::mailbox::reader::{self, Header};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::buttons::{Size, busy_note, icon_button, menu_button, separator};
+use crate::buttons::{Size, busy_note, icon_button, menu_button, separator, text_button};
 use crate::clock::clock;
 use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
@@ -16,9 +16,11 @@ use crate::mailbox::compose;
 use crate::mailbox::list::back_button;
 use crate::mailbox::list::{self};
 use crate::mailbox::listing;
+use crate::mailbox::rules;
 use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
 use crate::{shell::chrome, web};
+use catmail_frontend::mailbox::rules as model;
 
 use super::{
     BodyHeight, Reading, Retry, ShowDetails, State, open_in_browser, page_painted, page_state,
@@ -105,6 +107,7 @@ fn toolbar(w: Window) -> impl IntoElement {
             .with(|r| r.remote.offered().filter(|_| r.state == State::Open))
     };
     let has_html = move || w.local::<Reading>().with(|r| r.html.is_some());
+    let has_sender = move || message.with(|m| m.as_ref().is_some_and(|m| !m.from.is_empty()));
     chrome::toolbar()
         .gap(px(2.0))
         .child(back_button(w))
@@ -175,6 +178,47 @@ fn toolbar(w: Window) -> impl IntoElement {
             i18n::key("command.more_ways_to_forward"),
             Size::Bar,
             move || compose::choose_forward(w),
+        ))
+        .child(separator(Size::Bar))
+        .child(icon_button(
+            || Icon::Funnel,
+            i18n::key("command.filter_like"),
+            has_sender,
+            Size::Bar,
+            move || rules::filter_like_selected(w),
+        ))
+        .child(icon_button(
+            || Icon::BLOCKED,
+            i18n::key("command.block_sender"),
+            has_sender,
+            Size::Bar,
+            move || rules::block_selected_sender(w),
+        ))
+}
+
+/// Over the body of a message whose sender is blocked: that it is, and the way back.
+/// Unblocking leaves the message where it is.
+fn blocked_sender(w: Window, entries: Memo<Vec<String>>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .py(px(4.0))
+        .rounded(px(10.0))
+        .bg(move || theme().muted)
+        .child(icon(|| Icon::BLOCKED, 16.0).text_color(move || theme().muted_foreground))
+        .child(
+            text(move || i18n::text(&entries.with(|e| model::blocked_line(e))))
+                .flex_1()
+                .text_sm()
+                .text_color(move || theme().foreground),
+        )
+        .child(text_button(
+            i18n::key("rule.block.unblock"),
+            false,
+            move || crate::windows::rules::unblock(w, entries.get_untracked()),
         ))
 }
 
@@ -337,6 +381,11 @@ fn message(w: Window) -> impl IntoElement {
                 },
             ))
     });
+    let blocking = computed(move || rules::blocking_selected(w));
+    let blocked = when(
+        move || blocking.with(|entries| !entries.is_empty()),
+        move || blocked_sender(w, blocking),
+    );
     let scroll_ref = element_ref();
     page_state(w).borrow_mut().scroll = Some(scroll_ref);
     let sideways = web::Sideways::new();
@@ -358,7 +407,8 @@ fn message(w: Window) -> impl IntoElement {
                     .opacity(header_shown)
                     .child(title)
                     .child(sender)
-                    .child(full_header),
+                    .child(full_header)
+                    .child(blocked),
             )
             .child(body(w, sideways))
             .child(view().opacity(shown).child(attachments(w))),
