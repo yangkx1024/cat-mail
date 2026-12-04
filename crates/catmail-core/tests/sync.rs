@@ -11,8 +11,8 @@ use catmail_testkit::{FakeMailbox, Previews, ServerState, SmtpState};
 mod common;
 
 use common::{
-    ALL_MAIL, Env, GMAIL_OVER_LIMIT, drain, env, env_added, env_built, folder_report, new_mail,
-    status_changes,
+    ALL_MAIL, Env, GMAIL_OVER_LIMIT, NETEASE_OVER_LIMIT, drain, env, env_added, env_built,
+    folder_report, new_mail, status_changes,
 };
 
 fn state_with(inbox_subjects: &[&str]) -> ServerState {
@@ -1269,8 +1269,8 @@ async fn a_server_s_limit_on_messages_per_command_loses_nothing() {
     }
 }
 
-// Rules and blocked senders, run as sync stores arriving mail, their words asked of the
-// server; and drafted rules waiting for the user (see `docs/architecture/rules.md`).
+// Rules and blocked senders, run as sync stores arriving mail, with the bodies their
+// words may be in; and drafted rules waiting for the user (see `docs/architecture/rules.md`).
 
 /// INBOX with "one", and Archive, Junk and Shopping beside it.
 fn rules_state() -> ServerState {
@@ -1339,7 +1339,7 @@ async fn arriving_mail_is_sorted_and_only_the_rest_is_news() {
     )
     .await
     .unwrap();
-    // Its word is only in the body, which sync doesn't fetch: the server finds it.
+    // Its word is only in the body, which sync fetches before the rules run.
     c.create_rule(
         env.account,
         rule(|c| c.has_words = "invoice".into(), |a| a.archive = true),
@@ -1509,6 +1509,144 @@ async fn rule_previews_ask_the_server_about_bodies() {
     };
     assert_eq!(preview(true).await.unwrap().total, 1);
     assert_eq!(preview(false).await.unwrap().total, 0);
+}
+
+/// Arriving mail's bodies are fetched before the rules run, which find words in them as
+/// a local search would, Chinese ones included: the server isn't asked, which here
+/// can't search text at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_read_arriving_bodies_without_asking_the_server() {
+    let mut state = rules_state();
+    state.faults.coremail = true;
+    let env = env(state).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    let c = &env.client;
+    c.create_rule(
+        env.account,
+        rule(|c| c.has_words = "对账单".into(), |a| a.archive = true),
+    )
+    .await
+    .unwrap();
+    c.create_rule(
+        env.account,
+        rule(
+            |c| (c.subject, c.not_words) = ("bill".into(), "statement".into()),
+            |a| a.folder = Some(shopping),
+        ),
+    )
+    .await
+    .unwrap();
+    let start = env.fake.state().log.len();
+    {
+        let mut st = env.fake.state();
+        let inbox = st.inbox();
+        inbox.append(&mail("bank@example.com", "Notice", "本月对账单已生成"), &[]);
+        inbox.append(
+            &mail("bank@example.com", "Bill", "Your statement is ready"),
+            &[],
+        );
+        inbox.append(
+            &mail("shop@example.com", "Old bill", "Payment received"),
+            &[],
+        );
+    }
+    let report = env.sync().await;
+    assert_eq!(folder_report(&report, "INBOX").sorted, 2);
+    assert_eq!(env.subjects("Archive").await, ["Notice"]);
+    assert_eq!(env.subjects("Shopping").await, ["Old bill"]);
+    assert_eq!(env.subjects("INBOX").await, ["Bill", "one"]);
+    let searched = env.fake.state().log[start..]
+        .iter()
+        .any(|c| c.line.starts_with("UID SEARCH") && c.line.contains("TEXT"));
+    assert!(!searched, "the server was asked about the words");
+    // Stored with them, as when opened.
+    let bill = env.id_of("INBOX", "Bill").await;
+    let message = c.get_message(bill).await.unwrap().unwrap();
+    assert!(message.body.is_some());
+}
+
+/// A body the server won't hand out leaves the rules its headers: one with words not to
+/// have doesn't take the message, which may have them; the mail is stored all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_go_without_a_body_the_server_refuses() {
+    let env = env(rules_state()).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    let c = &env.client;
+    c.create_rule(
+        env.account,
+        rule(
+            |c| (c.subject, c.not_words) = ("bill".into(), "statement".into()),
+            |a| a.folder = Some(shopping),
+        ),
+    )
+    .await
+    .unwrap();
+    c.create_rule(
+        env.account,
+        rule(|c| c.has_words = "payment".into(), |a| a.archive = true),
+    )
+    .await
+    .unwrap();
+    {
+        let mut st = env.fake.state();
+        st.faults.refuse_body_fetch = vec![2];
+        let inbox = st.inbox();
+        inbox.append(
+            &mail("shop@example.com", "Old bill", "Payment received"),
+            &[],
+        );
+        inbox.append(&mail("shop@example.com", "New bill", "Payment due"), &[]);
+    }
+    let report = env.sync().await;
+    assert!(folder_report(&report, "INBOX").error.is_none());
+    // UID 3, fetched, has the word to have and not the one not to: moved first.
+    assert_eq!(env.subjects("Shopping").await, ["New bill"]);
+    assert_eq!(env.subjects("INBOX").await, ["Old bill", "one"]);
+}
+
+/// The server saying the account went over its download limit stops the fetching, and
+/// the prefetch, for a day: what arrived is stored without bodies, the rules going by its
+/// headers, and the sync then fails as the connection does.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_go_without_bodies_past_the_servers_limit() {
+    let env = env(rules_state()).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    env.client
+        .create_rule(
+            env.account,
+            rule(
+                |c| (c.subject, c.not_words) = ("bill".into(), "statement".into()),
+                |a| a.folder = Some(shopping),
+            ),
+        )
+        .await
+        .unwrap();
+    {
+        let mut st = env.fake.state();
+        st.faults.body_fetch_refusal = Some(NETEASE_OVER_LIMIT.into());
+        let inbox = st.inbox();
+        inbox.append(
+            &mail("shop@example.com", "Old bill", "Payment received"),
+            &[],
+        );
+        inbox.append(&mail("shop@example.com", "New bill", "Payment due"), &[]);
+    }
+    let synced = env.client.sync_account(env.account).await;
+    let error = match synced {
+        Ok(report) => folder_report(&report, "INBOX")
+            .error
+            .clone()
+            .map(|e| e.kind),
+        Err(e) => Some(e.kind()),
+    };
+    assert_eq!(error, Some(ErrorKind::OverLimit));
+    assert_eq!(env.subjects("INBOX").await, ["New bill", "Old bill", "one"]);
+    assert_eq!(env.fake.state().body_fetches(), 1, "not tried again");
+    let paused: Option<i64> = env.query("SELECT max(paused_until) FROM prefetch_usage");
+    assert!(paused.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

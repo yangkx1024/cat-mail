@@ -95,10 +95,22 @@ impl RuleCriteria {
         list.split(',').map(str::trim).filter(|s| has_text(s))
     }
 
-    /// Whether it has words to have or not to have, which may be in a body not
-    /// downloaded: the server is asked about them.
-    pub fn asks_words(&self) -> bool {
+    /// Whether it has words to have or not to have, which may be in the body: arriving
+    /// mail's is fetched before the rules run on it.
+    pub fn reads_bodies(&self) -> bool {
         has_terms(&self.has_words) || has_terms(&self.not_words)
+    }
+
+    /// Whether its sizes let through a message of `size` (RFC822.SIZE): as matching does,
+    /// one of no known size passes neither bound.
+    pub fn fits_size(&self, size: Option<u32>) -> bool {
+        let larger = self
+            .larger_than
+            .is_none_or(|l| size.is_some_and(|s| u64::from(s) > l));
+        let smaller = self
+            .smaller_than
+            .is_none_or(|l| size.is_some_and(|s| u64::from(s) < l));
+        larger && smaller
     }
 
     /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
@@ -505,6 +517,20 @@ impl BlockedSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_bound_as_matching_does() {
+        let between = RuleCriteria {
+            larger_than: Some(100),
+            smaller_than: Some(200),
+            ..Default::default()
+        };
+        assert!(between.fits_size(Some(150)));
+        assert!(!between.fits_size(Some(100)));
+        assert!(!between.fits_size(Some(200)));
+        assert!(!between.fits_size(None), "of no known size");
+        assert!(RuleCriteria::default().fits_size(None));
+    }
 
     fn folder(id: i64, role: Option<FolderRole>, kind: FolderKind) -> Folder {
         Folder {

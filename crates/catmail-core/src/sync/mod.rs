@@ -928,25 +928,26 @@ async fn fetch_new(
             .map(new_message)
             .collect();
         complete &= fetched.len() == batch.len();
-        let found = match (arrived_from, &rules) {
+        // The bodies the rules read, stored with the headers: words in them count.
+        let mut ahead = match (arrived_from, &rules) {
             (Some(from), Some(rules)) => {
                 // On Gmail, only what arrives in INBOX: not the user's own sent mail.
                 let inbox = GmailLabel::System(FolderRole::Inbox);
-                let arriving: Vec<u32> = fetched
+                let arriving = fetched
                     .iter()
                     .filter(|m| m.state.uid >= from)
-                    .filter(|m| m.state.labels.as_ref().is_none_or(|l| l.contains(&inbox)))
-                    .map(|m| m.state.uid)
-                    .collect();
-                rules::words_found(session, rules, arriving).await?
+                    .filter(|m| m.state.labels.as_ref().is_none_or(|l| l.contains(&inbox)));
+                let wanted = rules::wanted(rules, arriving);
+                prefetch::ahead(engine, session, account, &wanted).await?
             }
-            _ => rules::WordsAsked::default(),
+            _ => prefetch::Ahead::default(),
         };
-        let rules = rules.clone();
+        let (rules, broke) = (rules.clone(), ahead.broke.take());
         let (upserted, mut touched, new_mail, ruled) = engine
             .write(move |db| {
                 let messages = db.messages();
                 let upserted = messages.upsert(account, id, &fetched)?;
+                ahead.store(db, &messages, account, id)?;
                 // Only rows inserted: one that moved here (on Gmail) was stored before.
                 let mut new_mail = Vec::new();
                 let mut ruled = RulesRun::default();
@@ -958,10 +959,7 @@ async fn fetch_new(
                     // blocked senders sent, is no news.
                     if let Some(rules) = &rules {
                         let arrived = messages.arrived(&upserted.added, from, inbox)?;
-                        let found = rules::found_rows(db, id, &found)?;
-                        ruled = db
-                            .rules()
-                            .run(account, inbox, &arrived, rules, &found, now())?;
+                        ruled = db.rules().run(account, inbox, &arrived, rules, now())?;
                     }
                     new_mail = messages.new_mail(&upserted.added, from, inbox)?;
                     new_mail.retain(|m| !ruled.blocked.contains(m));
@@ -985,6 +983,10 @@ async fn fetch_new(
                 account,
                 messages: new_mail,
             });
+        }
+        // Once what was fetched is stored: the rest waits for the next sync.
+        if let Some(e) = broke {
+            return Err(e);
         }
     }
     // Their bodies once every header is stored, after the news: a failure here mustn't

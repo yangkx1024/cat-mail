@@ -4,7 +4,7 @@
 //! makes its changes as the user's are made ([`PendingOps`]): locally at once, queued
 //! for the server.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use catmail_types::{
     AccountId, Address, BlockedSender, DeleteMode, Flags, Folder, FolderId, FolderRole,
@@ -239,16 +239,16 @@ impl<'c> Rules<'c> {
 
     /// Runs `rules`, the account's [`runnable`](Self::runnable) ones, on `arrived`, mail
     /// that just came to its INBOX `inbox` (on Gmail a label), after sending that from
-    /// blocked senders to Junk. `found` holds what the server found of each rule's words
-    /// ([`WordsFound`]). Actions the account can't take (its folder deleted since) are
-    /// left out.
+    /// blocked senders to Junk. Their words are looked for in the index: the headers, and
+    /// the bodies stored, which sync fetches for them first; words not to have keep a
+    /// rule from taking one whose body isn't. Actions the account can't take (its folder
+    /// deleted since) are left out.
     pub fn run(
         &self,
         account: AccountId,
         inbox: FolderId,
         arrived: &[MessageId],
         rules: &[Rule],
-        found: &HashMap<RuleId, WordsFound>,
         now: i64,
     ) -> Result<RulesRun> {
         let mut run = RulesRun::default();
@@ -276,6 +276,7 @@ impl<'c> Rules<'c> {
         if rest.is_empty() || rules.is_empty() {
             return Ok(run);
         }
+        // No server was asked: the index is all there is.
         let none = WordsFound::default();
         let gmail = is_gmail(&folders);
         let mut outcomes: BTreeMap<MessageId, RuleOutcome> = BTreeMap::new();
@@ -285,11 +286,10 @@ impl<'c> Rules<'c> {
             if actions.is_empty() {
                 continue;
             }
-            let found = found.get(&rule.id).unwrap_or(&none);
             let taken = Messages::new(self.conn).matching(
                 Candidates::Ids(&rest),
                 &rule.spec.criteria,
-                found,
+                &none,
             )?;
             if taken.is_empty() {
                 continue;
@@ -562,11 +562,13 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<Rule> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use catmail_types::{FlagState, FolderKind, GmailLabel};
 
     use super::*;
     use crate::folders::RemoteFolder;
-    use crate::messages::NewMessage;
+    use crate::messages::{NewBody, NewMessage};
     use crate::test_util::{self, TestStore};
 
     struct Fixture {
@@ -649,19 +651,28 @@ mod tests {
 
     impl Fixture {
         /// Stores `messages` in INBOX and runs the rules on them as arrivals.
-        fn arrive(&self, messages: &[NewMessage], found: HashMap<RuleId, WordsFound>) -> RulesRun {
+        fn arrive(&self, messages: &[NewMessage]) -> RulesRun {
+            self.arrive_with(messages, &[])
+        }
+
+        /// The same, with the bodies of some, by UID, stored with them as sync does.
+        fn arrive_with(&self, messages: &[NewMessage], bodies: &[(u32, &str)]) -> RulesRun {
             let (account, inbox) = (self.account, self.f["INBOX"]);
             self.store
                 .write(|db| {
-                    let upserted = db.messages().upsert(account, inbox, messages)?;
-                    db.rules().run(
-                        account,
-                        inbox,
-                        &upserted.added,
-                        &db.rules().runnable(account)?,
-                        &found,
-                        5,
-                    )
+                    let added = db.messages().upsert(account, inbox, messages)?.added;
+                    let uids: Vec<u32> = bodies.iter().map(|(uid, _)| *uid).collect();
+                    for (uid, id) in db.messages().at_uids(inbox, &uids)? {
+                        let text = bodies.iter().find(|(u, _)| *u == uid).unwrap().1;
+                        let body = NewBody {
+                            text: Some(text.into()),
+                            version: 1,
+                            ..Default::default()
+                        };
+                        db.messages().store_body(id, &body)?;
+                    }
+                    let rules = db.rules().runnable(account)?;
+                    db.rules().run(account, inbox, &added, &rules, 5)
                 })
                 .unwrap()
         }
@@ -698,14 +709,11 @@ mod tests {
         fx.create(&spec(criteria(|c| c.subject = "weekly".into()), |a| {
             (a.flag, a.trash) = (true, true)
         }));
-        let run = fx.arrive(
-            &[
-                mail(1, "news@shop.example", "Weekly deals"),
-                mail(2, "boss@work.example", "Weekly report"),
-                mail(3, "friend@example.com", "Hello"),
-            ],
-            HashMap::new(),
-        );
+        let run = fx.arrive(&[
+            mail(1, "news@shop.example", "Weekly deals"),
+            mail(2, "boss@work.example", "Weekly report"),
+            mail(3, "friend@example.com", "Hello"),
+        ]);
         assert!(run.blocked.is_empty());
         let at = fx.whereabouts();
         let (seen, flagged) = (Flags::SEEN.bits(), Flags::FLAGGED.bits());
@@ -731,7 +739,7 @@ mod tests {
         let rules = [
             criteria(|c| c.subject = "季度".into()),
             criteria(|c| c.has_words = "报告".into()),
-            criteria(|c| c.has_words = "报告".into()),
+            criteria(|c| c.has_words = "三季".into()),
             criteria(|c| (c.has_attachment, c.larger_than) = (true, Some(500))),
             criteria(|c| c.smaller_than = Some(500)),
             criteria(|c| c.not_words = "nothing".into()),
@@ -741,16 +749,8 @@ mod tests {
             .into_iter()
             .map(|c| fx.create(&spec(c, |a| a.flag = true)).id)
             .collect();
-        // What the server found counts too: the third finds it only there, as words
-        // in a body not downloaded; the last two must do without them.
-        let found = |has: bool| WordsFound {
-            has: Vec::new(),
-            not: if has { vec![MessageId(1)] } else { Vec::new() },
-            asked: vec![MessageId(1)],
-        };
-        let mut words = HashMap::new();
-        words.insert(ids[5], found(true));
-        fx.arrive(&[cjk], words);
+        // Its body isn't stored: the word not to have may be in it.
+        fx.arrive(&[cjk]);
         let hits: Vec<u64> = ids
             .iter()
             .map(|&id| {
@@ -765,65 +765,30 @@ mod tests {
     }
 
     #[test]
-    fn words_found_on_the_server_count() {
+    fn words_count_in_the_bodies_stored() {
         let fx = setup();
-        let rule = fx.create(&spec(criteria(|c| c.has_words = "invoice".into()), |a| {
+        fx.create(&spec(criteria(|c| c.has_words = "invoice".into()), |a| {
             a.archive = true
         }));
-        let not = fx.create(&spec(
+        fx.create(&spec(
             criteria(|c| c.not_words = "unsubscribe".into()),
             |a| a.mark_read = true,
         ));
-        // No server answered for its word: neither body is downloaded, so either may
-        // have it.
-        fx.create(&spec(criteria(|c| c.not_words = "sale".into()), |a| {
-            a.flag = true
-        }));
-        let (account, inbox) = (fx.account, fx.f["INBOX"]);
-        let run = fx
-            .store
-            .write(|db| {
-                let added = db
-                    .messages()
-                    .upsert(
-                        account,
-                        inbox,
-                        &[
-                            mail(1, "a@example.com", "Hi"),
-                            mail(2, "b@example.com", "Hey"),
-                        ],
-                    )?
-                    .added;
-                let mut found = HashMap::new();
-                found.insert(
-                    rule.id,
-                    WordsFound {
-                        has: vec![added[0]],
-                        ..Default::default()
-                    },
-                );
-                found.insert(
-                    not.id,
-                    // Only "Hey" was where the server looked: "Hi" may have the word.
-                    WordsFound {
-                        asked: vec![added[1]],
-                        ..Default::default()
-                    },
-                );
-                db.rules().run(
-                    account,
-                    inbox,
-                    &added,
-                    &db.rules().runnable(account)?,
-                    &found,
-                    5,
-                )
-            })
-            .unwrap();
+        let run = fx.arrive_with(
+            &[
+                mail(1, "a@example.com", "Hi"),
+                mail(2, "b@example.com", "Hey"),
+                mail(3, "c@example.com", "Yo"),
+            ],
+            &[(1, "Your invoice is attached"), (2, "See you")],
+        );
         assert!(run.blocked.is_empty());
         let at = fx.whereabouts();
-        assert_eq!(at["Hi"], (fx.f["Archive"], 0));
-        assert_eq!(at["Hey"], (fx.f["INBOX"], Flags::SEEN.bits()));
+        let seen = Flags::SEEN.bits();
+        assert_eq!(at["Hi"], (fx.f["Archive"], seen));
+        assert_eq!(at["Hey"], (fx.f["INBOX"], seen));
+        // No body: the word not to have may be in it, the word to have is nowhere seen.
+        assert_eq!(at["Yo"], (fx.f["INBOX"], 0));
     }
 
     #[test]
@@ -839,14 +804,11 @@ mod tests {
                 db.rules().block("@bulk.example", 3)
             })
             .unwrap();
-        let run = fx.arrive(
-            &[
-                mail(1, "SPAM@example.com", "a"),
-                mail(2, "x@bulk.example", "b"),
-                mail(3, "ok@example.com", "c"),
-            ],
-            HashMap::new(),
-        );
+        let run = fx.arrive(&[
+            mail(1, "SPAM@example.com", "a"),
+            mail(2, "x@bulk.example", "b"),
+            mail(3, "ok@example.com", "c"),
+        ]);
         assert_eq!(run.blocked.len(), 2);
         let at = fx.whereabouts();
         assert_eq!(at["a"].0, fx.f["Junk"]);
@@ -896,7 +858,7 @@ mod tests {
             .unwrap();
         assert!(lost.folder_lost);
         assert_eq!(lost.spec.actions.folder, None);
-        fx.arrive(&[mail(1, "a@example.com", "Hello")], HashMap::new());
+        fx.arrive(&[mail(1, "a@example.com", "Hello")]);
         assert_eq!(
             fx.whereabouts()["Hello"],
             (fx.f["INBOX"], Flags::SEEN.bits())
@@ -953,7 +915,7 @@ mod tests {
             .unwrap();
         assert_eq!((draft.state, draft.revision), (RuleState::Draft, 0));
         // Drafts never run.
-        fx.arrive(&[mail(1, "a@example.com", "Hello")], HashMap::new());
+        fx.arrive(&[mail(1, "a@example.com", "Hello")]);
         assert_eq!(fx.whereabouts()["Hello"].0, fx.f["INBOX"]);
 
         // Only its token may change it; the user sees a revision, and a later one wins.
@@ -1064,14 +1026,8 @@ mod tests {
         store
             .write(|db| {
                 let added = db.messages().upsert(account, all, &[m])?.added;
-                db.rules().run(
-                    account,
-                    inbox,
-                    &added,
-                    &db.rules().runnable(account)?,
-                    &HashMap::new(),
-                    5,
-                )
+                db.rules()
+                    .run(account, inbox, &added, &db.rules().runnable(account)?, 5)
             })
             .unwrap();
         let labels: Vec<FolderId> = store

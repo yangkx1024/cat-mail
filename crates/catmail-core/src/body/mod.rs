@@ -538,7 +538,7 @@ async fn ensure_downloaded(engine: &Arc<Engine>, id: MessageId, whole: bool) -> 
         Limits::opened(engine)
     };
     let fetched = on_server(engine, location, async move |session, location| {
-        fetch(session, location, limits).await
+        fetch(session, location.uid, location.size, limits).await
     })
     .await?;
 
@@ -582,20 +582,21 @@ pub(crate) async fn fetch_body(
     limits: Limits,
 ) -> Result<(Fetched, Took)> {
     let op = async move |session: &mut Session, location: &MessageLocation| {
-        fetch(session, location, limits).await
+        fetch(session, location.uid, location.size, limits).await
     };
     in_folder(engine, session, location, &op).await
 }
 
-/// Runs after [`examine`] (see [`in_folder`]). Fetches a message larger than
-/// `limits.whole` in parts. `None` if the message is gone.
+/// Fetches message `uid` of the folder open on `session`, after [`examine`] (see
+/// [`in_folder`]) or as sync has it open: one larger than `limits.whole` (its
+/// RFC822.SIZE, `size`) in parts. `None` if the message is gone.
 async fn fetch(
     session: &mut Session,
-    location: &MessageLocation,
+    uid: u32,
+    size: Option<u32>,
     limits: Limits,
 ) -> Result<Option<Fetched>> {
-    let uid = location.uid;
-    if location.size.is_some_and(|size| size > limits.whole) {
+    if size.is_some_and(|size| size > limits.whole) {
         match session.fetch_structure(uid).await {
             Ok(Some(structure)) => {
                 let sections = structure.text_sections(limits.text);

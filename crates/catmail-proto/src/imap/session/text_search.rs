@@ -4,7 +4,7 @@
 use catmail_types::{SearchField, SearchTerm};
 
 use super::super::command::Command;
-use super::{Result, Session, uid_set};
+use super::{Result, Session};
 
 /// How [`Session::uid_search_text`] asks a server for text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,34 +51,7 @@ impl Session {
     /// known not to search text. Every message matching may also mean it ignored the
     /// text: what it found is its answer once [`heeds_text`](Self::heeds_text) says so.
     pub async fn uid_search_text(&mut self, terms: &[SearchTerm]) -> Result<Option<Vec<u32>>> {
-        self.search_text(terms, None).await
-    }
-
-    /// Of `uids` in the selected mailbox, those matching every one of `terms`, as
-    /// [`uid_search_text`](Self::uid_search_text) finds them, ascending. `None` if the
-    /// server doesn't search text: known not to, or found to ignore it (as
-    /// [`heeds_text`](Self::heeds_text) finds out, here among `uids`).
-    pub async fn uid_search_text_in(
-        &mut self,
-        uids: &[u32],
-        terms: &[SearchTerm],
-    ) -> Result<Option<Vec<u32>>> {
-        let Some(set) = uid_set(uids) else {
-            return Ok(Some(Vec::new()));
-        };
-        let Some(mut found) = self.search_text(terms, Some(&set)).await? else {
-            return Ok(None);
-        };
-        found.retain(|uid| uids.contains(uid));
-        // Every one of them found may be a server ignoring the text.
-        if !found.is_empty()
-            && found.len() == uids.len()
-            && self.heeds_text.is_none()
-            && self.ignores_text(terms, Some(&set)).await?
-        {
-            return Ok(None);
-        }
-        Ok(Some(found))
+        self.search_text(terms).await
     }
 
     /// Whether `uids`, what [`uid_search_text`](Self::uid_search_text) found for
@@ -94,17 +67,13 @@ impl Session {
         }
         match self.heeds_text {
             Some(heeds) => Ok(heeds),
-            None => Ok(!self.ignores_text(terms, None).await?),
+            None => Ok(!self.ignores_text(terms).await?),
         }
     }
 
-    /// The UIDs matching `terms`, among the UIDs `within` (a set) if given; `None` if the
-    /// server is known not to search text, or found to ignore it.
-    async fn search_text(
-        &mut self,
-        terms: &[SearchTerm],
-        within: Option<&str>,
-    ) -> Result<Option<Vec<u32>>> {
+    /// The UIDs matching `terms`; `None` if the server is known not to search text, or
+    /// found to ignore it.
+    async fn search_text(&mut self, terms: &[SearchTerm]) -> Result<Option<Vec<u32>>> {
         let syntax = self.text_search();
         if syntax == TextSearch::Unsupported || self.heeds_text == Some(false) {
             return Ok(None);
@@ -113,13 +82,13 @@ impl Session {
             return Ok(Some(Vec::new()));
         }
         let charset = terms.iter().any(|t| !t.text.is_ascii());
-        let search = search_text_command(terms, syntax, charset, within)?;
+        let search = search_text_command(terms, syntax, charset)?;
         self.uid_search(search).await.map(Some)
     }
 
     /// Asks the same way as `terms` for text no message has: a server that heeds the
     /// text finds nothing. Remembered for the connection, either way.
-    async fn ignores_text(&mut self, terms: &[SearchTerm], within: Option<&str>) -> Result<bool> {
+    async fn ignores_text(&mut self, terms: &[SearchTerm]) -> Result<bool> {
         let charset = terms.iter().any(|t| !t.text.is_ascii());
         let nowhere = uuid::Uuid::new_v4().simple().to_string();
         let control: Vec<SearchTerm> = terms
@@ -129,29 +98,20 @@ impl Session {
                 text: nowhere.clone(),
             })
             .collect();
-        let control = search_text_command(&control, self.text_search(), charset, within)?;
+        let control = search_text_command(&control, self.text_search(), charset)?;
         let heeds = self.uid_search(control).await?.is_empty();
         self.heeds_text = Some(heeds);
         Ok(!heeds)
     }
 }
 
-/// `UID SEARCH` for `terms`, with `CHARSET UTF-8` if `charset`, among the UIDs `within`
-/// (a set) if given: one key per term, which IMAP ANDs; on Gmail, one X-GM-RAW query, in
-/// which the terms are ANDed too. A term's text never holds a `"` (it opens and closes
+/// `UID SEARCH` for `terms`, with `CHARSET UTF-8` if `charset`: one key per term, which
+/// IMAP ANDs; on Gmail, one X-GM-RAW query, in which the terms are ANDed too. A term's text never holds a `"` (it opens and closes
 /// phrases), so quoting it is safe in Gmail's syntax.
-fn search_text_command(
-    terms: &[SearchTerm],
-    syntax: TextSearch,
-    charset: bool,
-    within: Option<&str>,
-) -> Result<Command> {
+fn search_text_command(terms: &[SearchTerm], syntax: TextSearch, charset: bool) -> Result<Command> {
     let mut search = Command::new("UID SEARCH");
     if charset {
         search = search.raw("CHARSET UTF-8");
-    }
-    if let Some(set) = within {
-        search = search.raw("UID").raw(set);
     }
     if syntax == TextSearch::GmRaw {
         let query: Vec<String> = terms
@@ -196,8 +156,7 @@ mod tests {
 
     fn search_wire(input: &str, syntax: TextSearch) -> String {
         let charset = !input.is_ascii();
-        let command =
-            search_text_command(&SearchTerm::parse(input), syntax, charset, None).unwrap();
+        let command = search_text_command(&SearchTerm::parse(input), syntax, charset).unwrap();
         let chunks = command.encode("C1", Literals::NonSynchronizing);
         String::from_utf8_lossy(&chunks.concat().concat()).into_owned()
     }
@@ -215,25 +174,6 @@ mod tests {
             search_wire("季度", TextSearch::Keys),
             "C1 UID SEARCH CHARSET UTF-8 TEXT {6+}\r\n季度\r\n"
         );
-    }
-
-    #[test]
-    fn searches_text_among_some_uids() {
-        let terms = SearchTerm::parse("季度 from:alice");
-        for (syntax, wire) in [
-            (
-                TextSearch::Keys,
-                "C1 UID SEARCH CHARSET UTF-8 UID 3:5,9 TEXT {6+}\r\n季度 FROM \"alice\"\r\n",
-            ),
-            (
-                TextSearch::GmRaw,
-                "C1 UID SEARCH CHARSET UTF-8 UID 3:5,9 X-GM-RAW {21+}\r\n\"季度\" from:\"alice\"\r\n",
-            ),
-        ] {
-            let command = search_text_command(&terms, syntax, true, Some("3:5,9")).unwrap();
-            let chunks = command.encode("C1", Literals::NonSynchronizing);
-            assert_eq!(String::from_utf8_lossy(&chunks.concat().concat()), wire);
-        }
     }
 
     #[test]
