@@ -218,7 +218,9 @@ fn more(w: Window, rule: &Rule) {
             });
         }),
     ];
-    drop(popup_menu(items));
+    // Under the window, not the row: read again while its menu is open (the rule was
+    // changed meanwhile), the row is made anew, and what it opened would go with it.
+    w.run(|| drop(popup_menu(items)));
 }
 
 /// The senders blocked, and the field that blocks another: an address, or `@` and a

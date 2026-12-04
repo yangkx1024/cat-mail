@@ -348,3 +348,27 @@ fn unblocking_names_every_entry_it_takes_off() {
     app.wait_for_gone(said, WAIT).unwrap();
     assert!(mail.blocked().is_empty());
 }
+
+#[test]
+fn a_rules_menu_outlives_the_row_that_opened_it() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    let rule = pollster::block_on(mail.client.create_rule(account, from_bob(mark_read()))).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Rules").unwrap();
+    app.wait_for_within("From bob", WAIT).unwrap();
+    app.on_dialog(|dialog| {
+        let button = dialog.buttons.last().expect("a button").text.clone();
+        DialogAnswer::Press(button)
+    });
+    app.press("label:More for “From bob”").unwrap();
+    // The rule changes while its menu is open.
+    let mut spec = from_bob(mark_read());
+    spec.actions.flag = true;
+    pollster::block_on(mail.client.update_rule(rule.id, spec)).unwrap();
+    app.wait_for_within("Mark as read, Flag", WAIT).unwrap();
+    app.choose_menu_item("Delete").unwrap();
+    app.wait_for_gone("From bob", WAIT).unwrap();
+}
