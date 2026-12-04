@@ -639,13 +639,19 @@ pub fn blocking(blocked: &[BlockedSender], from: &[Address]) -> Vec<String> {
         .collect()
 }
 
-/// What the reader says over a message `entries` of the block list block: that its
-/// sender is blocked, or with an entry for a domain, that everyone there is: unblocking
-/// takes that entry off.
+/// What the reader says over a message `entries` of the block list block, which
+/// unblocking takes off: that its sender is blocked, with an entry for a domain that
+/// everyone there is, and with several entries each of them, as the list has it.
 pub fn blocked_line(entries: &[String]) -> Text {
-    match entries.iter().find_map(|entry| entry.strip_prefix('@')) {
-        Some(domain) => Text::key("reader.domain_blocked").arg("domain", domain),
-        None => Text::key("reader.sender_blocked"),
+    match entries {
+        [one] => match one.strip_prefix('@') {
+            Some(domain) => Text::key("reader.domain_blocked").arg("domain", domain),
+            None => Text::key("reader.sender_blocked"),
+        },
+        several => {
+            let listed = Text::list(several.iter().map(String::as_str));
+            Text::key("reader.several_blocked").arg("entries", listed)
+        }
     }
 }
 
@@ -1067,9 +1073,15 @@ mod tests {
             blocked_line(&entries).sketch()
         };
         assert_eq!(line(&["spam@example.com"]), "[reader.sender_blocked]");
+        assert_eq!(line(&["@ads.example"]), "[reader.domain_blocked]");
+        // Each of several, a second domain too: unblocking takes them all off.
+        assert_eq!(
+            line(&["@ads.example", "@spam.example"]),
+            "[reader.several_blocked]"
+        );
         assert_eq!(
             line(&["x@ads.example", "@ads.example"]),
-            "[reader.domain_blocked]"
+            "[reader.several_blocked]"
         );
 
         let mut message = fixtures::message(1, 1, 11);

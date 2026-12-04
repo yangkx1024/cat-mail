@@ -327,3 +327,24 @@ fn unblocking_a_domain_says_whose_mail_comes_back() {
     app.wait_for_gone(said, WAIT).unwrap();
     assert!(mail.blocked().is_empty());
 }
+
+#[test]
+fn unblocking_names_every_entry_it_takes_off() {
+    let raw = "From: Deals <deals@ads.example>, Offers <offers@spam.example>\r\n\
+        To: alice@example.com\r\nSubject: Sale\r\n\
+        Date: Sat, 17 Oct 2026 01:03:00 +0000\r\n\
+        Message-ID: <sale@ads.example>\r\n\r\nEverything must go.\r\n";
+    let mail = TestMail::start_with_messages(&[raw]);
+    for domain in ["@ads.example", "@spam.example"] {
+        pollster::block_on(mail.client.block_address(domain.into())).unwrap();
+    }
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    open_message(app, "Sale");
+    let said = "You blocked @ads.example, @spam.example";
+    app.wait_for_within(&format!("id:reader >> text:{said}"), WAIT)
+        .unwrap();
+    app.press("Unblock").unwrap();
+    app.wait_for_gone(said, WAIT).unwrap();
+    assert!(mail.blocked().is_empty());
+}

@@ -106,6 +106,8 @@ impl RuleCriteria {
     /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
     /// terms, and the rest as words to have. Several `from:` terms are one alternative,
     /// whose words must all match as the search's must: not a list, any of which would.
+    /// Nor does a comma in one make a list of it (`from:"Smith, John"`): a search reads
+    /// it as it reads a space.
     pub fn from_search(text: &str) -> Self {
         use crate::{SearchField, SearchTerm};
         let mut criteria = Self::default();
@@ -113,6 +115,8 @@ impl RuleCriteria {
             true => format!("\"{t}\""),
             false => t.to_owned(),
         };
+        // Without the commas that would split it into alternatives.
+        let one = |t: &str| Self::alternatives(t).collect::<Vec<_>>().join(" ");
         let push = |field: &mut String, sep: &str, t: &str| {
             if !field.is_empty() {
                 field.push_str(sep);
@@ -121,8 +125,8 @@ impl RuleCriteria {
         };
         for term in SearchTerm::parse(text) {
             match term.field {
-                SearchField::From => push(&mut criteria.from, " ", &quoted(&term.text)),
-                SearchField::To => push(&mut criteria.to, " ", &quoted(&term.text)),
+                SearchField::From => push(&mut criteria.from, " ", &quoted(&one(&term.text))),
+                SearchField::To => push(&mut criteria.to, " ", &quoted(&one(&term.text))),
                 SearchField::Subject => push(&mut criteria.subject, " ", &quoted(&term.text)),
                 SearchField::Anywhere => push(&mut criteria.has_words, " ", &quoted(&term.text)),
             }
@@ -756,6 +760,14 @@ mod tests {
         );
         let from: Vec<&str> = RuleCriteria::alternatives(&criteria.from).collect();
         assert_eq!(from, ["alice bob"]);
+
+        // A comma in a search's term is no list of alternatives.
+        let criteria = RuleCriteria::from_search(r#"from:"Smith, John" to:a,b"#);
+        assert_eq!(
+            (criteria.from.as_str(), criteria.to.as_str()),
+            ("\"Smith John\"", "\"a b\"")
+        );
+        assert_eq!(RuleCriteria::alternatives(&criteria.from).count(), 1);
     }
 
     #[test]

@@ -248,6 +248,7 @@
   "reader.saved_attachment": "Saved “%{name}”",
   "reader.sender_blocked": "You blocked this sender",
   "reader.domain_blocked": "You blocked everyone at %{domain}",
+  "reader.several_blocked": "You blocked %{entries}",
 
   "draft.delete_button": "Delete draft",
   "draft.delete_title": "Delete the draft “%{subject}”?",

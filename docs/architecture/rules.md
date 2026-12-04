@@ -463,11 +463,12 @@ MailClient::unblock_address(String) -> bool
   - 读信区工具栏的两个按钮："Filter messages like this"（新规则，预填发件人地址和邮件的账户）与"Block sender"
     （确认后屏蔽，邮件移到垃圾邮件，列表走到下一封）。列表的行没有右键菜单，所以放在工具栏。
   - 搜索时，列表的筛选菜单多一项"Create rule from search"：搜索框里的 `from:`、`to:`、`subject:` 变成对应的条件，
-    其余的词进"Has the words"。搜索里的几个 `from:` 是"都要有"，所以合成一个备选项（空格隔开），不是逗号隔开的"任一"。
+    其余的词进"Has the words"。搜索里的几个 `from:` 是"都要有"，所以合成一个备选项（空格隔开），不是逗号隔开的"任一"；一个词里的逗号（`from:"Smith, John"`）也换成空格，不然会被拆成两个备选项。
   - 有新草稿时一条 toast（"〈令牌〉 proposed a rule"，带 Review 按钮）；侧栏底部设置按钮旁边显示待审核草稿的数量，
     点它打开 Settings › Rules。窗口打开时已有的草稿不弹 toast，只计数。
 - **读信区**：发件人被屏蔽的邮件在头部下面显示一行"You blocked this sender"和 Unblock；取消屏蔽不移动邮件。屏蔽的是
-  整个域时写的是"You blocked everyone at 〈域名〉"：Unblock 去掉的是那一条，放回来的是整个域。
+  整个域时写的是"You blocked everyone at 〈域名〉"：Unblock 去掉的是那一条，放回来的是整个域。命中屏蔽列表里好几条时
+  （几位发件人、几个域）逐条写出来：Unblock 去掉的就是写出来的这些。
 
 模型（表单、校验、摘要的措辞、互斥规则、草稿与旧规则的对照、哪些草稿还没提示过）在 `catmail-frontend` 的
 `mailbox::rules`，视图在 `catmail-gui`：窗口读到的规则和屏蔽列表（跟着 `RulesChanged`、`BlockedChanged` 重读）与对话框在

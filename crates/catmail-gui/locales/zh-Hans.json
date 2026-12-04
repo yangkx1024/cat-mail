@@ -248,6 +248,7 @@
   "reader.saved_attachment": "已保存“%{name}”",
   "reader.sender_blocked": "你已屏蔽此发件人",
   "reader.domain_blocked": "你已屏蔽 %{domain} 的所有发件人",
+  "reader.several_blocked": "你已屏蔽 %{entries}",
 
   "draft.delete_button": "删除草稿",
   "draft.delete_title": "要删除草稿“%{subject}”吗？",
