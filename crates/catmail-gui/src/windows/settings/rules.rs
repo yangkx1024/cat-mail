@@ -164,13 +164,14 @@ fn rule_row(w: Window, rule: &Rule) -> AnyElement {
                 false => theme().muted_foreground,
             }),
         )
-        .child(
-            // The rule itself opens it, as a message's row opens the message.
-            lines(title.clone(), line)
-                .rounded(px(6.0))
-                .label(title.clone())
-                .on_press(edit),
-        )
+        .child(lines(title.clone(), line))
+        .child(icon_button(
+            || Icon::PencilSquare,
+            i18n::key("settings.rules.edit").arg("rule", &title),
+            || true,
+            Size::Row,
+            edit,
+        ))
         .child(bare_toggle(
             i18n::key("settings.rules.enabled").arg("rule", &title),
             move || enabled,

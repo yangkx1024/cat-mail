@@ -437,6 +437,7 @@
   "settings.rules.draft_line": "%{actions} · %{by} · %{account}",
   "settings.rules.new": "New rule",
   "settings.rules.enabled": "Run “%{rule}”",
+  "settings.rules.edit": "Edit “%{rule}”",
   "settings.rules.more": "More for “%{rule}”",
   "settings.rules.move_up": "Move up",
   "settings.rules.move_down": "Move down",

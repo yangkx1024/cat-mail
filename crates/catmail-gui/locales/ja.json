@@ -437,6 +437,7 @@
   "settings.rules.draft_line": "%{actions} · %{by} · %{account}",
   "settings.rules.new": "新しいルール",
   "settings.rules.enabled": "「%{rule}」を有効にする",
+  "settings.rules.edit": "「%{rule}」を編集",
   "settings.rules.more": "「%{rule}」のその他の操作",
   "settings.rules.move_up": "上へ移動",
   "settings.rules.move_down": "下へ移動",

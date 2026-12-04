@@ -85,6 +85,15 @@ fn a_rule_is_turned_off_and_deleted_in_settings() {
     app.press("label:Run “From bob”").unwrap();
     wait_until("the rule is off", || !mail.rules()[0].enabled);
 
+    // Its button opens it: the row itself takes no press.
+    assert!(app.press("From bob").is_err());
+    app.press("label:Edit “From bob”").unwrap();
+    app.wait_for_within("Edit rule", WAIT).unwrap();
+    app.press("Flag").unwrap();
+    app.press("Save").unwrap();
+    wait_until("the rule flags too", || mail.rules()[0].spec.actions.flag);
+    app.wait_for_gone("Edit rule", WAIT).unwrap();
+
     app.on_dialog(|dialog| {
         let button = dialog.buttons.last().expect("a button").text.clone();
         DialogAnswer::Press(button)

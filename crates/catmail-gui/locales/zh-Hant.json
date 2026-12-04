@@ -437,6 +437,7 @@
   "settings.rules.draft_line": "%{actions} · %{by} · %{account}",
   "settings.rules.new": "新增規則",
   "settings.rules.enabled": "啟用「%{rule}」",
+  "settings.rules.edit": "編輯「%{rule}」",
   "settings.rules.more": "「%{rule}」的更多操作",
   "settings.rules.move_up": "上移",
   "settings.rules.move_down": "下移",

@@ -129,7 +129,7 @@ Win32 和 WebView2。它起初是
 - [x] 主题：gpui-kit 主题 JSON 的颜色键映射到 shadcn 的 token，再加上应用自己的，经 `set_theme_overrides` 给每个视图；
       导入各种终端配色格式
 - [x] 跟随系统外观（nsh 自带，经 XDG portal）
-- [x] Rules（docs/architecture/rules.md「GUI」）：待审核的草稿、按账户的规则（开关、上移下移、删除、编辑）、屏蔽的
+- [x] Rules（docs/architecture/rules.md「GUI」）：待审核的草稿、按账户的规则（编辑按钮、开关、上移下移、删除）、屏蔽的
       发件人；规则的对话框（新建、编辑、审核草稿，预览收件箱里的匹配，可一并应用）；读信区工具栏的"Filter messages
       like this"和"Block sender"、被屏蔽发件人的提示，搜索时筛选菜单的"Create rule from search"，新草稿的 toast 和
       设置按钮旁的计数。排序用菜单：nsh 没有可排序的列表
