@@ -20,7 +20,7 @@ use catmail_proto::imap::{CopyUid, Error as ImapError, Session};
 use catmail_store::{CopyCheckpoint, Moved, ReplayFolder, ReplayKind, ReplayOp, Touched};
 use catmail_types::{
     AccountId, ChangeReport, DeleteMode, Event, Flags, FolderId, MessageId, PendingOp, PendingOpId,
-    ReplayReport, ReportedError,
+    ReplayCounts, ReplayReport, ReportedError,
 };
 
 use crate::drafts::draft_sync::{Uploaded, Uploads};
@@ -97,23 +97,33 @@ pub(crate) async fn change(
     engine: &Arc<Engine>,
     f: impl FnOnce(&catmail_store::Db<'_>) -> catmail_store::Result<Touched> + Send + 'static,
 ) -> Result<ChangeReport> {
+    let (report, ()) = change_with(engine, move |db| Ok((f(db)?, ()))).await?;
+    Ok(report)
+}
+
+/// [`change`], passing on what else `f` tells.
+pub(crate) async fn change_with<T: Send + 'static>(
+    engine: &Arc<Engine>,
+    f: impl FnOnce(&catmail_store::Db<'_>) -> catmail_store::Result<(Touched, T)> + Send + 'static,
+) -> Result<(ChangeReport, T)> {
     let deleting = engine.being_deleted();
-    let touched = engine
+    let (touched, told) = engine
         .write(move |db| {
-            let touched = f(db)?;
+            let (touched, told) = f(db)?;
             let deleting = lock(&deleting);
             if touched.folders.iter().any(|(_, f)| deleting.contains(f)) {
                 return Err(catmail_store::Error::Conflict(
                     "the folder is being deleted".into(),
                 ));
             }
-            Ok(touched)
+            Ok((touched, told))
         })
         .await?;
-    Ok(ChangeReport {
+    let report = ChangeReport {
         accounts: events::announce(engine, &touched),
         ops: touched.ops,
-    })
+    };
+    Ok((report, told))
 }
 
 pub(crate) async fn list(
@@ -187,12 +197,8 @@ pub(crate) async fn replay_account(
             .await;
             engine.report(account, Activity::Sync, &replayed);
             let done = lock(&done);
-            report.drafts_uploaded = done.drafts.saved.len() as u32;
+            report.add(done.counts());
             report.drafts_failed = done.drafts.refused.len() as u32;
-            for r in done.folders.values() {
-                report.applied += r.applied;
-                report.failed += r.failed;
-            }
             report.error = replayed.err().as_ref().map(ReportedError::from);
         }
         report.pending = engine
@@ -208,6 +214,21 @@ pub(crate) struct Replayed {
     pub drafts: Uploaded,
     /// By folder, `applied` and `failed`.
     pub folders: HashMap<FolderId, ReplayReport>,
+}
+
+impl Replayed {
+    /// What it made of the account's queue, every folder's together.
+    pub(crate) fn counts(&self) -> ReplayCounts {
+        let mut counts = ReplayCounts {
+            drafts_uploaded: self.drafts.saved.len() as u32,
+            ..ReplayCounts::default()
+        };
+        for r in self.folders.values() {
+            counts.applied += r.applied;
+            counts.failed += r.failed;
+        }
+        counts
+    }
 }
 
 /// Uploads the account's changed drafts (those `uploads` takes), then replays all its

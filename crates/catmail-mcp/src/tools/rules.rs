@@ -202,6 +202,16 @@ impl Mail {
             }
             (None, Some(id)) => {
                 let rule = self.rule(id).await?;
+                // An account given too is one of the call's, and the rule's.
+                if let Some(account) = p.account {
+                    let account = self.accounts(Some(account)).await?[0].id;
+                    if account != rule.account_id {
+                        return Err(Failed(format!(
+                            "invalid: rule {id} is of account {}, not {account}",
+                            rule.account_id
+                        )));
+                    }
+                }
                 (rule.account_id, rule.spec.criteria)
             }
             _ => return Err(Failed("invalid: give `criteria` or `rule`".into())),
@@ -223,9 +233,10 @@ impl Mail {
     }
 }
 
-/// What a draft's answer tells the agent, to pass on to the user.
-const WAITS: &str = "A draft: it does nothing until the user reviews it in catmail \
-                     (Settings › Rules) and applies it.";
+/// What a draft's answer tells the agent, to pass on to the user: where they review it.
+/// The app's Settings › Rules comes with its window for rules; till then, the CLI.
+const WAITS: &str = "A draft: it does nothing until the user reviews and applies it \
+                     in catmail, with `catmail rules apply <id>`.";
 
 #[tool_router(router = rule_draft_tools, vis = "pub(super)")]
 impl Mail {

@@ -81,50 +81,87 @@ pub(crate) async fn on_servers(
     let accounts = engine
         .read(move |db| db.folders().searched_on_server(accounts.as_deref(), folder))
         .await?;
-    let found = join_all(accounts.into_iter().map(|(account, folders)| {
-        in_account(
-            &engine,
-            account,
-            folders,
-            &terms,
-            &abandoned,
-            MAX_PER_FOLDER,
-        )
-    }))
+    let ask = Ask {
+        terms: &terms,
+        abandoned: &abandoned,
+        limit: MAX_PER_FOLDER,
+    };
+    let found = join_all(
+        accounts
+            .into_iter()
+            .map(|(account, folders)| in_account(&engine, account, folders, ask)),
+    )
     .await;
     let mut found: Vec<MessageId> = found.into_iter().flat_map(|p| p.found).collect();
     found.sort_unstable();
     Ok(found)
 }
 
-/// The messages in the account's `folder` (a Gmail label: in All Mail) whose bodies
-/// aren't downloaded that its server finds `terms` in, every one, for a rule; `None`
-/// unless the server answered for each of them: unreachable, refusing, or unable to
-/// search text. Unlike [`on_servers`], what a rule leaves out of a search it may act on.
+/// What a search of the server for a rule found in INBOX.
+pub(crate) struct RuleSearch {
+    /// The messages whose bodies aren't downloaded that have the terms: every one.
+    pub found: Vec<MessageId>,
+    /// With `cover`, those whose bodies aren't downloaded that the search covered: it
+    /// found what they have. Not those it couldn't: moved to INBOX locally, still
+    /// elsewhere on the server.
+    pub covered: Vec<MessageId>,
+}
+
+/// What the server finds of `terms` in the account's INBOX `inbox` (a Gmail label: in All
+/// Mail), for a rule; `None` unless the server answered for every location: unreachable,
+/// refusing, or unable to search text. Unlike [`on_servers`], what a rule leaves out of a
+/// search it may act on: nothing is cut. With `cover`, which messages it covered too (for
+/// words not to have).
 pub(crate) async fn for_rule(
     engine: &Arc<Engine>,
     account: AccountId,
-    folder: FolderId,
+    inbox: FolderId,
     terms: &[SearchTerm],
-) -> Result<Option<Vec<MessageId>>> {
-    if terms.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
+    cover: bool,
+) -> Result<Option<RuleSearch>> {
     let searched = engine
         .read(move |db| {
             db.folders()
-                .searched_on_server(Some(&[account]), Some(folder))
+                .searched_on_server(Some(&[account]), Some(inbox))
         })
         .await?;
     // Without an entry, either the server can't search text or no body is missing: then
-    // what the server finds doesn't matter, and `None` takes nothing more away.
+    // nothing could be covered anyway.
     let Some((_, folders)) = searched.into_iter().next() else {
         return Ok(None);
     };
     let of = folders.len();
+    // Before the search: a message stored after it wasn't searched. Of every location,
+    // as the search counts only if each answered.
+    let generations: Vec<(FolderId, u32)> = (folders.iter())
+        .filter_map(|f| Some((f.id, f.uidvalidity?)))
+        .collect();
+    let covered = match cover {
+        true => {
+            engine
+                .read(move |db| {
+                    let mut covered = Vec::new();
+                    for (folder, uidvalidity) in generations {
+                        covered.extend(db.messages().searched_in(folder, uidvalidity, inbox)?);
+                    }
+                    Ok(covered)
+                })
+                .await?
+        }
+        false => Vec::new(),
+    };
     let abandoned = Abandoned::default();
-    let progress = in_account(engine, account, folders, terms, &abandoned, usize::MAX).await;
-    Ok((progress.answered && progress.searched == of).then_some(progress.found))
+    let ask = Ask {
+        terms,
+        abandoned: &abandoned,
+        limit: usize::MAX,
+    };
+    let progress = in_account(engine, account, folders, ask).await;
+    let answered = progress.answered && progress.searched == of;
+    Ok(answered.then_some(RuleSearch {
+        found: progress.found,
+        covered,
+    }))
 }
 
 /// Logs in to the servers [`on_servers`] would ask about `account`'s messages (every
@@ -186,10 +223,11 @@ async fn in_account(
     engine: &Arc<Engine>,
     account: AccountId,
     folders: Vec<FolderSyncState>,
-    terms: &[SearchTerm],
-    abandoned: &Abandoned,
-    limit: usize,
+    ask: Ask<'_>,
 ) -> Progress {
+    let Ask {
+        terms, abandoned, ..
+    } = ask;
     let mut cancellation = engine.cancellation(account);
     let slot = engine.search_slot(account);
     // An abandoned search finishes its command first.
@@ -202,11 +240,6 @@ async fn in_account(
     let uses = held.begin();
     let mut session = held.take();
     let began = Instant::now();
-    let ask = Ask {
-        terms,
-        abandoned,
-        limit,
-    };
     let mut progress = Progress::default();
     let result = tokio::select! {
         result = in_folders(engine, account, &mut session, &folders, ask, &mut progress) => result,

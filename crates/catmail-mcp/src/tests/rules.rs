@@ -116,3 +116,81 @@ async fn drafting_needs_the_organize_tier_and_stops_at_the_limit() {
     let text = over["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("over_limit"), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_is_previewed_in_its_own_account() {
+    let f = Fixture::new(ServeOptions::default()).await;
+    let bob_server = FakeImap::start(ServerState::new("bob", "pw")).await;
+    let bob = add_account(&f.client, &bob_server, "bob").await;
+    let drafted = f
+        .call(
+            "draft_rule",
+            json!({
+                "account": 1, "name": "Twos read",
+                "criteria": {"subject": "two"}, "actions": {"mark_read": true},
+            }),
+        )
+        .await;
+    let id = drafted["rule"]["id"].as_i64().unwrap();
+    let mixed = f
+        .call_result("preview_rule", json!({"rule": id, "account": bob}))
+        .await;
+    assert_eq!(mixed["isError"], true, "{mixed}");
+    let text = mixed["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("invalid"), "{text}");
+    let own = f
+        .call("preview_rule", json!({"rule": id, "account": 1}))
+        .await;
+    assert_eq!(own["total"], 1);
+}
+
+#[test]
+fn whom_a_rule_looks_for_is_not_logged() {
+    let arguments = json!({
+        "account": 1, "name": "Boss",
+        "criteria": {"from": "boss@example.com", "to": "me@example.com", "has_attachment": true},
+        "actions": {"mark_read": true},
+    });
+    let logged = crate::tools::logged(arguments.as_object());
+    assert!(!logged.contains("example.com"), "{logged}");
+    assert!(logged.contains(r#""from":"<16 chars>""#), "{logged}");
+    assert!(logged.contains(r#""has_attachment":true"#), "{logged}");
+    // Logged before it is checked: a shape that is no criteria's is no exception.
+    let arguments = json!({
+        "criteria": {"from": {"to": "boss@example.com"}, "has_words": ["me@example.com"]},
+    });
+    let logged = crate::tools::logged(arguments.as_object());
+    assert!(!logged.contains("example.com"), "{logged}");
+}
+
+/// Nor how a change went: a failure's text can repeat what the agent sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn how_a_change_went_is_logged_as_its_kind() {
+    let f = Fixture::new(ServeOptions::default()).await;
+    let outcome = async |arguments: Value| {
+        let result = f.call_result("draft_rule", arguments).await;
+        let result: rmcp::model::CallToolResult = serde_json::from_value(result).unwrap();
+        crate::tools::logged_outcome(&Ok(result.into()))
+    };
+    // rmcp's error for arguments that don't parse repeats them, as a tool's failure.
+    let unparsed = json!({
+        "account": 1, "name": "n", "criteria": {"has_attachment": "boss@example.com"},
+        "actions": {"mark_read": true},
+    });
+    let text = f.call_result("draft_rule", unparsed.clone()).await["content"][0]["text"].clone();
+    assert!(
+        text.as_str().unwrap().contains("boss@example.com"),
+        "{text}"
+    );
+    assert_eq!(outcome(unparsed).await, "failed");
+    let elsewhere = json!({
+        "account": 99, "name": "n", "criteria": {"from": "boss@example.com"},
+        "actions": {"mark_read": true},
+    });
+    assert_eq!(outcome(elsewhere).await, "failed: not_found");
+    let good = json!({
+        "account": 1, "name": "n", "criteria": {"from": "boss@example.com"},
+        "actions": {"mark_read": true},
+    });
+    assert_eq!(outcome(good).await, "done");
+}

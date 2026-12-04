@@ -117,3 +117,48 @@ pub struct ReplayReport {
     /// connection broke. The counts say what was done before.
     pub error: Option<ReportedError>,
 }
+
+impl ReplayReport {
+    /// Adds what an earlier replay of the account made of its queue (one a sync made,
+    /// say) to this one, which took up whatever that left. What is still pending, the
+    /// drafts refused, and why it stopped stay this one's.
+    pub fn add(&mut self, earlier: ReplayCounts) {
+        // Every field named: one added to the counts is added here too, or this fails to
+        // compile.
+        let ReplayCounts {
+            applied,
+            failed,
+            drafts_uploaded,
+        } = earlier;
+        self.applied += applied;
+        self.failed += failed;
+        self.drafts_uploaded += drafts_uploaded;
+    }
+}
+
+/// What a replay of an account's queued changes made of them, as far as replays add up:
+/// the changes made, those refused (undone, never tried again), and the drafts stored.
+/// Not what it left pending, nor the drafts the server refused: a later replay takes
+/// those up again (every draft, `MailClient::replay_pending`'s), and its
+/// [`ReplayReport`] tells how that went.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayCounts {
+    pub applied: u32,
+    /// Refused by the server, and undone locally.
+    pub failed: u32,
+    pub drafts_uploaded: u32,
+}
+
+impl ReplayCounts {
+    pub fn add(&mut self, other: ReplayCounts) {
+        // Every field named, as in `ReplayReport::add`.
+        let ReplayCounts {
+            applied,
+            failed,
+            drafts_uploaded,
+        } = other;
+        self.applied += applied;
+        self.failed += failed;
+        self.drafts_uploaded += drafts_uploaded;
+    }
+}

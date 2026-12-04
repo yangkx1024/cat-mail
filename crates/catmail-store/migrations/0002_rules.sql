@@ -23,7 +23,7 @@ CREATE TABLE rules (
     -- A draft's: the MCP token that drafted it, and the active rule of the same account
     -- it would replace (the draft goes with that rule).
     proposed_by   TEXT,
-    replaces      INTEGER REFERENCES rules(id) ON DELETE CASCADE,
+    replaces      INTEGER,
     -- Bumped by each change of a draft: activating it names the revision the user saw.
     revision      INTEGER NOT NULL DEFAULT 0,
     hits          INTEGER NOT NULL DEFAULT 0,
@@ -31,7 +31,9 @@ CREATE TABLE rules (
     created_at    INTEGER NOT NULL DEFAULT (unixepoch()),
     CHECK (state IN ('active', 'draft')),
     CHECK ((state = 'draft') = (position IS NULL)),
-    CHECK (state = 'draft' OR (proposed_by IS NULL AND replaces IS NULL))
+    CHECK (state = 'draft' OR (proposed_by IS NULL AND replaces IS NULL)),
+    UNIQUE (id, account_id),
+    FOREIGN KEY (replaces, account_id) REFERENCES rules(id, account_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX rules_account ON rules (account_id, state, position);
@@ -39,9 +41,11 @@ CREATE INDEX rules_folder ON rules (folder_id) WHERE folder_id IS NOT NULL;
 CREATE INDEX rules_replaces ON rules (replaces) WHERE replaces IS NOT NULL;
 
 -- Before the folder goes, while the rules still name it: whichever path deletes it
--- (sync finding it gone, the user deleting it, the account's mode changing).
+-- (sync finding it gone, the user deleting it, the account's mode changing). A draft
+-- changes with it: approving the revision the user saw, with its folder, is a conflict.
 CREATE TRIGGER rules_folder_deleted BEFORE DELETE ON folders BEGIN
-    UPDATE rules SET folder_id = NULL, folder_lost = 1 WHERE folder_id = old.id;
+    UPDATE rules SET folder_id = NULL, folder_lost = 1, revision = revision + 1
+    WHERE folder_id = old.id;
 END;
 
 -- Senders whose mail arriving in any account goes to its Junk folder.

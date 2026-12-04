@@ -595,6 +595,21 @@ impl JsonReplay {
     }
 }
 
+/// What applying a rule to the mail in INBOX did: the messages it matched there, and making
+/// its changes on the server, by account (as `ops flush` prints them).
+#[derive(Serialize)]
+pub(crate) struct JsonApplied {
+    pub messages: u32,
+    pub accounts: Vec<JsonReplay>,
+}
+
+/// A rule, and what applying it to the mail in INBOX did.
+#[derive(Serialize)]
+pub(crate) struct JsonRuleApplied {
+    pub rule: JsonRule,
+    pub applied: JsonApplied,
+}
+
 /// A rule, or a draft of one an AI agent proposed.
 #[derive(Serialize)]
 pub(crate) struct JsonRule {

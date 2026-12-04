@@ -1387,6 +1387,33 @@ async fn arriving_mail_is_sorted_and_only_the_rest_is_news() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rules_move_the_server_refuses_fails_the_sync() {
+    let env = env(rules_state()).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    env.client
+        .create_rule(
+            env.account,
+            rule(
+                |c| c.from = "shop.example".into(),
+                |a| a.folder = Some(shopping),
+            ),
+        )
+        .await
+        .unwrap();
+    {
+        let mut st = env.fake.state();
+        st.faults.refuse_changes = Some("[CANNOT] Permission denied".into());
+        st.inbox()
+            .append(&mail("deals@shop.example", "Deals", "Buy"), &[]);
+    }
+    let report = env.sync().await;
+    assert_eq!(report.changes_refused(), 1);
+    // Undone: back where the server has it.
+    assert_eq!(env.subjects("INBOX").await, ["Deals", "one"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rules_leave_mail_already_there_to_the_user() {
     let env = env(rules_state()).await;
     // Before the first sync: everything it brings was there already.
@@ -1485,6 +1512,40 @@ async fn rule_previews_ask_the_server_about_bodies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rules_leave_alone_mail_the_server_search_missed() {
+    let mut state = rules_state();
+    let archive = state.mailboxes.iter_mut().find(|m| m.name == "Archive");
+    let raw = mail("legal@acme.example", "Contract", "Strictly confidential");
+    archive.unwrap().append(&raw, &[]);
+    let env = env(state).await;
+    env.sync().await;
+    let contract = env.id_of("Archive", "Contract").await;
+    let (inbox, archive) = (env.folder("INBOX").await.id, env.folder("Archive").await.id);
+    let c = &env.client;
+    c.move_messages(vec![contract], Some(archive), inbox)
+        .await
+        .unwrap();
+    let lacking = |word: &str| RuleCriteria {
+        subject: "contract".into(),
+        not_words: word.into(),
+        ..Default::default()
+    };
+    let total = async |word| {
+        let preview = c.preview_rule(env.account, lacking(word), 10, true);
+        preview.await.unwrap().total
+    };
+    // In INBOX here, still in Archive on the server: searching INBOX there says nothing
+    // about it, so it may have either word.
+    assert_eq!(total("confidential").await, 0);
+    assert_eq!(total("refund").await, 0);
+    // Once it is there, the search covers it.
+    env.replay().await;
+    env.sync().await;
+    assert_eq!(total("confidential").await, 0);
+    assert_eq!(total("refund").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn drafted_rules_wait_for_the_user() {
     let env = env(rules_state()).await;
     env.sync().await;
@@ -1508,7 +1569,9 @@ async fn drafted_rules_wait_for_the_user() {
         .await;
     assert!(matches!(theirs, Err(Error::RuleNotFound(_))));
     // Changed after the user looked: looked at again.
-    c.update_rule_draft(draft.id, "agent".into(), spec.clone())
+    let mut renamed = spec.clone();
+    renamed.name = "News read".into();
+    c.update_rule_draft(draft.id, "agent".into(), renamed)
         .await
         .unwrap();
     let stale = c.activate_rule(draft.id, 0, None, false).await;
@@ -1588,4 +1651,86 @@ async fn gmail_rules_label_and_archive() {
         all.messages.iter().map(|m| m.labels.clone()).collect()
     };
     assert_eq!(labels[0], ["Shopping"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_apply_to_inbox_as_the_server_has_it() {
+    let mut state = ServerState::gmail("alice", "pw");
+    let all = state.all_mail();
+    let deal = all.append(&mail("deals@shop.example", "Deal", "Buy"), &[]);
+    all.set_labels(deal, &["\\Inbox"]);
+    let env = env(state).await;
+    env.sync().await;
+    assert_eq!(env.subjects("INBOX").await, ["Deal"]);
+    let c = &env.client;
+    let to_trash = rule(|c| c.from = "shop.example".into(), |a| a.trash = true);
+    let rule = c.create_rule(env.account, to_trash).await.unwrap();
+    // Archived on a phone since: still in INBOX here, but All Mail keeps its UID, so
+    // trashing it there would trash what the user kept.
+    env.fake.state().all_mail().set_labels(deal, &[]);
+    // Not while the server won't show it: the view here is as old as it was.
+    env.fake.state().faults.refuse_open = Some(ALL_MAIL.into());
+    let refused = c.apply_rule(rule.id).await;
+    assert!(
+        matches!(refused, Err(Error::FolderNotSynced { .. })),
+        "{refused:?}"
+    );
+    let draft = c
+        .draft_rule(env.account, rule.spec.clone(), "agent".into(), None)
+        .await
+        .unwrap();
+    let activated = c.activate_rule(draft.id, draft.revision, None, true).await;
+    assert!(activated.is_err());
+    assert_eq!(c.rule(draft.id).await.unwrap().state, RuleState::Draft);
+    env.fake.state().faults.refuse_open = None;
+    let applied = c.apply_rule(rule.id).await.unwrap();
+    assert_eq!(applied.messages, 0);
+    env.replay().await;
+    assert!(env.on_server("[Gmail]/Trash").is_empty());
+    assert_eq!(env.on_server(ALL_MAIL), ["Deal"]);
+    assert!(env.subjects("INBOX").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_arriving_as_a_rule_is_applied_is_sorted_on_the_server_too() {
+    let env = env(rules_state()).await;
+    env.sync().await;
+    let shopping = env.folder("Shopping").await.id;
+    let c = &env.client;
+    let to_shopping = rule(
+        |c| c.from = "shop.example".into(),
+        |a| a.folder = Some(shopping),
+    );
+    let rule = c.create_rule(env.account, to_shopping).await.unwrap();
+    env.fake
+        .state()
+        .inbox()
+        .append(&mail("deals@shop.example", "Deals", "Buy"), &[]);
+    // The sync first sorts it as it arrives, which leaves nothing for applying the rule:
+    // no replay is asked for, so that sync makes the move itself.
+    let applied = c.apply_rule(rule.id).await.unwrap();
+    assert_eq!(applied.messages, 0);
+    assert_eq!(env.on_server("Shopping"), ["Deals"]);
+    assert_eq!(env.on_server("INBOX"), ["one"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syncing_gmail_trash_makes_what_rules_did_in_all_mail() {
+    let env = env(ServerState::gmail("alice", "pw")).await;
+    env.sync().await;
+    let c = &env.client;
+    let archive = rule(|c| c.from = "shop.example".into(), |a| a.archive = true);
+    c.create_rule(env.account, archive).await.unwrap();
+    {
+        let mut st = env.fake.state();
+        let all = st.all_mail();
+        let deal = all.append(&mail("deals@shop.example", "Deal", "Buy"), &[]);
+        all.set_labels(deal, &["\\Inbox"]);
+    }
+    // Trash's sync is of All Mail too, where the rule archives the mail as it arrives.
+    let trash = env.folder("[Gmail]/Trash").await.id;
+    c.sync_folder(trash, Duration::ZERO).await.unwrap();
+    assert!(env.subjects("INBOX").await.is_empty());
+    let labels = env.fake.state().all_mail().messages[0].labels.clone();
+    assert!(labels.is_empty(), "{labels:?}");
 }

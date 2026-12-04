@@ -1,18 +1,20 @@
 //! The facade's rules and blocked senders, and their work on the engine (see
 //! `docs/architecture/rules.md`). Sync runs the rules on arriving mail (`sync::rules`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use catmail_store::{Candidates, WordsFound};
 use catmail_types::{
-    AccountId, BlockedSender, ChangeReport, Event, FolderId, FolderRole, MessageId, Rule,
-    RuleCriteria, RuleId, RulePreview, RuleSpec, SearchTerm, special_folder,
+    AccountId, BlockedSender, ChangeReport, Event, FolderId, FolderRole, MessageId, ReplayCounts,
+    Rule, RuleApplied, RuleCriteria, RuleId, RulePreview, RuleSpec, SearchTerm, special_folder,
 };
 
 use super::MailClient;
 use crate::engine::Engine;
 use crate::search;
-use crate::sync::ops;
+use crate::sync::{self, ops};
 use crate::task::now;
 use crate::{Error, Result};
 
@@ -81,8 +83,12 @@ impl MailClient {
     }
 
     /// Does what an active rule does to the mail already in its account's INBOX that it
-    /// takes. The server follows as with [`set_flags`](Self::set_flags).
-    pub async fn apply_rule(&self, id: RuleId) -> Result<ChangeReport> {
+    /// takes: INBOX as the server has it, synced first (queued changes made there first
+    /// too), not as this device last saw it. The server follows as with
+    /// [`set_flags`](Self::set_flags). Fails if the sync does, and with
+    /// [`Error::InvalidInput`](crate::Error::InvalidInput) if the rule can do nothing in
+    /// the account now ([`RuleProblem::NothingToDo`](catmail_types::RuleProblem::NothingToDo)).
+    pub async fn apply_rule(&self, id: RuleId) -> Result<RuleApplied> {
         let engine = self.engine()?;
         self.shared.rt.run(apply(engine, id)).await
     }
@@ -133,14 +139,15 @@ impl MailClient {
     /// Makes a draft active, as the user saw it: only if it is still at `revision`, else
     /// [`Error::Conflict`](crate::Error::Conflict). `edited` is the rule as the user changed
     /// it first, if they did. With `apply_to_inbox` it is applied to the mail in INBOX it
-    /// takes too ([`apply_rule`](Self::apply_rule)).
+    /// takes too ([`apply_rule`](Self::apply_rule)), INBOX synced before the draft is
+    /// activated: a sync that fails leaves it a draft.
     pub async fn activate_rule(
         &self,
         id: RuleId,
         revision: u32,
         edited: Option<RuleSpec>,
         apply_to_inbox: bool,
-    ) -> Result<(Rule, Option<ChangeReport>)> {
+    ) -> Result<(Rule, Option<RuleApplied>)> {
         let engine = self.engine()?;
         self.shared
             .rt
@@ -261,13 +268,20 @@ async fn activate(
     revision: u32,
     edited: Option<RuleSpec>,
     apply_to_inbox: bool,
-) -> Result<(Rule, Option<ChangeReport>)> {
+) -> Result<(Rule, Option<RuleApplied>)> {
+    let replayed_first = match apply_to_inbox {
+        true => {
+            let account = get(engine.clone(), id).await?.account_id;
+            sync_inbox(&engine, account).await?
+        }
+        false => ReplayCounts::default(),
+    };
     let rule = engine
         .write(move |db| db.rules().activate(id, revision, edited.as_ref()))
         .await?;
     let rule = changed(&engine, rule);
     let applied = match apply_to_inbox {
-        true => Some(apply(engine, rule.id).await?),
+        true => Some(apply_synced(engine, rule.id, replayed_first).await?),
         false => None,
     };
     Ok((rule, applied))
@@ -300,17 +314,75 @@ async fn preview(
     Ok(RulePreview { messages, total })
 }
 
-/// Does what the active rule does to the mail in its account's INBOX that it takes,
-/// asking the server about words in bodies not downloaded.
-async fn apply(engine: Arc<Engine>, id: RuleId) -> Result<ChangeReport> {
+/// Does what the active rule does to the mail in its account's INBOX that it takes, as
+/// [`MailClient::apply_rule`] says.
+async fn apply(engine: Arc<Engine>, id: RuleId) -> Result<RuleApplied> {
     let rule = get(engine.clone(), id).await?;
     let account = rule.account_id;
-    let Some((inbox, ids)) = in_inbox(&engine, account, rule.spec.criteria, true).await? else {
-        return Ok(ChangeReport::default());
+    // Before asking the server anything (Rules::apply checks it again, as it acts).
+    let folders = engine.read(move |db| db.folders().list(account)).await?;
+    (rule.spec.actions.doable(&folders)).map_err(|p| Error::InvalidInput(p.to_string()))?;
+    let replayed_first = sync_inbox(&engine, account).await?;
+    apply_synced(engine, id, replayed_first).await
+}
+
+/// Syncs the account's INBOX, after making queued changes on the server (and then what
+/// rules did to the mail arriving), failing if it couldn't be, with what making those
+/// changes did, all the account's: so that a rule applied next acts on what is in INBOX
+/// there. In this device's view, a message may
+/// have left since (archived on a phone): on Gmail, All Mail keeps its UID, and the rule
+/// would move it from there; elsewhere, the search for words not to have would count it
+/// searched, its UID still stored, and not found, as if it lacked them.
+async fn sync_inbox(engine: &Arc<Engine>, account: AccountId) -> Result<ReplayCounts> {
+    let inbox = engine
+        .read(move |db| db.folders().by_role(account, FolderRole::Inbox))
+        .await?;
+    let Some((inbox, _)) = inbox else {
+        return Ok(ReplayCounts::default());
     };
-    let report = ops::change(&engine, move |db| db.rules().apply(id, inbox, &ids, now())).await?;
+    // The server refusing something about it (All Mail on Gmail) leaves the view as old
+    // as it was, without failing the sync of other folders: it fails this.
+    let synced = sync::sync_one_replayed(engine.clone(), inbox, Duration::ZERO).await?;
+    let Some((report, replayed)) = synced else {
+        return Ok(ReplayCounts::default());
+    };
+    match report.error {
+        Some(error) => Err(Error::FolderNotSynced {
+            folder: report.name,
+            error,
+        }),
+        None => Ok(replayed),
+    }
+}
+
+/// [`apply`], INBOX synced (making queued changes on the server then did
+/// `replayed_first`): asking the server about words in bodies not downloaded.
+async fn apply_synced(
+    engine: Arc<Engine>,
+    id: RuleId,
+    replayed_first: ReplayCounts,
+) -> Result<RuleApplied> {
+    let rule = get(engine.clone(), id).await?;
+    let account = rule.account_id;
+    let criteria = rule.spec.criteria.clone();
+    let Some((inbox, ids)) = in_inbox(&engine, account, criteria, true).await? else {
+        return Ok(RuleApplied {
+            replayed_first,
+            ..RuleApplied::default()
+        });
+    };
+    let matched = rule.spec;
+    let (change, messages) = ops::change_with(&engine, move |db| {
+        db.rules().apply(id, &matched, inbox, &ids, now())
+    })
+    .await?;
     rules_changed(&engine, account);
-    Ok(report)
+    let messages = u32::try_from(messages).unwrap_or(u32::MAX);
+    Ok(RuleApplied {
+        messages,
+        change,
+        replayed_first,
+    })
 }
 
 /// The account's INBOX and its messages that `criteria` takes, newest first; `None`
@@ -328,25 +400,31 @@ async fn in_inbox(
     let Some(inbox) = inbox else {
         return Ok(None);
     };
-    // Without an answer about words not to have, mail whose body isn't downloaded is
-    // left out: it may have one.
+    // Mail whose body isn't downloaded is taken for lacking the words not to have only
+    // if every search for them covered it: it may have one otherwise.
     let mut found = WordsFound::default();
     if ask_servers {
         let has = SearchTerm::parse(&criteria.has_words);
-        let has = search::for_rule(engine, account, inbox, &has).await?;
-        found.has = has.unwrap_or_default();
-        let mut not = Some(Vec::new());
-        for term in SearchTerm::parse(&criteria.not_words) {
-            let found = search::for_rule(engine, account, inbox, std::slice::from_ref(&term));
-            match (found.await?, &mut not) {
-                (Some(found), Some(not)) => not.extend(found),
-                _ => {
-                    not = None;
-                    break;
-                }
-            }
+        if !has.is_empty()
+            && let Some(searched) = search::for_rule(engine, account, inbox, &has, false).await?
+        {
+            found.has = searched.found;
         }
-        found.not = not;
+        let mut covered: Option<HashSet<MessageId>> = None;
+        for term in SearchTerm::parse(&criteria.not_words) {
+            let term = std::slice::from_ref(&term);
+            let Some(searched) = search::for_rule(engine, account, inbox, term, true).await? else {
+                covered = Some(HashSet::new());
+                break;
+            };
+            found.not.extend(searched.found);
+            let this: HashSet<MessageId> = searched.covered.into_iter().collect();
+            covered = Some(match covered {
+                Some(before) => before.intersection(&this).copied().collect(),
+                None => this,
+            });
+        }
+        found.asked = covered.into_iter().flatten().collect();
     }
     let ids = engine
         .read(move |db| {

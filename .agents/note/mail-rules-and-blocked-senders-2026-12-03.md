@@ -20,6 +20,39 @@ catmail 里 Apply 才生效。项目已发布（0.1.x），表结构走新的迁
   "不包含"多是保护某些邮件的，没问到就动手会把它要放过的移走；"包含"没答复只是少匹配，照旧。
 - **预览、应用不借用搜索框的 `on_servers`**：它每个文件夹只留最新 1000 封、出错当作没找到，对搜索无害，对规则却会
   多动邮件。改用 `search::for_rule`：共用连接与逐文件夹搜索，不截断，每个文件夹都答复才算数。
+- **Codex 审查后补的**：条件只有字段名（`subject:`）时解析不出词，匹配会丢掉这个条件而全取，现在 `RuleCriteria::check`
+  拒绝（`NoWords`）、`matching` 也不取；"不包含"要服务器的搜索覆盖到这一封（`WordsFound::asked`：到达时搜的 UID，预览
+  和应用时搜索前就在被搜文件夹里有 UID 的），本地刚移进收件箱的不算；`Rules::apply` 在写事务里核对规则没被改、邮件还在
+  收件箱；`sync_account` 末尾回放的结果并进报告，被拒绝时 `catmail sync` 失败；文件夹被删时草稿的 revision 加一；
+  `replaces` 用复合外键；内容没变的 `update_rule_draft` 不加 revision；MCP 日志里条件的发件人、收件人也只记字数；
+  `preview_rule` 同时给了 `rule` 和别的账户时拒绝；CLI `--json` 每条命令一个文档，`run` 报邮件封数（`RuleApplied`）。
+  第二轮：日志里 `criteria` 下任何深度的字符串都只记字数（校验前记日志，结构不对的也一样）；`RuleApplied::messages` 定为
+  匹配的封数（已读的再标已读也算），CLI 说 "Matched N message(s)"，不去统计实际改了几封。
+  第三轮回头看是三个设计问题，各自在同一处补了三次：
+  - **应用前先同步收件箱**（`sync::sync_one`）：三轮里最重的都是"本地状态过时"（本地移进来的、服务器上移走的、Gmail 上
+    别处归档的，后者会把用户留下的信移进废纸篓，第二轮"回放会跳过"的结论在 Gmail 上不成立）。不再逐一补，而是让匹配从
+    服务器此刻的收件箱出发；`activate_rule` 先同步再生效。预览不同步。
+  - **动作全失效时拒绝应用**（`RuleProblem::NothingToDo`），不报"匹配 0 封"：计数口径固定为匹配封数，和预览一致。
+  - **参数解析失败时日志的结果只记 `invalid arguments`**：前两轮补的都是 `arguments`，这次漏在 `outcome`，rmcp 的错误带着
+    原值。对所有 MCP 工具生效（草稿的主题同样会漏），不再按结构补。
+  第四轮是这三个设计各自的落实缺口：
+  - 预同步被服务器拒绝（打不开"所有邮件"）不让 `sync_one` 失败，只记在报告里：现在查报告的 `error`，有就失败
+    （`Error::FolderNotSynced`），`activate_rule` 也就不生效。
+  - 预同步里到达规则入队的操作没人回放（一次性 CLI 只回放应用报告里的账户）：`sync_one` 像 `sync_account` 一样，有规则入队
+    就再回放一次。放在 `sync_one` 而不是 CLI：所有一次性调用方都不留尾巴。
+  - rmcp 的路由把参数解析错误包成工具的失败（`Ok`，`isError`），上一轮按 `Err(INVALID_PARAMS)` 拦的分支走不到（单元测试
+    直接造了 `Err`，没经过路由）：结果改为只记 `done` / `asking the user` / `failed: <类别>`，不依赖 rmcp 怎么包；测试走真实
+    HTTP 请求。
+  第五、六轮：`sync_one` 是否再回放看同步的每个位置，而不只是被同步的那个（Gmail 同步 Trash 时"所有邮件"里到达规则入队
+  的）。预同步回放的结果先是按字段从 `FolderSyncReport` 往外搬（`error`、`ops_failed`），每轮漏一个（普通 IMAP 只带入
+  收件箱的计数）：根源是那份报告为打开文件夹设计、按文件夹计数，而 CLI 判成败用账户级的 `ReplayReport`。改为交出整份
+  账户级报告（`sync_one_replayed`、`RuleApplied::replayed_first`），CLI 总是回放规则的账户再 `ReplayReport::add` 进去；
+  草稿被拒绝以后面那次为准（会再存一次），改动被拒绝相加（已撤销、不再试）。`replayed_first` 的类型是只含可相加计数的
+  `ReplayCounts`，不是 `ReplayReport`：后者的 `pending`、`drafts_failed`、`error` 在预同步里总是空的，直接调用
+  `apply_rule` 的前端会误读。
+- **Windows 上 CLI 的主线程栈设为 8 MiB**（`catmail-cli/build.rs`）：debug 构建里 clap 建整棵命令树就要约 1 MiB，
+  main 上已需 0.9–1 MiB，加了 `rules` 等子命令后超过 Windows 默认的 1 MiB，CI 里 `catmail --help` 也栈溢出
+  （0xC00000FD）。与 macOS、Linux 的 8 MiB 对齐，而不是去压 clap 的栈用量。
 - **到达时按行查索引**：`matching` 对到达的几封用 `EXISTS (… MATCH … AND rowid = m.id)`，不把全库含常见词的邮件
   列一遍（10 万封实测每个条件 3 ms → 0.2 ms，这在同步的写事务里）；收件箱预览仍用 `IN (SELECT rowid …)`。
 - **到达时的服务器搜索先只记耗时**：逐条一问一答，通知要等它们。按邮件头预筛（保存点里试算）或流水线等日志显示常超
@@ -54,3 +87,4 @@ catmail 里 Apply 才生效。项目已发布（0.1.x），表结构走新的迁
 ## 待做
 
 - GUI：Settings › Rules、审核对话框、"Filter messages like this" / "Block sender"、读信区提示、新草稿的 toast。
+- MCP 日志按参数路径放行收发件人，去掉 `criteria` 的例外（#460）；`Failed` 带结构化的错误类别，日志不再从文字开头解析（#461）。

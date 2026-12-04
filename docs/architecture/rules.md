@@ -87,7 +87,12 @@
 
 - 后台同步：写完 op 后 `Engine::wake`，INBOX 步骤结束就回放，与用户操作相同。
 - `sync_account`（CLI 的 `catmail sync`）：回放在同步开头，规则在其后才入队；同步末尾有规则入队的话再回放一次，一次性的命令
-  不留尾巴。
+  不留尾巴。这次回放的结果并进同步报告（各文件夹的 `ops_applied`、`ops_failed`）：服务器拒绝了规则的移动，`catmail sync`
+  照样以失败退出。
+- `sync_one`（打开文件夹时的 `sync_folder`、应用规则前的同步）也一样：有规则入队就在同一个连接上再回放一次，结果加进它的
+  报告。应用规则前的同步可能让到达规则先整理掉新邮件，之后的显式匹配什么也不剩、不要求回放；一次性的 CLI 也只回放应用
+  报告里的账户，没有这一步那封就只在本地移走了。要不要回放看同步的每个位置：Gmail 上同步 Trash 也会同步"所有邮件"，
+  到达规则在那里入队，而 Trash 的报告只是它自己的。
 - 规则的目标文件夹已不存在（服务器上被删）：这条规则的该动作跳过，规则标为**失效**（见[存储](#存储)），界面提示；其余规则、
   其余动作照常。
 
@@ -109,7 +114,9 @@
 | 有附件 | `has_attachments` | 到达时由 BODYSTRUCTURE 粗略判断 |
 | 大小 | `RFC822.SIZE` 大于 / 小于 | |
 
-填了的字段都要满足；一个字段里的几个词也都要满足（发件人、收件人的逗号除外）。至少要有一个条件。
+填了的字段都要满足；一个字段里的几个词也都要满足（发件人、收件人的逗号除外）。至少要有一个条件。"有没有条件"按搜索的
+解析来算（`SearchTerm::parse`），与匹配同一套：只写了字段名（`subject:`）的文字解析出来没有词，匹配会把这个条件整个丢掉、
+反而什么都匹配，所以 `RuleCriteria::check` 拒绝（`RuleProblem::NoWords`），`Messages::matching` 遇到这样的条件也什么都不取。
 
 - **与搜索同一套匹配。** 条件编译成 `SearchTerm`，在同一个事务里对到达的几封跑 `messages_fts` 的查询
   （`Messages::matching(Candidates, &criteria, &WordsFound)`），复用 `Messages::search` 构造 FTS 字符串的代码（CJK 双字
@@ -124,9 +131,14 @@
   一起发出（流水线）。
   - 不能按文字搜的服务器（Coremail，`accounts.searches_text`）、无视文字的服务器（对照搜索也全中）、这次搜索出错（非致命
     错误）：这条规则只用本地的结果。连接断了之类的致命错误照常让这次同步失败，下次重来。
-  - 没得到答复时两种字词不对称："包含"只看本地，少匹配几封无害；"不包含"在正文没下载的邮件里无从确认，这些邮件**不匹配**
-    （`WordsFound::not` 为 `None`，只取 `body_state = 'full'` 的）。"不包含"多半是用来保护某些邮件的，没问到就动手，
-    可能把它要放过的邮件移走。所以在不能按文字搜的服务器上，带"不包含"的规则只处理正文已下载的邮件。
+  - 没得到答复时两种字词不对称："包含"只看本地，少匹配几封无害；"不包含"在正文没下载的邮件里无从确认，这些邮件**不匹配**。
+    "不包含"多半是用来保护某些邮件的，没问到就动手，可能把它要放过的邮件移走。所以在不能按文字搜的服务器上，带"不包含"
+    的规则只处理正文已下载的邮件。
+  - "答复了"要落到每一封：服务器搜了的地方不一定有这封。`WordsFound::asked` 是服务器的搜索覆盖到的邮件，正文没下载的只有
+    在其中才可能被取。到达时是这次搜的那些 UID；预览和应用时是搜索前就在被搜文件夹里、有 UID 的那些
+    （`Messages::searched_in`）。本地刚移进收件箱、服务器上还在归档里的邮件没有 UID，搜服务器的收件箱覆盖不到它。
+    反过来，服务器上已移出收件箱、本地还没同步的邮件仍有 UID，搜不到也算覆盖了。所以应用前先同步收件箱（见下文），预览不同步，
+    可能多算这样的邮件。
   - 预览和应用到已有邮件同样问服务器（`search::for_rule`，限定在收件箱）。它与搜索框的 `search::on_servers` 共用连接和
     逐个文件夹搜索，但不截断（搜索框每个文件夹只留最新 1000 封），并且要每个文件夹都答复了才算数：规则漏掉的邮件
     会被它处理，搜索漏掉的只是少显示。预览可以只看本地（CLI 的 `--local`），用于离线，没得到答复的规则同上。
@@ -173,6 +185,27 @@
 
 - **只取收件箱。** 去向类的动作作用于已发送、归档等文件夹会把那里的邮件搬走，不是用户写规则时想的。
 - 一次批量，走同一条操作队列（回放按目标分组合并，一批几千封也只是几条命令），之后对这个账户回放。
+- **先同步收件箱**（`sync::sync_one`，先回放排队的改动）：匹配的是服务器上此刻的收件箱，不是本机上次看到的。本机的视图
+  可能过时：邮件在手机上归档了，本地还在收件箱。Gmail 的"所有邮件"里它的 UID 仍有效，规则会把用户留下的那封移进废纸篓；
+  普通账户上它在收件箱的 UID 已不在，"不包含"的搜索找不到它，却当它搜过了。逐一补这些情况（每个文件夹多问一次
+  `UID SEARCH UID <集合>`、Gmail 再按 `X-GM-LABELS` 核对）是在本地状态上打补丁；同步之后只剩"同步完到动手"那几秒，与用户
+  手动操作一样。应用是用户发起、很少用的操作，多一次增量同步可以接受；同步失败（离线）应用就失败，回放本来也要服务器。
+  服务器拒绝这个文件夹（打不开"所有邮件"之类）不让 `sync_one` 失败，只记在报告的 `error` 里，视图还是旧的：这时同样失败
+  （`Error::FolderNotSynced`，类别随报告里的错误）。这次同步的回放（之前排队的、到达规则入队的）不算应用的
+  一部分，被拒绝的也不让应用失败；但它做的是整个账户的队列，不只收件箱的：结果是账户级的计数
+  （`sync::sync_one_replayed`，开头那次和到达规则之后那次加起来，连接重来的各次也加起来），放在
+  `RuleApplied::replayed_first`。它的类型是 `ReplayCounts`，只有能相加的：执行了的改动、被拒绝的改动（已撤销、不再试）、
+  存下的草稿。不用 `ReplayReport`：它的 `pending`、`drafts_failed`、`error` 在这里总是空的，看起来却像完整的报告；还剩多少、
+  草稿被拒绝几份（会再存一次）、为什么停下，要后面一次回放来说。CLI 总是回放规则所在的账户（预同步留下没做的也在其中），
+  再把计数加进去（`ReplayReport::add`、`Replays::add`）。与命令之后的回放同一套口径，退出码和 `--json` 的 `accounts` 照常。前几轮按字段从
+  `FolderSyncReport`（为打开一个文件夹设计，按文件夹计数）往外搬，每轮漏一个：不搬字段，交出整份账户级报告。
+  `activate_rule` 要应用时先同步、再生效：同步失败草稿不变，不会规则已生效却报错。预览不同步：它只读，数字可能差一两封。
+- 规则一个动作也做不了（目标文件夹被删、账户没了 Archive / Junk / Trash）时拒绝应用（`RuleProblem::NothingToDo`，
+  `RuleActions::doable`），而不是报匹配 0 封：core 在同步、问服务器之前查一次，`Rules::apply` 在事务里再查。
+- 匹配在前（要问服务器，可能要一会儿），动手在后的写事务里：事务里再确认规则还是匹配时的那条（`Rules::apply` 拿匹配用的
+  `RuleSpec` 比，规则期间被改了就 `Conflict`，不拿新的动作去做旧条件选出来的邮件），邮件也还在收件箱（期间被用户归档、
+  移走的留在原处）。`MailClient::apply_rule` 返回 `RuleApplied`：收件箱里匹配了几封（即计入的命中数；已经是规则要的样子的，比如已读，
+  不排操作也算在内），和排进队列的改动（一封可以是两个 op：标已读加归档）。
 - 只在生效的那一刻由用户决定，不是规则的属性：agent 起草时不能替用户勾上。
 
 ## agent 起草的规则
@@ -189,7 +222,9 @@
 - 草稿从不执行，也不参与"去向按顺序"的排序。
 - 草稿可以是新规则，也可以是对一条生效中规则的**修改**（`replaces`）：Apply 时替换那一条，位置不变；被替换的规则在此期间被用户
   删除的话，草稿随之删除（它要改的东西没了）。
-- 草稿记下是哪个令牌起草的（`proposed_by`，令牌的名字）和 `revision`（每次修改加一）。
+- 草稿记下是哪个令牌起草的（`proposed_by`，令牌的名字）和 `revision`（每次修改加一；内容没变的修改，比如 agent 没收到
+  答复而重试，不加，用户正在看的版本仍然有效）。目标文件夹被删时触发器也给它加一：用户看到的"移到 Shopping"已经不是
+  它现在会做的事，按旧的 revision Apply 是 `Conflict`。
 - 用户在 GUI 里新建、编辑的规则直接保存为生效中，不经过草稿：用户自己就是确认的人。
 
 ### MCP 工具
@@ -210,7 +245,9 @@
 - **上限**：每个账户最多 20 份等待审核的草稿，多了拒绝（引擎的 `TooManyRuleDrafts`，类别 `OverLimit`，MCP 答
   `over_limit`），不让失控的 agent 把审核列表塞满。
 - 答复里说明草稿要用户在 catmail 里 Apply 才生效，agent 可以如实转告用户，而不是以为已经生效。
-- 改动照常记日志（令牌、工具、规则 id、结果）；条件里的字词不进日志，按 `tools::logged` 的规则换成字数。
+- 改动照常记日志（令牌、工具、规则 id、结果）；条件里的文字（字词，也包括发件人、收件人：它们是用户的邮件里有谁，不是
+  一封草稿发给谁）不进日志，`tools::logged` 把 `criteria` 下的文字都换成字数。
+- 答复里告诉 agent 草稿要用户审核 Apply 才生效；在 GUI 之前，审核的地方是 `catmail rules apply <id>`。
 
 ### 在 catmail 里 Apply
 
@@ -258,7 +295,7 @@ CREATE TABLE rules (
     -- A draft's: the MCP token that drafted it, and the active rule of the same account
     -- it would replace (the draft goes with that rule).
     proposed_by   TEXT,
-    replaces      INTEGER REFERENCES rules(id) ON DELETE CASCADE,
+    replaces      INTEGER,
     -- Bumped by each change of a draft: activating it names the revision the user saw.
     revision      INTEGER NOT NULL DEFAULT 0,
     hits          INTEGER NOT NULL DEFAULT 0,
@@ -266,7 +303,9 @@ CREATE TABLE rules (
     created_at    INTEGER NOT NULL DEFAULT (unixepoch()),
     CHECK (state IN ('active', 'draft')),
     CHECK ((state = 'draft') = (position IS NULL)),
-    CHECK (state = 'draft' OR (proposed_by IS NULL AND replaces IS NULL))
+    CHECK (state = 'draft' OR (proposed_by IS NULL AND replaces IS NULL)),
+    UNIQUE (id, account_id),
+    FOREIGN KEY (replaces, account_id) REFERENCES rules(id, account_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX rules_account ON rules (account_id, state, position);
@@ -276,7 +315,8 @@ CREATE INDEX rules_replaces ON rules (replaces) WHERE replaces IS NOT NULL;
 -- Before the folder goes, while the rules still name it: whichever path deletes it
 -- (sync finding it gone, the user deleting it, the account's mode changing).
 CREATE TRIGGER rules_folder_deleted BEFORE DELETE ON folders BEGIN
-    UPDATE rules SET folder_id = NULL, folder_lost = 1 WHERE folder_id = old.id;
+    UPDATE rules SET folder_id = NULL, folder_lost = 1, revision = revision + 1
+    WHERE folder_id = old.id;
 END;
 
 -- Senders whose mail arriving in any account goes to its Junk folder.
@@ -289,7 +329,8 @@ CREATE TABLE blocked_senders (
 - `folder_lost` 由触发器 `rules_folder_deleted` 在文件夹的行删除前置位：删文件夹的路径不止一条（同步发现服务器上没了、用户
   删除、账户的模式切换），触发器不会漏掉哪一条。重命名的文件夹 id 不变，规则照常；服务器上删了又建的同名文件夹是新的 id，
   规则仍是失效，要用户重新选（不按名字自动接上，名字可能已是另一个文件夹）。失效的规则只跳过移动 / 加标签，其余动作照常。
-- `replaces` 只指向同一账户的生效中规则，由 repository 检查。
+- `replaces` 只指向同一账户的生效中规则：同一账户由复合外键 `(replaces, account_id)` 保证（删一个账户不会连带别的账户的
+  草稿），生效中由 repository 检查。
 - 条件存成 JSON（`RuleCriteria`，`catmail-types`）而不是拆成列：字段以后会加（正文、List-Id），也不在 SQL 里按条件查规则。
 - 命中次数和时刻在规则执行的同一个事务里更新，设置里每条规则旁边显示"上次命中"，规则写错时用户有迹可循。
 - 规则变化时发 `Event::RulesChanged { account }`，屏蔽列表变化时发 `Event::BlockedChanged`（不属于某个账户）。
@@ -305,13 +346,13 @@ MailClient::set_rule_enabled(RuleId, bool) -> Rule
 MailClient::delete_rule(RuleId)
 MailClient::reorder_rules(account, Vec<RuleId>)
 MailClient::preview_rule(account, RuleCriteria, limit, ask_servers) -> RulePreview  // 收件箱里匹配的最新几封，和总数；没有条件时 InvalidInput
-MailClient::apply_rule(RuleId) -> ChangeReport                // 应用到收件箱里已有的
+MailClient::apply_rule(RuleId) -> RuleApplied                // 先同步收件箱，再应用到其中已有的：匹配了几封，和排进队列的改动
 
 // agent 的草稿（MCP 调用，带令牌名）
 MailClient::draft_rule(account, RuleSpec, proposed_by, replaces: Option<RuleId>) -> Rule
 MailClient::update_rule_draft(RuleId, proposed_by: String, RuleSpec) -> Rule
 MailClient::discard_rule_draft(RuleId, proposed_by: String)   // 用户丢掉草稿用 delete_rule
-MailClient::activate_rule(RuleId, revision, edited: Option<RuleSpec>, apply_to_inbox) -> (Rule, Option<ChangeReport>)
+MailClient::activate_rule(RuleId, revision, edited: Option<RuleSpec>, apply_to_inbox) -> (Rule, Option<RuleApplied>)
 
 MailClient::blocked_senders() -> Vec<BlockedSender>
 MailClient::block_sender(MessageId) -> ChangeReport           // 加入列表并把这封移到垃圾邮件
@@ -407,6 +448,8 @@ catmail block ADDRESS / unblock ADDRESS / blocked
 - 字词只在正文里、正文没下载：服务器找到，规则照样生效；预览同样找到，`--local` 的预览找不到。
 - "不包含"的词服务器没答复（`--local` 的预览、到达时搜索出错）：正文没下载的邮件不匹配。
 - `apply_rule` 只动收件箱里的；`preview_rule` 与执行的匹配是同一个函数。
+- Gmail 上邮件在别处归档了、本地还没同步：`apply_rule` 先同步，不把它移进废纸篓。
+- 规则的动作全都失效（目标文件夹被删）：`apply_rule` 拒绝，不报匹配 0 封。
 - CJK 条件（`季度报告`）与搜索的匹配一致。
 
 MCP（`catmail-mcp` 的 `src/tests/`）：层级（整理以下的令牌看不到起草工具）；别的令牌的草稿、生效中的规则对 `update_rule_draft`、

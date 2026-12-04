@@ -23,14 +23,16 @@ pub enum Candidates<'a> {
 }
 
 /// What servers found for a rule's words in messages whose bodies the index lacks: those
-/// having all of `has_words`, and those having one of `not_words` at least.
+/// having all of `has_words`, and those having one of `not_words` at least, of `asked`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WordsFound {
     pub has: Vec<MessageId>,
-    /// `None` if no server answered for every one of them: a message whose body isn't
-    /// downloaded may then have one, and isn't taken. A rule acting for want of an answer
-    /// could move what it was told to leave alone.
-    pub not: Option<Vec<MessageId>>,
+    pub not: Vec<MessageId>,
+    /// The messages a server answered for about every word not to have. One whose body
+    /// isn't downloaded and that isn't among them (no server answered, or it wasn't where
+    /// the server looked: moved locally, say) may have one, and isn't taken: a rule
+    /// acting for want of an answer could move what it was told to leave alone.
+    pub asked: Vec<MessageId>,
 }
 
 impl Messages<'_> {
@@ -43,7 +45,9 @@ impl Messages<'_> {
         criteria: &RuleCriteria,
         found: &WordsFound,
     ) -> Result<Vec<MessageId>> {
-        if criteria.is_empty() {
+        // Text that reads as no words would leave its condition out, taking more. Past
+        // this, every condition given makes an expression.
+        if criteria.check().is_err() {
             return Ok(Vec::new());
         }
         let mut clauses = Vec::new();
@@ -76,7 +80,11 @@ impl Messages<'_> {
             clauses.push(indexed(":fields"));
             values.push((":fields", Box::new(fields)));
         }
-        if let Some(has) = fts::all_of(&SearchTerm::parse(&criteria.has_words)) {
+        let (has, not) = (
+            SearchTerm::parse(&criteria.has_words),
+            SearchTerm::parse(&criteria.not_words),
+        );
+        if let Some(has) = fts::all_of(&has) {
             clauses.push(format!(
                 "({} OR m.id IN (SELECT value FROM json_each(:has_found)))",
                 indexed(":has")
@@ -84,16 +92,16 @@ impl Messages<'_> {
             values.push((":has", Box::new(has)));
             values.push((":has_found", Box::new(to_json(&found.has))));
         }
-        if let Some(not) = fts::any_of(&SearchTerm::parse(&criteria.not_words)) {
+        if let Some(not) = fts::any_of(&not) {
             clauses.push(format!("NOT {}", indexed(":not")));
+            clauses.push(
+                "m.id NOT IN (SELECT value FROM json_each(:not_found))
+                 AND (m.body_state = 'full' OR m.id IN (SELECT value FROM json_each(:asked)))"
+                    .into(),
+            );
             values.push((":not", Box::new(not)));
-            match &found.not {
-                Some(found) => {
-                    clauses.push("m.id NOT IN (SELECT value FROM json_each(:not_found))".into());
-                    values.push((":not_found", Box::new(to_json(found))));
-                }
-                None => clauses.push("m.body_state = 'full'".into()),
-            }
+            values.push((":not_found", Box::new(to_json(&found.not))));
+            values.push((":asked", Box::new(to_json(&found.asked))));
         }
         if criteria.has_attachment {
             clauses.push("m.has_attachments".to_owned());
@@ -121,29 +129,75 @@ impl Messages<'_> {
         let rows = stmt.query_map(params.as_slice(), |r| Ok(MessageId(r.get(0)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Of `ids`, those in the account's INBOX `inbox` now (on Gmail a label).
+    pub fn in_inbox(&self, ids: &[MessageId], inbox: FolderId) -> Result<Vec<MessageId>> {
+        let sql = format!(
+            "SELECT m.id FROM messages m
+             WHERE m.id IN (SELECT value FROM json_each(:ids)) AND {IN_INBOX}"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let params = rusqlite::named_params! {
+            ":ids": to_json(ids),
+            ":inboxes": to_json(&[inbox]),
+        };
+        let rows = stmt.query_map(params, |r| Ok(MessageId(r.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The messages in INBOX `inbox` whose bodies aren't downloaded that a search of
+    /// location `folder` on the server, while its UIDVALIDITY is `uidvalidity`, covers:
+    /// those with a UID there. One moved there locally has none yet; the server has it
+    /// elsewhere. Read before the search: a message stored after it wasn't searched.
+    pub fn searched_in(
+        &self,
+        folder: FolderId,
+        uidvalidity: u32,
+        inbox: FolderId,
+    ) -> Result<Vec<MessageId>> {
+        let sql = format!(
+            "SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.folder_id = :folder AND f.uidvalidity = :uidvalidity
+               AND m.uid IS NOT NULL AND m.body_state = 'headers' AND {IN_INBOX}"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let params = rusqlite::named_params! {
+            ":folder": folder.0,
+            ":uidvalidity": uidvalidity,
+            ":inboxes": to_json(&[inbox]),
+        };
+        let rows = stmt.query_map(params, |r| Ok(MessageId(r.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 /// The index expression for the fields of `criteria` that only headers hold: one of the
 /// senders and of the recipients listed, and every word of the subject. `None` if none
-/// is filled in.
+/// is filled in. Criteria that pass [`RuleCriteria::check`]: each one given makes an
+/// expression.
 fn fields_expression(criteria: &RuleCriteria) -> Option<String> {
-    let in_field = |text: &str, field: SearchField| -> Vec<SearchTerm> {
-        SearchTerm::parse(text)
+    let in_field = |text: &str, field: SearchField| -> Option<String> {
+        let terms: Vec<SearchTerm> = SearchTerm::parse(text)
             .into_iter()
             .map(|t| SearchTerm { field, ..t })
-            .collect()
+            .collect();
+        fts::all_of(&terms)
     };
     let one_of = |list: &str, field: SearchField| -> Option<String> {
         let alternatives: Vec<String> = RuleCriteria::alternatives(list)
-            .filter_map(|alt| fts::all_of(&in_field(alt, field)))
+            .filter_map(|alt| in_field(alt, field))
             .map(|expr| format!("({expr})"))
             .collect();
         (!alternatives.is_empty()).then(|| alternatives.join(" OR "))
     };
+    // Blank as `RuleCriteria::check` sees it: no word, only punctuation if anything.
+    let subject = (criteria.subject.chars().any(char::is_alphanumeric))
+        .then(|| in_field(&criteria.subject, SearchField::Subject))
+        .flatten();
     let groups: Vec<String> = [
         one_of(&criteria.from, SearchField::From),
         one_of(&criteria.to, SearchField::To),
-        fts::all_of(&in_field(&criteria.subject, SearchField::Subject)),
+        subject,
     ]
     .into_iter()
     .flatten()

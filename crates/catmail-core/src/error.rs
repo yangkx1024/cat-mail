@@ -128,6 +128,14 @@ pub enum Error {
     #[error("{0}; sync the account and try again")]
     OutOfSync(&'static str),
 
+    /// A folder that had to be synced first wasn't: the server refused something about
+    /// it, as the folder's sync report says (INBOX, before a rule is applied to it).
+    #[error("couldn't sync {folder} first: {error}")]
+    FolderNotSynced {
+        folder: String,
+        error: ReportedError,
+    },
+
     /// The account was removed while the operation ran.
     #[error("cancelled")]
     Cancelled,
@@ -223,6 +231,7 @@ impl Error {
                 K::Conflict
             }
             Self::OutOfSync(_) => K::OutOfSync,
+            Self::FolderNotSynced { error, .. } => error.kind,
             Self::Tls(_) | Self::Secrets(_) | Self::Task(_) | Self::Io(_) => K::Internal,
         }
     }
@@ -234,6 +243,7 @@ impl Error {
         match self {
             Self::Smtp(SmtpError(e)) => !e.is_permanent(),
             Self::OutgoingServer(e) => e.is_transient(),
+            Self::FolderNotSynced { error, .. } => error.transient,
             _ => matches!(self.kind(), ErrorKind::Network | ErrorKind::OverLimit),
         }
     }

@@ -6,13 +6,13 @@ use std::collections::HashMap;
 
 use anyhow::{Result, bail};
 use catmail_core::{
-    AccountId, Folder, FolderId, MailClient, Rule, RuleActions, RuleCriteria, RuleId, RuleSpec,
-    RuleState,
+    AccountId, Folder, FolderId, MailClient, Rule, RuleActions, RuleApplied, RuleCriteria, RuleId,
+    RuleSpec, RuleState,
 };
 use clap::{Args, Subcommand};
 
 use crate::cmd::{account_folders, find_folder, one_account, ops};
-use crate::json::{self, JsonBlocked, JsonRule, JsonSummary};
+use crate::json::{self, JsonApplied, JsonBlocked, JsonRule, JsonRuleApplied, JsonSummary};
 use crate::output::{errln, outln, print_message_table, print_table, printable, prompt};
 
 #[derive(Subcommand)]
@@ -27,7 +27,7 @@ pub(crate) enum RulesCommand {
     Add {
         #[command(flatten)]
         rule: RuleArgs,
-        /// Also do it to the mail in INBOX now that it takes
+        /// Also do it to the mail in INBOX now that it takes (INBOX synced first)
         #[arg(long)]
         apply_to_inbox: bool,
         /// Account id or email address [default: the only account]
@@ -53,7 +53,7 @@ pub(crate) enum RulesCommand {
     Enable { id: i64 },
     /// Keep a rule without running it
     Disable { id: i64 },
-    /// Do what a rule does to the mail in INBOX now that it takes
+    /// Do what a rule does to the mail in INBOX now that it takes (INBOX synced first)
     Run { id: i64 },
     /// The messages in INBOX that these conditions take
     Preview {
@@ -79,7 +79,7 @@ pub(crate) enum RulesCommand {
     /// Review a draft and make it a rule: shows it and what it takes, then asks
     Apply {
         id: i64,
-        /// Also do it to the mail in INBOX now that it takes
+        /// Also do it to the mail in INBOX now that it takes (INBOX synced first)
         #[arg(long)]
         apply_to_inbox: bool,
         /// Don't ask
@@ -160,11 +160,18 @@ pub(crate) async fn rules(client: &MailClient, cmd: RulesCommand, json: bool) ->
             let account = one_account(client, account.as_deref()).await?.id;
             let spec = rule.spec(client, account).await?;
             let rule = client.create_rule(account, spec).await?;
-            print_rule(client, &rule, "Added", json).await?;
-            if apply_to_inbox {
-                run(client, rule.id, json).await?;
-            }
-            Ok(())
+            let applied = match apply_to_inbox {
+                true => match client.apply_rule(rule.id).await {
+                    Ok(applied) => Some(applied),
+                    // Added all the same.
+                    Err(e) => {
+                        print_rule(client, &rule, "Added", json).await?;
+                        return Err(e.into());
+                    }
+                },
+                false => None,
+            };
+            print_applied(client, &rule, "Added", applied, json).await
         }
         RulesCommand::Edit { id, rule } => {
             let old = get(client, id).await?;
@@ -405,11 +412,67 @@ async fn set_enabled(client: &MailClient, id: i64, enabled: bool, json: bool) ->
 
 /// Does what the rule does to the mail in INBOX it takes, and makes it on the server.
 async fn run(client: &MailClient, id: RuleId, json: bool) -> Result<()> {
-    let report = client.apply_rule(id).await?;
-    if !json {
-        outln!("Changed {} message(s) in INBOX.", report.ops.len())?;
+    let account = client.rule(id).await?.account_id;
+    let applied = client.apply_rule(id).await?;
+    let (done, replays) = replayed(client, account, &applied).await;
+    match json {
+        true => json::print(&done)?,
+        false => outln!("{}", matched(done.messages))?,
     }
-    ops::replay(client, report.accounts, json).await
+    replays.finish()
+}
+
+/// Prints the rule, and what applying it to INBOX did if it was, then makes that on the
+/// server: with `--json`, one document.
+async fn print_applied(
+    client: &MailClient,
+    rule: &Rule,
+    done: &str,
+    applied: Option<RuleApplied>,
+    json: bool,
+) -> Result<()> {
+    let Some(applied) = applied else {
+        return print_rule(client, rule, done, json).await;
+    };
+    let (applied, replays) = replayed(client, rule.account_id, &applied).await;
+    if json {
+        json::print(&JsonRuleApplied {
+            rule: JsonRule::from(rule),
+            applied,
+        })?;
+    } else {
+        print_rule(client, rule, done, false).await?;
+        outln!("{}", matched(applied.messages))?;
+    }
+    replays.finish()
+}
+
+/// Makes the changes applying a rule of `account` queued on the server, with what the sync
+/// before it made there: the account is replayed even if the rule queued nothing, for
+/// what that sync left queued (a folder it couldn't open). With what applying it did, as
+/// `--json` prints it.
+async fn replayed(
+    client: &MailClient,
+    account: AccountId,
+    applied: &RuleApplied,
+) -> (JsonApplied, ops::Replays) {
+    let mut accounts = applied.change.accounts.clone();
+    if !accounts.contains(&account) {
+        accounts.push(account);
+    }
+    let mut replays = ops::Replays::of(client, accounts).await;
+    replays.add(account, applied.replayed_first);
+    let done = JsonApplied {
+        messages: applied.messages,
+        accounts: replays.json(),
+    };
+    (done, replays)
+}
+
+/// How many messages in INBOX a rule matched, changed or not (read already, say): not its
+/// ops (read and archived is two).
+fn matched(messages: u32) -> String {
+    format!("Matched {messages} message(s) in INBOX.")
 }
 
 async fn preview(
@@ -489,11 +552,7 @@ async fn apply(
     let (rule, applied) = client
         .activate_rule(draft.id, draft.revision, None, apply_to_inbox)
         .await?;
-    print_rule(client, &rule, "Applied", json).await?;
-    if let Some(report) = applied {
-        ops::replay(client, report.accounts, json).await?;
-    }
-    Ok(())
+    print_applied(client, &rule, "Applied", applied, json).await
 }
 
 /// Whether the user answers yes on stdin.
@@ -578,6 +637,7 @@ fn bytes(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use catmail_core::{DraftBody, DraftContent, Flags, ListQuery};
     use catmail_testkit::{FakeImap, FakeMailbox, ServerState};
 
     use super::*;
@@ -613,6 +673,8 @@ mod tests {
     async fn rules_are_added_ordered_and_drafts_applied() {
         let mut state = ServerState::new("alice", "pw");
         state.mailboxes.push(FakeMailbox::new("Shopping"));
+        let deal = "From: deals@shop.example\r\nSubject: Deal\r\n\r\nBuy\r\n";
+        state.inbox().append(deal.as_bytes(), &[]);
         let fake = FakeImap::start(state).await;
         let dir = tempfile::tempdir().unwrap();
         let (client, account) = synced(&fake, dir.path()).await;
@@ -639,19 +701,88 @@ mod tests {
         let named = &client.rules(None).await.unwrap()[1].spec.name;
         assert_eq!(named, "from shop.example: to Shopping, mark read");
 
-        let spec = client.rules(None).await.unwrap()[0].spec.clone();
+        // The shop rule's: it moves what it takes to Shopping.
+        let spec = client.rules(None).await.unwrap()[1].spec.clone();
         let draft = client
             .draft_rule(account, spec, "agent".into(), None)
             .await
             .unwrap();
+        // With what it did to INBOX, in one JSON document, and made on the server.
         run(RulesCommand::Apply {
             id: draft.id.0,
-            apply_to_inbox: false,
+            apply_to_inbox: true,
             yes: true,
         })
         .await
         .unwrap();
         assert_eq!(ids().await, [second, first, draft.id]);
+        let shopping = fake.state().mailbox_mut("Shopping").messages.len();
+        assert_eq!(shopping, 1);
+    }
+
+    /// What the sync before applying a rule made on the server counts as replayed in the
+    /// command's wake, whichever folder it was in, though the rule itself took nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_inbox_synced_first_made_on_the_server_counts_for_running_a_rule() {
+        let mut state = ServerState::new("alice", "pw");
+        state.mailboxes.push(FakeMailbox::new("Shopping"));
+        state
+            .mailboxes
+            .push(FakeMailbox::new("Drafts").with_attribute("\\Drafts"));
+        let mut archive = FakeMailbox::new("Archive").with_attribute("\\Archive");
+        archive.append_simple("kept");
+        state.mailboxes.push(archive);
+        let fake = FakeImap::start(state).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, account) = synced(&fake, dir.path()).await;
+        let run = async |cmd| rules(&client, cmd, true).await;
+        run(add("shop.example", Some("Shopping"))).await.unwrap();
+        run(add("news.example", None)).await.unwrap();
+        let news = client.rules(Some(account)).await.unwrap()[1].id.0;
+        let news = || RulesCommand::Run { id: news };
+
+        // The shop rule's move of mail arriving as INBOX is synced first.
+        {
+            let mut st = fake.state();
+            st.faults.refuse_next_changes = 1;
+            let deal = "From: deals@shop.example\r\nSubject: Deal\r\n\r\nBuy\r\n";
+            st.inbox().append(deal.as_bytes(), &[]);
+        }
+        let err = run(news()).await.unwrap_err();
+        assert!(err.to_string().contains("refused 1 change"), "{err}");
+
+        // A change queued before, in another folder than INBOX.
+        let archive = client
+            .find_folder(account, "Archive")
+            .await
+            .unwrap()
+            .unwrap();
+        let kept = client
+            .list_messages(archive.id, ListQuery::new(10))
+            .await
+            .unwrap()[0]
+            .id;
+        fake.state().faults.refuse_next_changes = 1;
+        client
+            .set_flags(vec![kept], Flags::SEEN, Flags::empty())
+            .await
+            .unwrap();
+        let err = run(news()).await.unwrap_err();
+        assert!(err.to_string().contains("refused 1 change"), "{err}");
+
+        // A draft refused then is saved again after, which it is: nothing failed.
+        let content = DraftContent {
+            subject: "draft".into(),
+            body: DraftBody::plain("text"),
+            ..Default::default()
+        };
+        fake.state().faults.reject_appends = 1;
+        client
+            .create_draft(account, None, content, Vec::new())
+            .await
+            .unwrap();
+        run(news()).await.unwrap();
+        assert_eq!(fake.state().mailbox_mut("Drafts").messages.len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

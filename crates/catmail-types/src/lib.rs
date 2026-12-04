@@ -41,11 +41,11 @@ pub use message::{
     Address, Attachment, FlagState, Flags, GmailLabel, Message, MessageBody, MessageCursor,
     MessageSummary,
 };
-pub use ops::{ChangeReport, OpKind, OpStatus, PendingOp, ReplayReport};
+pub use ops::{ChangeReport, OpKind, OpStatus, PendingOp, ReplayCounts, ReplayReport};
 pub use outbox::{FlushReport, OutboxEntry, OutboxStatus};
 pub use rule::{
-    BlockedSender, MAX_RULE_DRAFTS, Rule, RuleActions, RuleCriteria, RuleId, RuleOutcome,
-    RulePreview, RuleProblem, RuleSpec, RuleState, is_gmail, rule_folders,
+    BlockedSender, MAX_RULE_DRAFTS, Rule, RuleActions, RuleApplied, RuleCriteria, RuleId,
+    RuleOutcome, RulePreview, RuleProblem, RuleSpec, RuleState, is_gmail, rule_folders,
 };
 pub use search::{FlagFilter, ListFilter, ListQuery, SearchField, SearchQuery, SearchTerm};
 pub use sync::{FolderSyncReport, GcReport, SyncReport};

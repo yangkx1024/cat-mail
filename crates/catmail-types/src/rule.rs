@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::folder::{all_mail, inbox_label};
 use crate::{
-    AccountId, Folder, FolderId, FolderKind, FolderRole, MessageSummary, MovePlan, special_folder,
+    AccountId, ChangeReport, Folder, FolderId, FolderKind, FolderRole, MessageSummary, MovePlan,
+    ReplayCounts, special_folder,
 };
 
 /// Local identifier of a rule.
@@ -51,7 +52,9 @@ pub struct RuleCriteria {
 }
 
 impl RuleCriteria {
-    /// Whether it takes no mail apart from every message: a rule needs a criterion.
+    /// Whether it takes no mail apart from every message: a rule needs a criterion. Text
+    /// counts as a search reads it ([`SearchTerm::parse`](crate::SearchTerm::parse)), as
+    /// matching does: `subject:` alone is no criterion.
     pub fn is_empty(&self) -> bool {
         ![
             &self.from,
@@ -61,10 +64,30 @@ impl RuleCriteria {
             &self.not_words,
         ]
         .into_iter()
-        .any(|s| has_text(s))
+        .any(|s| has_terms(s))
             && !self.has_attachment
             && self.larger_than.is_none()
             && self.smaller_than.is_none()
+    }
+
+    /// Fails if it takes every message, or if some text in it reads as no words at all
+    /// (`subject:`): matching would leave that condition out, and take more than
+    /// what was asked for.
+    pub fn check(&self) -> Result<(), RuleProblem> {
+        let alternatives = [&self.from, &self.to]
+            .into_iter()
+            .flat_map(|list| Self::alternatives(list));
+        let texts = [&self.subject, &self.has_words, &self.not_words]
+            .into_iter()
+            .map(String::as_str)
+            .filter(|s| has_text(s));
+        if alternatives.chain(texts).any(|s| !has_terms(s)) {
+            return Err(RuleProblem::NoWords);
+        }
+        match self.is_empty() {
+            true => Err(RuleProblem::NoCriteria),
+            false => Ok(()),
+        }
     }
 
     /// The alternatives of `from` or `to`, without blank ones.
@@ -75,7 +98,7 @@ impl RuleCriteria {
     /// Whether it has words to have or not to have, which may be in a body not
     /// downloaded: the server is asked about them.
     pub fn asks_words(&self) -> bool {
-        has_text(&self.has_words) || has_text(&self.not_words)
+        has_terms(&self.has_words) || has_terms(&self.not_words)
     }
 
     /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
@@ -157,6 +180,16 @@ impl RuleActions {
         usable
     }
 
+    /// These actions as far as the account with `folders` can take them
+    /// ([`usable`](Self::usable)), unless that leaves none.
+    pub fn doable(&self, folders: &[Folder]) -> Result<Self, RuleProblem> {
+        let usable = self.usable(folders);
+        match usable.is_empty() {
+            true => Err(RuleProblem::NothingToDo),
+            false => Ok(usable),
+        }
+    }
+
     pub fn from_bits(bits: u32, folder: Option<FolderId>) -> Self {
         let on = |i: u32| bits & (1 << i) != 0;
         Self {
@@ -183,9 +216,7 @@ impl RuleSpec {
     /// Why the rule can't be saved for an account with these `folders`, if it can't.
     /// Frontends offer what this allows; the engine checks it again.
     pub fn check(&self, folders: &[Folder]) -> Result<(), RuleProblem> {
-        if self.criteria.is_empty() {
-            return Err(RuleProblem::NoCriteria);
-        }
+        self.criteria.check()?;
         let a = &self.actions;
         if a.is_empty() {
             return Err(RuleProblem::NoActions);
@@ -242,6 +273,8 @@ pub fn rule_folders(folders: &[Folder]) -> impl Iterator<Item = &Folder> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleProblem {
     NoCriteria,
+    /// A condition's text reads as no words: only a field name.
+    NoWords,
     NoActions,
     /// More than one place for the mail to go.
     TwoDestinations,
@@ -250,12 +283,18 @@ pub enum RuleProblem {
     NoTrash,
     /// The folder or label isn't one of the account's a rule may use.
     BadFolder,
+    /// Applying a rule none of whose actions the account can take now: its folder was
+    /// deleted, or the Archive, Junk or Trash it needs is gone.
+    NothingToDo,
 }
 
 impl fmt::Display for RuleProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NoCriteria => "a rule needs at least one criterion",
+            Self::NoWords => {
+                "a condition has no words to look for (only a field name like `subject:`)"
+            }
             Self::NoActions => "a rule needs at least one action",
             Self::TwoDestinations => {
                 "a rule moves mail to one place only: archive, a folder, spam or trash"
@@ -264,6 +303,10 @@ impl fmt::Display for RuleProblem {
             Self::NoJunk => "the account has no Junk folder",
             Self::NoTrash => "the account has no Trash folder",
             Self::BadFolder => "the folder isn't one of the account's a rule can move mail to",
+            Self::NothingToDo => {
+                "the rule can do nothing in its account now (its folder was deleted, or the \
+                 Archive, Junk or Trash folder it needs is gone): edit it first"
+            }
         })
     }
 }
@@ -329,6 +372,22 @@ pub struct RulePreview {
     pub total: u32,
 }
 
+/// What applying a rule to the mail in INBOX did: how many messages it matched there (its
+/// hits; one already as the rule would leave it, read say, needs no change, and one can
+/// take several ops: marked read and archived), and the change, queued for the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleApplied {
+    pub messages: u32,
+    pub change: ChangeReport,
+    /// What making the account's queued changes on the server made of them as INBOX was
+    /// synced first, every folder's, and the drafts': those queued before, and those
+    /// rules queued for mail arriving then. None of the rule's own; only what adds up
+    /// (what was left pending, or refused and is tried again, a replay after says). A
+    /// command that reports what replaying its changes came to adds it to that
+    /// ([`ReplayReport::add`](crate::ReplayReport::add)).
+    pub replayed_first: ReplayCounts,
+}
+
 /// What the rules a message matched do with it together, folded in their order
 /// ([`add`](Self::add)): flags and labels add up, and the mail goes where the first rule
 /// sending it somewhere says.
@@ -387,6 +446,11 @@ impl RuleOutcome {
 /// Whether `s` holds a word, not only blanks and punctuation.
 fn has_text(s: &str) -> bool {
     s.chars().any(char::is_alphanumeric)
+}
+
+/// Whether `s` reads as words to look for, as a search reads it.
+fn has_terms(s: &str) -> bool {
+    !crate::SearchTerm::parse(s).is_empty()
 }
 
 /// Whether the account `folders` are of is Gmail's: its INBOX is a label.
@@ -508,6 +572,38 @@ mod tests {
             spec(RuleActions::default()).check(&folders),
             Err(RuleProblem::NoActions)
         );
+    }
+
+    #[test]
+    fn text_that_reads_as_no_words_is_no_condition() {
+        // Matching would leave each out, and take every message (or every one from shop).
+        for (field, text) in [
+            ("has", "subject:"),
+            ("subject", "to:"),
+            ("from", "shop, from:"),
+        ] {
+            let mut criteria = RuleCriteria::default();
+            match field {
+                "has" => criteria.has_words = text.into(),
+                "subject" => criteria.subject = text.into(),
+                _ => criteria.from = text.into(),
+            }
+            assert_eq!(
+                criteria.check(),
+                Err(RuleProblem::NoWords),
+                "{field}: {text}"
+            );
+        }
+        let alone = RuleCriteria {
+            has_words: "subject:".into(),
+            ..Default::default()
+        };
+        assert!(alone.is_empty());
+        let words = RuleCriteria {
+            has_words: "subject:invoice".into(),
+            ..Default::default()
+        };
+        assert_eq!(words.check(), Ok(()));
     }
 
     #[test]

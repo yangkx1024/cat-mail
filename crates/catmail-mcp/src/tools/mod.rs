@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use catmail_core::{
-    Account, AccountId, Folder, FolderId, MailClient, Message, MessageId, MessageSummary,
+    Account, AccountId, ErrorKind, Folder, FolderId, MailClient, Message, MessageId, MessageSummary,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -253,32 +253,68 @@ pub(crate) fn capped(text: &str) -> String {
     }
 }
 
+/// How a change went, as logged: `done`, `asking the user`, or for a failure only its
+/// kind (`failed: not_found`, as a [`Failed`] starts), never its text: that can repeat
+/// what the agent sent, and rmcp's for arguments that don't parse does, whatever they
+/// were (an address in a rule's criteria). The agent reads the text; the log only needs
+/// what kind of failure it was. As with the arguments, what is kept is listed, not what
+/// is hidden: rmcp turns its errors into tool results, and a new way to fail would add
+/// text again.
+pub(crate) fn logged_outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
+    match response {
+        Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
+            let text = (result.content.iter()).find_map(|c| c.as_text().map(|t| t.text.as_str()));
+            let kind = text
+                .and_then(|text| text.split_once(':'))
+                .and_then(|(kind, _)| {
+                    serde_json::from_str::<ErrorKind>(&format!("\"{kind}\"")).ok()
+                });
+            match kind {
+                Some(kind) => format!("failed: {}", kind.as_str()),
+                None => "failed".into(),
+            }
+        }
+        Ok(CallToolResponse::InputRequired(_)) => "asking the user".into(),
+        Ok(_) => "done".into(),
+        Err(e) => format!("error {}", e.code.0),
+    }
+}
+
 /// The arguments as logged: ids, flags and whom a draft is for and from (each cut to
 /// [`LOGGED_CHARS`]), with every other text (a draft's subject and text, a file's content,
-/// and whatever a tool takes later) as its length: it is mail, and can be long.
+/// a rule's criteria, and whatever a tool takes later) as its length: it is mail, and can
+/// be long.
 pub(crate) fn logged(arguments: Option<&JsonObject>) -> String {
     use serde_json::Value;
-    fn redacted(key: &str, value: &Value) -> Value {
+    /// `value`, the argument `key` or in it: whom a message is for and from kept (cut)
+    /// while `whom`, every other text as its length.
+    fn redacted(key: &str, value: &Value, whom: bool) -> Value {
+        // Whom a rule looks for is what the user's mail is about, not whom a message goes
+        // to: its `from` and `to` are words like the rest, and so is anything nested in
+        // it, valid or not (it is logged before it is checked).
+        let whom = whom && key != "criteria";
         match value {
-            Value::String(text) if matches!(key, "from" | "to" | "cc" | "bcc" | "name") => {
+            Value::String(text) if whom && matches!(key, "from" | "to" | "cc" | "bcc" | "name") => {
                 capped(text).into()
             }
             Value::String(text) => format!("<{} chars>", text.chars().count()).into(),
             Value::Object(object) => Value::Object(
                 object
                     .iter()
-                    .map(|(key, value)| (key.clone(), redacted(key, value)))
+                    .map(|(key, value)| (key.clone(), redacted(key, value, whom)))
                     .collect(),
             ),
             // Its items are what the key names.
-            Value::Array(list) => list.iter().map(|value| redacted(key, value)).collect(),
+            Value::Array(list) => (list.iter())
+                .map(|value| redacted(key, value, whom))
+                .collect(),
             other => other.clone(),
         }
     }
     let logged: JsonObject = arguments
         .into_iter()
         .flatten()
-        .map(|(key, value)| (key.clone(), redacted(key, value)))
+        .map(|(key, value)| (key.clone(), redacted(key, value, true)))
         .collect();
     Value::Object(logged).to_string()
 }
@@ -347,19 +383,7 @@ impl ServerHandler for Mail {
             .call(ToolCallContext::new(&mail, request, context))
             .await;
         if let Some(arguments) = arguments {
-            let outcome = match &response {
-                Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => result
-                    .content
-                    .iter()
-                    .find_map(|c| c.as_text().map(|t| t.text.clone()))
-                    .unwrap_or_else(|| "failed".into()),
-                Ok(CallToolResponse::InputRequired(_)) => "asking the user".into(),
-                Ok(_) => "done".into(),
-                Err(e) => e.message.to_string(),
-            };
-            // Quoted, as the arguments' JSON is: the error can repeat what the agent sent (a
-            // file's name), and a line break in it would forge a log line.
-            let outcome = capped(&outcome);
+            let outcome = logged_outcome(&response);
             tracing::info!(token = %token.name, %tool, %arguments, ?outcome, "MCP change");
         }
         response

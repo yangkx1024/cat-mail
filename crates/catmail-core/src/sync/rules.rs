@@ -15,7 +15,8 @@ use std::time::Instant;
 use catmail_proto::imap::Session;
 use catmail_store::{Db, WordsFound};
 use catmail_types::{
-    AccountId, FolderId, FolderKind, FolderRole, Rule, RuleId, SearchTerm, is_gmail, special_folder,
+    AccountId, FolderId, FolderKind, FolderRole, MessageId, Rule, RuleId, SearchTerm, is_gmail,
+    special_folder,
 };
 
 use crate::Result;
@@ -46,18 +47,28 @@ pub(crate) async fn arriving(
         .await
 }
 
-/// UIDs in the selected location that the words of `rules` with words were found in, of
-/// `uids`: those having all of a rule's words to have, and those having one of its words
-/// not to have. A rule the server couldn't answer for is left out. Fails only for what
-/// leaves the connection unusable.
+/// What the server found of rules' words in arriving mail, by UID in the selected
+/// location.
+#[derive(Default)]
+pub(crate) struct WordsAsked {
+    /// The UIDs searched, which every rule answered for covers.
+    uids: Vec<u32>,
+    /// By rule answered for: those having all of its words to have, and those having one
+    /// of its words not to have.
+    found: HashMap<RuleId, (Vec<u32>, Vec<u32>)>,
+}
+
+/// Asks the server which of `uids` have the words of `rules` with words. A rule the
+/// server couldn't answer for is left out. Fails only for what leaves the connection
+/// unusable.
 pub(crate) async fn words_found(
     session: &mut Session,
     rules: &[Rule],
-    uids: &[u32],
-) -> Result<HashMap<RuleId, (Vec<u32>, Vec<u32>)>> {
+    uids: Vec<u32>,
+) -> Result<WordsAsked> {
     let mut found = HashMap::new();
     if uids.is_empty() {
-        return Ok(found);
+        return Ok(WordsAsked::default());
     }
     // What the notification of new mail waits for: whether to search fewer messages, or
     // send the searches together, depends on it.
@@ -70,7 +81,7 @@ pub(crate) async fn words_found(
         let mut has = Vec::new();
         if !has_terms.is_empty() {
             searches += 1;
-            match asked(session, uids, &has_terms).await? {
+            match asked(session, &uids, &has_terms).await? {
                 Some(uids) => has = uids,
                 None => continue,
             }
@@ -78,7 +89,7 @@ pub(crate) async fn words_found(
         let mut not = Vec::new();
         for term in SearchTerm::parse(&criteria.not_words) {
             searches += 1;
-            match asked(session, uids, std::slice::from_ref(&term)).await? {
+            match asked(session, &uids, std::slice::from_ref(&term)).await? {
                 Some(uids) => not.extend(uids),
                 None => continue 'rules,
             }
@@ -89,7 +100,7 @@ pub(crate) async fn words_found(
         tracing::info!(rules = asking, searches, messages = uids.len(),
             took = ?began.elapsed(), "asked the server about rules' words in arriving mail");
     }
-    Ok(found)
+    Ok(WordsAsked { uids, found })
 }
 
 /// What the server finds of `terms` among `uids`; `None` if it can't say.
@@ -108,31 +119,31 @@ async fn asked(
     }
 }
 
-/// `found`, by UID in location `folder`, as rows: looked up together, in one query.
+/// What was `asked`, by UID in location `folder`, as rows: looked up together, in one
+/// query.
 pub(crate) fn found_rows(
     db: &Db<'_>,
     folder: FolderId,
-    found: &HashMap<RuleId, (Vec<u32>, Vec<u32>)>,
+    asked: &WordsAsked,
 ) -> catmail_store::Result<HashMap<RuleId, WordsFound>> {
-    let mut uids: Vec<u32> = found
-        .values()
-        .flat_map(|(has, not)| has.iter().chain(not))
-        .copied()
-        .collect();
-    uids.sort_unstable();
-    uids.dedup();
-    let rows: HashMap<u32, _> = db.messages().at_uids(folder, &uids)?.into_iter().collect();
-    let to_rows = |uids: &[u32]| {
+    let WordsAsked { uids, found } = asked;
+    if found.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: HashMap<u32, _> = db.messages().at_uids(folder, uids)?.into_iter().collect();
+    let to_rows = |uids: &[u32]| -> Vec<MessageId> {
         uids.iter()
             .filter_map(|uid| rows.get(uid).copied())
             .collect()
     };
+    let searched = to_rows(uids);
     Ok(found
         .iter()
         .map(|(&rule, (has, not))| {
             let words = WordsFound {
                 has: to_rows(has),
-                not: Some(to_rows(not)),
+                not: to_rows(not),
+                asked: searched.clone(),
             };
             (rule, words)
         })

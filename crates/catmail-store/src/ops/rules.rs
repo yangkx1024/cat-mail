@@ -179,6 +179,10 @@ impl<'c> Rules<'c> {
     pub fn update_draft(&self, id: RuleId, proposed_by: &str, spec: &RuleSpec) -> Result<Rule> {
         let rule = self.draft_of(id, Some(proposed_by))?;
         self.check(rule.account_id, spec)?;
+        // The same again (a retry whose answer was lost): the user's review of it holds.
+        if rule.spec == *spec {
+            return Ok(rule);
+        }
         self.write_spec(id, spec)?;
         self.conn
             .prepare_cached("UPDATE rules SET revision = revision + 1 WHERE id = ?1")?
@@ -304,24 +308,41 @@ impl<'c> Rules<'c> {
 
     /// Does what `rule` does to `messages` in the account's INBOX `inbox` (asked by the
     /// user, for mail that was there before the rule), counting them as its hits.
+    /// `matched` is the rule as `messages` were matched to it, a while before (the server
+    /// was asked meanwhile): a rule changed since is a conflict, rather than its actions
+    /// done to what other criteria took. Those of `messages` moved out of INBOX since are
+    /// left where they went. With how many messages it matched in INBOX, changed or not.
+    /// A rule that can do nothing in the account now is refused
+    /// ([`RuleProblem::NothingToDo`](catmail_types::RuleProblem::NothingToDo)), rather than
+    /// said to match none.
     pub fn apply(
         &self,
         rule: RuleId,
+        matched: &RuleSpec,
         inbox: FolderId,
         messages: &[MessageId],
         now: i64,
-    ) -> Result<Touched> {
+    ) -> Result<(Touched, usize)> {
         let rule = self.active(rule)?;
+        if rule.spec != *matched {
+            return Err(Error::Conflict(
+                "the rule changed while it was being applied; apply it again".into(),
+            ));
+        }
         let folders = Folders::new(self.conn).list(rule.account_id)?;
-        let actions = rule.spec.actions.usable(&folders);
+        let actions = (rule.spec.actions.doable(&folders))
+            .map_err(|problem| Error::Invalid(problem.to_string()))?;
         let mut outcome = RuleOutcome::default();
         outcome.add(&actions, is_gmail(&folders));
-        if messages.is_empty() || outcome.is_empty() {
-            return Ok(Touched::new());
+        let messages = Messages::new(self.conn).in_inbox(messages, inbox)?;
+        let messages = messages.as_slice();
+        if messages.is_empty() {
+            return Ok((Touched::new(), 0));
         }
         self.record_hits(&[(rule.id, messages.len())], now)?;
         let outcomes = messages.iter().map(|&id| (id, outcome.clone())).collect();
-        self.carry_out(&folders, inbox, outcomes, now)
+        let touched = self.carry_out(&folders, inbox, outcomes, now)?;
+        Ok((touched, messages.len()))
     }
 
     /// The senders blocked, in every account, by address.
@@ -724,7 +745,8 @@ mod tests {
         // in a body not downloaded; the last two must do without them.
         let found = |has: bool| WordsFound {
             has: Vec::new(),
-            not: Some(if has { vec![MessageId(1)] } else { Vec::new() }),
+            not: if has { vec![MessageId(1)] } else { Vec::new() },
+            asked: vec![MessageId(1)],
         };
         let mut words = HashMap::new();
         words.insert(ids[5], found(true));
@@ -777,14 +799,15 @@ mod tests {
                     rule.id,
                     WordsFound {
                         has: vec![added[0]],
-                        not: Some(Vec::new()),
+                        ..Default::default()
                     },
                 );
                 found.insert(
                     not.id,
+                    // Only "Hey" was where the server looked: "Hi" may have the word.
                     WordsFound {
-                        has: Vec::new(),
-                        not: Some(vec![added[0]]),
+                        asked: vec![added[1]],
+                        ..Default::default()
                     },
                 );
                 db.rules().run(
@@ -842,9 +865,18 @@ mod tests {
     #[test]
     fn a_rule_skips_the_folder_deleted_under_it() {
         let fx = setup();
-        let rule = fx.create(&spec(criteria(|c| c.subject = "hello".into()), |a| {
+        let to_shopping = spec(criteria(|c| c.subject = "hello".into()), |a| {
             (a.folder, a.mark_read) = (Some(fx.f["Shopping"]), true)
+        });
+        let rule = fx.create(&to_shopping);
+        let only_shopping = fx.create(&spec(criteria(|c| c.subject = "hello".into()), |a| {
+            a.folder = Some(fx.f["Shopping"])
         }));
+        let account = fx.account;
+        let draft = fx
+            .store
+            .write(|db| db.rules().draft(account, &to_shopping, "agent", None))
+            .unwrap();
         fx.store
             .write(|db| {
                 db.conn
@@ -852,6 +884,11 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        // The draft the user saw moved mail to Shopping: it doesn't any more.
+        let seen = fx
+            .store
+            .write(|db| db.rules().activate(draft.id, draft.revision, None));
+        assert!(matches!(seen, Err(Error::Conflict(_))), "{seen:?}");
         let lost = fx
             .store
             .read(|db| db.rules().get(rule.id))
@@ -864,6 +901,36 @@ mod tests {
             fx.whereabouts()["Hello"],
             (fx.f["INBOX"], Flags::SEEN.bits())
         );
+        // Left with nothing to do, it is no rule to apply: not one that matched nothing.
+        let (lost, inbox) = (
+            fx.store.read(|db| db.rules().get(only_shopping.id)),
+            fx.f["INBOX"],
+        );
+        let lost = lost.unwrap().unwrap();
+        let applied = fx
+            .store
+            .write(|db| db.rules().apply(lost.id, &lost.spec, inbox, &[], 9));
+        assert!(matches!(applied, Err(Error::Invalid(_))), "{applied:?}");
+    }
+
+    #[test]
+    fn a_draft_replaces_only_a_rule_of_its_own_account() {
+        let fx = setup();
+        let mine = fx.create(&spec(criteria(|c| c.subject = "a".into()), |a| {
+            a.flag = true
+        }));
+        let other = test_util::account(&fx.store, "other@example.com");
+        // The schema refuses it too, not only the repository: deleting one account
+        // mustn't take another's drafts with it.
+        let crossed = fx.store.write(|db| {
+            db.conn.execute(
+                "INSERT INTO rules (account_id, state, criteria_json, actions, replaces)
+                 VALUES (?1, 'draft', '{}', 4, ?2)",
+                [other.0, mine.id.0],
+            )?;
+            Ok(())
+        });
+        assert!(crossed.is_err());
     }
 
     #[test]
@@ -894,9 +961,17 @@ mod tests {
             .store
             .write(|db| db.rules().update_draft(draft.id, "other", &draft.spec));
         assert!(matches!(other, Err(Error::RuleNotFound(_))));
-        let changed = fx
+        // The same again, a retry: the user's review of it holds.
+        let again = fx
             .store
             .write(|db| db.rules().update_draft(draft.id, "agent", &draft.spec))
+            .unwrap();
+        assert_eq!(again.revision, 0);
+        let mut renamed = draft.spec.clone();
+        renamed.name = "Hellos away".into();
+        let changed = fx
+            .store
+            .write(|db| db.rules().update_draft(draft.id, "agent", &renamed))
             .unwrap();
         assert_eq!(changed.revision, 1);
         let stale = fx.store.write(|db| db.rules().activate(draft.id, 0, None));
@@ -1021,6 +1096,7 @@ mod tests {
                     &[
                         mail(1, "news@shop.example", "a"),
                         mail(2, "x@example.com", "b"),
+                        mail(3, "deals@shop.example", "c"),
                     ],
                 )
             })
@@ -1038,10 +1114,24 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(matching.len(), 1);
+        assert_eq!(matching.len(), 2);
+        // Changed while the server was asked: the messages were matched to other criteria.
+        let mut before = rule.spec.clone();
+        before.criteria.from = "example".into();
+        let stale = fx
+            .store
+            .write(|db| db.rules().apply(rule.id, &before, inbox, &matching, 9));
+        assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+        // Filed by the user meanwhile: left where it went.
+        let junk = fx.f["Junk"];
+        let c = matching[0];
         fx.store
-            .write(|db| db.rules().apply(rule.id, inbox, &matching, 9))
+            .write(|db| db.ops().move_messages(&[c], None, junk, 8))
             .unwrap();
-        assert_eq!(fx.whereabouts()["a"].0, fx.f["Archive"]);
+        fx.store
+            .write(|db| db.rules().apply(rule.id, &rule.spec, inbox, &matching, 9))
+            .unwrap();
+        let at = fx.whereabouts();
+        assert_eq!((at["a"].0, at["c"].0), (fx.f["Archive"], junk));
     }
 }
