@@ -5,7 +5,8 @@
 //! outbox pane offers, the login forms, what Settings › Accounts asks, how message
 //! metadata reads, what the reader says of a message, which parts of a message's HTML it
 //! shows and the page it shows a body as, the tray icon, the new-mail notifications,
-//! running with no window, opening at login, the MCP server for AI agents, and the values
+//! running with no window, opening at login, the MCP server for AI agents, the rules that
+//! sort arriving mail as their dialog and Settings show them ([`mailbox::rules`]), and the values
 //! views follow from their own threads ([`settings::watched`]).
 //! `catmail-gui` draws it; kept apart from it so that it is tested without GTK, WebKit
 //! or nsh, and holds no type of theirs.

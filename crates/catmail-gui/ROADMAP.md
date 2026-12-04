@@ -124,11 +124,15 @@ Win32 和 WebView2。它起初是
 
 ## P7 设置与主题（gui.md「主题与设置」）
 
-- [x] 设置对话框：General、Appearance、Accounts、Reading、Agents、About；Ctrl+,。改了就写回
+- [x] 设置对话框：General、Appearance、Accounts、Reading、Rules、Agents、About；Ctrl+,。改了就写回
       `settings.json`，所有窗口（包括写信窗口）随之更新。下拉选择是原生的 `popup_menu`，当前项打勾
 - [x] 主题：gpui-kit 主题 JSON 的颜色键映射到 shadcn 的 token，再加上应用自己的，经 `set_theme_overrides` 给每个视图；
       导入各种终端配色格式
 - [x] 跟随系统外观（nsh 自带，经 XDG portal）
+- [x] Rules（docs/architecture/rules.md「GUI」）：待审核的草稿、按账户的规则（开关、上移下移、删除、编辑）、屏蔽的
+      发件人；规则的对话框（新建、编辑、审核草稿，预览收件箱里的匹配，可一并应用）；读信区工具栏的"Filter messages
+      like this"和"Block sender"、被屏蔽发件人的提示，搜索时筛选菜单的"Create rule from search"，新草稿的 toast 和
+      设置按钮旁的计数。排序用菜单：nsh 没有可排序的列表
 - [x] Agents：MCP 服务的开关、端口，令牌的增删（新令牌只在这里显示一次，可复制；加时选层级和账户）；服务由
       frontend 的 `settings::mcp::Host` 在自己的线程上运行，引擎打开后启动，退出时先于引擎停下
 

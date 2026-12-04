@@ -14,6 +14,7 @@ use nsh_core::prelude::*;
 
 use nsh_core::time::now;
 
+use crate::buttons::text_button;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::i18n::{self, Text};
@@ -36,7 +37,28 @@ impl Level {
     }
 }
 
-type Note = (Level, String);
+/// What a notification offers to do about what it says: its button's label, and what a
+/// press does.
+#[derive(Clone)]
+struct Offer {
+    label: String,
+    press: Rc<dyn Fn()>,
+}
+
+#[derive(Clone)]
+struct Note {
+    level: Level,
+    text: String,
+    offer: Option<Offer>,
+}
+
+/// What it shows: a toast's note never changes.
+impl PartialEq for Note {
+    fn eq(&self, other: &Self) -> bool {
+        let label = |note: &Self| note.offer.as_ref().map(|o| o.label.clone());
+        (self.level, &self.text, label(self)) == (other.level, &other.text, label(other))
+    }
+}
 
 /// The toasts and their lifecycle. Not reactive: [`Shown`] is what the stack shows.
 #[derive(Default)]
@@ -64,7 +86,27 @@ fn manager(w: Window) -> Rc<RefCell<Manager>> {
 
 /// Shows `text`, in the language shown now.
 pub fn notify(w: Window, level: Level, text: impl Into<Text>) {
-    let text = i18n::text_now(&text.into());
+    show(w, level, text.into(), None);
+}
+
+/// [`notify`], with a button `label` beside the text that does `press` and closes the
+/// notification.
+pub fn notify_offering(
+    w: Window,
+    level: Level,
+    text: impl Into<Text>,
+    label: impl Into<Text>,
+    press: impl Fn() + 'static,
+) {
+    let offer = Offer {
+        label: i18n::text_now(&label.into()),
+        press: Rc::new(press),
+    };
+    show(w, level, text.into(), Some(offer));
+}
+
+fn show(w: Window, level: Level, text: Text, offer: Option<Offer>) {
+    let text = i18n::text_now(&text);
     let manager = manager(w);
     {
         let mut m = manager.borrow_mut();
@@ -74,7 +116,7 @@ pub fn notify(w: Window, level: Level, text: impl Into<Text>) {
             .get_or_insert_with(|| ToastManager::new(ToastMotion::sonner()))
             .push(
                 id,
-                (level, text),
+                Note { level, text, offer },
                 ToastOptions::timeout(Some(level.timeout())),
                 now(),
             );
@@ -146,10 +188,11 @@ pub fn toasts(w: Window) -> impl IntoElement {
                 move || w.local::<Shown>().with(|s| s.0.clone()),
                 |(id, _, _)| *id,
                 move |item, _| {
-                    let level = move || item.with(|(_, (level, _), _)| *level);
+                    let level = move || item.with(|(_, note, _)| note.level);
+                    let offer = item.with_untracked(|(_, note, _)| note.offer.clone());
                     toast()
                         .transition_status(move || item.get().2)
-                        .accessibility_label(move || Some(SharedString::from(item.get().1.1)))
+                        .accessibility_label(move || Some(SharedString::from(item.get().1.text)))
                         .on_dismiss_request(move || dismiss(w, item.get().0))
                         .flex_row()
                         .items_start()
@@ -181,12 +224,21 @@ pub fn toasts(w: Window) -> impl IntoElement {
                             }),
                         )
                         .child(
-                            text(move || item.get().1.1)
+                            text(move || item.get().1.text)
                                 .flex_1()
                                 .text_sm()
                                 .selectable_text()
                                 .text_color(move || theme().popover_foreground),
                         )
+                        .children(offer.map(|Offer { label, press }| {
+                            text_button(label, true, move || {
+                                press();
+                                dismiss(w, item.get_untracked().0);
+                            })
+                            // Its text on the notification's first line.
+                            .my(px(-5.0))
+                            .into_element()
+                        }))
                 },
             )),
     )

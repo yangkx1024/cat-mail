@@ -1,0 +1,646 @@
+//! A rule's dialog: a new rule, one being edited, or a draft an AI agent proposed, under
+//! review. The same form for the three; a review says who proposed the rule and what it
+//! changes, and applies the draft as the user saw it: one the agent changed meanwhile is
+//! shown again instead. What the form holds, what the account offers and what it all
+//! says are `catmail_frontend::mailbox::rules`'.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use catmail_core::{
+    AccountId, ErrorKind, FolderId, Rule, RuleApplied, RuleId, RulePreview, RuleSpec, RuleState,
+};
+use catmail_frontend::login::Submission;
+use catmail_frontend::mailbox::AccountEntry;
+use catmail_frontend::mailbox::rules::{self, Action, Check, Field, Offers, Review, RuleForm};
+use nsh_base::{checkbox, theme};
+use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::prelude::*;
+
+use crate::accounts::{Accounts, with_account, with_accounts};
+use crate::engine::client;
+use crate::form::{self, error, form_button, menu_field, modal, submit, text_input};
+use crate::icons::{Icon, icon};
+use crate::shell::Window;
+use crate::shell::i18n::{self, Label};
+use crate::toast::{Level, notify, report};
+use crate::windows::rules::Rules;
+
+/// How many of the messages the conditions take are shown, the newest.
+const SHOWN: u32 = 3;
+
+/// How long the conditions rest before the INBOX is counted: as a search waits for a
+/// pause in typing, a little longer, the server being asked each time.
+const PREVIEW_DELAY: Duration = Duration::from_millis(500);
+
+/// The column of the fields' names.
+const NAMES: f32 = 104.0;
+
+#[derive(Clone)]
+enum Kind {
+    New,
+    Edit(RuleId),
+    /// A draft, at the revision shown.
+    Review {
+        id: RuleId,
+        revision: u32,
+        review: Rc<Review>,
+    },
+}
+
+/// What the dialog opens with.
+#[derive(Clone)]
+pub struct Request {
+    kind: Kind,
+    account: AccountId,
+    form: RuleForm,
+    /// The draft changed while it was under review: said over what it is now.
+    changed: bool,
+}
+
+impl Request {
+    /// A new rule of `account`'s, the form filled in so far.
+    pub fn new(account: AccountId, form: RuleForm) -> Self {
+        Self {
+            kind: Kind::New,
+            account,
+            form,
+            changed: false,
+        }
+    }
+
+    pub fn edit(rule: &Rule) -> Self {
+        Self {
+            kind: Kind::Edit(rule.id),
+            account: rule.account_id,
+            form: RuleForm::of(&rule.spec),
+            changed: false,
+        }
+    }
+
+    /// The draft `rule`, among the `rules` the window has.
+    pub fn review(rule: &Rule, rules: &[Rule]) -> Self {
+        Self {
+            kind: Kind::Review {
+                id: rule.id,
+                revision: rule.revision,
+                review: Rc::new(Review::of(rule, rules)),
+            },
+            account: rule.account_id,
+            form: RuleForm::of(&rule.spec),
+            changed: false,
+        }
+    }
+}
+
+/// The dialog, while it is open.
+#[derive(Clone, Default)]
+struct Open(Option<Request>);
+
+pub fn open(w: Window, request: Request) {
+    w.local::<Open>().set(Open(Some(request)));
+}
+
+fn close(w: Window) {
+    w.local::<Open>().set(Open(None));
+}
+
+pub fn dialog(w: Window) -> impl IntoElement {
+    dynamic(move || match w.local::<Open>().get().0 {
+        Some(request) => rule_form(w, request).into_element(),
+        None => view().into_element(),
+    })
+}
+
+/// What saving came to.
+enum Saved {
+    /// The rule is in place; applied to the mail in INBOX too, if that was asked.
+    Done(Option<catmail_core::Result<RuleApplied>>),
+    /// The draft is another now: the agent changed it while it was shown.
+    Changed(Box<Rule>),
+    /// The draft is gone: its agent took it back.
+    Gone,
+}
+
+async fn save(
+    kind: Kind,
+    account: AccountId,
+    spec: RuleSpec,
+    apply: bool,
+) -> catmail_core::Result<Saved> {
+    let client = client();
+    let rule = match kind {
+        Kind::New => client.create_rule(account, spec).await?,
+        Kind::Edit(id) => client.update_rule(id, spec).await?,
+        Kind::Review {
+            id,
+            revision,
+            review,
+        } => {
+            let edited = review.edited(spec);
+            let failed = match client.activate_rule(id, revision, edited, apply).await {
+                Ok((_, applied)) => return Ok(Saved::Done(applied.map(Ok))),
+                Err(e) => e,
+            };
+            return match client.rule(id).await {
+                Ok(now) if now.state == RuleState::Draft && now.revision != revision => {
+                    Ok(Saved::Changed(Box::new(now)))
+                }
+                // Still the draft shown: it couldn't be applied.
+                Ok(now) if now.state == RuleState::Draft => Err(failed),
+                Err(_) if failed.kind() == ErrorKind::NotFound => Ok(Saved::Gone),
+                // Active now, or part of the rule it replaced: only applying it to the
+                // mail in INBOX failed.
+                Ok(_) | Err(_) => Ok(Saved::Done(Some(Err(failed)))),
+            };
+        }
+    };
+    Ok(Saved::Done(match apply {
+        true => Some(client.apply_rule(rule.id).await),
+        false => None,
+    }))
+}
+
+fn rule_form(w: Window, request: Request) -> impl IntoElement {
+    let Request {
+        kind,
+        account,
+        form,
+        changed,
+    } = request;
+    let review = match &kind {
+        Kind::Review { review, .. } => Some(review.clone()),
+        _ => None,
+    };
+    let draft = match kind {
+        Kind::Review { id, .. } => Some(id),
+        _ => None,
+    };
+    let new = matches!(kind, Kind::New);
+    let account = signal(account);
+    let form = signal(form);
+    let offers = computed(move || {
+        let id = account.get();
+        w.local::<Accounts>().with(|a| {
+            AccountEntry::find(a.list(), id)
+                .map(Offers::of)
+                .unwrap_or_default()
+        })
+    });
+    let preview = preview_of(account, form);
+    let matched = move || preview.with(|p| p.as_ref().is_some_and(|p| p.total > 0));
+    let apply = signal(false);
+    let submission = signal(Submission::new("error.save_rule"));
+    let busy = move || submission.with(Submission::busy);
+
+    let submit_ = {
+        let kind = kind.clone();
+        move || {
+            let id = account.get_untracked();
+            let spec = with_account(w, id, |entry| form.with_untracked(|f| f.spec(entry)));
+            // Its account went, and the rule with it.
+            let Some(spec) = spec else {
+                return close(w);
+            };
+            let apply = apply.get_untracked() && untracked(matched);
+            let kind = kind.clone();
+            let request = spec.map(|spec| {
+                let saving: futures_util::future::LocalBoxFuture<'static, _> =
+                    Box::pin(save(kind, id, spec, apply));
+                saving
+            });
+            submit(w, submission, request, move |saved| saved_(w, saved));
+        }
+    };
+    let cancel = move || {
+        if !untracked(busy) {
+            close(w);
+        }
+    };
+    let discard = move || {
+        let Some(id) = draft else { return };
+        close(w);
+        w.spawn(async move {
+            if let Err(e) = client().delete_rule(id).await {
+                report(w, i18n::key("error.delete_rule"), e);
+            }
+        });
+    };
+
+    let text_row = {
+        let review = review.clone();
+        move |field: Field, optional: bool, focus: bool| {
+            let was = review.as_ref().and_then(|r| r.was(field));
+            let input = text_input()
+                .label(i18n::live(field.label()))
+                .default_value(form.with_untracked(|f| f.text(field).to_owned()))
+                .placeholder(move || match optional {
+                    true => i18n::t("common.optional"),
+                    false => String::new(),
+                })
+                .auto_focus(focus)
+                .on_change(move |text: &str| form.update(|f| f.type_in(field, text.to_owned())));
+            row(
+                field.label(),
+                view()
+                    .flex_1()
+                    .gap(px(4.0))
+                    .child(input)
+                    .children(was.map(was_text)),
+            )
+        }
+    };
+    let empty = form.with_untracked(|f| f.text(Field::From).is_empty());
+    let sizes = {
+        let size = |field: Field| {
+            text_input()
+                .w(px(96.0))
+                .label(i18n::live(field.label()))
+                .placeholder("5 MB")
+                .default_value(form.with_untracked(|f| f.text(field).to_owned()))
+                .on_change(move |text: &str| form.update(|f| f.type_in(field, text.to_owned())))
+        };
+        row(
+            Field::LargerThan.label(),
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(size(Field::LargerThan))
+                .child(name(Field::SmallerThan.label()))
+                .child(size(Field::SmallerThan)),
+        )
+    };
+    let attachment = {
+        let changes = review.as_ref().is_some_and(|r| r.changes_attachment());
+        check(
+            i18n::key("rule.field.has_attachment"),
+            move || form.with(|f| f.checked(Check::HasAttachment)),
+            || true,
+            move || tone(changes, false),
+            move |on| {
+                offers.with_untracked(|o| form.update(|f| f.check(Check::HasAttachment, on, o)))
+            },
+        )
+    };
+    let actions = Action::ALL.map(|action| {
+        let changes = review.as_ref().is_some_and(|r| r.changes(action));
+        let warns = review.is_some() && action.takes_away();
+        let on = move || form.with(|f| f.checked(Check::Does(action)));
+        check(
+            action.label(),
+            on,
+            move || offers.with(|o| o.has(action)),
+            move || tone(changes, warns && on()),
+            move |on| {
+                offers.with_untracked(|o| form.update(|f| f.check(Check::Does(action), on, o)));
+            },
+        )
+        .into_element()
+    });
+    let folder = {
+        let changes = review.as_ref().is_some_and(|r| r.changes_folder());
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                text(move || offers.with(|o| i18n::text(&o.folder_label())))
+                    .text_sm()
+                    .text_color(move || tone(changes, false)),
+            )
+            .child(
+                menu_field(
+                    move || offers.with(|o| i18n::text(&o.folder_label())),
+                    move || {
+                        let chosen = form.with(RuleForm::moves_to);
+                        offers.with(|o| i18n::text(&o.folder_name(chosen)))
+                    },
+                    move || choose_folder(form, offers),
+                )
+                .w(px(220.0)),
+            )
+    };
+    let title_key = match (new, review.is_some()) {
+        (true, _) => "rule.title.new",
+        (false, true) => "rule.title.review",
+        (false, false) => "rule.title.edit",
+    };
+    let ok_key = match review {
+        Some(_) => "rule.review.apply",
+        None => "common.save",
+    };
+    let heading = review.as_ref().map(|r| r.heading());
+    modal(
+        w,
+        560.0,
+        cancel,
+        view()
+            .gap(px(12.0))
+            .child(form::title(i18n::key(title_key)))
+            .children(changed.then(|| note(i18n::key("rule.review.changed"), true).into_element()))
+            .children(heading.map(|heading| note(heading, false).into_element()))
+            .child(account_row(w, account, form, new))
+            .child(
+                view()
+                    .gap(px(8.0))
+                    .child(text_row(Field::From, false, empty))
+                    .child(text_row(Field::To, false, false))
+                    .child(text_row(Field::Subject, false, false))
+                    .child(text_row(Field::HasWords, false, false))
+                    .child(text_row(Field::NotWords, false, false))
+                    .child(sizes)
+                    .child(row(String::new(), attachment))
+                    .child(text_row(Field::Name, true, false)),
+            )
+            .child(divider())
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_x(px(20.0))
+                    .gap_y(px(10.0))
+                    .children(actions),
+            )
+            .child(folder)
+            .child(when(
+                move || preview.with(Option::is_some),
+                move || {
+                    view()
+                        .gap(px(10.0))
+                        .child(divider())
+                        .child(matches(preview))
+                        .child(when(matched, move || {
+                            check(
+                                i18n::key("rule.apply_to_inbox"),
+                                move || apply.get(),
+                                || true,
+                                || theme().foreground,
+                                move |on| apply.set(on),
+                            )
+                        }))
+                },
+            ))
+            .child(error(submission))
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .children(draft.map(|_| {
+                        form_button(i18n::key("common.discard"), false, busy, discard)
+                            .into_element()
+                    }))
+                    .child(view().flex_1())
+                    .child(form_button(i18n::key("common.cancel"), false, busy, cancel))
+                    .child(form_button(i18n::key(ok_key), true, busy, submit_)),
+            ),
+    )
+}
+
+/// The dialog closes on a rule saved; a draft changed meanwhile shows again as it is.
+fn saved_(w: Window, saved: Saved) {
+    match saved {
+        Saved::Done(applied) => {
+            close(w);
+            match applied {
+                Some(Ok(applied)) => notify(w, Level::Info, rules::applied(applied.messages)),
+                Some(Err(e)) => report(w, i18n::key("error.apply_rule"), e),
+                None => {}
+            }
+        }
+        Saved::Changed(draft) => {
+            let mut request = w
+                .local::<Rules>()
+                .with_untracked(|rules| Request::review(&draft, &rules.0));
+            request.changed = true;
+            open(w, request);
+        }
+        Saved::Gone => {
+            close(w);
+            notify(w, Level::Warning, i18n::key("rule.review.gone"));
+        }
+    }
+}
+
+/// The messages in the account's INBOX the conditions take, counted again once they
+/// rest; `None` while they take none or all, or the count failed.
+fn preview_of(account: Signal<AccountId>, form: Signal<RuleForm>) -> Signal<Option<RulePreview>> {
+    let criteria = computed(move || form.with(RuleForm::criteria));
+    let preview = signal(None::<RulePreview>);
+    effect(move || {
+        let account = account.get();
+        let Some(criteria) = criteria.get() else {
+            return preview.set(None);
+        };
+        // The effect's: conditions changed meanwhile drop the count of the old ones.
+        spawn(async move {
+            timer(PREVIEW_DELAY).await;
+            let found = client().preview_rule(account, criteria, SHOWN, true).await;
+            if let Err(e) = &found {
+                tracing::warn!(error = %e, "couldn't count what a rule takes");
+            }
+            preview.set(found.ok());
+        });
+    });
+    preview
+}
+
+/// How many messages match, over the newest of them.
+fn matches(preview: Signal<Option<RulePreview>>) -> impl IntoElement {
+    let total = move || preview.with(|p| p.as_ref().map_or(0, |p| p.total));
+    let lines = move || {
+        preview.with(|p| {
+            let messages = p
+                .as_ref()
+                .map(|p| p.messages.as_slice())
+                .unwrap_or_default();
+            messages
+                .iter()
+                .map(|m| (m.id, i18n::text(&rules::preview_line(m))))
+                .collect::<Vec<_>>()
+        })
+    };
+    view()
+        .gap(px(4.0))
+        .child(
+            text(move || i18n::text(&rules::matches(total())))
+                .text_sm()
+                .text_color(move || theme().foreground),
+        )
+        .child(each(
+            lines,
+            |(id, _)| *id,
+            |line, _| {
+                text(move || line.get().1)
+                    .number_of_lines(1)
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground)
+            },
+        ))
+}
+
+/// The account the rule is for: chosen for a new one while there are several, said for
+/// one that exists.
+fn account_row(
+    w: Window,
+    account: Signal<AccountId>,
+    form: Signal<RuleForm>,
+    new: bool,
+) -> impl IntoElement {
+    let email = move || {
+        let id = account.get();
+        w.local::<Accounts>().with(|a| {
+            AccountEntry::find(a.list(), id)
+                .map(|e| e.account.email.clone())
+                .unwrap_or_default()
+        })
+    };
+    let several = with_accounts(w, |a| a.len() > 1);
+    let choose = move || {
+        let current = account.get_untracked();
+        let items = with_accounts(w, |accounts| {
+            let item = |entry: &AccountEntry| {
+                let entry = entry.clone();
+                MenuItem::new(entry.account.email.clone())
+                    .checked(entry.account.id == current)
+                    .on_select(move || {
+                        if entry.account.id != account.get_untracked() {
+                            account.set(entry.account.id);
+                            form.update(|f| f.for_account(&entry));
+                        }
+                    })
+            };
+            accounts.iter().map(item).collect()
+        });
+        drop(popup_menu(items));
+    };
+    let shown = match (several, new) {
+        (false, _) => None,
+        (true, true) => {
+            Some(menu_field(i18n::key("rule.field.account"), email, choose).into_element())
+        }
+        (true, false) => Some(
+            text(email)
+                .text_sm()
+                .text_color(move || theme().foreground)
+                .into_element(),
+        ),
+    };
+    view().children(shown.map(|shown| {
+        row(
+            i18n::key("rule.field.account"),
+            view().flex_1().child(shown),
+        )
+    }))
+}
+
+fn choose_folder(form: Signal<RuleForm>, offers: Memo<Offers>) {
+    let choices = offers.with_untracked(|o| o.choices(form.with_untracked(RuleForm::moves_to)));
+    let item = |(folder, name, chosen): (Option<FolderId>, i18n::Text, bool)| {
+        MenuItem::new(i18n::text_now(&name))
+            .checked(chosen)
+            .on_select(move || {
+                offers.with_untracked(|o| form.update(|f| f.move_to(folder, o)));
+            })
+    };
+    drop(popup_menu(choices.into_iter().map(item).collect()));
+}
+
+/// A field by its name, the names in a column.
+fn row(label: impl Label, content: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .items_start()
+        .gap(px(12.0))
+        .child(name(label).w(px(NAMES)).flex_shrink_0())
+        .child(content)
+}
+
+/// A field's name, on the line of its input's text.
+fn name(label: impl Label) -> Text {
+    text(label.into_label())
+        .text_sm()
+        .line_height(px(34.0))
+        .text_color(move || theme().foreground)
+}
+
+/// Under a field a draft changes: what the rule has there now.
+fn was_text(was: i18n::Text) -> AnyElement {
+    text(i18n::live(was))
+        .text_xs()
+        .text_color(move || theme().primary)
+        .into_element()
+}
+
+/// A line over the form: who proposed the draft, or (`warns`) that it changed.
+fn note(said: i18n::Text, warns: bool) -> View {
+    let color = move || match warns {
+        true => theme().destructive,
+        false => theme().muted_foreground,
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            icon(
+                move || match warns {
+                    true => Icon::ExclamationTriangle,
+                    false => Icon::Sparkles,
+                },
+                15.0,
+            )
+            .text_color(color),
+        )
+        .child(text(i18n::live(said)).flex_1().text_sm().text_color(color))
+}
+
+fn divider() -> View {
+    view().h(px(1.0)).bg(move || theme().border)
+}
+
+/// The color of a choice's name in a review: one the draft changes, or (`warns`) one
+/// that takes mail away.
+fn tone(changes: bool, warns: bool) -> AdaptiveColor {
+    match (warns, changes) {
+        (true, _) => theme().destructive,
+        (false, true) => theme().primary,
+        (false, false) => theme().foreground,
+    }
+}
+
+/// A checkbox with its name after it; dimmed, and taking no presses, unless `offered`.
+fn check(
+    label: impl Label,
+    checked: impl Fn() -> bool + Copy + 'static,
+    offered: impl Fn() -> bool + Copy + 'static,
+    color: impl Fn() -> AdaptiveColor + 'static,
+    change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    checkbox()
+        .checked(checked)
+        .disabled(move || !offered())
+        .on_change(move |on: &bool| change(*on))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .opacity(move || if offered() { 1.0_f32 } else { 0.5 })
+        .indicator_style(|s| {
+            s.size(px(16.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(move || theme().input)
+                .checked(|s| {
+                    s.bg(move || theme().primary)
+                        .border_color(move || theme().primary)
+                })
+        })
+        .indicator(
+            icon(|| Icon::Check, 12.0)
+                .opacity(move || if checked() { 1.0_f32 } else { 0.0 })
+                .text_color(move || theme().primary_foreground),
+        )
+        .child(text(label.into_label()).text_sm().text_color(color))
+}

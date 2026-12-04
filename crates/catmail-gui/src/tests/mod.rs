@@ -1,7 +1,7 @@
 //! The app's windows driven as a user would, headless (nsh-testing's `Headless` running
 //! the app's root: `shell/headless.rs`), against the fake IMAP and SMTP servers (and the
 //! fake token endpoint and Graph, signing in with a provider): reading, writing, signing
-//! in, the settings and the folders. A window's selectors are scoped to it
+//! in, the settings, the rules and the folders. A window's selectors are scoped to it
 //! ([`TestWindow::at`]) where another window could match them too.
 //!
 //! Each test runs the whole app on a client of its own, one test at a time (the engine
@@ -10,6 +10,7 @@
 
 mod folders;
 mod reading;
+mod rules;
 mod settings;
 mod sign_in;
 mod updates;

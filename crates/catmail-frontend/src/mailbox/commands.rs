@@ -130,6 +130,8 @@ pub enum Op {
         add: Vec<FolderId>,
         remove: Vec<FolderId>,
     },
+    /// The message's senders blocked, and it moved to Junk.
+    Block,
 }
 
 /// A change to some messages: which, what it asks of the engine, and what it does, for
@@ -168,7 +170,10 @@ impl Change {
     /// Whether the messages are dealt with, and no longer checked, even if still listed
     /// (on Gmail, one moved to a label from All Mail): archived, moved or deleted.
     pub fn unchecks(&self) -> bool {
-        matches!(self.op, Op::Archive | Op::Move { .. } | Op::Delete(_))
+        matches!(
+            self.op,
+            Op::Archive | Op::Move { .. } | Op::Delete(_) | Op::Block
+        )
     }
 
     pub async fn run(&self, client: &MailClient) -> catmail_core::Result<Vec<AccountId>> {
@@ -182,6 +187,10 @@ impl Change {
                 let (add, remove) = (add.clone(), remove.clone());
                 client.label_messages(ids, add, remove).await
             }
+            Op::Block => match ids.first() {
+                Some(&id) => client.block_sender(id).await,
+                None => Ok(catmail_core::ChangeReport::default()),
+            },
         }
         .map(|change| change.accounts)
     }
@@ -210,6 +219,15 @@ pub fn mark_read(id: MessageId) -> Change {
         ids: vec![id],
         op,
         failure_key: "error.mark_read",
+    }
+}
+
+/// Blocking the senders of a message, which moves it to its account's Junk folder.
+pub fn block_sender(id: MessageId) -> Change {
+    Change {
+        ids: vec![id],
+        op: Op::Block,
+        failure_key: "error.block_sender",
     }
 }
 

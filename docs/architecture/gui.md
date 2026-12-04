@@ -598,6 +598,9 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **跟随系统外观**是 nsh 自带的（Linux 上经 XDG portal）。
 - **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）。文案属于 GUI：`catmail-frontend` 只返回 `i18n::Text`（翻译键加参数、原样显示的文本，或按语言的 `list.separator` 分隔的列表），不持有目录也不知道当前语言；目录 `crates/catmail-gui/locales/*.json` 用 `include_str!` 编进 `catmail-gui`，通过应用根的 `Root::translations` 交给 nsh（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，nsh 否则会回退到简体 `zh`），并用 `set_locale` 应用设置。默认 `Language::System` 由 nsh 按系统语言列表选取，未命中时回退英文；用户也可以在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图与 `effect` 中订阅语言，所有打开的窗口、列表日期分组、托盘菜单与 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即时生效；点击处理、异步任务、对话框与系统通知用不订阅的 `t_now` / `tf_now` / `text_now`。共用控件的文字参数是 `shell::i18n::Label`：`Text`、原样显示的 `String`，或读 signal 的闭包。macOS 打包在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
 - **远程图片缓存**属于引擎的数据目录，不是偏好：Settings › Reading 显示它占多少，"Clear image cache"清空。
+- **Rules**：整理到达邮件的规则、等待审核的草稿和屏蔽的发件人，见[规则与屏蔽 / GUI](rules.md#gui)。规则和屏蔽列表是
+  主窗口读到的状态（`windows/rules/`），跟着引擎的事件重读，设置页、读信区和侧栏都读它；规则的对话框也在那里，
+  主窗口和设置页都能打开。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
@@ -623,6 +626,7 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 ## 窗口里的通知
 
 `toast.rs`：窗口右下角一叠，最新的离角最近，过一会儿自己消失；被拒的改动、出错（"Couldn't …"）都在这里说。
+一条通知可以带一个按钮（agent 起草了规则时的 Review），按了就做那件事并收起这条。
 ⚠️ nsh-base 只有无样式的 toast 原件，样式和计时是我们的。系统通知（新邮件）见[后台运行](background.md#系统通知)。
 
 ## 图标
@@ -633,7 +637,7 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 
 ## 调试用的环境变量
 
-不改设置就能截图、检查：`CATMAIL_GUI_APPEARANCE=dark|light` 强制外观，`CATMAIL_GUI_LANGUAGE=system|en|zh-Hans|zh-Hant|ja` 强制语言，`CATMAIL_GUI_OPEN=<序号>` 打开列表里第几封，
+不改设置就能截图、检查（`CATMAIL_GUI_SETTINGS=rules` 这样的值直接打开设置的那一页）：`CATMAIL_GUI_APPEARANCE=dark|light` 强制外观，`CATMAIL_GUI_LANGUAGE=system|en|zh-Hans|zh-Hant|ja` 强制语言，`CATMAIL_GUI_OPEN=<序号>` 打开列表里第几封，
 `CATMAIL_GUI_HTML=<文件>` 用这个文件的 HTML 替换正文（检查页面能加载什么），`CATMAIL_GUI_SETTINGS` 一打开就开设置，
 `CATMAIL_GUI_UNFOLD` 展开所有账户。`CATMAIL_GUI_FRAMES` 让右栏每次开关后记一行动画的帧（`motion::meter_frames`）：
 第一帧等了多久、帧间隔的 p50 / p95 / 最大值、丢了几帧（间隔超过中位间隔（屏幕的刷新周期）的 1.5 倍算丢，n 倍丢 n - 1 帧），

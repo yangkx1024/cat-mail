@@ -2,7 +2,7 @@
 
 [← 架构](../architecture.md)
 
-> 状态：引擎、CLI、MCP 已实现；GUI（Settings › Rules、审核对话框、菜单入口、读信区提示）待做。参考 Gmail 的过滤器（Filters）
+> 状态：第一期（引擎、CLI、MCP、GUI）已实现。参考 Gmail 的过滤器（Filters）
 > 和屏蔽（Block），只在本地执行。
 
 ## 目标
@@ -283,7 +283,7 @@
 - 答复里说明草稿要用户在 catmail 里 Apply 才生效，agent 可以如实转告用户，而不是以为已经生效。
 - 改动照常记日志（令牌、工具、规则 id、结果）；条件里的文字（字词，也包括发件人、收件人：它们是用户的邮件里有谁，不是
   一封草稿发给谁）不进日志，`tools::logged` 把 `criteria` 下的文字都换成字数。
-- 答复里告诉 agent 草稿要用户审核 Apply 才生效；在 GUI 之前，审核的地方是 `catmail rules apply <id>`。
+- 答复里告诉 agent 草稿要用户审核 Apply 才生效：在 GUI 的审核对话框里，或者 `catmail rules apply <id>`。
 
 ### 在 catmail 里 Apply
 
@@ -411,39 +411,63 @@ MailClient::unblock_address(String) -> bool
 ### GUI
 
 - **Settings › Rules**（新的一页）：
-  - 顶部是等待审核的草稿（有的话），每行：起草的令牌、规则摘要、Review。
-  - 按账户分组的生效中规则；每行：名称（没有名字时用条件的摘要）、动作的摘要、开关、上次命中；拖动排序；失效的规则带警告图标。
-  - 最后是"已屏蔽的发件人"（所有账户共用），每行一个"取消屏蔽"，可手动添加地址或 `@域名`。
-- **编辑 / 审核对话框**：
+  - 顶部是等待审核的草稿（有的话），每行：条件的摘要，下面一行是动作的摘要、起草的令牌和账户，右边 Review。
+  - 按账户分组的生效中规则，顺序就是执行的顺序；每行：名称（没有名字时用条件的摘要），下面一行是动作的摘要和上次命中，
+    右边是开关和一个菜单（Move up、Move down、Delete）。点这一行打开编辑。失效的规则换成警告图标，第二行说明原因。
+    排序用菜单而不是拖动：nsh 没有可排序的列表。
+  - "New rule"。
+  - 最后是"已屏蔽的发件人"（所有账户共用），每行一个取消屏蔽的按钮；下面的输入框手动添加地址或 `@域名`，写得不对时
+    引擎的原因留在输入框下。
+- **编辑 / 审核对话框**（新建、编辑、审核草稿是同一个表单）：
 
   ```text
-  ┌ Rule ─────────────────────────────────────────────┐
-  │ Proposed by claude-desktop · changes "Newsletters" │   ← 只有审核草稿时
-  │ Account   [ me@gmail.com           ▾]             │
-  │ From      [ news@shop.example                    ] │
-  │ To        [                                      ] │
-  │ Subject   [                                      ] │
-  │ Has words [                                      ] │
-  │ Doesn't   [                                      ] │
-  │ Size      [greater than ▾] [    ] [MB ▾]  ☐ Has attachment
+  ┌ Review rule ──────────────────────────────────────┐
+  │ ✦ Proposed by claude-desktop, changing "Newsletters"│  ← 只有审核草稿时
+  │ Account       [ me@gmail.com           ▾]         │  ← 有多个账户时；已有的规则只显示
+  │ From          [ news@shop.example               ] │
+  │               Now: old@shop.example               │  ← 草稿改了这个字段时：旧规则现在的值
+  │ To            [                                 ] │
+  │ Subject       [                                 ] │
+  │ Has the words [                                 ] │
+  │ Doesn't have  [                                 ] │
+  │ Larger than   [ 5 MB ]  Smaller than [       ]    │
+  │               ☐ Has an attachment                 │
+  │ Name          [ Optional                        ] │
   │ ───────────────────────────────────────────────── │
-  │ ☑ Skip the Inbox   ☑ Mark as read   ☐ Star        │
-  │ ☐ Label  [ Shopping ▾]   ☐ Spam   ☐ Trash         │
+  │ ☑ Skip the Inbox  ☑ Mark as read  ☐ Flag          │
+  │ ☐ Move to Junk    ☐ Move to Trash                 │
+  │ Add label [ Shopping ▾]                           │
   │ ───────────────────────────────────────────────── │
-  │ 23 messages in Inbox match        [Show]          │
-  │ ☐ Also apply to them                              │
-  │                 [Discard] [Cancel] [Apply / Save] │
+  │ 23 messages in the Inbox match                    │
+  │ Bob · Weekend plans                               │  ← 最新的三封
+  │ ☐ Also apply to mail already in the Inbox         │
+  │ [Discard]                  [Cancel] [Apply / Save] │
   └───────────────────────────────────────────────────┘
   ```
 
-  "Label" 在普通账户上是 "Move to"。改条件时预览的计数随之更新（与搜索框一样等输入停顿）；"Show" 在主窗口的列表里显示这次
-  搜索。哪些动作可选、哪些互斥（归档与移到文件夹、垃圾邮件、删除只能选一个去向）由 `catmail_frontend` 的规则模型按引擎的
-  函数给出。审核修改已有规则的草稿时，与旧规则不同的字段标出来。
-- **入口**：邮件的右键和更多菜单加"Filter messages like this…"（预填发件人地址）与"Block 〈发件人〉"（确认后屏蔽并移到垃圾
-  邮件）；搜索框的菜单加"Create rule from search"；有新草稿时的 toast。
-- **读信区**：被屏蔽的发件人显示一行"You blocked this sender · Unblock"。
+  - "Add label" 在普通账户上是 "Move to"，选项是"None"和规则能用的文件夹。大小是带单位的文本（`5 MB`、`500 KB`，
+    只写数字按 MB），已有规则的大小原样读回，不丢精度。
+  - 改条件时预览随之更新（与搜索框一样等输入停顿，`preview_rule` 也问服务器）：收件箱里匹配的数量和最新的三封。
+    匹配的邮件直接列在对话框里，不换掉主窗口的列表：对话框开着时看不到它后面的列表。有匹配时才有"Also apply"。
+  - 哪些动作可选（账户没有那个文件夹的变灰）、哪些互斥（归档与移到文件夹、垃圾邮件、删除只能选一个去向，选一个就
+    取消别的）由 `catmail_frontend` 的规则模型按引擎的函数给出；保存不了时原因留在对话框里。
+  - 审核草稿：标题下说明谁起草的、改的是哪条规则；与旧规则不同的字段和动作用强调色标出，文本字段下面是旧值；
+    会把邮件移走的动作（垃圾邮件、废纸篓）选中时用警告色。用户改过表单再 Apply，生效的是改过的。
+  - 审核期间草稿被 agent 改了（修订号不同）：Apply 不生效，对话框换成草稿现在的内容并说明它变了，用户看过再 Apply。
+    草稿被撤回了就关掉对话框并说明。Discard 删除草稿，不再确认：草稿不是用户的东西，agent 可以再起草。
+  - 保存后勾了"Also apply"的，应用到收件箱的结果用 toast 说；规则已存好而应用失败时也在 toast 里说，对话框照常关。
+- **入口**：
+  - 读信区工具栏的两个按钮："Filter messages like this"（新规则，预填发件人地址和邮件的账户）与"Block sender"
+    （确认后屏蔽，邮件移到垃圾邮件，列表走到下一封）。列表的行没有右键菜单，所以放在工具栏。
+  - 搜索时，列表的筛选菜单多一项"Create rule from search"：搜索框里的 `from:`、`to:`、`subject:` 变成对应的条件，
+    其余的词进"Has the words"。
+  - 有新草稿时一条 toast（"〈令牌〉 proposed a rule"，带 Review 按钮）；侧栏底部设置按钮旁边显示待审核草稿的数量，
+    点它打开 Settings › Rules。窗口打开时已有的草稿不弹 toast，只计数。
+- **读信区**：发件人被屏蔽的邮件在头部下面显示一行"You blocked this sender"和 Unblock；取消屏蔽不移动邮件。
 
-模型（表单、校验、摘要的措辞、互斥规则、草稿与旧规则的对照）放在 `catmail-frontend`（`settings::rules`），视图在 `catmail-gui`。
+模型（表单、校验、摘要的措辞、互斥规则、草稿与旧规则的对照、哪些草稿还没提示过）在 `catmail-frontend` 的
+`mailbox::rules`，视图在 `catmail-gui`：窗口读到的规则和屏蔽列表（跟着 `RulesChanged`、`BlockedChanged` 重读）与对话框在
+`windows/rules/`，设置页在 `windows/settings/rules.rs`，从邮件和搜索出发的命令在 `mailbox/rules.rs`。
 
 ### CLI
 
@@ -463,7 +487,7 @@ catmail block ADDRESS / unblock ADDRESS / blocked
 ## 分期
 
 1. **第一期**：规则（上表的条件和动作，到达时先取正文）、全局屏蔽、应用到收件箱里已有的、CLI；MCP 的 `list_rules`、
-   `preview_rule`、起草三件套（已实现）。Settings › Rules、审核对话框、菜单和搜索框的入口、读信区提示（GUI，下一个 PR）。
+   `preview_rule`、起草三件套；Settings › Rules、审核对话框、读信区和搜索的入口、读信区提示（都已实现）。
 2. **第二期**：
    - "永不进垃圾邮件"：同时看垃圾邮件文件夹的到达，命中的移回收件箱；要想清楚伪造发件人的问题（至少要求 DKIM 对齐的
      `Authentication-Results`，这要多拉一个邮件头）。agent 起草的草稿里，这类放行邮件的动作要更醒目。
@@ -503,4 +527,4 @@ catmail block ADDRESS / unblock ADDRESS / blocked
 MCP（`catmail-mcp` 的 `src/tests/`）：层级（整理以下的令牌看不到起草工具）；别的令牌的草稿、生效中的规则对 `update_rule_draft`、
 `discard_rule_draft` 是 `not_found`；范围外的账户、文件夹；工具列表与 schema 的快照。
 
-GUI 的规则页、审核对话框（草稿被改后 Apply 得到重新读出）、右键菜单在 `catmail-gui` 的 `src/tests/` 里测（见[测试](testing.md#gui)）。
+GUI 的规则页、审核对话框（草稿被改后 Apply 得到重新读出）、读信区的入口和屏蔽提示在 `catmail-gui` 的 `src/tests/rules.rs` 里测（见[测试](testing.md#gui)）。

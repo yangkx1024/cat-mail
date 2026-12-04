@@ -1,8 +1,8 @@
 //! The sidebar's folder hierarchy, built from the flat list the engine stores.
 
 use catmail_core::{
-    DeleteOutcome, Folder, FolderId, FolderRole, MessageSummary, MovePlan, can_change_folder,
-    can_create_in, special_folder,
+    DeleteOutcome, Folder, FolderId, FolderRole, MessageSummary, MovePlan, Rule, RuleActions,
+    RuleProblem, RuleSpec, can_change_folder, can_create_in, rule_folders, special_folder,
 };
 
 use crate::i18n::{self, Text};
@@ -184,6 +184,34 @@ impl AccountFolders {
     /// anything.
     pub fn can_move(&self, folder: FolderId, shown_in: Option<FolderId>, to: FolderId) -> bool {
         MovePlan::of(&self.folders, folder, shown_in, to).is_ok_and(|plan| !plan.is_empty())
+    }
+
+    /// Why the account can't have this rule, if it can't ([`RuleSpec::check`]).
+    pub fn check_rule(&self, spec: &RuleSpec) -> Result<(), RuleProblem> {
+        spec.check(&self.folders)
+    }
+
+    /// Whether the account can do all the rule says now ([`Rule::doable`]): one that
+    /// can't does nothing until it is edited.
+    pub fn can_run(&self, rule: &Rule) -> bool {
+        rule.doable(&self.folders).is_ok()
+    }
+
+    /// `actions` without those the account has no folder for ([`RuleActions::usable`]).
+    pub fn rule_actions(&self, actions: &RuleActions) -> RuleActions {
+        actions.usable(&self.folders)
+    }
+
+    /// The folders a rule may move mail to, or on Gmail the labels it may add
+    /// ([`rule_folders`]), by the name [`paths`](Self::paths) gives them, in sidebar
+    /// order.
+    pub fn rule_targets(&self) -> Vec<(FolderId, Text)> {
+        let allowed: Vec<FolderId> = rule_folders(&self.folders).map(|f| f.id).collect();
+        self.paths()
+            .into_iter()
+            .filter(|(folder, _)| allowed.contains(&folder.id))
+            .map(|(folder, name)| (folder.id, name))
+            .collect()
     }
 
     /// Any of the account's folders, a level that holds no messages too.
