@@ -20,6 +20,9 @@
 - **模型的位置**：表单和措辞放在 `catmail_frontend::mailbox::rules`，不放 `settings`：对话框、读信区和设置页都用它。
   GUI 里规则的状态和对话框放在 `windows/rules/`：主窗口和设置页都要用，放在 `mailbox/` 会让 `windows` 反过来依赖
   `mailbox`。
+- **"Also apply"只对看到的预览有效**：条件或账户一变就取消勾选，新预览回来前不提供。
+- **审核时先对修订号再校验表单**：草稿的文件夹被删后旧表单过不了校验，否则看不到"草稿已变"。
+- **账户不提供的动作，已选的可以取消**：否则丢了 Junk 文件夹的规则在 GUI 里修不了。
 - 表单对外只给"勾选框"（`Check`）和"文件夹的选项"（`Offers::choices`）两个接口，不露出字段：互斥规则留在模型里。
 
 ## 方案
@@ -31,7 +34,10 @@
   `FoldersChanged`、`AccountRemoved` 重读；新草稿的 toast）、`windows/rules/dialog.rs`（对话框）、
   `windows/settings/rules.rs`（设置页）、`mailbox/rules.rs`（从邮件和搜索出发的命令）；读信区工具栏和屏蔽提示、
   筛选菜单、侧栏的草稿计数；`toast.rs` 的通知可以带一个按钮；设置对话框能从外面打开到指定的一页。
+- `catmail-types` 的 `RuleCriteria::from_search`：搜索里的几个 `from:` / `to:` 合成一个备选项（都要匹配），原来用逗号
+  连接成了"任一"，范围比搜索宽。
+- `form::modal` 的外框不高过窗口，规则对话框的表单主体在里面滚动。
 - 四种语言的文案（`locales/*.json`）。
 - 验证：`catmail-frontend` 的单元测试（表单的互斥、大小的解析、摘要、草稿对照、屏蔽匹配）；`catmail-gui` 的
   `src/tests/rules.rs`（在设置里新建并应用到收件箱、开关与删除、审核时草稿被改后重新读出再 Apply、丢弃草稿、
-  从邮件新建、读信区屏蔽与取消、设置里屏蔽地址）。
+  从邮件新建、读信区屏蔽与取消、设置里屏蔽地址、改条件后不再应用到收件箱、审核时草稿的文件夹被删、按域屏蔽的提示）。

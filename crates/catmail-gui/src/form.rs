@@ -67,8 +67,11 @@ pub fn modal(
                 .justify_center()
                 .bg(hsla(0.0, 0.0, 0.0, 0.4))
                 .child(
+                    // No taller than the window: what scrolls inside it then does.
                     view()
                         .w(px(width))
+                        .flex_shrink(1.0)
+                        .min_h(px(0.0))
                         .p(px(PADDING))
                         .gap(px(16.0))
                         .rounded(px(12.0))

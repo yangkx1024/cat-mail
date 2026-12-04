@@ -202,6 +202,15 @@ impl RuleForm {
         }
     }
 
+    /// Whether the box can be changed: an action the account has no folder for can't be
+    /// chosen, but one the rule has can be cleared, or the rule could never be saved.
+    pub fn offered(&self, check: Check, offers: &Offers) -> bool {
+        match check {
+            Check::HasAttachment => true,
+            Check::Does(action) => offers.has(action) || self.does(action),
+        }
+    }
+
     fn does(&self, action: Action) -> bool {
         action.of(&self.actions)
     }
@@ -630,6 +639,26 @@ pub fn blocking(blocked: &[BlockedSender], from: &[Address]) -> Vec<String> {
         .collect()
 }
 
+/// What the reader says over a message `entries` of the block list block: that its
+/// sender is blocked, or with an entry for a domain, that everyone there is: unblocking
+/// takes that entry off.
+pub fn blocked_line(entries: &[String]) -> Text {
+    match entries.iter().find_map(|entry| entry.strip_prefix('@')) {
+        Some(domain) => Text::key("reader.domain_blocked").arg("domain", domain),
+        None => Text::key("reader.sender_blocked"),
+    }
+}
+
+/// The draft `id` as the window has it now, if it isn't the one shown at `revision` any
+/// more: changed since (`Some`), or gone (`None`).
+pub fn draft_moved_on(rules: &[Rule], id: RuleId, revision: u32) -> Option<Option<&Rule>> {
+    match drafts(rules).find(|r| r.id == id) {
+        Some(now) if now.revision > revision => Some(Some(now)),
+        Some(_) => None,
+        None => Some(None),
+    }
+}
+
 /// The drafts the window told about, so that each is told about once: those there when
 /// it opened wait in Settings, without a word.
 #[derive(Debug, Default)]
@@ -832,6 +861,16 @@ mod tests {
         let ids: Vec<_> = offers.folders.iter().map(|(id, _)| id.0).collect();
         assert_eq!(ids, [3]);
 
+        // What the account can't do can't be chosen, but a rule that does it can stop.
+        let (junk, no_junk) = (Check::Does(Action::Junk), Offers::of(&standard(1)));
+        let mut form = from_shop();
+        assert!(!form.offered(junk, &no_junk));
+        assert!(form.offered(Check::Does(Action::Trash), &no_junk));
+        form.set(Action::Junk, true, &no_junk);
+        assert!(form.offered(junk, &no_junk));
+        form.check(junk, false, &no_junk);
+        assert!(!form.offered(junk, &no_junk));
+
         // Chosen for another account, a rule keeps only what that one can do.
         let mut form = from_shop();
         form.set(Action::Archive, true, &offering(false));
@@ -926,6 +965,7 @@ mod tests {
         let mut new = old.clone();
         new.criteria.from = "bank.example".into();
         new.criteria.subject = "statement".into();
+        new.criteria.larger_than = Some(5 << 20);
         (new.actions.archive, new.actions.trash) = (false, true);
         let rules = [rule(1, 1, old), draft(2, "claude", new.clone(), Some(1))];
         let review = Review::of(&rules[1], &rules);
@@ -939,6 +979,9 @@ mod tests {
             Some("[rule.review.was_empty]")
         );
         assert_eq!(review.was(Field::To), None);
+        // A size the draft sets or changes takes more mail, or less: shown too.
+        assert!(review.was(Field::LargerThan).is_some());
+        assert_eq!(review.was(Field::SmallerThan), None);
         let changes = |action| review.changes(Check::Does(action));
         assert!(changes(Action::Archive) && changes(Action::Trash));
         assert!(!changes(Action::MarkRead));
@@ -948,6 +991,17 @@ mod tests {
         let mut edited = new;
         edited.actions.mark_read = true;
         assert_eq!(review.edited(edited.clone()), Some(edited));
+
+        // The draft as it is now, once it isn't the one shown.
+        let mut later = rules.to_vec();
+        later[1].revision += 1;
+        let shown = rules[1].revision;
+        let moved = |rules: &[Rule]| {
+            draft_moved_on(rules, RuleId(2), shown).map(|r| r.map(|r| r.revision - shown))
+        };
+        assert_eq!(moved(&rules), None);
+        assert_eq!(moved(&later), Some(Some(1)));
+        assert_eq!(moved(&rules[..1]), Some(None));
 
         // A new rule changes nothing.
         let fresh = draft(3, "claude", RuleSpec::default(), None);
@@ -1007,6 +1061,16 @@ mod tests {
             ["spam@example.com", "@ads.example"]
         );
         assert!(blocking(&blocked, &from(&["bob@example.com"])).is_empty());
+        // A domain's entry says whom unblocking lets back in.
+        let line = |entries: &[&str]| {
+            let entries: Vec<String> = entries.iter().map(|e| (*e).to_owned()).collect();
+            blocked_line(&entries).sketch()
+        };
+        assert_eq!(line(&["spam@example.com"]), "[reader.sender_blocked]");
+        assert_eq!(
+            line(&["x@ads.example", "@ads.example"]),
+            "[reader.domain_blocked]"
+        );
 
         let mut message = fixtures::message(1, 1, 11);
         assert_eq!(block_sender(&message), None);

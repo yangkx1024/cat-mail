@@ -104,7 +104,8 @@ impl RuleCriteria {
     }
 
     /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
-    /// terms, and the rest as words to have.
+    /// terms, and the rest as words to have. Several `from:` terms are one alternative,
+    /// whose words must all match as the search's must: not a list, any of which would.
     pub fn from_search(text: &str) -> Self {
         use crate::{SearchField, SearchTerm};
         let mut criteria = Self::default();
@@ -120,8 +121,8 @@ impl RuleCriteria {
         };
         for term in SearchTerm::parse(text) {
             match term.field {
-                SearchField::From => push(&mut criteria.from, ", ", &term.text),
-                SearchField::To => push(&mut criteria.to, ", ", &term.text),
+                SearchField::From => push(&mut criteria.from, " ", &quoted(&term.text)),
+                SearchField::To => push(&mut criteria.to, " ", &quoted(&term.text)),
                 SearchField::Subject => push(&mut criteria.subject, " ", &quoted(&term.text)),
                 SearchField::Anywhere => push(&mut criteria.has_words, " ", &quoted(&term.text)),
             }
@@ -746,7 +747,7 @@ mod tests {
         assert_eq!(
             criteria,
             RuleCriteria {
-                from: "alice, bob".into(),
+                from: "alice bob".into(),
                 to: "me".into(),
                 subject: "\"q 3\"".into(),
                 has_words: "report 季度".into(),
@@ -754,7 +755,7 @@ mod tests {
             }
         );
         let from: Vec<&str> = RuleCriteria::alternatives(&criteria.from).collect();
-        assert_eq!(from, ["alice", "bob"]);
+        assert_eq!(from, ["alice bob"]);
     }
 
     #[test]

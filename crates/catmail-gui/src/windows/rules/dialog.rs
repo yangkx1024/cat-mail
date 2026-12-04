@@ -186,15 +186,36 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             entry.map(Offers::of).unwrap_or_default()
         })
     });
-    let preview = preview_of(account, form);
-    let matched = move || preview.with(|p| p.as_ref().is_some_and(|p| p.total > 0));
+    let (preview, current) = preview_of(account, form);
+    // Of the conditions as they are: what was counted for others isn't what would be
+    // taken.
+    let matched =
+        move || current.get() && preview.with(|p| p.as_ref().is_some_and(|p| p.total > 0));
     let apply = signal(false);
+    // Asked again once they change: it was for the mail shown.
+    effect(move || {
+        if !current.get() {
+            apply.set(false);
+        }
+    });
     let submission = signal(Submission::new("error.save_rule"));
     let busy = move || submission.with(Submission::busy);
 
     let submit_ = {
         let kind = kind.clone();
         move || {
+            // Before the form is checked: a draft that lost its folder meanwhile reads
+            // as one that can't be saved, and would never be shown as it is now.
+            if let Kind::Review { id, revision, .. } = &kind {
+                let moved_on = w.local::<Rules>().with_untracked(|r| {
+                    rules::draft_moved_on(&r.0, *id, *revision).map(|now| now.cloned())
+                });
+                match moved_on {
+                    Some(Some(now)) => return saved_(w, Saved::Changed(Box::new(now))),
+                    Some(None) => return saved_(w, Saved::Gone),
+                    None => {}
+                }
+            }
             let id = account.get_untracked();
             let spec = with_account(w, id, |entry| form.with_untracked(|f| f.spec(entry)));
             // Its account went, and the rule with it.
@@ -253,12 +274,19 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
         }
     };
     let sizes = {
-        let size = |field: Field| input(field).w(px(96.0)).placeholder("5 MB");
+        let review = review.clone();
+        let size = move |field: Field| {
+            let was = review.as_ref().and_then(|r| r.was(field));
+            view()
+                .gap(px(4.0))
+                .child(input(field).w(px(96.0)).placeholder("5 MB"))
+                .children(was.map(was_text))
+        };
         row(
             Field::LargerThan.label(),
             view()
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap(px(12.0))
                 .child(size(Field::LargerThan))
                 .child(name(Field::SmallerThan.label()))
@@ -275,10 +303,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             check(
                 label,
                 on,
-                move || match which {
-                    Check::Does(action) => offers.with(|o| o.has(action)),
-                    Check::HasAttachment => true,
-                },
+                move || offers.with(|o| form.with(|f| f.offered(which, o))),
                 move || tone(changes, warns && on()),
                 move |on| offers.with_untracked(|o| form.update(|f| f.check(which, on, o))),
             )
@@ -317,51 +342,64 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
         560.0,
         cancel,
         view()
+            .flex_shrink(1.0)
+            .min_h(px(0.0))
             .gap(px(12.0))
             .child(form::title(i18n::key(title_key)))
-            .children(changed.then(|| note(i18n::key("rule.review.changed"), true).into_element()))
-            .children(heading.map(|heading| note(heading, false).into_element()))
-            .child(account_row(w, account, form, new))
+            // The form scrolls in a window too short for it; its buttons stay in reach.
             .child(
-                view()
-                    .gap(px(8.0))
-                    .child(text_row(Field::From))
-                    .child(text_row(Field::To))
-                    .child(text_row(Field::Subject))
-                    .child(text_row(Field::HasWords))
-                    .child(text_row(Field::NotWords))
-                    .child(sizes)
-                    .child(row(String::new(), attachment))
-                    .child(text_row(Field::Name)),
-            )
-            .child(divider())
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_x(px(20.0))
-                    .gap_y(px(10.0))
-                    .children(actions),
-            )
-            .child(folder)
-            .child(when(
-                move || preview.with(Option::is_some),
-                move || {
+                scroll().flex_shrink(1.0).child(
                     view()
-                        .gap(px(10.0))
+                        .gap(px(12.0))
+                        .children(
+                            changed.then(|| {
+                                note(i18n::key("rule.review.changed"), true).into_element()
+                            }),
+                        )
+                        .children(heading.map(|heading| note(heading, false).into_element()))
+                        .child(account_row(w, account, form, new))
+                        .child(
+                            view()
+                                .gap(px(8.0))
+                                .child(text_row(Field::From))
+                                .child(text_row(Field::To))
+                                .child(text_row(Field::Subject))
+                                .child(text_row(Field::HasWords))
+                                .child(text_row(Field::NotWords))
+                                .child(sizes)
+                                .child(row(String::new(), attachment))
+                                .child(text_row(Field::Name)),
+                        )
                         .child(divider())
-                        .child(matches(preview))
-                        .child(when(matched, move || {
-                            check(
-                                i18n::key("rule.apply_to_inbox"),
-                                move || apply.get(),
-                                || true,
-                                || theme().foreground,
-                                move |on| apply.set(on),
-                            )
-                        }))
-                },
-            ))
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_x(px(20.0))
+                                .gap_y(px(10.0))
+                                .children(actions),
+                        )
+                        .child(folder)
+                        .child(when(
+                            move || preview.with(Option::is_some),
+                            move || {
+                                view()
+                                    .gap(px(10.0))
+                                    .child(divider())
+                                    .child(matches(preview))
+                                    .child(when(matched, move || {
+                                        check(
+                                            i18n::key("rule.apply_to_inbox"),
+                                            move || apply.get(),
+                                            || true,
+                                            || theme().foreground,
+                                            move |on| apply.set(on),
+                                        )
+                                    }))
+                            },
+                        )),
+                ),
+            )
             .child(error(submission))
             .child(
                 view()
@@ -404,12 +442,19 @@ fn saved_(w: Window, saved: Saved) {
 }
 
 /// The messages in the account's INBOX the conditions take, counted again once they
-/// rest; `None` while they take none or all, or the count failed.
-fn preview_of(account: Signal<AccountId>, form: Signal<RuleForm>) -> Signal<Option<RulePreview>> {
+/// rest; `None` while they take none or all, or the count failed. And whether that is
+/// the count of the account and conditions as they are now: until the next one comes,
+/// the last stays.
+fn preview_of(
+    account: Signal<AccountId>,
+    form: Signal<RuleForm>,
+) -> (Signal<Option<RulePreview>>, Signal<bool>) {
     let criteria = computed(move || form.with(RuleForm::criteria));
     let preview = signal(None::<RulePreview>);
+    let current = signal(false);
     effect(move || {
         let account = account.get();
+        current.set(false);
         let Some(criteria) = criteria.get() else {
             return preview.set(None);
         };
@@ -421,9 +466,10 @@ fn preview_of(account: Signal<AccountId>, form: Signal<RuleForm>) -> Signal<Opti
                 tracing::warn!(error = %e, "couldn't count what a rule takes");
             }
             preview.set(found.ok());
+            current.set(true);
         });
     });
-    preview
+    (preview, current)
 }
 
 /// How many messages match, over the newest of them.

@@ -235,3 +235,86 @@ fn a_sender_is_blocked_and_unblocked_in_settings() {
     .unwrap();
     assert!(mail.blocked().is_empty());
 }
+
+#[test]
+fn applying_to_the_inbox_is_asked_again_once_the_conditions_change() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Rules").unwrap();
+    app.press("label:New rule").unwrap();
+    app.type_text("label:From", "bob").unwrap();
+    app.wait_for_within("3 messages in the Inbox match", WAIT)
+        .unwrap();
+    app.press("Skip the Inbox").unwrap();
+    app.press("Also apply to mail already in the Inbox")
+        .unwrap();
+    // Other conditions take other mail, which wasn't shown: saved before it is, the
+    // rule isn't applied to it.
+    app.type_text("label:Subject", "Lunch").unwrap();
+    app.press("Save").unwrap();
+    wait_until("the rule is saved", || mail.rules().len() == 1);
+    assert_eq!(mail.rules()[0].spec.criteria.subject, "Lunch");
+    app.wait_for_within("From bob, Subject Lunch", WAIT)
+        .unwrap();
+    assert_eq!(mail.on_server("INBOX").len(), 3);
+    assert_eq!(mail.rules()[0].hits, 0);
+}
+
+#[test]
+fn a_draft_that_lost_its_folder_under_review_is_shown_again() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    let folder = pollster::block_on(mail.client.create_folder(account, None, "Bob")).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    let to_folder = from_bob(RuleActions {
+        folder: Some(folder.id),
+        ..RuleActions::default()
+    });
+    pollster::block_on(
+        mail.client
+            .draft_rule(account, to_folder, "claude".into(), None),
+    )
+    .unwrap();
+    app.wait_for_within("claude proposed a rule", WAIT).unwrap();
+    app.press("Review").unwrap();
+    app.wait_for_within("Proposed by claude", WAIT).unwrap();
+    let shown = mail.rules()[0].revision;
+
+    // The folder goes, and the draft's destination with it.
+    pollster::block_on(mail.client.delete_folder(folder.id)).unwrap();
+    wait_until("the draft changed", || mail.rules()[0].revision > shown);
+    wait_until("the window read the folders again", || {
+        app.press("Apply").unwrap();
+        app.wait_for_within(
+            "The draft changed while it was open. This is what it says now.",
+            std::time::Duration::from_millis(200),
+        )
+        .is_ok()
+    });
+    // What it is now does nothing, and says so rather than apply.
+    app.press("Apply").unwrap();
+    app.wait_for_within("Choose what the rule does.", WAIT)
+        .unwrap();
+    assert_eq!(mail.rules()[0].state, RuleState::Draft);
+}
+
+#[test]
+fn unblocking_a_domain_says_whose_mail_comes_back() {
+    let raw = "From: Deals <deals@ads.example>\r\nTo: alice@example.com\r\n\
+        Subject: Sale\r\nDate: Sat, 17 Oct 2026 01:03:00 +0000\r\n\
+        Message-ID: <sale@ads.example>\r\n\r\nEverything must go.\r\n";
+    let mail = TestMail::start_with_messages(&[raw]);
+    pollster::block_on(mail.client.block_address("@ads.example".into())).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    open_message(app, "Sale");
+    let said = "You blocked everyone at ads.example";
+    app.wait_for_within(&format!("id:reader >> text:{said}"), WAIT)
+        .unwrap();
+    app.press("Unblock").unwrap();
+    app.wait_for_gone(said, WAIT).unwrap();
+    assert!(mail.blocked().is_empty());
+}

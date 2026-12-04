@@ -20,6 +20,7 @@ use crate::mailbox::rules;
 use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
 use crate::{shell::chrome, web};
+use catmail_frontend::mailbox::rules as model;
 
 use super::{
     BodyHeight, Reading, Retry, ShowDetails, State, open_in_browser, page_painted, page_state,
@@ -209,7 +210,7 @@ fn blocked_sender(w: Window, entries: Memo<Vec<String>>) -> impl IntoElement {
         .bg(move || theme().muted)
         .child(icon(|| Icon::BLOCKED, 16.0).text_color(move || theme().muted_foreground))
         .child(
-            text(|| i18n::t("reader.sender_blocked"))
+            text(move || i18n::text(&entries.with(|e| model::blocked_line(e))))
                 .flex_1()
                 .text_sm()
                 .text_color(move || theme().foreground),

@@ -247,6 +247,7 @@
   "reader.save_attachment_tooltip": "儲存「%{name}」",
   "reader.saved_attachment": "已儲存「%{name}」",
   "reader.sender_blocked": "你已封鎖此寄件人",
+  "reader.domain_blocked": "你已封鎖 %{domain} 的所有寄件人",
 
   "draft.delete_button": "刪除草稿",
   "draft.delete_title": "要刪除草稿「%{subject}」嗎？",

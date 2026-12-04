@@ -247,6 +247,7 @@
   "reader.save_attachment_tooltip": "Save “%{name}”",
   "reader.saved_attachment": "Saved “%{name}”",
   "reader.sender_blocked": "You blocked this sender",
+  "reader.domain_blocked": "You blocked everyone at %{domain}",
 
   "draft.delete_button": "Delete draft",
   "draft.delete_title": "Delete the draft “%{subject}”?",

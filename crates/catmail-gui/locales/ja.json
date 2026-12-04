@@ -247,6 +247,7 @@
   "reader.save_attachment_tooltip": "「%{name}」を保存",
   "reader.saved_attachment": "「%{name}」を保存しました",
   "reader.sender_blocked": "この差出人をブロックしています",
+  "reader.domain_blocked": "%{domain} の差出人をすべてブロックしています",
 
   "draft.delete_button": "下書きを削除",
   "draft.delete_title": "下書き「%{subject}」を削除しますか？",
