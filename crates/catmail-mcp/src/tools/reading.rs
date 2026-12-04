@@ -465,8 +465,8 @@ impl Mail {
             .cloned()
             .ok_or_else(|| not_found("attachment", p.attachment))?;
         let too_large = || {
-            Failed(format!(
-                "invalid: attachment {} is larger than the {} handed over",
+            Failed::invalid(format!(
+                "attachment {} is larger than the {} handed over",
                 p.attachment,
                 display::size(MAX_ATTACHMENT_BYTES as u64)
             ))

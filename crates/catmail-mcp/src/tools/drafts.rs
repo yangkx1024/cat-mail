@@ -186,8 +186,8 @@ impl Mail {
         };
         let identity = self.client.identity_by_address(account, &email).await?;
         identity.map(Some).ok_or_else(|| {
-            Failed(format!(
-                "not_found: account {} doesn't send as {email}; `sends_as` of \
+            Failed::not_found(format!(
+                "account {} doesn't send as {email}; `sends_as` of \
                  `list_accounts` says what it does",
                 account.0
             ))
@@ -221,8 +221,8 @@ impl Mail {
                 (Some(base64), None) => decoded(&name, base64)?.into(),
                 (None, Some(upload)) => {
                     if uploads.contains(&upload) {
-                        return Err(Failed(format!(
-                            "invalid: the upload of {name} is given for another file as well; \
+                        return Err(Failed::invalid(format!(
+                            "the upload of {name} is given for another file as well; \
                              each takes one file"
                         )));
                     }
@@ -233,8 +233,8 @@ impl Mail {
                     put
                 }
                 _ => {
-                    return Err(Failed(format!(
-                        "invalid: give {name} by `base64` or by `upload`, one of them"
+                    return Err(Failed::invalid(format!(
+                        "give {name} by `base64` or by `upload`, one of them"
                     )));
                 }
             };
@@ -253,11 +253,11 @@ impl Mail {
     fn uploaded(&self, name: &str, handle: &str, now: Instant) -> Result<Bytes, Failed> {
         match self.uploads.file(handle, &self.caller, now) {
             Ok(content) => Ok(content),
-            Err(Missing::NotPut) => Err(Failed(format!(
-                "invalid: nothing was put to the URL of the upload of {name} yet"
+            Err(Missing::NotPut) => Err(Failed::invalid(format!(
+                "nothing was put to the URL of the upload of {name} yet"
             ))),
-            Err(Missing::Unknown) => Err(Failed(format!(
-                "not_found: no such upload for {name}; uploads expire {} minutes after \
+            Err(Missing::Unknown) => Err(Failed::not_found(format!(
+                "no such upload for {name}; uploads expire {} minutes after \
                  `prepare_upload`, and are gone once attached",
                 uploads::UPLOAD_WITHIN.as_secs() / 60
             ))),
@@ -278,7 +278,7 @@ fn decoded(name: &str, base64: String) -> Result<Vec<u8>, Failed> {
         BASE64.decode(base64)
     };
     let content =
-        decoded.map_err(|_| Failed(format!("invalid: the content of {name} isn't base64")))?;
+        decoded.map_err(|_| Failed::invalid(format!("the content of {name} isn't base64")))?;
     if content.len() > MAX_FILE_BYTES {
         return Err(files_too_large());
     }
@@ -286,8 +286,8 @@ fn decoded(name: &str, base64: String) -> Result<Vec<u8>, Failed> {
 }
 
 fn files_too_large() -> Failed {
-    Failed(format!(
-        "invalid: the files given at once can't add up to more than {}",
+    Failed::invalid(format!(
+        "the files given at once can't add up to more than {}",
         display::size(MAX_FILE_BYTES as u64)
     ))
 }
@@ -429,7 +429,7 @@ impl Mail {
             quote: p.remove_quote.unwrap_or(false).then_some(None),
         };
         if changes.is_empty() {
-            return Err(Failed("invalid: nothing to change".into()));
+            return Err(Failed::invalid("nothing to change"));
         }
         // Made to the draft as it is then: what the user changed meanwhile in the editor,
         // in the parts not given here, stays.
@@ -460,17 +460,16 @@ impl Mail {
             .uploads
             .prepare(&self.caller, Instant::now())
             .map_err(|TooMany| {
-                Failed(
-                    "over_limit: this token has too many uploads not used yet; attach them, \
-                     or wait until they expire"
-                        .into(),
+                Failed::over_limit(
+                    "this token has too many uploads not used yet; attach them, \
+                     or wait until they expire",
                 )
             })?;
         let BaseUrl(base) = context
             .extensions
             .get::<http::request::Parts>()
             .and_then(|parts| parts.extensions.get::<BaseUrl>())
-            .ok_or_else(|| Failed("internal: the request has no address".into()))?;
+            .ok_or_else(|| Failed::internal("the request has no address"))?;
         let url = format!("{base}{}{handle}", uploads::PATH);
         Ok(Json(UploadOut::new(handle, url)))
     }

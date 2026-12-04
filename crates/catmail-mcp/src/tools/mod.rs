@@ -19,10 +19,10 @@ use catmail_core::{
     Account, AccountId, ErrorKind, Folder, FolderId, MailClient, Message, MessageId, MessageSummary,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::tool::ToolCallContext;
+use rmcp::handler::server::tool::{IntoCallToolResult, ToolCallContext};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-    Implementation, IntoContents, JsonObject, ListToolsResult, PaginatedRequestParams,
+    Implementation, JsonObject, ListToolsResult, MetaObject, PaginatedRequestParams,
     ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
@@ -82,19 +82,111 @@ fn stateless(context: &RequestContext<RoleServer>) -> bool {
         .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
 }
 
-/// A tool's failure, as the agent reads it (`isError`): the kind first, for it to tell
-/// what to do.
-pub(crate) struct Failed(String);
+/// What kind of failure a tool's is: the engine's kinds, and the two only sending has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailedKind {
+    Engine(ErrorKind),
+    /// The user was asked, and said no.
+    Declined,
+    /// The client can't ask the user.
+    CannotAsk,
+}
 
-impl From<catmail_core::Error> for Failed {
-    fn from(e: catmail_core::Error) -> Self {
-        Self(format!("{}: {e}", e.kind().as_str()))
+impl FailedKind {
+    /// Its name, as the agent reads it and the log keeps it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Engine(kind) => kind.as_str(),
+            Self::Declined => "declined",
+            Self::CannotAsk => "cannot_ask",
+        }
+    }
+
+    /// The kind called `name`.
+    fn named(name: &str) -> Option<Self> {
+        use serde::Deserialize;
+        use serde::de::IntoDeserializer;
+        use serde::de::value::Error;
+        match name {
+            "declined" => Some(Self::Declined),
+            "cannot_ask" => Some(Self::CannotAsk),
+            engine => ErrorKind::deserialize(IntoDeserializer::<Error>::into_deserializer(engine))
+                .ok()
+                .map(Self::Engine),
+        }
     }
 }
 
-impl IntoContents for Failed {
-    fn into_contents(self) -> Vec<ContentBlock> {
-        vec![ContentBlock::text(self.0)]
+/// Where a failed call's result says what kind of failure it was (`_meta`), beside the
+/// text: for a client to act on without reading the text, and for the log
+/// ([`logged_outcome`]), which keeps nothing else of a failure.
+pub(crate) const KIND_META: &str = "net.yangkx.catmail/error_kind";
+
+/// A tool's failure, as the agent reads it (`isError`): the kind first, for it to tell
+/// what to do, then what went wrong.
+pub(crate) struct Failed {
+    kind: FailedKind,
+    text: String,
+}
+
+impl Failed {
+    fn new(kind: FailedKind, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self { kind, text }
+    }
+
+    /// The request can't work as given.
+    pub(crate) fn invalid(text: impl Into<String>) -> Self {
+        Self::new(FailedKind::Engine(ErrorKind::Invalid), text)
+    }
+
+    /// What the request names isn't there, or isn't the token's to see.
+    pub(crate) fn not_found(text: impl Into<String>) -> Self {
+        Self::new(FailedKind::Engine(ErrorKind::NotFound), text)
+    }
+
+    /// The token used up what it may.
+    pub(crate) fn over_limit(text: impl Into<String>) -> Self {
+        Self::new(FailedKind::Engine(ErrorKind::OverLimit), text)
+    }
+
+    /// Something went wrong in the server itself.
+    pub(crate) fn internal(text: impl Into<String>) -> Self {
+        Self::new(FailedKind::Engine(ErrorKind::Internal), text)
+    }
+
+    /// The user was asked, and said no.
+    pub(crate) fn declined(text: impl Into<String>) -> Self {
+        Self::new(FailedKind::Declined, text)
+    }
+
+    /// The client can't ask the user.
+    pub(crate) fn cannot_ask(text: impl Into<String>) -> Self {
+        Self::new(FailedKind::CannotAsk, text)
+    }
+
+    /// The call's result: the text as `<kind>: <what went wrong>`, and the kind on its
+    /// own in [`KIND_META`].
+    pub(crate) fn into_result(self) -> CallToolResult {
+        let Self { kind, text } = self;
+        let kind = kind.as_str();
+        let mut meta = JsonObject::new();
+        meta.insert(KIND_META.into(), kind.into());
+        let mut result = CallToolResult::error(vec![ContentBlock::text(format!("{kind}: {text}"))]);
+        result.meta = Some(MetaObject(meta));
+        result
+    }
+}
+
+impl From<catmail_core::Error> for Failed {
+    fn from(e: catmail_core::Error) -> Self {
+        Self::new(FailedKind::Engine(e.kind()), e.to_string())
+    }
+}
+
+impl IntoCallToolResult for Failed {
+    fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
+        Ok(self.into_result().into())
     }
 }
 
@@ -105,7 +197,7 @@ fn found<T>(item: Option<T>, what: &str, id: i64) -> Result<T, Failed> {
 /// Also what an account, folder or message outside the token's accounts is: the agent
 /// isn't told it exists.
 fn not_found(what: &str, id: i64) -> Failed {
-    Failed(format!("not_found: no {what} {id}"))
+    Failed::not_found(format!("no {what} {id}"))
 }
 
 /// The accounts a call may reach: its token's, as they are when it is made.
@@ -254,21 +346,18 @@ pub(crate) fn capped(text: &str) -> String {
 }
 
 /// How a change went, as logged: `done`, `asking the user`, or for a failure only its
-/// kind (`failed: not_found`, as a [`Failed`] starts), never its text: that can repeat
-/// what the agent sent, and rmcp's for arguments that don't parse does, whatever they
-/// were (an address in a rule's criteria). The agent reads the text; the log only needs
-/// what kind of failure it was. As with the arguments, what is kept is listed, not what
-/// is hidden: rmcp turns its errors into tool results, and a new way to fail would add
-/// text again.
+/// kind (`failed: not_found`, as a [`Failed`] says it in [`KIND_META`]), never its text:
+/// that can repeat what the agent sent, and rmcp's for arguments that don't parse does,
+/// whatever they were (an address in a rule's criteria). Those have no kind, and are
+/// `failed`. The agent reads the text; the log only needs what kind of failure it was.
+/// As with the arguments, what is kept is listed, not what is hidden: rmcp turns its
+/// errors into tool results, and a new way to fail would add text again.
 pub(crate) fn logged_outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
     match response {
         Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
-            let text = (result.content.iter()).find_map(|c| c.as_text().map(|t| t.text.as_str()));
-            let kind = text
-                .and_then(|text| text.split_once(':'))
-                .and_then(|(kind, _)| {
-                    serde_json::from_str::<ErrorKind>(&format!("\"{kind}\"")).ok()
-                });
+            let kind = (result.meta.as_ref())
+                .and_then(|meta| meta.0.get(KIND_META)?.as_str())
+                .and_then(FailedKind::named);
             match kind {
                 Some(kind) => format!("failed: {}", kind.as_str()),
                 None => "failed".into(),
@@ -280,45 +369,59 @@ pub(crate) fn logged_outcome(response: &Result<CallToolResponse, ErrorData>) -> 
     }
 }
 
-/// The arguments as logged: ids, flags and whom a draft is for and from (each cut to
-/// [`LOGGED_CHARS`]), with every other text (a draft's subject and text, a file's content,
-/// a rule's criteria, and whatever a tool takes later) as its length: it is mail, and can
-/// be long.
-pub(crate) fn logged(arguments: Option<&JsonObject>) -> String {
+/// The text arguments `tool`'s log line keeps, each a path of keys from the top (a list's
+/// items are at the list's own path): whom a draft is for and from, and what its files
+/// are called. A path, not a key wherever it turns up: the `from` and `to` of a rule's
+/// criteria are whom the user's mail is about, a rule's `name` often says the same
+/// ("Mail from …"), and whatever a tool nests a `to` or a `name` in later is no
+/// recipient either. A tool that isn't listed keeps none.
+pub(crate) fn kept(tool: &str) -> &'static [&'static [&'static str]] {
+    match tool {
+        "create_draft" | "forward" => &[
+            &["from"],
+            &["to"],
+            &["cc"],
+            &["bcc"],
+            &["attachments", "name"],
+        ],
+        "reply" => &[&["from"], &["attachments", "name"]],
+        "update_draft" => &[&["from"], &["to"], &["cc"], &["bcc"]],
+        "attach" => &[&["name"]],
+        _ => &[],
+    }
+}
+
+/// `tool`'s arguments as logged: ids, flags and the text at the paths [`kept`] (each cut
+/// to [`LOGGED_CHARS`]), with every other text (a draft's subject and text, a file's
+/// content, a rule's name and criteria, and whatever a tool takes later) as its length:
+/// it is mail, and can be long.
+pub(crate) fn logged(tool: &str, arguments: Option<&JsonObject>) -> String {
     use serde_json::Value;
-    /// `value`, the argument `key` or in it: whom a message is for and from kept (cut)
-    /// while `whom`, every other text as its length.
-    fn redacted(key: &str, value: &Value, whom: bool) -> Value {
-        // Whom a rule looks for is what the user's mail is about, not whom a message goes
-        // to: its `from` and `to` are words like the rest, and so is anything nested in
-        // it, valid or not (it is logged before it is checked).
-        let whom = whom && key != "criteria";
+    /// `value` with its text as its length, but for the text at the paths `kept`, which
+    /// start at `value`. Logged before it is checked: a shape no tool takes keeps
+    /// nothing more.
+    fn redacted(value: &Value, kept: &[&[&str]]) -> Value {
         match value {
-            Value::String(text) if whom && matches!(key, "from" | "to" | "cc" | "bcc" | "name") => {
-                capped(text).into()
-            }
+            Value::String(text) if kept.iter().any(|path| path.is_empty()) => capped(text).into(),
             Value::String(text) => format!("<{} chars>", text.chars().count()).into(),
             Value::Object(object) => Value::Object(
-                object
-                    .iter()
-                    .map(|(key, value)| (key.clone(), redacted(key, value, whom)))
+                (object.iter())
+                    .map(|(key, value)| {
+                        let below: Vec<&[&str]> = (kept.iter())
+                            .filter_map(|path| path.strip_prefix(&[key.as_str()]))
+                            .collect();
+                        (key.clone(), redacted(value, &below))
+                    })
                     .collect(),
             ),
-            // Its items are what the key names.
-            Value::Array(list) => (list.iter())
-                .map(|value| redacted(key, value, whom))
-                .collect(),
+            Value::Array(list) => list.iter().map(|value| redacted(value, kept)).collect(),
             other => other.clone(),
         }
     }
-    let logged: JsonObject = arguments
-        .into_iter()
-        .flatten()
-        // A `name` of its own is a rule's, often whom it looks for ("Mail from …"); a
-        // file's is in `attachments`.
-        .map(|(key, value)| (key.clone(), redacted(key, value, key != "name")))
-        .collect();
-    Value::Object(logged).to_string()
+    match arguments {
+        Some(arguments) => redacted(&Value::Object(arguments.clone()), kept(tool)).to_string(),
+        None => "{}".into(),
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -364,7 +467,7 @@ impl ServerHandler for Mail {
         }
         if let Err(e) = self.limits.call(&token.name, Instant::now()) {
             // For the agent to read and wait, as with any tool's failure.
-            return Ok(CallToolResult::error(over_limit(e).into_contents()).into());
+            return Ok(over_limit(e).into_result().into());
         }
         let scope = self
             .scope(&token)
@@ -374,7 +477,7 @@ impl ServerHandler for Mail {
             .tool_router
             .get(&tool)
             .is_some_and(|t| t.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true));
-        let arguments = changes.then(|| logged(request.arguments.as_ref()));
+        let arguments = changes.then(|| logged(&tool, request.arguments.as_ref()));
         let mail = Mail {
             scope,
             caller: token.name.clone(),

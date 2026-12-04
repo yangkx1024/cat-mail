@@ -401,7 +401,7 @@ fn what_a_draft_says_is_left_out_of_the_log() {
         "to": ["bob@example.com"],
         "attachments": [{"name": "a.txt", "base64": "aGk="}],
     });
-    let logged = crate::tools::logged(arguments.as_object());
+    let logged = crate::tools::logged("create_draft", arguments.as_object());
     let logged: Value = serde_json::from_str(&logged).unwrap();
     assert_eq!(
         logged,
@@ -413,13 +413,62 @@ fn what_a_draft_says_is_left_out_of_the_log() {
             "attachments": [{"name": "a.txt", "base64": "<4 chars>"}],
         })
     );
+    // The file of `attach` is the call's own arguments.
+    let arguments = json!({"draft": 1, "name": "a.txt", "base64": "aGk="});
+    let logged = crate::tools::logged("attach", arguments.as_object());
+    let logged: Value = serde_json::from_str(&logged).unwrap();
+    assert_eq!(
+        logged,
+        json!({"draft": 1, "name": "a.txt", "base64": "<4 chars>"})
+    );
+}
+
+/// What is kept is where a tool takes it, not what its key is called: a `to` or a `name`
+/// anywhere else is text like the rest, and so is any in a tool that keeps none.
+#[test]
+fn a_recipient_s_key_elsewhere_is_left_out_of_the_log() {
+    let arguments = json!({
+        "to": ["bob@example.com"],
+        "name": "carol@example.com",
+        "text": {"to": "dan@example.com", "name": "erin@example.com"},
+        "attachments": [{
+            "name": "a.txt",
+            "to": "frank@example.com",
+            "attachments": [{"name": "grace@example.com"}],
+        }],
+        "contacts": [{"name": "heidi@example.com", "from": ["ivan@example.com"]}],
+        "from": {"from": "judy@example.com"},
+    });
+    let logged = crate::tools::logged("create_draft", arguments.as_object());
+    let logged: Value = serde_json::from_str(&logged).unwrap();
+    assert_eq!(
+        logged,
+        json!({
+            "to": ["bob@example.com"],
+            "name": "<17 chars>",
+            "text": {"to": "<15 chars>", "name": "<16 chars>"},
+            "attachments": [{
+                "name": "a.txt",
+                "to": "<17 chars>",
+                "attachments": [{"name": "<17 chars>"}],
+            }],
+            "contacts": [{"name": "<17 chars>", "from": ["<16 chars>"]}],
+            "from": {"from": "<16 chars>"},
+        })
+    );
+    for tool in ["mark", "draft_rule", "a tool yet to come"] {
+        let logged = crate::tools::logged(tool, arguments.as_object());
+        assert!(!logged.contains("example.com"), "{tool}: {logged}");
+        assert!(!logged.contains("a.txt"), "{tool}: {logged}");
+    }
+    assert_eq!(crate::tools::logged("mark", None), "{}");
 }
 
 #[test]
 fn what_the_log_keeps_of_an_agent_s_text_is_cut_short() {
     let long = "é".repeat(5000);
     let arguments = json!({"to": [long], "attachments": [{"name": "a\nb"}]});
-    let logged = crate::tools::logged(arguments.as_object());
+    let logged = crate::tools::logged("create_draft", arguments.as_object());
     assert!(!logged.contains('\n'), "{logged}");
     let logged: Value = serde_json::from_str(&logged).unwrap();
     assert_eq!(logged["to"][0], format!("{}…", "é".repeat(200)));
