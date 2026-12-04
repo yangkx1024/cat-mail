@@ -23,12 +23,12 @@ use crate::form::{confirm_then, error, menu_field, submit, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell;
 use crate::shell::Window;
-use crate::shell::i18n::{self, Label};
+use crate::shell::i18n;
 use crate::shell::tasks::off_thread;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
-use super::{help, prefs, section_title, toggle};
+use super::{help, part, prefs, section_title, toggle};
 
 /// A token just made, its name and what it is: shown this once.
 type Made = Signal<Option<(String, String)>>;
@@ -46,17 +46,6 @@ pub fn agents(w: Window) -> impl IntoElement {
             }),
         )
         .child(part(i18n::key("settings.agents.connect")).child(connecting(w, made)))
-}
-
-/// A part of the section, with its heading: set apart by the space above it, more than
-/// what is inside a part has between its rows.
-fn part(heading: impl Label) -> View {
-    view().gap(px(12.0)).pt(px(8.0)).child(
-        text(heading.into_label())
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(move || theme().foreground),
-    )
 }
 
 fn server(w: Window) -> impl IntoElement {

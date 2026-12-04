@@ -6,11 +6,12 @@ use catmail_frontend::mailbox::commands;
 use catmail_frontend::mailbox::rules::{self as model, RuleForm};
 use nsh_core::prelude::untracked;
 
-use crate::accounts::with_accounts;
+use crate::accounts::first_account;
 use crate::form;
 use crate::mailbox::listing::{self, SearchText};
 use crate::shell::Window;
-use crate::windows::rules::{Blocked, Request, dialog};
+use crate::windows::rules::Blocked;
+use crate::windows::rules::dialog::{self, Request};
 
 /// A new rule for mail like the selected message: from its sender, in its account.
 pub fn filter_like_selected(w: Window) {
@@ -26,8 +27,7 @@ pub fn filter_like_selected(w: Window) {
 /// the others.
 pub fn from_search(w: Window) {
     let typed = w.local::<SearchText>().with_untracked(|t| t.0.clone());
-    let account = with_accounts(w, |a| a.first().map(|e| e.account.id));
-    if let Some(account) = account {
+    if let Some(account) = first_account(w) {
         dialog::open(w, Request::new(account, RuleForm::from_search(&typed)));
     }
 }

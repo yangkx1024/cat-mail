@@ -11,13 +11,12 @@ use std::rc::Rc;
 
 use catmail_core::{BlockedSender, Event, Rule, RuleId};
 use catmail_frontend::mailbox::rules::Proposals;
+use dialog::Request;
 
 use crate::engine::client;
 use crate::shell::Window;
 use crate::shell::i18n;
 use crate::toast::{Level, notify_offering, report};
-
-pub use dialog::Request;
 
 /// The rules of every account: the active ones in the order they run, then the drafts.
 #[derive(Clone, Default)]
@@ -96,12 +95,26 @@ fn load_blocked(w: Window) {
     let read = reads.blocked.get() + 1;
     reads.blocked.set(read);
     w.spawn(async move {
-        match client().blocked_senders().await {
-            Ok(blocked) if reads.blocked.get() == read => {
-                w.local::<Blocked>().set(Blocked(blocked));
-            }
-            Ok(_) => {}
-            Err(e) => report(w, i18n::key("error.read_rules"), e),
+        let blocked = match client().blocked_senders().await {
+            Ok(blocked) => blocked,
+            Err(e) => return report(w, i18n::key("error.read_rules"), e),
+        };
+        if reads.blocked.get() == read {
+            w.local::<Blocked>().set(Blocked(blocked));
+        }
+    });
+}
+
+/// Makes a change to the rules, saying under `failure` if it couldn't be made: the
+/// engine's event shows one that was.
+pub fn attempt<T>(
+    w: Window,
+    failure: &'static str,
+    change: impl Future<Output = catmail_core::Result<T>> + 'static,
+) {
+    w.spawn(async move {
+        if let Err(e) = change.await {
+            report(w, i18n::key(failure), e);
         }
     });
 }

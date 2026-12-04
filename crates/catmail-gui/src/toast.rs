@@ -55,8 +55,11 @@ struct Note {
 /// What it shows: a toast's note never changes.
 impl PartialEq for Note {
     fn eq(&self, other: &Self) -> bool {
-        let label = |note: &Self| note.offer.as_ref().map(|o| o.label.clone());
-        (self.level, &self.text, label(self)) == (other.level, &other.text, label(other))
+        fn shown(note: &Note) -> (Level, &str, Option<&str>) {
+            let label = note.offer.as_ref().map(|o| o.label.as_str());
+            (note.level, &note.text, label)
+        }
+        shown(self) == shown(other)
     }
 }
 

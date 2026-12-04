@@ -214,19 +214,38 @@ fn help(text_: impl Label) -> Text {
         .text_color(move || theme().muted_foreground)
 }
 
-fn toggle(
-    label: impl Label,
+/// A part of a section, with its heading: set apart by the space above it, more than
+/// what is inside a part has between its rows.
+fn part(heading: impl Label) -> View {
+    view().gap(px(12.0)).pt(px(8.0)).child(
+        text(heading.into_label())
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || theme().foreground),
+    )
+}
+
+/// The switch every setting that is on or off has.
+fn switch_(
     checked: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(bool) + 'static,
 ) -> SwitchElement {
     switch()
         .checked(checked)
         .on_change(move |on: &bool| change(*on))
+        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
+        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
+}
+
+fn toggle(
+    label: impl Label,
+    checked: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> SwitchElement {
+    switch_(checked, change)
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
-        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
         .child(
             text(label.into_label())
                 .text_sm()
@@ -242,12 +261,7 @@ fn bare_toggle(
     change: impl Fn(bool) + 'static,
 ) -> SwitchElement {
     let name = name.into_label();
-    switch()
-        .checked(checked)
-        .on_change(move |on: &bool| change(*on))
-        .accessibility_label(move || Some(SharedString::from(name())))
-        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
-        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
+    switch_(checked, change).accessibility_label(move || Some(SharedString::from(name())))
 }
 
 /// Language, opening at login, keeping running once its windows are closed, and telling

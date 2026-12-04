@@ -17,14 +17,14 @@ use nsh_base::{checkbox, theme};
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::accounts::{Accounts, with_account, with_accounts};
+use crate::accounts::{with_account, with_accounts, with_entry};
 use crate::engine::client;
 use crate::form::{self, error, form_button, menu_field, modal, submit, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::i18n::{self, Label};
 use crate::toast::{Level, notify, report};
-use crate::windows::rules::Rules;
+use crate::windows::rules::{Rules, attempt};
 
 /// How many of the messages the conditions take are shown, the newest.
 const SHOWN: u32 = 3;
@@ -168,23 +168,22 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
         form,
         changed,
     } = request;
-    let review = match &kind {
-        Kind::Review { review, .. } => Some(review.clone()),
-        _ => None,
-    };
-    let draft = match kind {
-        Kind::Review { id, .. } => Some(id),
-        _ => None,
+    let (title_key, ok_key, review, draft) = match &kind {
+        Kind::New => ("rule.title.new", "common.save", None, None),
+        Kind::Edit(_) => ("rule.title.edit", "common.save", None, None),
+        Kind::Review { id, review, .. } => (
+            "rule.title.review",
+            "rule.review.apply",
+            Some(review.clone()),
+            Some(*id),
+        ),
     };
     let new = matches!(kind, Kind::New);
     let account = signal(account);
     let form = signal(form);
     let offers = computed(move || {
-        let id = account.get();
-        w.local::<Accounts>().with(|a| {
-            AccountEntry::find(a.list(), id)
-                .map(Offers::of)
-                .unwrap_or_default()
+        with_entry(w, account.get(), |entry| {
+            entry.map(Offers::of).unwrap_or_default()
         })
     });
     let preview = preview_of(account, form);
@@ -205,9 +204,8 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             let apply = apply.get_untracked() && untracked(matched);
             let kind = kind.clone();
             let request = spec.map(|spec| {
-                let saving: futures_util::future::LocalBoxFuture<'static, _> =
-                    Box::pin(save(kind, id, spec, apply));
-                saving
+                Box::pin(save(kind, id, spec, apply))
+                    as futures_util::future::LocalBoxFuture<'static, _>
             });
             submit(w, submission, request, move |saved| saved_(w, saved));
         }
@@ -220,26 +218,30 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
     let discard = move || {
         let Some(id) = draft else { return };
         close(w);
-        w.spawn(async move {
-            if let Err(e) = client().delete_rule(id).await {
-                report(w, i18n::key("error.delete_rule"), e);
-            }
+        attempt(w, "error.delete_rule", async move {
+            client().delete_rule(id).await
         });
     };
 
+    // A field's input, holding what the form has for it.
+    let input = move |field: Field| {
+        text_input()
+            .label(i18n::live(field.label()))
+            .default_value(form.with_untracked(|f| f.text(field).to_owned()))
+            .on_change(move |text: &str| form.update(|f| f.type_in(field, text.to_owned())))
+    };
+    // A new rule starts at its first condition; only the name may be left out.
+    let empty = form.with_untracked(|f| f.text(Field::From).is_empty());
     let text_row = {
         let review = review.clone();
-        move |field: Field, optional: bool, focus: bool| {
+        move |field: Field| {
             let was = review.as_ref().and_then(|r| r.was(field));
-            let input = text_input()
-                .label(i18n::live(field.label()))
-                .default_value(form.with_untracked(|f| f.text(field).to_owned()))
-                .placeholder(move || match optional {
-                    true => i18n::t("common.optional"),
-                    false => String::new(),
+            let input = input(field)
+                .placeholder(move || match field {
+                    Field::Name => i18n::t("common.optional"),
+                    _ => String::new(),
                 })
-                .auto_focus(focus)
-                .on_change(move |text: &str| form.update(|f| f.type_in(field, text.to_owned())));
+                .auto_focus(field == Field::From && empty);
             row(
                 field.label(),
                 view()
@@ -250,16 +252,8 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             )
         }
     };
-    let empty = form.with_untracked(|f| f.text(Field::From).is_empty());
     let sizes = {
-        let size = |field: Field| {
-            text_input()
-                .w(px(96.0))
-                .label(i18n::live(field.label()))
-                .placeholder("5 MB")
-                .default_value(form.with_untracked(|f| f.text(field).to_owned()))
-                .on_change(move |text: &str| form.update(|f| f.type_in(field, text.to_owned())))
-        };
+        let size = |field: Field| input(field).w(px(96.0)).placeholder("5 MB");
         row(
             Field::LargerThan.label(),
             view()
@@ -271,47 +265,43 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
                 .child(size(Field::SmallerThan)),
         )
     };
-    let attachment = {
-        let changes = review.as_ref().is_some_and(|r| r.changes_attachment());
-        check(
-            i18n::key("rule.field.has_attachment"),
-            move || form.with(|f| f.checked(Check::HasAttachment)),
-            || true,
-            move || tone(changes, false),
-            move |on| {
-                offers.with_untracked(|o| form.update(|f| f.check(Check::HasAttachment, on, o)))
-            },
-        )
+    // A box of the form; in a review, one the draft changes or that takes mail away.
+    let boxed = {
+        let review = review.clone();
+        move |which: Check, label: i18n::Text| {
+            let changes = review.as_ref().is_some_and(|r| r.changes(which));
+            let warns = review.is_some() && matches!(which, Check::Does(a) if a.takes_away());
+            let on = move || form.with(|f| f.checked(which));
+            check(
+                label,
+                on,
+                move || match which {
+                    Check::Does(action) => offers.with(|o| o.has(action)),
+                    Check::HasAttachment => true,
+                },
+                move || tone(changes, warns && on()),
+                move |on| offers.with_untracked(|o| form.update(|f| f.check(which, on, o))),
+            )
+        }
     };
-    let actions = Action::ALL.map(|action| {
-        let changes = review.as_ref().is_some_and(|r| r.changes(action));
-        let warns = review.is_some() && action.takes_away();
-        let on = move || form.with(|f| f.checked(Check::Does(action)));
-        check(
-            action.label(),
-            on,
-            move || offers.with(|o| o.has(action)),
-            move || tone(changes, warns && on()),
-            move |on| {
-                offers.with_untracked(|o| form.update(|f| f.check(Check::Does(action), on, o)));
-            },
-        )
-        .into_element()
-    });
+    let attachment = boxed(Check::HasAttachment, i18n::key("rule.field.has_attachment"));
+    let actions =
+        Action::ALL.map(|action| boxed(Check::Does(action), action.label()).into_element());
     let folder = {
         let changes = review.as_ref().is_some_and(|r| r.changes_folder());
+        let folder_label = move || offers.with(|o| i18n::text(&o.folder_label()));
         view()
             .flex_row()
             .items_center()
             .gap(px(12.0))
             .child(
-                text(move || offers.with(|o| i18n::text(&o.folder_label())))
+                text(folder_label)
                     .text_sm()
                     .text_color(move || tone(changes, false)),
             )
             .child(
                 menu_field(
-                    move || offers.with(|o| i18n::text(&o.folder_label())),
+                    folder_label,
                     move || {
                         let chosen = form.with(RuleForm::moves_to);
                         offers.with(|o| i18n::text(&o.folder_name(chosen)))
@@ -320,15 +310,6 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
                 )
                 .w(px(220.0)),
             )
-    };
-    let title_key = match (new, review.is_some()) {
-        (true, _) => "rule.title.new",
-        (false, true) => "rule.title.review",
-        (false, false) => "rule.title.edit",
-    };
-    let ok_key = match review {
-        Some(_) => "rule.review.apply",
-        None => "common.save",
     };
     let heading = review.as_ref().map(|r| r.heading());
     modal(
@@ -344,14 +325,14 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             .child(
                 view()
                     .gap(px(8.0))
-                    .child(text_row(Field::From, false, empty))
-                    .child(text_row(Field::To, false, false))
-                    .child(text_row(Field::Subject, false, false))
-                    .child(text_row(Field::HasWords, false, false))
-                    .child(text_row(Field::NotWords, false, false))
+                    .child(text_row(Field::From))
+                    .child(text_row(Field::To))
+                    .child(text_row(Field::Subject))
+                    .child(text_row(Field::HasWords))
+                    .child(text_row(Field::NotWords))
                     .child(sizes)
                     .child(row(String::new(), attachment))
-                    .child(text_row(Field::Name, true, false)),
+                    .child(text_row(Field::Name)),
             )
             .child(divider())
             .child(
@@ -488,11 +469,8 @@ fn account_row(
     new: bool,
 ) -> impl IntoElement {
     let email = move || {
-        let id = account.get();
-        w.local::<Accounts>().with(|a| {
-            AccountEntry::find(a.list(), id)
-                .map(|e| e.account.email.clone())
-                .unwrap_or_default()
+        with_entry(w, account.get(), |entry| {
+            entry.map(|e| e.account.email.clone()).unwrap_or_default()
         })
     };
     let several = with_accounts(w, |a| a.len() > 1);

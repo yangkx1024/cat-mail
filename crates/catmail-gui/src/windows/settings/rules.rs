@@ -4,16 +4,17 @@
 //! again as the engine says they changed; their wording is `catmail_frontend::mailbox::rules`'; a
 //! rule opens in `crate::windows::rules::dialog`.
 
+use std::rc::Rc;
+
 use catmail_core::{AccountId, BlockedSender, Rule, RuleId};
 use catmail_frontend::format;
 use catmail_frontend::login::Submission;
-use catmail_frontend::mailbox::AccountEntry;
 use catmail_frontend::mailbox::rules::{self, RuleForm};
 use nsh_base::theme;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::accounts::{Accounts, with_accounts};
+use crate::accounts::{Accounts, first_account, with_entry};
 use crate::buttons::{Size, icon_button, labelled_button, menu_button, text_button};
 use crate::clock::clock;
 use crate::engine::client;
@@ -22,21 +23,18 @@ use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::i18n::{self, Label};
 use crate::shell::theme::SelectableText as _;
-use crate::toast::report;
 use crate::windows::rules::dialog::{self as rule, Request};
-use crate::windows::rules::{Blocked, Rules, review, unblock};
+use crate::windows::rules::{Blocked, Rules, attempt, review, unblock};
 
-use super::{bare_toggle, help, section_title};
+use super::{bare_toggle, help, part, section_title};
 
 pub fn rules(w: Window) -> impl IntoElement {
     let listed = w.local::<Rules>();
-    let drafts = move || -> Vec<Rule> {
-        listed.with(|r| rules::split(&r.0).1.into_iter().cloned().collect())
-    };
+    let drafts = move || -> Vec<Rule> { listed.with(|r| rules::drafts(&r.0).cloned().collect()) };
     let any_drafts = move || listed.with(|r| rules::waiting(&r.0) > 0);
     // The accounts that have rules, in the sidebar's order.
     let accounts = move || -> Vec<AccountId> {
-        let have = |id| listed.with(|r| rules::split(&r.0).0.iter().any(|r| r.account_id == id));
+        let have = |id| listed.with(|r| rules::active(&r.0).any(|r| r.account_id == id));
         w.local::<Accounts>().with(|a| {
             let ids = a.list().iter().map(|e| e.account.id);
             ids.filter(|&id| have(id)).collect()
@@ -63,30 +61,12 @@ pub fn rules(w: Window) -> impl IntoElement {
             true,
             move || crate::accounts::has_accounts(w),
             move || {
-                let first = with_accounts(w, |a| a.first().map(|e| e.account.id));
-                if let Some(account) = first {
+                if let Some(account) = first_account(w) {
                     rule::open(w, Request::new(account, RuleForm::default()));
                 }
             },
         )))
         .child(part(i18n::key("settings.rules.blocked")).child(blocked(w)))
-}
-
-/// A part of the section, with its heading.
-fn part(heading: impl Label) -> View {
-    view().gap(px(8.0)).pt(px(8.0)).child(
-        text(heading.into_label())
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .selectable_text()
-            .text_color(move || theme().foreground),
-    )
-}
-
-/// `f` with the rule's account, as the window has it.
-fn with_entry<T>(w: Window, account: AccountId, f: impl FnOnce(Option<&AccountEntry>) -> T) -> T {
-    w.local::<Accounts>()
-        .with(|a| f(AccountEntry::find(a.list(), account)))
 }
 
 /// A row's two lines: what it is, over what is said of it.
@@ -133,8 +113,7 @@ fn account_rules(w: Window, account: AccountId) -> impl IntoElement {
     let listed = w.local::<Rules>();
     let own = move || -> Vec<Rule> {
         listed.with(|r| {
-            let (active, _) = rules::split(&r.0);
-            let own = active.into_iter().filter(|r| r.account_id == account);
+            let own = rules::active(&r.0).filter(|r| r.account_id == account);
             own.cloned().collect()
         })
     };
@@ -150,28 +129,23 @@ fn rule_row(w: Window, rule: &Rule) -> AnyElement {
     let id = rule.id;
     let enabled = rule.enabled;
     let title = i18n::text_now(&rules::title(rule));
+    // The row's closures share the rule.
+    let rule = Rc::new(rule.clone());
+    let of = |f: fn(Window, &Rule)| {
+        let rule = rule.clone();
+        move || f(w, &rule)
+    };
+    let (edit, more) = (of(|w, rule| rule::open(w, Request::edit(rule))), of(more));
     let broken = {
         let rule = rule.clone();
-        move || with_entry(w, rule.account_id, |entry| rules::cant_run(&rule, entry))
+        computed(move || with_entry(w, rule.account_id, |entry| rules::cant_run(&rule, entry)))
     };
-    let line = {
-        let rule = rule.clone();
-        move || {
-            let last_hit = format::date(rule.last_hit_at, &clock(w));
-            with_entry(w, rule.account_id, |entry| {
-                i18n::text(&rules::rule_line(&rule, entry, last_hit))
-            })
-        }
+    let line = move || {
+        let last_hit = format::date(rule.last_hit_at, &clock(w));
+        with_entry(w, rule.account_id, |entry| {
+            i18n::text(&rules::rule_line(&rule, entry, last_hit))
+        })
     };
-    let edit = {
-        let rule = rule.clone();
-        move || rule::open(w, Request::edit(&rule))
-    };
-    let more = {
-        let rule = rule.clone();
-        move || more(w, &rule)
-    };
-    let broken_ = broken.clone();
     view()
         .flex_row()
         .items_center()
@@ -179,13 +153,13 @@ fn rule_row(w: Window, rule: &Rule) -> AnyElement {
         .py(px(6.0))
         .child(
             icon(
-                move || match broken() {
+                move || match broken.get() {
                     true => Icon::ExclamationTriangle,
                     false => Icon::Funnel,
                 },
                 16.0,
             )
-            .text_color(move || match broken_() {
+            .text_color(move || match broken.get() {
                 true => theme().destructive,
                 false => theme().muted_foreground,
             }),
@@ -200,7 +174,10 @@ fn rule_row(w: Window, rule: &Rule) -> AnyElement {
         .child(bare_toggle(
             i18n::key("settings.rules.enabled").arg("rule", &title),
             move || enabled,
-            move |on| set_enabled(w, id, on),
+            move |on| {
+                let change = async move { client().set_rule_enabled(id, on).await };
+                attempt(w, "error.change_rule", change);
+            },
         ))
         .child(menu_button(
             i18n::key("settings.rules.more").arg("rule", &title),
@@ -223,7 +200,8 @@ fn more(w: Window, rule: &Rule) {
             .disabled(order.is_none())
             .on_select(move || {
                 if let Some(order) = order.clone() {
-                    reorder(w, account, order);
+                    let change = async move { client().reorder_rules(account, order).await };
+                    attempt(w, "error.change_rule", change);
                 }
             })
     };
@@ -232,34 +210,14 @@ fn more(w: Window, rule: &Rule) {
         move_("settings.rules.move_down", order(false)),
         MenuItem::separator(),
         MenuItem::new(i18n::t_now("common.delete")).on_select(move || {
-            confirm_then(w, confirm.clone(), move || delete(w, id));
+            confirm_then(w, confirm.clone(), move || {
+                attempt(w, "error.delete_rule", async move {
+                    client().delete_rule(id).await
+                });
+            });
         }),
     ];
     drop(popup_menu(items));
-}
-
-fn set_enabled(w: Window, id: RuleId, on: bool) {
-    w.spawn(async move {
-        if let Err(e) = client().set_rule_enabled(id, on).await {
-            report(w, i18n::key("error.change_rule"), e);
-        }
-    });
-}
-
-fn reorder(w: Window, account: AccountId, order: Vec<RuleId>) {
-    w.spawn(async move {
-        if let Err(e) = client().reorder_rules(account, order).await {
-            report(w, i18n::key("error.change_rule"), e);
-        }
-    });
-}
-
-fn delete(w: Window, id: RuleId) {
-    w.spawn(async move {
-        if let Err(e) = client().delete_rule(id).await {
-            report(w, i18n::key("error.delete_rule"), e);
-        }
-    });
 }
 
 /// The senders blocked, and the field that blocks another: an address, or `@` and a
@@ -274,11 +232,9 @@ fn blocked(w: Window) -> impl IntoElement {
         if address.is_empty() {
             return;
         }
-        let request: futures_util::future::LocalBoxFuture<'static, _> =
-            Box::pin(async move { client().block_address(address).await });
-        submit(w, submission, Ok(request), move |_| {
-            typed.set(String::new())
-        });
+        let request = Box::pin(async move { client().block_address(address).await });
+        let request = Ok(request as futures_util::future::LocalBoxFuture<'static, _>);
+        submit(w, submission, request, move |_| typed.set(String::new()));
     };
     view()
         .gap(px(8.0))

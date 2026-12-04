@@ -73,7 +73,7 @@ impl Action {
 }
 
 /// A condition of a rule that is typed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Name,
     From,
@@ -360,7 +360,7 @@ impl Offers {
     }
 }
 
-pub fn problem_text(problem: RuleProblem) -> Text {
+fn problem_text(problem: RuleProblem) -> Text {
     Text::key(match problem {
         RuleProblem::NoCriteria => "rule.problem.no_criteria",
         RuleProblem::NoWords => "rule.problem.no_words",
@@ -436,9 +436,12 @@ pub fn criteria_line(criteria: &RuleCriteria) -> Text {
 
 /// What the rule does in a line, the folder by its name in the account: `Skip the
 /// Inbox, Mark as read`.
-pub fn actions_line(actions: &RuleActions, entry: Option<&AccountEntry>) -> Text {
-    let offers = entry.map(Offers::of).unwrap_or_default();
-    let folder = actions.folder.map(|id| offers.folder_line(id));
+fn actions_line(actions: &RuleActions, entry: Option<&AccountEntry>) -> Text {
+    // The account's folders are read only for a rule that names one.
+    let folder = actions.folder.map(|id| {
+        let offers = entry.map(Offers::of).unwrap_or_default();
+        offers.folder_line(id)
+    });
     let on = Action::ALL
         .into_iter()
         .filter(|action| action.of(actions))
@@ -457,7 +460,7 @@ pub fn title(rule: &Rule) -> Text {
 /// Under a rule's title: what it does and when it last took a message (`last_hit`, the
 /// time as shown), or that it can't run in its account as it is.
 pub fn rule_line(rule: &Rule, entry: Option<&AccountEntry>, last_hit: Option<Text>) -> Text {
-    if !entry.is_some_and(|e| e.folders.can_run(rule)) {
+    if cant_run(rule, entry) {
         return Text::key("settings.rules.cant_run");
     }
     let actions = actions_line(&rule.spec.actions, entry);
@@ -487,20 +490,22 @@ fn proposer(rule: &Rule) -> &str {
     rule.proposed_by.as_deref().unwrap_or_default()
 }
 
-/// The active rules, in the order they run, and the drafts waiting for the user.
-pub fn split(rules: &[Rule]) -> (Vec<&Rule>, Vec<&Rule>) {
-    rules.iter().partition(|r| r.state == RuleState::Active)
+/// The active rules, in the order they run.
+pub fn active(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
+    rules.iter().filter(|r| r.state == RuleState::Active)
+}
+
+/// The drafts waiting for the user.
+pub fn drafts(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
+    rules.iter().filter(|r| r.state == RuleState::Draft)
 }
 
 /// The account's active rules with `rule` one place earlier (`up`) or later, for
 /// `reorder_rules`; `None` if it is at that end already.
 pub fn moved(rules: &[Rule], rule: RuleId, up: bool) -> Option<Vec<RuleId>> {
     let account = rules.iter().find(|r| r.id == rule)?.account_id;
-    let mut order: Vec<RuleId> = rules
-        .iter()
-        .filter(|r| r.account_id == account && r.state == RuleState::Active)
-        .map(|r| r.id)
-        .collect();
+    let own = active(rules).filter(|r| r.account_id == account);
+    let mut order: Vec<RuleId> = own.map(|r| r.id).collect();
     let at = order.iter().position(|&id| id == rule)?;
     let to = match up {
         true => at.checked_sub(1)?,
@@ -550,15 +555,11 @@ impl Review {
         })
     }
 
-    /// Whether the draft turns `action` on or off in the rule it replaces.
-    pub fn changes(&self, action: Action) -> bool {
-        let old = self.replaces.as_ref().map(|r| &r.spec.actions);
-        old.is_some_and(|old| action.of(old) != action.of(&self.proposed.actions))
-    }
-
-    pub fn changes_attachment(&self) -> bool {
-        let old = self.replaces.as_ref().map(|r| &r.spec.criteria);
-        old.is_some_and(|old| old.has_attachment != self.proposed.criteria.has_attachment)
+    /// Whether the draft checks or clears `check` in the rule it replaces.
+    pub fn changes(&self, check: Check) -> bool {
+        let checked = |spec| RuleForm::of(spec).checked(check);
+        let old = self.replaces.as_ref().map(|r| &r.spec);
+        old.is_some_and(|old| checked(old) != checked(&self.proposed))
     }
 
     pub fn changes_folder(&self) -> bool {
@@ -640,10 +641,9 @@ impl Proposals {
     /// The rules were read: what to say of each draft that is new since the last read.
     /// Not its name: see [`draft_line`].
     pub fn news(&mut self, rules: &[Rule]) -> Vec<(RuleId, Text)> {
-        let drafts = || rules.iter().filter(|r| r.state == RuleState::Draft);
-        let now: HashSet<RuleId> = drafts().map(|r| r.id).collect();
+        let now: HashSet<RuleId> = drafts(rules).map(|r| r.id).collect();
         let news = match &self.known {
-            Some(known) => drafts()
+            Some(known) => drafts(rules)
                 .filter(|r| !known.contains(&r.id))
                 .map(|r| {
                     let said = Text::key("rule.review.toast").arg("by", proposer(r));
@@ -659,7 +659,7 @@ impl Proposals {
 
 /// How many drafts wait for the user.
 pub fn waiting(rules: &[Rule]) -> usize {
-    rules.iter().filter(|r| r.state == RuleState::Draft).count()
+    drafts(rules).count()
 }
 
 #[cfg(test)]
@@ -906,8 +906,8 @@ mod tests {
         assert_eq!(moved(&rules, RuleId(5), false), None);
         assert_eq!(moved(&rules, RuleId(2), false), None);
         assert_eq!(moved(&rules, RuleId(9), true), None);
-        let (active, drafts) = split(&rules);
-        assert_eq!((active.len(), drafts.len(), waiting(&rules)), (4, 1, 1));
+        let listed = (active(&rules).count(), drafts(&rules).count());
+        assert_eq!((listed, waiting(&rules)), ((4, 1), 1));
     }
 
     #[test]
@@ -939,9 +939,10 @@ mod tests {
             Some("[rule.review.was_empty]")
         );
         assert_eq!(review.was(Field::To), None);
-        assert!(review.changes(Action::Archive) && review.changes(Action::Trash));
-        assert!(!review.changes(Action::MarkRead));
-        assert!(!review.changes_attachment() && !review.changes_folder());
+        let changes = |action| review.changes(Check::Does(action));
+        assert!(changes(Action::Archive) && changes(Action::Trash));
+        assert!(!changes(Action::MarkRead));
+        assert!(!review.changes(Check::HasAttachment) && !review.changes_folder());
         // Applied as proposed, or as the user changed it.
         assert_eq!(review.edited(new.clone()), None);
         let mut edited = new;
@@ -953,7 +954,7 @@ mod tests {
         let review = Review::of(&fresh, &rules);
         assert_eq!(review.heading().sketch(), "[rule.review.proposed]");
         assert_eq!(review.was(Field::From), None);
-        assert!(!review.changes(Action::Trash));
+        assert!(!review.changes(Check::Does(Action::Trash)));
     }
 
     #[test]

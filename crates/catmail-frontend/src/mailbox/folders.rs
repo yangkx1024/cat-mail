@@ -187,25 +187,25 @@ impl AccountFolders {
     }
 
     /// Why the account can't have this rule, if it can't ([`RuleSpec::check`]).
-    pub fn check_rule(&self, spec: &RuleSpec) -> Result<(), RuleProblem> {
+    pub(crate) fn check_rule(&self, spec: &RuleSpec) -> Result<(), RuleProblem> {
         spec.check(&self.folders)
     }
 
     /// Whether the account can do all the rule says now ([`Rule::doable`]): one that
     /// can't does nothing until it is edited.
-    pub fn can_run(&self, rule: &Rule) -> bool {
+    pub(crate) fn can_run(&self, rule: &Rule) -> bool {
         rule.doable(&self.folders).is_ok()
     }
 
     /// `actions` without those the account has no folder for ([`RuleActions::usable`]).
-    pub fn rule_actions(&self, actions: &RuleActions) -> RuleActions {
+    pub(crate) fn rule_actions(&self, actions: &RuleActions) -> RuleActions {
         actions.usable(&self.folders)
     }
 
     /// The folders a rule may move mail to, or on Gmail the labels it may add
     /// ([`rule_folders`]), by the name [`paths`](Self::paths) gives them, in sidebar
     /// order.
-    pub fn rule_targets(&self) -> Vec<(FolderId, Text)> {
+    pub(crate) fn rule_targets(&self) -> Vec<(FolderId, Text)> {
         let allowed: Vec<FolderId> = rule_folders(&self.folders).map(|f| f.id).collect();
         self.paths()
             .into_iter()

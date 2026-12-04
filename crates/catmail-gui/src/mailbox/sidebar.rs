@@ -297,10 +297,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                     Size::Bar,
                     move || settings::open(w),
                 ))
-                .child(when(
-                    move || drafts_waiting(w) > 0,
-                    move || drafts_button(w),
-                ))
+                .child(drafts_button(w))
                 // Only while there is a note: an empty one would still show its tooltip,
                 // empty, under the pointer.
                 .child(view().flex_1().child(when(
@@ -548,16 +545,18 @@ fn fold_label(open: bool, name: &str) -> String {
     i18n::tf(key, &[("name", &name)])
 }
 
-/// How many rules AI agents proposed wait for a review. Tracked.
-fn drafts_waiting(w: Window) -> usize {
-    w.local::<crate::windows::rules::Rules>()
-        .with(|r| catmail_frontend::mailbox::rules::waiting(&r.0))
+/// Beside the settings' button while drafts of rules AI agents proposed wait for a
+/// review: how many, opening Settings where they are.
+fn drafts_button(w: Window) -> impl IntoElement {
+    let waiting = computed(move || {
+        w.local::<crate::windows::rules::Rules>()
+            .with(|r| catmail_frontend::mailbox::rules::waiting(&r.0))
+    });
+    when(move || waiting.get() > 0, move || drafts_pill(w, waiting))
 }
 
-/// Beside the settings' button while drafts of rules wait: how many, opening Settings
-/// where they are.
-fn drafts_button(w: Window) -> impl IntoElement {
-    let name = move || i18n::tf("sidebar.rules_to_review", &[("count", &drafts_waiting(w))]);
+fn drafts_pill(w: Window, waiting: Memo<usize>) -> impl IntoElement {
+    let name = move || i18n::tf("sidebar.rules_to_review", &[("count", &waiting.get())]);
     view()
         .flex_row()
         .items_center()
@@ -572,7 +571,7 @@ fn drafts_button(w: Window) -> impl IntoElement {
         .on_press(move || settings::open_rules(w))
         .child(icon(|| Icon::Sparkles, 12.0).text_color(move || theme().primary_foreground))
         .child(
-            text(move || drafts_waiting(w).to_string())
+            text(move || waiting.get().to_string())
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().primary_foreground),
