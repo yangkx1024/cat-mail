@@ -68,7 +68,9 @@ impl MailClient {
     /// and how many. Conditions that take everything are refused. With `ask_servers` the
     /// server is asked about words in bodies not downloaded, every message it finds
     /// counting. Without an answer, words to have count only where stored, and a message
-    /// whose body isn't downloaded is never taken for lacking words not to have.
+    /// whose body isn't downloaded is never taken for lacking words not to have. Dropping
+    /// the future stops asking the servers after the command at hand, leaving the
+    /// connection to the next search, as with [`search_server`](Self::search_server).
     pub async fn preview_rule(
         &self,
         account: AccountId,
@@ -77,9 +79,18 @@ impl MailClient {
         ask_servers: bool,
     ) -> Result<RulePreview> {
         let engine = self.engine()?;
+        let abandoned = search::Abandoned::default();
+        let _abandon = abandoned.on_drop();
         self.shared
             .rt
-            .run(preview(engine, account, criteria, limit, ask_servers))
+            .run(preview(
+                engine,
+                account,
+                criteria,
+                limit,
+                ask_servers,
+                abandoned,
+            ))
             .await
     }
 
@@ -294,13 +305,15 @@ async fn activate(
 }
 
 /// The messages in the account's INBOX that `criteria` takes, newest first: the first
-/// `limit`, and how many there are, as [`MailClient::preview_rule`] says.
+/// `limit`, and how many there are, as [`MailClient::preview_rule`] says; the servers
+/// asked until `abandoned`.
 async fn preview(
     engine: Arc<Engine>,
     account: AccountId,
     criteria: RuleCriteria,
     limit: u32,
     ask_servers: bool,
+    abandoned: search::Abandoned,
 ) -> Result<RulePreview> {
     // As a rule would be refused for them: matching takes nothing then, which isn't
     // the answer.
@@ -308,7 +321,7 @@ async fn preview(
         .check()
         .map_err(|problem| Error::InvalidInput(problem.to_string()))?;
     known(&engine, account).await?;
-    let ids = in_inbox(&engine, account, criteria, ask_servers)
+    let ids = in_inbox(&engine, account, criteria, ask_servers, &abandoned)
         .await?
         .map_or_else(Vec::new, |(_, ids)| ids);
     let total = ids.len() as u32;
@@ -373,7 +386,8 @@ async fn apply_synced(
     let rule = get(engine.clone(), id).await?;
     let account = rule.account_id;
     let criteria = rule.spec.criteria.clone();
-    let Some((inbox, ids)) = in_inbox(&engine, account, criteria, true).await? else {
+    let never = search::Abandoned::default();
+    let Some((inbox, ids)) = in_inbox(&engine, account, criteria, true, &never).await? else {
         return Ok(RuleApplied {
             replayed_first,
             ..RuleApplied::default()
@@ -393,12 +407,14 @@ async fn apply_synced(
 }
 
 /// The account's INBOX and its messages that `criteria` takes, newest first; `None`
-/// without an INBOX.
+/// without an INBOX. With `ask_servers`, they are asked until `abandoned`: what was asked
+/// after it goes as if the server hadn't answered.
 async fn in_inbox(
     engine: &Arc<Engine>,
     account: AccountId,
     criteria: RuleCriteria,
     ask_servers: bool,
+    abandoned: &search::Abandoned,
 ) -> Result<Option<(FolderId, Vec<MessageId>)>> {
     let inbox = engine
         .read(move |db| db.folders().by_role(account, FolderRole::Inbox))
@@ -413,14 +429,17 @@ async fn in_inbox(
     if ask_servers {
         let has = SearchTerm::parse(&criteria.has_words);
         if !has.is_empty()
-            && let Some(searched) = search::for_rule(engine, account, inbox, &has, false).await?
+            && let Some(searched) =
+                search::for_rule(engine, account, inbox, &has, false, abandoned).await?
         {
             found.has = searched.found;
         }
         let mut covered: Option<HashSet<MessageId>> = None;
+        // A search for each word, one after another: abandoned, the next isn't asked.
         for term in SearchTerm::parse(&criteria.not_words) {
             let term = std::slice::from_ref(&term);
-            let Some(searched) = search::for_rule(engine, account, inbox, term, true).await? else {
+            let searched = search::for_rule(engine, account, inbox, term, true, abandoned);
+            let Some(searched) = searched.await? else {
                 covered = Some(HashSet::new());
                 break;
             };
