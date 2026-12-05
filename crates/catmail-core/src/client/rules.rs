@@ -141,13 +141,16 @@ impl MailClient {
     /// it first, if they did. With `apply_to_inbox` it is applied to the mail in INBOX it
     /// takes too ([`apply_rule`](Self::apply_rule)), INBOX synced before the draft is
     /// activated: a sync that fails leaves it a draft.
+    ///
+    /// An error is only for a draft left as it was (or gone): once it is active, applying
+    /// it is a step after, and how that went is the second value, failed or not.
     pub async fn activate_rule(
         &self,
         id: RuleId,
         revision: u32,
         edited: Option<RuleSpec>,
         apply_to_inbox: bool,
-    ) -> Result<(Rule, Option<RuleApplied>)> {
+    ) -> Result<(Rule, Option<Result<RuleApplied>>)> {
         let engine = self.engine()?;
         self.shared
             .rt
@@ -263,14 +266,14 @@ async fn discard_draft(engine: Arc<Engine>, id: RuleId, proposed_by: String) -> 
 }
 
 /// Activates a draft the user saw at `revision`, as they `edited` it if they did, then
-/// applies it to the mail in INBOX if asked.
+/// applies it to the mail in INBOX if asked: failing that doesn't undo the first.
 async fn activate(
     engine: Arc<Engine>,
     id: RuleId,
     revision: u32,
     edited: Option<RuleSpec>,
     apply_to_inbox: bool,
-) -> Result<(Rule, Option<RuleApplied>)> {
+) -> Result<(Rule, Option<Result<RuleApplied>>)> {
     let replayed_first = match apply_to_inbox {
         true => {
             let account = get(engine.clone(), id).await?.account_id;
@@ -283,7 +286,7 @@ async fn activate(
         .await?;
     let rule = changed(&engine, rule);
     let applied = match apply_to_inbox {
-        true => Some(apply_synced(engine, rule.id, replayed_first).await?),
+        true => Some(apply_synced(engine, rule.id, replayed_first).await),
         false => None,
     };
     Ok((rule, applied))

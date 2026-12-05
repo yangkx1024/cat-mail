@@ -616,7 +616,7 @@ async fn drafted_rules_wait_for_the_user() {
     assert!(matches!(stale, Err(Error::Conflict(_))));
     let (active, applied) = c.activate_rule(draft.id, 1, None, true).await.unwrap();
     assert_eq!(active.state, RuleState::Active);
-    assert!(applied.is_some());
+    assert!(matches!(applied, Some(Ok(_))), "{applied:?}");
     assert_eq!(
         env.messages("INBOX").await[0],
         ("news 1".into(), Flags::SEEN)
@@ -633,6 +633,50 @@ async fn drafted_rules_wait_for_the_user() {
 /// Mail moved back to INBOX (restored from Trash or Junk by another client, say) gets a
 /// new UID there but keeps the time it was delivered: rules and blocks, which ran when it
 /// arrived, don't run on it again. A copy delivered again is mail like any other.
+/// Applying a draft to the mail in INBOX comes after it is activated: failing that (the
+/// rule changed while it was matched) leaves it active, and says so apart from failing to
+/// activate it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_activated_but_not_applied_is_active() {
+    let mut state = rules_state();
+    state
+        .inbox()
+        .append(&mail("billing@acme.example", "Bill", "发票在附件里"), &[]);
+    let env = env(state).await;
+    env.sync().await;
+    let c = &env.client;
+    // Words not ASCII: the server is asked with a charset, as no sync asks it.
+    let spec = rule(|c| c.has_words = "发票".into(), |a| a.archive = true);
+    let draft = c
+        .draft_rule(env.account, spec.clone(), "agent".into(), None)
+        .await
+        .unwrap();
+    let start = env.fake.state().log.len();
+    let gate = env.fake.state().hold("UID SEARCH CHARSET");
+    let activating = tokio::spawn({
+        let client = c.clone();
+        async move { (client.activate_rule(draft.id, draft.revision, None, true)).await }
+    });
+    while !(env.commands_since(start).iter()).any(|c| c.starts_with("UID SEARCH CHARSET")) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut read = spec;
+    read.actions = RuleActions {
+        mark_read: true,
+        ..Default::default()
+    };
+    c.update_rule(draft.id, read).await.unwrap();
+    gate.add_permits(10);
+    let (active, applied) = activating.await.unwrap().unwrap();
+    assert_eq!(active.state, RuleState::Active);
+    assert!(
+        matches!(applied, Some(Err(Error::Conflict(_)))),
+        "{applied:?}"
+    );
+    assert_eq!(c.rule(draft.id).await.unwrap().state, RuleState::Active);
+    assert_eq!(env.subjects("INBOX").await, ["Bill", "one"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mail_moved_back_to_inbox_is_not_sorted_again() {
     let mut state = rules_state();
