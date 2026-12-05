@@ -51,7 +51,7 @@ const MAX_PER_FOLDER: usize = 1000;
 pub(crate) struct Abandoned(Arc<AtomicBool>);
 
 impl Abandoned {
-    fn is_set(&self) -> bool {
+    pub fn is_set(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
 
@@ -113,14 +113,19 @@ pub(crate) struct RuleSearch {
 /// Mail), for a rule; `None` unless the server answered for every location: unreachable,
 /// refusing, or unable to search text. Unlike [`on_servers`], what a rule leaves out of a
 /// search it may act on: nothing is cut. With `cover`, which messages it covered too (for
-/// words not to have).
+/// words not to have). `None` too once `abandoned`: what it found until then is not all.
 pub(crate) async fn for_rule(
     engine: &Arc<Engine>,
     account: AccountId,
     inbox: FolderId,
     terms: &[SearchTerm],
     cover: bool,
+    abandoned: &Abandoned,
 ) -> Result<Option<RuleSearch>> {
+    // Nor waits for the connection.
+    if abandoned.is_set() {
+        return Ok(None);
+    }
     let searched = engine
         .read(move |db| {
             db.folders()
@@ -152,10 +157,9 @@ pub(crate) async fn for_rule(
         }
         false => Vec::new(),
     };
-    let abandoned = Abandoned::default();
     let ask = Ask {
         terms,
-        abandoned: &abandoned,
+        abandoned,
         limit: usize::MAX,
     };
     let progress = in_account(engine, account, folders, ask).await;

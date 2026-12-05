@@ -331,6 +331,58 @@ async fn rule_previews_ask_the_server_about_bodies() {
     assert_eq!(preview(false).await.unwrap().total, 0);
 }
 
+/// A preview given up on (the conditions changed again) asks the server no more: not about
+/// its other words not to have, each a search of its own. The next goes on at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_preview_given_up_on_asks_the_server_no_more() {
+    let mut state = rules_state();
+    state.inbox().append(
+        &mail(
+            "billing@acme.example",
+            "Your bill",
+            "The invoice is attached",
+        ),
+        &[],
+    );
+    let env = env(state).await;
+    env.sync().await;
+    let (gate, before) = {
+        let mut st = env.fake.state();
+        (st.hold("UID SEARCH"), st.received("UID SEARCH"))
+    };
+    let start = env.fake.state().log.len();
+    let lacking = RuleCriteria {
+        subject: "bill".into(),
+        not_words: "refund rebate voucher".into(),
+        ..Default::default()
+    };
+    let first = tokio::spawn({
+        let (client, account) = (env.client.clone(), env.account);
+        async move { client.preview_rule(account, lacking, 10, true).await }
+    });
+    env.fake
+        .wait_until(|st| st.received("UID SEARCH") > before)
+        .await;
+    // As the rule dialog does when the conditions change.
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+
+    let having = RuleCriteria {
+        has_words: "invoice".into(),
+        ..Default::default()
+    };
+    let next = tokio::spawn({
+        let (client, account) = (env.client.clone(), env.account);
+        async move { client.preview_rule(account, having, 10, true).await }
+    });
+    gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    assert_eq!(next.await.unwrap().unwrap().total, 1);
+    let searches = env.searches(start);
+    assert_eq!(searches.len(), 2, "{searches:?}");
+    assert!(searches[0].contains("refund"), "{searches:?}");
+    assert!(searches[1].contains("invoice"), "{searches:?}");
+}
+
 /// A server that only searches ASCII text refuses Chinese words: a preview goes by the
 /// bodies here, and isn't asked about such words again.
 #[tokio::test(flavor = "multi_thread")]
