@@ -244,17 +244,21 @@ pub(crate) async fn remove_account(engine: Arc<Engine>, id: AccountId) -> Result
         move || {
             let storage = engine.storage();
             let deleted = storage.write(|db| {
-                // Its identities go with it.
+                // Its identities and rules go with it.
                 let identities = db.identities().secret_keys(id)?;
-                Ok(db.accounts().delete(id)?.map(|key| (key, identities)))
+                let had_rules = !db.rules().list(Some(id))?.is_empty();
+                Ok((db.accounts().delete(id)?).map(|key| (key, identities, had_rules)))
             })?;
-            let Some((secret_key, identities)) = deleted else {
+            let Some((secret_key, identities, had_rules)) = deleted else {
                 return Err(Error::AccountNotFound(id.to_string()));
             };
             for key in std::iter::once(secret_key).chain(identities) {
                 storage.forget_secret(&key);
             }
             engine.emit(Event::AccountRemoved { account: id });
+            if had_rules {
+                engine.emit(Event::RulesChanged { account: id });
+            }
             Ok(())
         }
     })

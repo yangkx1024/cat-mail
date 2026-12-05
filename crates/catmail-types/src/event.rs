@@ -64,7 +64,9 @@ pub enum Event {
         account: AccountId,
     },
     /// The account's rules were added, changed, reordered or removed, or a draft of one
-    /// came or went.
+    /// came or went: by the user or an agent, by deleting a folder a rule moves mail to
+    /// (it loses it), by removing the account (after `AccountRemoved`), or by a rule
+    /// taking mail (its hits; once per batch a sync stores).
     RulesChanged {
         account: AccountId,
     },

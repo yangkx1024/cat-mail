@@ -372,7 +372,10 @@ CREATE TABLE blocked_senders (
   草稿），生效中由 repository 检查。
 - 条件存成 JSON（`RuleCriteria`，`catmail-types`）而不是拆成列：字段以后会加（正文、List-Id），也不在 SQL 里按条件查规则。
 - 命中次数和时刻在规则执行的同一个事务里更新，设置里每条规则旁边显示"上次命中"，规则写错时用户有迹可循。
-- 规则变化时发 `Event::RulesChanged { account }`，屏蔽列表变化时发 `Event::BlockedChanged`（不属于某个账户）。
+- 规则行变化时发 `Event::RulesChanged { account }`，不管是谁改的：用户或 agent 改规则；删掉规则要移去的文件夹（本地删或同步发现
+  服务器上没了，触发器把它改成 `folder_lost`）；删掉账户（在 `AccountRemoved` 之后）；规则命中（同步每存一批邮件至多一次）。
+  这些随 `Touched::rules` 走，和邮件的事件一起由 `events::announce` 发出。屏蔽列表变化时发 `Event::BlockedChanged`（不属于
+  某个账户）。前端只跟这两个事件：`catmail-frontend` 的 `Refresh::after` 把它们译成重读 rules、blocked，和侧栏、列表一起节流。
 
 ## 门面 API
 

@@ -185,7 +185,6 @@ fn on_event(w: Window, event: Option<&Event>) {
     let refresh = Refresh::after(event, shown.as_ref(), &sidebar::shown_folders(w));
     let refresh = throttle(w).borrow_mut().ask(refresh);
     read_again(w, refresh);
-    crate::windows::rules::on_event(w, event);
     match event {
         Some(&Event::AccountStatusChanged { account }) => sidebar::status_changed(w, account),
         Some(&Event::DraftsChanged { account }) => sidebar::count_drafts(w, account),
@@ -199,8 +198,8 @@ fn throttle(w: Window) -> Rc<RefCell<Throttle>> {
     w.local::<Throttled>().with_untracked(|t| t.0.clone())
 }
 
-/// Reads the sidebar or the list again, as [`Throttle::ask`] or [`Throttle::elapsed`]
-/// said, and waits out an interval after that.
+/// Reads the sidebar, the list, the rules or the blocked senders again, as
+/// [`Throttle::ask`] or [`Throttle::elapsed`] said, and waits out an interval after that.
 fn read_again(w: Window, refresh: Refresh) {
     if refresh.is_empty() {
         return;
@@ -210,6 +209,12 @@ fn read_again(w: Window, refresh: Refresh) {
     }
     if refresh.list {
         listing::refresh(w);
+    }
+    if refresh.rules {
+        crate::windows::rules::load_rules(w);
+    }
+    if refresh.blocked {
+        crate::windows::rules::load_blocked(w);
     }
     w.spawn(async move {
         timer(REFRESH_INTERVAL).await;

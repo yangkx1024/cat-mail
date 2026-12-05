@@ -124,12 +124,14 @@ impl Db<'_> {
 
     /// Deletes the folder with its messages, as when the server no longer has it. A
     /// label comes off its messages, whose lists show it. Messages moved out of it
-    /// locally go with it; those moved into it go back. Returns the other folders whose
-    /// messages this changed, and the accounts whose queued changes it did.
+    /// locally go with it; those moved into it go back, and the rules that move mail to
+    /// it lose it (`rules_folder_deleted`). Returns the other folders whose messages this
+    /// changed, and the accounts whose queued changes or rules it did.
     pub fn remove_folder(&self, folder: FolderId) -> Result<Touched> {
         let folders = self.folders();
         // As they are before anything goes.
         let mut touched = folders.lists_of(folder)?;
+        touched.rules.extend(self.rules().naming(folder)?);
         touched.merge(self.ops().forget_folder(folder)?);
         self.drafts().end_generation(folder, None)?;
         folders.delete(folder)?;

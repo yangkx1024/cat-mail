@@ -10,12 +10,18 @@ pub struct Refresh {
     /// The accounts, their folders and counts, drafts and outbox.
     pub sidebar: bool,
     pub list: bool,
+    /// The rules of every account, for Settings and the drafts an agent proposes.
+    pub rules: bool,
+    /// The senders blocked, for Settings and the reader.
+    pub blocked: bool,
 }
 
 impl Refresh {
     pub const ALL: Self = Self {
         sidebar: true,
         list: true,
+        rules: true,
+        blocked: true,
     };
 
     /// For `event`, while the list shows `shown`, the messages of `folders` (unless it
@@ -28,6 +34,7 @@ impl Refresh {
         let sidebar = |list| Self {
             sidebar: true,
             list,
+            ..Self::default()
         };
         // Search results come from every folder of every account.
         let search = matches!(shown, Some(Source::Search(_)));
@@ -46,17 +53,24 @@ impl Refresh {
             // Only the count, which is read on its own (`Mailbox::count_drafts`): every pause
             // in typing saves a draft.
             Event::DraftsChanged { account } => Self {
-                sidebar: false,
                 list: shown == Some(&Source::Drafts(account)),
+                ..Self::default()
             },
             Event::OutboxChanged { account } => sidebar(shown == Some(&Source::Outbox(account))),
+            // However they changed: the engine tells of a folder or account that took
+            // rules with it, and of hits.
+            Event::RulesChanged { .. } => Self {
+                rules: true,
+                ..Self::default()
+            },
+            Event::BlockedChanged => Self {
+                blocked: true,
+                ..Self::default()
+            },
             Event::AccountStatusChanged { .. }
             | Event::PendingOpsChanged { .. }
             | Event::ChangesRefused { .. }
             | Event::MessageSent { .. }
-            // Settings reads these, and the reader whether its sender is blocked.
-            | Event::RulesChanged { .. }
-            | Event::BlockedChanged
             // Comes with `MessagesChanged`.
             | Event::NewMail { .. } => Self::default(),
         }
@@ -70,6 +84,8 @@ impl Refresh {
         Self {
             sidebar: self.sidebar || other.sidebar,
             list: self.list || other.list,
+            rules: self.rules || other.rules,
+            blocked: self.blocked || other.blocked,
         }
     }
 }
@@ -116,14 +132,30 @@ mod tests {
     const NOTHING: Refresh = Refresh {
         sidebar: false,
         list: false,
+        rules: false,
+        blocked: false,
     };
     const SIDEBAR: Refresh = Refresh {
         sidebar: true,
-        list: false,
+        ..NOTHING
     };
     const LIST: Refresh = Refresh {
-        sidebar: false,
         list: true,
+        ..NOTHING
+    };
+    /// The sidebar and the list.
+    const BOTH: Refresh = Refresh {
+        sidebar: true,
+        list: true,
+        ..NOTHING
+    };
+    const RULES: Refresh = Refresh {
+        rules: true,
+        ..NOTHING
+    };
+    const BLOCKED: Refresh = Refresh {
+        blocked: true,
+        ..NOTHING
     };
 
     #[test]
@@ -140,29 +172,33 @@ mod tests {
             (Some(Event::AccountRemoved { account }), None, SIDEBAR),
             (Some(Event::FoldersChanged { account }), Some(Source::Folder(folder)), SIDEBAR),
             // The results may hold messages of an account or a folder that is gone.
-            (Some(Event::AccountRemoved { account }), Some(search.clone()), Refresh::ALL),
-            (Some(Event::FoldersChanged { account }), Some(search.clone()), Refresh::ALL),
-            (Some(messages.clone()), Some(Source::Folder(folder)), Refresh::ALL),
+            (Some(Event::AccountRemoved { account }), Some(search.clone()), BOTH),
+            (Some(Event::FoldersChanged { account }), Some(search.clone()), BOTH),
+            (Some(messages.clone()), Some(Source::Folder(folder)), BOTH),
             (Some(messages.clone()), Some(Source::Folder(elsewhere)), SIDEBAR),
             (Some(messages.clone()), Some(Source::Drafts(account)), SIDEBAR),
             (Some(messages.clone()), None, SIDEBAR),
             // Results come from every account.
-            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(search.clone()), Refresh::ALL),
+            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(search.clone()), BOTH),
             // All Inboxes, from each INBOX; which they are may change with the accounts.
-            (Some(Event::MessagesChanged { account: other, folder: inbox }), Some(Source::Inboxes), Refresh::ALL),
+            (Some(Event::MessagesChanged { account: other, folder: inbox }), Some(Source::Inboxes), BOTH),
             (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(Source::Inboxes), SIDEBAR),
-            (Some(Event::AccountAdded { account: other }), Some(Source::Inboxes), Refresh::ALL),
-            (Some(Event::FoldersChanged { account }), Some(Source::Inboxes), Refresh::ALL),
+            (Some(Event::AccountAdded { account: other }), Some(Source::Inboxes), BOTH),
+            (Some(Event::FoldersChanged { account }), Some(Source::Inboxes), BOTH),
             (Some(Event::DraftsChanged { account }), Some(Source::Inboxes), NOTHING),
             // The draft count is read on its own.
             (Some(Event::DraftsChanged { account }), Some(Source::Drafts(account)), LIST),
             (Some(Event::DraftsChanged { account }), Some(Source::Drafts(other)), NOTHING),
             (Some(Event::DraftsChanged { account }), Some(search.clone()), NOTHING),
-            (Some(Event::OutboxChanged { account }), Some(Source::Outbox(account)), Refresh::ALL),
+            (Some(Event::OutboxChanged { account }), Some(Source::Outbox(account)), BOTH),
             (Some(Event::OutboxChanged { account }), Some(Source::Outbox(other)), SIDEBAR),
             (Some(Event::AccountStatusChanged { account }), Some(Source::Folder(folder)), NOTHING),
             (Some(Event::PendingOpsChanged { account }), Some(search.clone()), NOTHING),
-            (Some(Event::ChangesRefused { account }), Some(search), NOTHING),
+            (Some(Event::ChangesRefused { account }), Some(search.clone()), NOTHING),
+            // Only the rules: a folder or account gone tells of those it took with it.
+            (Some(Event::RulesChanged { account }), Some(search.clone()), RULES),
+            (Some(Event::BlockedChanged), Some(search), BLOCKED),
+            (Some(Event::FoldersChanged { account }), None, SIDEBAR),
         ];
         for (event, shown, expected) in cases {
             let folders = match shown {
@@ -188,7 +224,7 @@ mod tests {
         assert_eq!(throttle.ask(LIST), NOTHING);
         assert_eq!(throttle.ask(NOTHING), NOTHING);
         // Everything held back, together.
-        assert_eq!(throttle.elapsed(), Refresh::ALL);
+        assert_eq!(throttle.elapsed(), BOTH);
         assert_eq!(throttle.ask(SIDEBAR), NOTHING);
         assert_eq!(throttle.elapsed(), SIDEBAR);
         // A quiet interval ends the waiting: the next change is read at once.
@@ -196,5 +232,17 @@ mod tests {
         assert_eq!(throttle.ask(LIST), LIST);
         assert_eq!(throttle.elapsed(), NOTHING);
         assert_eq!(throttle.ask(SIDEBAR), SIDEBAR);
+        // The rules a sync's hits change, a read per interval too.
+        assert_eq!(throttle.ask(RULES), NOTHING);
+        assert_eq!(throttle.ask(BLOCKED), NOTHING);
+        assert_eq!(throttle.ask(RULES), NOTHING);
+        assert_eq!(
+            throttle.elapsed(),
+            Refresh {
+                rules: true,
+                blocked: true,
+                ..NOTHING
+            }
+        );
     }
 }
