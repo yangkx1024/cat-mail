@@ -17,14 +17,16 @@ impl TestCert {
         let cert = CertificateDer::from(key.cert.der().to_vec());
         let private_key =
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()));
-        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("protocol versions")
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.clone()], private_key)
-        .expect("server certificate");
+        // The ring provider the client in catmail-proto uses; deprecated in rustls 0.23.48
+        // for its lack of post-quantum key exchange, which the tests don't need.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], private_key)
+            .expect("server certificate");
         Self {
             cert,
             server_config: Arc::new(server_config),

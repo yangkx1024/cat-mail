@@ -4,6 +4,14 @@ use rustls::ClientConfig;
 use rustls::pki_types::CertificateDer;
 use rustls_platform_verifier::Verifier;
 
+/// rustls on ring, which the workspace builds it with instead of aws-lc-rs (no cmake or
+/// NASM on Windows). rustls 0.23.48 deprecates it for its lack of post-quantum key
+/// exchange; ring has none to offer, so it is used as it was.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// How server certificates are verified. Cheap to clone.
 #[derive(Clone)]
 pub struct TlsConfig(Arc<ClientConfig>);
@@ -12,7 +20,7 @@ impl TlsConfig {
     /// The operating system's trust store and verifier, so enterprise CAs installed on the
     /// machine are honoured the same way as in the user's browser.
     pub fn platform() -> Result<Self, rustls::Error> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(ring_provider());
         let verifier = Verifier::new(provider.clone())?;
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
@@ -31,11 +39,10 @@ impl TlsConfig {
         for root in roots {
             store.add(CertificateDer::from(root.to_vec()))?;
         }
-        let config =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()?
-                .with_root_certificates(store)
-                .with_no_client_auth();
+        let config = ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(store)
+            .with_no_client_auth();
         Ok(Self(Arc::new(config)))
     }
 
