@@ -7,6 +7,8 @@ can show.
 
 ## Unreleased
 
+## 0.1.3 - 2026-12-05
+
 - Rules sort the mail arriving in each account's inbox: by sender, recipient, subject,
   words, attachment or size, they archive it, mark it read, star it, move it to a folder
   (on Gmail, label it), or send it to Junk or Trash. Manage them in Settings › Rules or
