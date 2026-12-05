@@ -3,7 +3,7 @@
 //! `crate::windows::composer`'s.
 
 use catmail_frontend::composer::{ComposeFrom, new_message_account};
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::accounts::with_accounts;
@@ -66,8 +66,7 @@ pub fn choose_forward(w: Window) {
         MenuItem::new(i18n::t_now("command.forward_as_attachment"))
             .on_select(move || forward(w, true)),
     ];
-    // Nothing waits on it closing.
-    drop(popup_menu(items));
+    w.open_menu(items);
 }
 
 pub fn bind_keys(w: Window) {

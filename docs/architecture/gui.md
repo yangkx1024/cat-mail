@@ -662,6 +662,9 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 - **WebKitGTK 按 8 KB 一块读 scheme 的应答**（[WebKit bug 330624](https://bugs.webkit.org/show_bug.cgi?id=330624)）：
   图片多的邮件靠限流缓解（见上文[图片](#图片)），切换仍比 HTTP 加载慢。WebKitGTK 改成按大块读之后，Linux 也可以
   不限流。
+- **右键菜单对应的东西没了**：菜单由 `Scope::open_menu` 在它的选项要写的状态所在的作用域下打开（窗口、令牌表单、
+  规则表单），打开它的行在菜单开着时重做，选择照样生效（#472）。⚠️ 菜单对应的东西被删了，菜单也不会关：nsh 0.8.1
+  没法关掉弹出的菜单（longbridge/nsh#4484），选了由各操作自己的错误提示兜底。
 
 ### 升级 nsh 时核对
 
@@ -672,3 +675,5 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 - Linux 的 SIGTERM 现在由 nsh 直接关窗口：nsh 让它也经过 `on_quit_request` 以后，写信窗口就能先存（见[后台运行 / 退出](background.md#退出)）。
 - nsh 的 Linux 通知在沙箱里走 portal、GNOME Shell 和 portal 的点击（`ActivateAction`）也回到应用以后，Linux 也换成
   nsh 的：去掉 `system/new_mail/linux.rs` 和 `gtk.rs` 的 `own_app_id`（见[后台运行 / 系统通知](background.md#系统通知)）。
+- nsh 能关掉弹出的菜单（打开它的 owner 销毁时自动关，或者有主动关的接口，longbridge/nsh#4484）以后，
+  `Scope::open_menu` 接一个“东西还在吗”的条件，没了就关菜单（#472 的第 2 点）。

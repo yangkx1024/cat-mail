@@ -13,7 +13,7 @@ use catmail_frontend::settings::mcp::connect::{self, Example};
 use catmail_frontend::settings::mcp::{self, Access, NewToken, Status, Tier, Token, Tokens};
 use futures_util::StreamExt as _;
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::accounts::with_accounts;
@@ -22,10 +22,10 @@ use crate::clock::clock;
 use crate::form::{confirm_then, error, menu_field, submit, text_input};
 use crate::icons::{Icon, icon};
 use crate::shell;
-use crate::shell::Window;
 use crate::shell::i18n;
 use crate::shell::tasks::off_thread;
 use crate::shell::theme::SelectableText as _;
+use crate::shell::{Scope, Window};
 use crate::toast::report;
 
 use super::{help, part, prefs, section_title, toggle};
@@ -155,6 +155,8 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
     // What the next token may do: reading only, with every account, unless chosen
     // otherwise (one account at most, here).
     let access = signal(Access::default());
+    // The menus that choose it: their choices write it, so they go with it.
+    let scope = Scope::current();
     let submission = signal(Submission::new("error.add_token"));
     let busy = move || submission.with(Submission::busy);
     let add = {
@@ -226,7 +228,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                     menu_field(
                         i18n::key("settings.agents.tier_label"),
                         move || i18n::text(&mcp::tier_label(access.with(|a| a.tier))),
-                        move || choose_tier(access),
+                        move || choose_tier(scope, access),
                     )
                     .flex_1(),
                 )
@@ -236,7 +238,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                         move || {
                             access.with(|a| i18n::text(&mcp::accounts_label(a.accounts.as_deref())))
                         },
-                        move || choose_account(w, access),
+                        move || choose_account(w, scope, access),
                     )
                     .flex_1(),
                 ),
@@ -244,7 +246,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
         .child(error(submission))
 }
 
-fn choose_tier(access: Signal<Access>) {
+fn choose_tier(scope: Scope, access: Signal<Access>) {
     let current = access.with_untracked(|a| a.tier);
     let items = Tier::ALL
         .into_iter()
@@ -254,11 +256,11 @@ fn choose_tier(access: Signal<Access>) {
                 .on_select(move || access.update(|a| a.tier = t))
         })
         .collect();
-    drop(popup_menu(items));
+    scope.open_menu(items);
 }
 
 /// Every account, or one of them; more than one is `catmail mcp token add`'s.
-fn choose_account(w: Window, access: Signal<Access>) {
+fn choose_account(w: Window, scope: Scope, access: Signal<Access>) {
     let current = access.with_untracked(|a| a.accounts.clone());
     let emails: Vec<String> = with_accounts(w, |list| {
         list.iter().map(|e| e.account.email.clone()).collect()
@@ -274,7 +276,7 @@ fn choose_account(w: Window, access: Signal<Access>) {
                 .on_select(move || access.update(|a| a.accounts = Some(vec![email.clone()])))
         }))
         .collect();
-    drop(popup_menu(items));
+    scope.open_menu(items);
 }
 
 fn token_row(

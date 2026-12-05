@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use catmail_core::{AccountId, FolderId};
 use catmail_frontend::mailbox::{AccountEntry, FolderMenuEntry, Place};
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 
 use crate::accounts::{Accounts, with_account};
 use crate::engine::client;
@@ -33,8 +33,7 @@ pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
         items
     });
     if let Some(items) = items.filter(|items| !items.is_empty()) {
-        // Nothing waits on it closing.
-        drop(popup_menu(items));
+        w.open_menu(items);
     }
 }
 
