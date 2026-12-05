@@ -9,7 +9,7 @@ pub mod dialog;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use catmail_core::{BlockedSender, Event, Rule, RuleId};
+use catmail_core::{BlockedSender, Rule, RuleId};
 use catmail_frontend::mailbox::rules::Proposals;
 use dialog::Request;
 
@@ -48,22 +48,8 @@ pub fn load(w: Window) {
     load_blocked(w);
 }
 
-/// Reads again what `event` may have changed; everything after missed events (`None`).
-pub fn on_event(w: Window, event: Option<&Event>) {
-    match event {
-        // A folder deleted leaves the rules that moved mail to it unable to run.
-        Some(
-            Event::RulesChanged { .. }
-            | Event::AccountRemoved { .. }
-            | Event::FoldersChanged { .. },
-        ) => load_rules(w),
-        Some(Event::BlockedChanged) => load_blocked(w),
-        Some(_) => {}
-        None => load(w),
-    }
-}
-
-fn load_rules(w: Window) {
+/// Reads the rules again (`Refresh::rules`).
+pub fn load_rules(w: Window) {
     let reads = reads(w);
     let read = reads.rules.get() + 1;
     reads.rules.set(read);
@@ -90,7 +76,8 @@ fn load_rules(w: Window) {
     });
 }
 
-fn load_blocked(w: Window) {
+/// Reads the blocked senders again (`Refresh::blocked`).
+pub fn load_blocked(w: Window) {
     let reads = reads(w);
     let read = reads.blocked.get() + 1;
     reads.blocked.set(read);

@@ -383,7 +383,6 @@ async fn apply_synced(
         db.rules().apply(id, &matched, inbox, &ids, now())
     })
     .await?;
-    rules_changed(&engine, account);
     let messages = u32::try_from(messages).unwrap_or(u32::MAX);
     Ok(RuleApplied {
         messages,

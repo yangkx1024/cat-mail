@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use catmail_core::{Error, ErrorKind, Flags, RuleActions, RuleCriteria, RuleSpec, RuleState};
+use catmail_core::{
+    Error, ErrorKind, Event, Flags, RuleActions, RuleCriteria, RuleSpec, RuleState,
+};
 use catmail_testkit::{FakeMailbox, ServerState};
 
 use crate::common::{ALL_MAIL, Env, NETEASE_OVER_LIMIT, drain, env, folder_report, new_mail};
@@ -122,6 +124,86 @@ async fn arriving_mail_is_sorted_and_only_the_rest_is_news() {
     let rules = c.rules(Some(env.account)).await.unwrap();
     let hits: Vec<u64> = rules.iter().map(|r| r.hits).collect();
     assert_eq!(hits, [1, 1]);
+}
+
+/// However the rules change, the engine tells: a front end follows only `RulesChanged`.
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_changes_the_rules_tells_of_it() {
+    let mut state = rules_state();
+    state.mailboxes.push(FakeMailbox::new("Deals"));
+    state.mailboxes.push(FakeMailbox::new("Old"));
+    let env = env(state).await;
+    env.sync().await;
+    let (shopping, deals) = (
+        env.folder("Shopping").await.id,
+        env.folder("Deals").await.id,
+    );
+    let c = &env.client;
+    let to = |folder| {
+        rule(
+            |c| c.from = "shop.example".into(),
+            |a| a.folder = Some(folder),
+        )
+    };
+    let shop = c.create_rule(env.account, to(shopping)).await.unwrap();
+    let sale = c.create_rule(env.account, to(deals)).await.unwrap();
+    let rules_changed = Event::RulesChanged {
+        account: env.account,
+    };
+    let mut events = c.subscribe();
+
+    // Mail no rule takes counts no hit.
+    env.fake
+        .state()
+        .inbox()
+        .append(&mail("bob@example.com", "Hello", "Hi"), &[]);
+    env.sync().await;
+    assert!(!drain(&mut events).contains(&rules_changed));
+    // Hits: once for the batch.
+    {
+        let mut st = env.fake.state();
+        st.inbox()
+            .append(&mail("a@shop.example", "Deals", "Buy"), &[]);
+        st.inbox()
+            .append(&mail("b@shop.example", "More", "Buy"), &[]);
+    }
+    env.sync().await;
+    let told = drain(&mut events);
+    assert_eq!(
+        told.iter().filter(|e| **e == rules_changed).count(),
+        1,
+        "{told:?}"
+    );
+    assert_eq!(c.rule(shop.id).await.unwrap().hits, 2);
+
+    // A folder deleted here, or found gone from the server, with rules moving mail to
+    // it; and one without.
+    c.delete_folder(shopping).await.unwrap();
+    assert!(drain(&mut events).contains(&rules_changed));
+    assert!(c.rule(shop.id).await.unwrap().folder_lost);
+    env.fake.state().mailboxes.retain(|m| m.name != "Deals");
+    env.sync().await;
+    assert!(drain(&mut events).contains(&rules_changed));
+    assert!(c.rule(sale.id).await.unwrap().folder_lost);
+    env.fake.state().mailboxes.retain(|m| m.name != "Old");
+    env.sync().await;
+    let told = drain(&mut events);
+    assert!(told.contains(&Event::FoldersChanged {
+        account: env.account
+    }));
+    assert!(!told.contains(&rules_changed), "{told:?}");
+
+    // An account removed takes its rules with it.
+    c.remove_account(env.account).await.unwrap();
+    let told = drain(&mut events);
+    let removed = Event::AccountRemoved {
+        account: env.account,
+    };
+    let at = |event| told.iter().position(|e| e == event);
+    assert!(
+        at(&removed) < at(&rules_changed) && at(&rules_changed).is_some(),
+        "{told:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

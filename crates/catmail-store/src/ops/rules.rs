@@ -304,7 +304,7 @@ impl<'c> Rules<'c> {
                 outcomes.entry(id).or_default().add(actions, gmail);
             }
         }
-        self.record_hits(&hits, now)?;
+        self.record_hits(&hits, now, &mut run.touched)?;
         run.sorted += outcomes.len();
         run.touched
             .merge(self.carry_out(&folders, inbox, outcomes, now)?);
@@ -388,9 +388,9 @@ impl<'c> Rules<'c> {
         if messages.is_empty() {
             return Ok((Touched::new(), 0));
         }
-        self.record_hits(&[(rule.id, messages.len())], now)?;
         let outcomes = messages.iter().map(|&id| (id, outcome.clone())).collect();
-        let touched = self.carry_out(&folders, inbox, outcomes, now)?;
+        let mut touched = self.carry_out(&folders, inbox, outcomes, now)?;
+        self.record_hits(&[(rule.id, messages.len())], now, &mut touched)?;
         Ok((touched, messages.len()))
     }
 
@@ -548,14 +548,29 @@ impl<'c> Rules<'c> {
         Ok(touched)
     }
 
-    fn record_hits(&self, hits: &[(RuleId, usize)], now: i64) -> Result<()> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("UPDATE rules SET hits = hits + ?2, last_hit_at = ?3 WHERE id = ?1")?;
+    /// Counts `hits`, adding the accounts of their rules to `touched`.
+    fn record_hits(&self, hits: &[(RuleId, usize)], now: i64, touched: &mut Touched) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(
+            "UPDATE rules SET hits = hits + ?2, last_hit_at = ?3 WHERE id = ?1
+             RETURNING account_id",
+        )?;
         for &(id, n) in hits {
-            stmt.execute(params![id.0, n as i64, now])?;
+            let account = stmt.query_row(params![id.0, n as i64, now], |r| r.get(0))?;
+            touched.rules.insert(AccountId(account));
         }
         Ok(())
+    }
+
+    /// The accounts with rules that move mail to `folder` (on Gmail, add it as a label),
+    /// drafts included.
+    pub(crate) fn naming(&self, folder: FolderId) -> Result<Vec<AccountId>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT DISTINCT account_id FROM rules WHERE folder_id = ?1")?;
+        let accounts = stmt
+            .query_map([folder.0], |r| r.get(0).map(AccountId))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(accounts)
     }
 
     /// Refuses a rule the account can't have ([`RuleSpec::check`]).

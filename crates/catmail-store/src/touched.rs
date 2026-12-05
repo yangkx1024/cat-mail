@@ -17,6 +17,9 @@ pub struct Touched {
     pub shown: BTreeSet<(AccountId, FolderId)>,
     /// Accounts some of whose queued changes it made fail or turned into conflicts.
     pub refused: BTreeSet<AccountId>,
+    /// Accounts whose rules it changed: a folder they move mail to deleted, or hits
+    /// counted.
+    pub rules: BTreeSet<AccountId>,
     /// The ops a change to messages queued or redirected (a move still on its way):
     /// what became of them is in the queue, even once their message's row is gone.
     /// No event's: their folders are in `folders`.
@@ -30,13 +33,17 @@ impl Touched {
 
     /// Nothing to announce.
     pub fn is_empty(&self) -> bool {
-        self.folders.is_empty() && self.shown.is_empty() && self.refused.is_empty()
+        self.folders.is_empty()
+            && self.shown.is_empty()
+            && self.refused.is_empty()
+            && self.rules.is_empty()
     }
 
     pub fn merge(&mut self, other: Touched) {
         self.folders.extend(other.folders);
         self.shown.extend(other.shown);
         self.refused.extend(other.refused);
+        self.rules.extend(other.rules);
         self.ops.extend(other.ops);
     }
 

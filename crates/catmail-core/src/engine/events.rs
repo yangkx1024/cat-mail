@@ -1,7 +1,7 @@
-//! The events that tell about a change to messages: what a [`Touched`] says changed,
-//! announced after the commit, as only ids (see `docs/architecture.md`). Local changes,
-//! sync, sending and the replay of queued changes all announce what they touched this
-//! way.
+//! The events that tell about a change to messages, and to the rules that went with it:
+//! what a [`Touched`] says changed, announced after the commit, as only ids (see
+//! `docs/architecture.md`). Local changes, sync, sending and the replay of queued
+//! changes all announce what they touched this way.
 
 use std::collections::BTreeSet;
 
@@ -26,6 +26,7 @@ pub(crate) fn announce(engine: &Engine, touched: &Touched) -> Vec<AccountId> {
         engine.wake(account);
     }
     emit_refused(engine, touched);
+    emit_rules(engine, touched);
     accounts.into_iter().collect()
 }
 
@@ -39,6 +40,13 @@ fn emit_lists(engine: &Engine, touched: &Touched) {
 fn emit_refused(engine: &Engine, touched: &Touched) {
     for &account in &touched.refused {
         engine.emit(Event::ChangesRefused { account });
+    }
+}
+
+/// Tells about the rules `touched` changed: no op is queued for them.
+fn emit_rules(engine: &Engine, touched: &Touched) {
+    for &account in &touched.rules {
+        engine.emit(Event::RulesChanged { account });
     }
 }
 
