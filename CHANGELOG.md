@@ -8,16 +8,20 @@ can show.
 ## Unreleased
 
 - Rules sort the mail arriving in each account's inbox: by sender, recipient, subject,
-  words (in the body too, which the server is asked about), attachment or size, they
-  archive it, mark it read, star it, move it to a folder (on Gmail, label it), or send
-  it to Junk or Trash. For now they are managed with `catmail rules`; the app's
-  settings follow.
-- Blocking a sender (`catmail block`) sends their mail, or a whole domain's, to Junk in
-  every account.
+  words, attachment or size, they archive it, mark it read, star it, move it to a folder
+  (on Gmail, label it), or send it to Junk or Trash. Manage them in Settings › Rules or
+  with `catmail rules`, create one from a message or a search, preview matching mail as
+  you edit, and optionally apply a rule to mail already in the inbox.
+- Blocking a sender or a whole domain (`@domain`) sends their mail to Junk in every
+  account, from a message's toolbar, Settings › Rules, or `catmail block`.
 - AI agents can draft rules over MCP and preview what they would take; a draft does
-  nothing until you apply it (`catmail rules apply`).
+  nothing until you review and apply it in Settings › Rules or with `catmail rules apply`.
 - With a dark theme, mail with a few dark styles of its own is now recolored like other
   mail: its text was left near-black on the dark page, hard to read.
+- Popup menus in the desktop app no longer stop responding when the list or view behind
+  them refreshes while the menu is open.
+- On mail servers that only search ASCII (such as Exchange and Outlook.com), non-ASCII
+  searches no longer repeat a rejected server search on every query.
 
 ## 0.1.2 - 2026-12-03
 

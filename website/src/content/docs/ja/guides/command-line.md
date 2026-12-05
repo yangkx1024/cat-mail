@@ -2,7 +2,7 @@
 title: コマンドライン
 description: catmail コマンドで、ターミナルからメールを読み書き・整理する方法。
 sidebar:
-  order: 5
+  order: 6
 ---
 
 `catmail` コマンドは、アプリと同じことをターミナルで行えます。アカウントの追加、同期、閲覧、検索、メールの作成と整理です。Flatpak に同梱されているほか（`flatpak run --command=catmail net.yangkx.catmail`）、OS ごとに単体でもダウンロードできます。[ダウンロード](/ja/download/)を参照してください。
@@ -68,6 +68,21 @@ catmail folder add 2026 --parent Archive
 `rm` はメールをゴミ箱に移します。`--permanent` を付けると完全に削除します。`label` は Gmail 用です。
 
 変更はまずこのコンピューター上で行われ、すぐにサーバーに反映されます。サーバーにつながらないときは変更が待機します。`catmail ops` で一覧を表示し、`catmail sync` または `catmail ops flush` でサーバーに送ります。
+
+## ルールとブロック
+
+```sh
+catmail rules list
+catmail rules preview --from newsletters@example.com --larger 5M
+catmail rules add --from newsletters@example.com --archive --read --apply-to-inbox
+catmail rules drafts
+catmail rules apply 3
+catmail block spam@example.com
+catmail block @spam-domain.example
+catmail blocked
+```
+
+`catmail rules` はアカウントごとのローカルルール（`list`、`add`、`edit`、`mv`、`enable`、`disable`、`rm`、`run`、`preview`）と、AI エージェントが提案した下書きの確認（`drafts`、`apply`、`discard`）を管理します。`catmail block`、`unblock`、`blocked` はすべてのアカウント共通のブロックリストを管理します。[ルールとブロック](/ja/guides/rules/)を参照してください。
 
 ## スクリプトで使う
 

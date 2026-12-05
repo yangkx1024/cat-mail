@@ -2,7 +2,7 @@
 title: Command line
 description: Read, write and organize mail from the terminal with the catmail command.
 sidebar:
-  order: 5
+  order: 6
 ---
 
 `catmail` does in a terminal what the app does: add accounts, sync, read, search, write and
@@ -88,6 +88,24 @@ catmail folder add 2026 --parent Archive
 
 Changes are made on your computer first and reach the server right after. If the server can't be
 reached, they wait: `catmail ops` lists them, and `catmail sync` or `catmail ops flush` sends them.
+
+## Rules and blocking
+
+```sh
+catmail rules list
+catmail rules preview --from newsletters@example.com --larger 5M
+catmail rules add --from newsletters@example.com --archive --read --apply-to-inbox
+catmail rules drafts
+catmail rules apply 3
+catmail block spam@example.com
+catmail block @spam-domain.example
+catmail blocked
+```
+
+`catmail rules` manages each account's local rules (`list`, `add`, `edit`, `mv`, `enable`,
+`disable`, `rm`, `run`, `preview`) and reviews rules drafted by AI agents (`drafts`, `apply`,
+`discard`). `catmail block`, `unblock` and `blocked` manage the shared block list across every
+account; see [Rules and blocked senders](/guides/rules/).
 
 ## Scripts
 

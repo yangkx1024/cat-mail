@@ -2,7 +2,7 @@
 title: 常见问题
 description: 关于 catmail 的常见问题。
 sidebar:
-  order: 8
+  order: 9
 ---
 
 ## 我的邮件会经过 catmail 的服务器吗？

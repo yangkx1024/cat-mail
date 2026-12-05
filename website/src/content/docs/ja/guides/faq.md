@@ -2,7 +2,7 @@
 title: よくある質問
 description: catmail についてよくある質問と回答。
 sidebar:
-  order: 8
+  order: 9
 ---
 
 ## メールは catmail のサーバーを経由しますか？

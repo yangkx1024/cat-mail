@@ -2,7 +2,7 @@
 title: 命令行
 description: 用 catmail 命令在终端里收发和整理邮件。
 sidebar:
-  order: 5
+  order: 6
 ---
 
 `catmail` 命令能在终端里做应用能做的事：添加账户、同步、阅读、搜索、写信和整理邮件。Flatpak 里自带它（`flatpak run --command=catmail net.yangkx.catmail`），各系统也有单独的下载包，见[下载](/zh-cn/download/)。
@@ -68,6 +68,21 @@ catmail folder add 2026 --parent Archive
 `rm` 把邮件移到废纸篓，加 `--permanent` 永久删除。`label` 用于 Gmail。
 
 改动先在本地生效，随即同步到服务器。连不上服务器时改动会排队等待：`catmail ops` 列出它们，`catmail sync` 或 `catmail ops flush` 把它们发到服务器。
+
+## 规则与屏蔽
+
+```sh
+catmail rules list
+catmail rules preview --from newsletters@example.com --larger 5M
+catmail rules add --from newsletters@example.com --archive --read --apply-to-inbox
+catmail rules drafts
+catmail rules apply 3
+catmail block spam@example.com
+catmail block @spam-domain.example
+catmail blocked
+```
+
+`catmail rules` 管理每个账户的本地规则（`list`、`add`、`edit`、`mv`、`enable`、`disable`、`rm`、`run`、`preview`），以及审核 AI 智能体起草的规则（`drafts`、`apply`、`discard`）。`catmail block`、`unblock` 和 `blocked` 管理所有账户共用的屏蔽列表，见[规则与屏蔽](/zh-cn/guides/rules/)。
 
 ## 在脚本里使用
 

@@ -2,7 +2,7 @@
 title: 命令列
 description: 用 catmail 指令在終端機中收發與整理郵件。
 sidebar:
-  order: 5
+  order: 6
 ---
 
 `catmail` 指令能在終端機中做到應用程式能做的事：新增帳號、同步、閱讀、搜尋、寫信與整理郵件。Flatpak 已內附它（`flatpak run --command=catmail net.yangkx.catmail`），各系統也有單獨的下載檔，請見[下載](/zh-tw/download/)。
@@ -68,6 +68,21 @@ catmail folder add 2026 --parent Archive
 `rm` 會把郵件移到垃圾桶，加上 `--permanent` 則永久刪除。`label` 用於 Gmail。
 
 變更會先在本機生效，隨即同步到伺服器。連不上伺服器時，變更會排隊等候：`catmail ops` 列出它們，`catmail sync` 或 `catmail ops flush` 會把它們送到伺服器。
+
+## 規則與封鎖
+
+```sh
+catmail rules list
+catmail rules preview --from newsletters@example.com --larger 5M
+catmail rules add --from newsletters@example.com --archive --read --apply-to-inbox
+catmail rules drafts
+catmail rules apply 3
+catmail block spam@example.com
+catmail block @spam-domain.example
+catmail blocked
+```
+
+`catmail rules` 管理每個帳號的本機規則（`list`、`add`、`edit`、`mv`、`enable`、`disable`、`rm`、`run`、`preview`），以及審核 AI 代理程式草擬的規則（`drafts`、`apply`、`discard`）。`catmail block`、`unblock` 與 `blocked` 管理所有帳號共用的封鎖清單，請見[規則與封鎖](/zh-tw/guides/rules/)。
 
 ## 在指令碼中使用
 
