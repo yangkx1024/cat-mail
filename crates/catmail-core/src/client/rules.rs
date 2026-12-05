@@ -57,10 +57,11 @@ impl MailClient {
         self.shared.rt.run(delete(engine, id)).await
     }
 
-    /// Puts the account's active rules in the order of `ids`, all of them.
-    pub async fn reorder_rules(&self, account: AccountId, ids: Vec<RuleId>) -> Result<()> {
+    /// Puts the active rule `id` at `position` among its account's, from 0; last if that
+    /// is past the end. The place it is at. A draft has none until applied.
+    pub async fn move_rule(&self, id: RuleId, position: usize) -> Result<usize> {
         let engine = self.engine()?;
-        self.shared.rt.run(reorder(engine, account, ids)).await
+        self.shared.rt.run(move_to(engine, id, position)).await
     }
 
     /// The messages in the account's INBOX that `criteria` takes: the newest `limit`,
@@ -223,12 +224,12 @@ async fn delete(engine: Arc<Engine>, id: RuleId) -> Result<()> {
     Ok(())
 }
 
-async fn reorder(engine: Arc<Engine>, account: AccountId, ids: Vec<RuleId>) -> Result<()> {
-    engine
-        .write(move |db| db.rules().reorder(account, &ids))
+async fn move_to(engine: Arc<Engine>, id: RuleId, position: usize) -> Result<usize> {
+    let (account, at) = engine
+        .write(move |db| db.rules().move_to(id, position))
         .await?;
     rules_changed(&engine, account);
-    Ok(())
+    Ok(at)
 }
 
 async fn draft(

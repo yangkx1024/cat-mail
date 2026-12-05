@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use catmail_core::{
     AccountId, Folder, FolderId, MailClient, Rule, RuleActions, RuleApplied, RuleCriteria, RuleId,
-    RuleSpec, RuleState,
+    RuleSpec, RuleState, parse_size, size_text,
 };
 use clap::{Args, Subcommand};
 
@@ -45,8 +45,8 @@ pub(crate) enum RulesCommand {
     /// Put a rule at another place in its account's order
     Mv {
         id: i64,
-        /// Its place, from 1
-        #[arg(long)]
+        /// Its place, from 1; past the last, last
+        #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         to: usize,
     },
     /// Run a rule again on arriving mail
@@ -138,10 +138,10 @@ pub(crate) struct CriteriaArgs {
     /// Has an attachment
     #[arg(long)]
     has_attachment: bool,
-    /// Larger than this, e.g. 5M
+    /// Larger than this, in MB unless a unit follows: 5, 500K, 2G
     #[arg(long, value_parser = size)]
     larger: Option<u64>,
-    /// Smaller than this, e.g. 100K
+    /// Smaller than this, in MB unless a unit follows: 5, 500K, 2G
     #[arg(long, value_parser = size)]
     smaller: Option<u64>,
 }
@@ -186,23 +186,8 @@ pub(crate) async fn rules(client: &MailClient, cmd: RulesCommand, json: bool) ->
         }
         RulesCommand::Mv { id, to } => {
             let rule = get(client, id).await?;
-            let mut order: Vec<RuleId> = client
-                .rules(Some(rule.account_id))
-                .await?
-                .into_iter()
-                .filter(|r| r.state == RuleState::Active)
-                .map(|r| r.id)
-                .collect();
-            if rule.state != RuleState::Active {
-                bail!("rule {id} is a draft; it has no place until applied");
-            }
-            if to == 0 || to > order.len() {
-                bail!("--to must be from 1 to {}", order.len());
-            }
-            order.retain(|&r| r != rule.id);
-            order.insert(to - 1, rule.id);
-            client.reorder_rules(rule.account_id, order).await?;
-            print_rule(client, &rule, &format!("Moved to {to}:"), json).await
+            let at = client.move_rule(rule.id, to - 1).await?;
+            print_rule(client, &rule, &format!("Moved to {}:", at + 1), json).await
         }
         RulesCommand::Enable { id } => set_enabled(client, id, true, json).await,
         RulesCommand::Disable { id } => set_enabled(client, id, false, json).await,
@@ -324,23 +309,9 @@ impl CriteriaArgs {
     }
 }
 
-/// A size in bytes, or with a K, M or G after it (powers of 1024).
+/// A size, in megabytes unless a unit follows ([`parse_size`]).
 fn size(arg: &str) -> Result<u64, String> {
-    let arg = arg.trim();
-    let upper = arg.to_ascii_uppercase();
-    let digits = upper.trim_end_matches('B');
-    let (number, unit) = match digits.char_indices().last() {
-        Some((i, 'K')) => (&digits[..i], 1 << 10),
-        Some((i, 'M')) => (&digits[..i], 1 << 20),
-        Some((i, 'G')) => (&digits[..i], 1 << 30),
-        _ => (digits, 1),
-    };
-    let n: u64 = number
-        .trim()
-        .parse()
-        .map_err(|_| format!("not a size: {arg} (e.g. 500K, 5M)"))?;
-    n.checked_mul(unit)
-        .ok_or_else(|| format!("too large: {arg}"))
+    parse_size(arg).ok_or_else(|| format!("not a size: {arg} (e.g. 5, 500K, 2G)"))
 }
 
 /// Rule `id`, active or draft.
@@ -606,10 +577,10 @@ fn conditions(c: &RuleCriteria) -> String {
         parts.push("has an attachment".into());
     }
     if let Some(n) = c.larger_than {
-        parts.push(format!("larger than {}", bytes(n)));
+        parts.push(format!("larger than {}", size_text(n)));
     }
     if let Some(n) = c.smaller_than {
-        parts.push(format!("smaller than {}", bytes(n)));
+        parts.push(format!("smaller than {}", size_text(n)));
     }
     parts.join(", ")
 }
@@ -633,14 +604,6 @@ fn doing(a: &RuleActions, folders: &HashMap<FolderId, Folder>) -> String {
         }
     }
     parts.join(", ")
-}
-
-fn bytes(n: u64) -> String {
-    match n {
-        n if n >= 1 << 20 && n % (1 << 20) == 0 => format!("{}M", n >> 20),
-        n if n >= 1 << 10 && n % (1 << 10) == 0 => format!("{}K", n >> 10),
-        n => format!("{n} bytes"),
-    }
 }
 
 #[cfg(test)]
@@ -814,7 +777,7 @@ mod tests {
 
     #[test]
     fn sizes_are_read_with_units() {
-        assert_eq!(size("500"), Ok(500));
+        assert_eq!(size("500"), Ok(500 << 20));
         assert_eq!(size("5M"), Ok(5 << 20));
         assert_eq!(size("100kb"), Ok(100 << 10));
         assert!(size("lots").is_err());

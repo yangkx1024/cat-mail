@@ -44,8 +44,9 @@ pub use message::{
 pub use ops::{ChangeReport, OpKind, OpStatus, PendingOp, ReplayCounts, ReplayReport};
 pub use outbox::{FlushReport, OutboxEntry, OutboxStatus};
 pub use rule::{
-    BlockedSender, MAX_RULE_DRAFTS, Rule, RuleActions, RuleApplied, RuleCriteria, RuleId,
-    RuleOutcome, RulePreview, RuleProblem, RuleSpec, RuleState, is_gmail, rule_folders,
+    BlockedSender, Destination, MAX_RULE_DRAFTS, Rule, RuleActions, RuleApplied, RuleCriteria,
+    RuleId, RuleOutcome, RulePreview, RuleProblem, RuleSpec, RuleState, is_gmail, parse_size,
+    rule_folders, size_text,
 };
 pub use search::{FlagFilter, ListFilter, ListQuery, SearchField, SearchQuery, SearchTerm};
 pub use sync::{FolderSyncReport, GcReport, SyncReport};

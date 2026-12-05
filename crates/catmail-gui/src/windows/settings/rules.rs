@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use catmail_core::{AccountId, BlockedSender, Rule, RuleId};
+use catmail_core::{AccountId, BlockedSender, Rule};
 use catmail_frontend::format;
 use catmail_frontend::login::Submission;
 use catmail_frontend::mailbox::rules::{self, RuleForm};
@@ -195,13 +195,13 @@ fn more(w: Window, rule: &Rule) {
         w.local::<Rules>()
             .with_untracked(|r| rules::moved(&r.0, id, up))
     };
-    let (account, confirm) = (rule.account_id, rules::delete_rule(rule));
-    let move_ = |key, order: Option<Vec<RuleId>>| {
+    let confirm = rules::delete_rule(rule);
+    let move_ = |key, to: Option<usize>| {
         MenuItem::new(i18n::t_now(key))
-            .disabled(order.is_none())
+            .disabled(to.is_none())
             .on_select(move || {
-                if let Some(order) = order.clone() {
-                    let change = async move { client().reorder_rules(account, order).await };
+                if let Some(to) = to {
+                    let change = async move { client().move_rule(id, to).await };
                     attempt(w, "error.change_rule", change);
                 }
             })

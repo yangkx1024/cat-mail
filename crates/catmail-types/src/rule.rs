@@ -135,6 +135,38 @@ impl RuleCriteria {
     }
 }
 
+const KB: u64 = 1 << 10;
+const MB: u64 = 1 << 20;
+const GB: u64 = 1 << 30;
+
+/// A size a rule's condition is typed as, in bytes: a number, in megabytes unless a unit
+/// follows (`500 KB`, `500K`, `2 GB`, `1500 B`, `1500 bytes`; powers of 1024). `None` if
+/// it isn't one.
+pub fn parse_size(typed: &str) -> Option<u64> {
+    let typed = typed.trim();
+    let digits = typed.len() - typed.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, unit) = typed.split_at(digits);
+    let unit = match unit.trim().to_ascii_uppercase().as_str() {
+        "B" | "BYTES" => 1,
+        "K" | "KB" => KB,
+        "" | "M" | "MB" => MB,
+        "G" | "GB" => GB,
+        _ => return None,
+    };
+    number.parse::<u64>().ok()?.checked_mul(unit)
+}
+
+/// A size in the largest unit that says it exactly: what [`parse_size`] reads back as
+/// the same.
+pub fn size_text(bytes: u64) -> String {
+    match bytes {
+        n if n >= GB && n % GB == 0 => format!("{} GB", n / GB),
+        n if n >= MB && n % MB == 0 => format!("{} MB", n / MB),
+        n if n >= KB && n % KB == 0 => format!("{} KB", n / KB),
+        n => format!("{n} B"),
+    }
+}
+
 /// What a rule does with the mail it takes.
 ///
 /// Where the mail goes is one of `archive`, `folder` (on a standard account), `junk` and
@@ -187,6 +219,59 @@ impl RuleActions {
         usable
     }
 
+    /// Where the mail goes: nowhere, one place, or on Gmail archived with a label.
+    pub fn destinations(&self) -> Vec<Destination> {
+        let mut to = Vec::new();
+        if self.archive {
+            to.push(Destination::Archive);
+        }
+        if let Some(folder) = self.folder {
+            to.push(Destination::Folder(folder));
+        }
+        if self.junk {
+            to.push(Destination::Junk);
+        }
+        if self.trash {
+            to.push(Destination::Trash);
+        }
+        to
+    }
+
+    /// Whether the mail would go to two places that don't go together.
+    fn clash(&self, gmail: bool) -> bool {
+        let to = self.destinations();
+        let mut pairs = to
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| to[i + 1..].iter().map(move |b| (a, b)));
+        pairs.any(|(a, b)| !a.goes_with(*b, gmail))
+    }
+
+    /// Sends the mail to `to`, instead of where else it went unless that goes with it
+    /// (on Gmail, `gmail`, archiving and a label do): what [`RuleSpec::check`] allows.
+    pub fn send_to(&mut self, to: Destination, gmail: bool) {
+        for there in self.destinations() {
+            if !to.goes_with(there, gmail) {
+                self.take_off(there);
+            }
+        }
+        match to {
+            Destination::Archive => self.archive = true,
+            Destination::Folder(folder) => self.folder = Some(folder),
+            Destination::Junk => self.junk = true,
+            Destination::Trash => self.trash = true,
+        }
+    }
+
+    fn take_off(&mut self, there: Destination) {
+        match there {
+            Destination::Archive => self.archive = false,
+            Destination::Folder(_) => self.folder = None,
+            Destination::Junk => self.junk = false,
+            Destination::Trash => self.trash = false,
+        }
+    }
+
     pub fn from_bits(bits: u32, folder: Option<FolderId>) -> Self {
         let on = |i: u32| bits & (1 << i) != 0;
         Self {
@@ -197,6 +282,25 @@ impl RuleActions {
             trash: on(4),
             folder,
         }
+    }
+}
+
+/// Where a rule sends the mail it takes. Mail goes to one place, except that on Gmail
+/// archiving goes with a label: together they move the mail out of INBOX to the label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Archive,
+    /// The folder to move to, or on Gmail the label to add.
+    Folder(FolderId),
+    Junk,
+    Trash,
+}
+
+impl Destination {
+    /// Whether a rule may send mail both here and to `other`, on Gmail (`gmail`) or not.
+    fn goes_with(self, other: Destination, gmail: bool) -> bool {
+        use Destination::{Archive, Folder};
+        gmail && matches!((self, other), (Archive, Folder(_)) | (Folder(_), Archive))
     }
 }
 
@@ -218,10 +322,7 @@ impl RuleSpec {
         if a.is_empty() {
             return Err(RuleProblem::NoActions);
         }
-        // On Gmail archiving and a label go together: out of INBOX to the label.
-        let destinations = [a.archive || a.folder.is_some(), a.junk, a.trash];
-        let standard_both = !is_gmail(folders) && a.archive && a.folder.is_some();
-        if standard_both || destinations.iter().filter(|&&d| d).count() > 1 {
+        if a.clash(is_gmail(folders)) {
             return Err(RuleProblem::TwoDestinations);
         }
         let usable = a.usable(folders);
@@ -643,6 +744,63 @@ mod tests {
                 spec(junk_and_trash.clone()).check(&folders),
                 Err(RuleProblem::TwoDestinations)
             );
+        }
+    }
+
+    #[test]
+    fn sizes_are_megabytes_unless_they_say() {
+        for (typed, bytes) in [
+            ("5", 5 * MB),
+            (" 5 mb ", 5 * MB),
+            ("5M", 5 * MB),
+            ("500KB", 500 * KB),
+            ("100k", 100 * KB),
+            ("2 G", 2 * GB),
+            ("1500 bytes", 1500),
+            ("1500B", 1500),
+        ] {
+            assert_eq!(parse_size(typed), Some(bytes), "{typed}");
+        }
+        for typed in [
+            "",
+            "big",
+            "5 TB",
+            "1.5 MB",
+            "MB",
+            "-5",
+            "99999999999999999999",
+        ] {
+            assert_eq!(parse_size(typed), None, "{typed}");
+        }
+        for bytes in [0, 1, 1023, KB, 1500, MB, 3 * MB + 1, 7 * GB] {
+            assert_eq!(parse_size(&size_text(bytes)), Some(bytes), "{bytes}");
+        }
+    }
+
+    #[test]
+    fn sending_mail_somewhere_leaves_what_goes_with_it() {
+        use Destination::{Archive, Folder, Junk, Trash};
+        let places = [Archive, Folder(FolderId(5)), Junk, Trash];
+        for folders in [standard(), gmail()] {
+            let gmail = is_gmail(&folders);
+            for from in places {
+                for to in places {
+                    let mut actions = RuleActions::default();
+                    actions.send_to(from, gmail);
+                    actions.send_to(to, gmail);
+                    let both = from.goes_with(to, gmail);
+                    let expected = match both {
+                        true => vec![Archive, Folder(FolderId(5))],
+                        false => vec![to],
+                    };
+                    assert_eq!(actions.destinations(), expected, "{from:?} then {to:?}");
+                    assert_eq!(
+                        spec(actions).check(&folders),
+                        Ok(()),
+                        "{from:?} then {to:?}"
+                    );
+                }
+            }
         }
     }
 

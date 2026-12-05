@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use catmail_core::{
-    Address, BlockedSender, FolderId, MessageSummary, Rule, RuleActions, RuleCriteria, RuleId,
-    RuleProblem, RuleSpec, RuleState,
+    Address, BlockedSender, Destination, FolderId, MessageSummary, Rule, RuleActions, RuleCriteria,
+    RuleId, RuleProblem, RuleSpec, RuleState, size_text,
 };
 
 use crate::confirm::Confirm;
@@ -58,6 +58,16 @@ impl Action {
             Action::Flag => actions.flag,
             Action::Junk => actions.junk,
             Action::Trash => actions.trash,
+        }
+    }
+
+    /// Where it sends the mail, if it says.
+    fn destination(self) -> Option<Destination> {
+        match self {
+            Action::Archive => Some(Destination::Archive),
+            Action::Junk => Some(Destination::Junk),
+            Action::Trash => Some(Destination::Trash),
+            Action::MarkRead | Action::Flag => None,
         }
     }
 
@@ -220,37 +230,21 @@ impl RuleForm {
     }
 
     fn set(&mut self, action: Action, on: bool, offers: &Offers) {
-        let labels = offers.labels;
-        if on {
-            match action {
-                Action::Archive => {
-                    (self.actions.junk, self.actions.trash) = (false, false);
-                    if !labels {
-                        self.actions.folder = None;
-                    }
-                }
-                Action::Junk | Action::Trash => {
-                    self.actions.archive = false;
-                    self.actions.folder = None;
-                    (self.actions.junk, self.actions.trash) = (false, false);
-                }
-                Action::MarkRead | Action::Flag => {}
-            }
+        match action.destination() {
+            Some(to) if on => self.actions.send_to(to, offers.labels),
+            _ => *action.slot(&mut self.actions) = on,
         }
-        *action.slot(&mut self.actions) = on;
     }
 
     /// Moves the mail to `folder` (on Gmail, adds that label), or with `None` doesn't;
     /// as [`check`](Self::check), instead of where else it went.
     pub fn move_to(&mut self, folder: Option<FolderId>, offers: &Offers) {
-        let labels = offers.labels;
-        if folder.is_some() {
-            (self.actions.junk, self.actions.trash) = (false, false);
-            if !labels {
-                self.actions.archive = false;
-            }
+        match folder {
+            Some(folder) => self
+                .actions
+                .send_to(Destination::Folder(folder), offers.labels),
+            None => self.actions.folder = None,
         }
-        self.actions.folder = folder;
     }
 
     /// For another account: without the folder, which was the other's, and without what
@@ -319,7 +313,7 @@ impl Offers {
         Self {
             usable: entry.folders.rule_actions(&every),
             folders: entry.folders.rule_targets(),
-            labels: entry.has_labels(),
+            labels: entry.folders.are_labels(),
         }
     }
 
@@ -383,40 +377,13 @@ fn problem_text(problem: RuleProblem) -> Text {
     })
 }
 
-const KB: u64 = 1 << 10;
-const MB: u64 = 1 << 20;
-const GB: u64 = 1 << 30;
-
-/// A size as its field shows it, in the largest unit that says it exactly: what
-/// [`parse_size`] reads back as the same.
-fn size_text(bytes: u64) -> String {
-    match bytes {
-        n if n >= GB && n % GB == 0 => format!("{} GB", n / GB),
-        n if n >= MB && n % MB == 0 => format!("{} MB", n / MB),
-        n if n >= KB && n % KB == 0 => format!("{} KB", n / KB),
-        n => format!("{n} B"),
-    }
-}
-
-/// The size typed, in bytes: a number, in megabytes unless a unit follows (`500 KB`,
-/// `2 GB`, `1500 B`). `None` for nothing typed.
+/// The size typed, in bytes ([`catmail_core::parse_size`]): `None` for nothing typed.
 fn parse_size(typed: &str) -> Result<Option<u64>, Text> {
-    let typed = typed.trim();
-    if typed.is_empty() {
+    if typed.trim().is_empty() {
         return Ok(None);
     }
-    let bad = || Text::key("rule.problem.bad_size").arg("size", typed);
-    let digits = typed.len() - typed.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let (number, unit) = typed.split_at(digits);
-    let unit = match unit.trim().to_ascii_uppercase().as_str() {
-        "B" | "BYTES" => 1,
-        "K" | "KB" => KB,
-        "" | "M" | "MB" => MB,
-        "G" | "GB" => GB,
-        _ => return Err(bad()),
-    };
-    let number: u64 = number.parse().map_err(|_| bad())?;
-    number.checked_mul(unit).map(Some).ok_or_else(bad)
+    let bad = || Text::key("rule.problem.bad_size").arg("size", typed.trim());
+    catmail_core::parse_size(typed).map(Some).ok_or_else(bad)
 }
 
 /// The conditions in a line: `From news@shop.example · Subject sale`.
@@ -509,19 +476,16 @@ pub fn drafts(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
     rules.iter().filter(|r| r.state == RuleState::Draft)
 }
 
-/// The account's active rules with `rule` one place earlier (`up`) or later, for
-/// `reorder_rules`; `None` if it is at that end already.
-pub fn moved(rules: &[Rule], rule: RuleId, up: bool) -> Option<Vec<RuleId>> {
+/// The place among its account's active rules, from 0, of `rule` one place earlier
+/// (`up`) or later, for `move_rule`; `None` if it is at that end already.
+pub fn moved(rules: &[Rule], rule: RuleId, up: bool) -> Option<usize> {
     let account = rules.iter().find(|r| r.id == rule)?.account_id;
-    let own = active(rules).filter(|r| r.account_id == account);
-    let mut order: Vec<RuleId> = own.map(|r| r.id).collect();
-    let at = order.iter().position(|&id| id == rule)?;
-    let to = match up {
-        true => at.checked_sub(1)?,
-        false => Some(at + 1).filter(|&to| to < order.len())?,
-    };
-    order.swap(at, to);
-    Some(order)
+    let mut own = active(rules).filter(|r| r.account_id == account);
+    let (at, _) = own.by_ref().enumerate().find(|(_, r)| r.id == rule)?;
+    match up {
+        true => at.checked_sub(1),
+        false => own.next().map(|_| at + 1),
+    }
 }
 
 /// A draft under review: who proposed it, and the rule it would replace.
@@ -704,6 +668,8 @@ mod tests {
     use super::*;
     use crate::fixtures::{self, folder, gmail, gmail_folder, standard};
 
+    const MB: u64 = 1 << 20;
+
     fn rule(id: i64, account: i64, spec: RuleSpec) -> Rule {
         Rule {
             id: RuleId(id),
@@ -800,23 +766,10 @@ mod tests {
     }
 
     #[test]
-    fn sizes_are_megabytes_unless_they_say() {
-        for (typed, bytes) in [
-            ("", None),
-            ("5", Some(5 * MB)),
-            (" 5 mb ", Some(5 * MB)),
-            ("500KB", Some(500 * KB)),
-            ("2 G", Some(2 * GB)),
-            ("1500 bytes", Some(1500)),
-        ] {
-            assert_eq!(parse_size(typed), Ok(bytes), "{typed}");
-        }
-        for typed in ["big", "5 TB", "1.5 MB", "MB", "99999999999999999999"] {
-            assert!(parse_size(typed).is_err(), "{typed}");
-        }
-        for bytes in [0, 1, 1023, KB, 1500, MB, 3 * MB + 1, 7 * GB] {
-            assert_eq!(parse_size(&size_text(bytes)), Ok(Some(bytes)), "{bytes}");
-        }
+    fn a_size_is_typed_or_left_out() {
+        assert_eq!(parse_size(" "), Ok(None));
+        assert_eq!(parse_size(" 5 "), Ok(Some(5 * MB)));
+        assert!(parse_size("big").is_err());
     }
 
     #[test]
@@ -866,6 +819,15 @@ mod tests {
         assert_eq!(offers.folder_label().sketch(), "[rule.action.label]");
         let ids: Vec<_> = offers.folders.iter().map(|(id, _)| id.0).collect();
         assert_eq!(ids, [3]);
+        // A Gmail account whose folders don't read as Gmail's yet (no All Mail): its
+        // folders are taken as the engine takes them, so a folder doesn't go with
+        // archiving, which the engine would refuse.
+        let unsynced = Offers::of(&gmail(2, vec![gmail_folder(2, 2, "INBOX")]));
+        assert_eq!(unsynced.folder_label().sketch(), "[rule.action.move_to]");
+        let mut form = from_shop();
+        form.set(Action::Archive, true, &unsynced);
+        form.move_to(Some(FolderId(3)), &unsynced);
+        assert_eq!((on(&form), form.moves_to()), (vec![], Some(FolderId(3))));
 
         // What the account can't do can't be chosen, but a rule that does it can stop.
         let (junk, no_junk) = (Check::Does(Action::Junk), Offers::of(&standard(1)));
@@ -944,9 +906,8 @@ mod tests {
             draft(4, "claude", spec(), None),
             rule(5, 1, spec()),
         ];
-        let ids = |order: Option<Vec<RuleId>>| order.map(|o| o.iter().map(|id| id.0).collect());
-        assert_eq!(ids(moved(&rules, RuleId(3), true)), Some(vec![3, 1, 5]));
-        assert_eq!(ids(moved(&rules, RuleId(3), false)), Some(vec![1, 5, 3]));
+        assert_eq!(moved(&rules, RuleId(3), true), Some(0));
+        assert_eq!(moved(&rules, RuleId(3), false), Some(2));
         assert_eq!(moved(&rules, RuleId(1), true), None);
         assert_eq!(moved(&rules, RuleId(5), false), None);
         assert_eq!(moved(&rules, RuleId(2), false), None);
