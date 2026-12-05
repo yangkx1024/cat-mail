@@ -21,8 +21,8 @@ use crate::accounts::{with_account, with_accounts, with_entry};
 use crate::engine::client;
 use crate::form::{self, error, form_button, menu_field, modal, submit, text_input};
 use crate::icons::{Icon, icon};
-use crate::shell::{Scope, Window};
 use crate::shell::i18n::{self, Label};
+use crate::shell::{Scope, Window};
 use crate::toast::{Level, notify, report};
 use crate::windows::rules::{Rules, attempt};
 
