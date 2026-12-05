@@ -21,6 +21,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 /// Where work runs, and what it makes goes: an owner kept from a body, for its handlers
@@ -42,6 +43,22 @@ impl Scope {
     /// Runs `future` until the scope goes, or the task is cancelled.
     pub fn spawn(self, future: impl Future<Output = ()> + 'static) -> Spawned<()> {
         self.run(|| spawn(future))
+    }
+
+    /// Shows a context menu of `items` at the pointer, its choices made in the scope.
+    /// nsh runs a menu's choice under the owner that showed it and forgets the choices
+    /// when that owner goes, the menu left open and doing nothing. Shown from a press, the
+    /// owner is the pressed element's, which a change made while the menu is open can take
+    /// away (a row read again is made anew). The scope is the narrowest one that holds what
+    /// the choices write: the window's ([`Window::open_menu`]) for its state and the
+    /// engine, a dialog's for its form. A wider one would run them after what they write
+    /// is gone, which nsh takes for a mistake (a signal written after its owner went
+    /// panics).
+    pub fn open_menu(self, items: Vec<MenuItem>) {
+        // Nothing waits on it closing. nsh keeps one context menu's choices at a time,
+        // so those of a menu shown before go when the next is.
+        #[allow(clippy::disallowed_methods)]
+        self.run(|| drop(nsh_core::element::desktop::popup_menu(items)));
     }
 }
 
@@ -95,5 +112,11 @@ impl Window {
     /// press, say, starts what outlives the row. The task, to cancel it sooner.
     pub fn spawn(self, future: impl Future<Output = ()> + 'static) -> Spawned<()> {
         self.scope.spawn(future)
+    }
+
+    /// Shows a context menu whose choices work for as long as the window is open, the
+    /// element that opened it made anew meanwhile or not ([`Scope::open_menu`]).
+    pub fn open_menu(self, items: Vec<MenuItem>) {
+        self.scope.open_menu(items);
     }
 }

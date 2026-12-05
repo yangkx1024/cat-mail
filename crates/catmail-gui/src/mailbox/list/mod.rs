@@ -13,7 +13,7 @@ use catmail_frontend::mailbox::commands::MessageCommand;
 use catmail_frontend::mailbox::list::{self, Listing, RowId};
 use catmail_frontend::mailbox::{self, Source};
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::{ElementRef, input};
 use nsh_core::geometry::Percentage;
 use nsh_core::prelude::*;
@@ -529,8 +529,7 @@ fn check_all(w: Window) -> impl IntoElement {
                     let items = filters
                         .chain(rule.into_iter().filter(|_| searching))
                         .collect();
-                    // Nothing waits on it closing.
-                    drop(popup_menu(items));
+                    w.open_menu(items);
                 })
                 .child(
                     icon(

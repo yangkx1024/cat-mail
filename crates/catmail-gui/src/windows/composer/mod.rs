@@ -26,7 +26,7 @@ use catmail_frontend::composer::{
 };
 use futures_channel::mpsc;
 use nsh_base::rich_editor::view::RichEditorPastedFiles;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::{ElementRef, FileDropEvent, Spawned, pick_paths};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
@@ -548,5 +548,5 @@ fn choose_sender(w: Window) {
                 })
         })
         .collect();
-    drop(popup_menu(items));
+    w.open_menu(items);
 }

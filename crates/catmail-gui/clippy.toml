@@ -4,4 +4,6 @@
 disallowed-methods = [
     { path = "nsh_core::element::reactive::use_context", reason = "read the window's state through the `Window` handle the body was given (shell/locals.rs)" },
     { path = "nsh_core::element::reactive::provide_context", reason = "hand state down as a `Window` or a `Copy` handle, not a context (shell/locals.rs)" },
+    { path = "nsh_core::element::desktop::popup_menu", reason = "open it with `Window::open_menu` or `Scope::open_menu`: under the pressed element, its choices go when that element is made anew (shell/locals.rs)" },
+    { path = "nsh_core::element::desktop::popup_menu_at", reason = "open it with `Window::open_menu` or `Scope::open_menu` (shell/locals.rs)" },
 ]

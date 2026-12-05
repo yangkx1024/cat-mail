@@ -11,7 +11,7 @@ use catmail_frontend::format;
 use catmail_frontend::login::Submission;
 use catmail_frontend::mailbox::rules::{self, RuleForm};
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::accounts::{Accounts, first_account, with_entry};
@@ -219,8 +219,8 @@ fn more(w: Window, rule: &Rule) {
         }),
     ];
     // Under the window, not the row: read again while its menu is open (the rule was
-    // changed meanwhile), the row is made anew, and what it opened would go with it.
-    w.run(|| drop(popup_menu(items)));
+    // changed meanwhile), the row is made anew.
+    w.open_menu(items);
 }
 
 /// The senders blocked, and the field that blocks another: an address, or `@` and a

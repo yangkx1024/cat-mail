@@ -19,7 +19,7 @@ use catmail_frontend::settings::Settings;
 use catmail_frontend::system::autostart::{self, State};
 use futures_util::StreamExt as _;
 use nsh_base::{SwitchElement, switch, theme};
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::buttons::{Size, icon_button, menu_item};
@@ -313,7 +313,7 @@ fn choose_language(w: Window) {
                 .on_select(move || shell::update_settings(|s| s.language = language))
         })
         .collect();
-    drop(popup_menu(items));
+    w.open_menu(items);
 }
 
 /// The system's login item, read again as the section opens: System Settings may have

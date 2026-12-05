@@ -14,14 +14,14 @@ use catmail_frontend::login::Submission;
 use catmail_frontend::mailbox::AccountEntry;
 use catmail_frontend::mailbox::rules::{self, Action, Check, Field, Offers, Review, RuleForm};
 use nsh_base::{checkbox, theme};
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::accounts::{with_account, with_accounts, with_entry};
 use crate::engine::client;
 use crate::form::{self, error, form_button, menu_field, modal, submit, text_input};
 use crate::icons::{Icon, icon};
-use crate::shell::Window;
+use crate::shell::{Scope, Window};
 use crate::shell::i18n::{self, Label};
 use crate::toast::{Level, notify, report};
 use crate::windows::rules::{Rules, attempt};
@@ -178,6 +178,8 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
     let new = matches!(kind, Kind::New);
     let account = signal(account);
     let form = signal(form);
+    // The form's menus: their choices write the form, so they go with it.
+    let scope = Scope::current();
     let offers = computed(move || {
         with_entry(w, account.get(), |entry| {
             entry.map(Offers::of).unwrap_or_default()
@@ -328,7 +330,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
                         let chosen = form.with(RuleForm::moves_to);
                         offers.with(|o| i18n::text(&o.folder_name(chosen)))
                     },
-                    move || choose_folder(form, offers),
+                    move || choose_folder(scope, form, offers),
                 )
                 .w(px(220.0)),
             )
@@ -354,7 +356,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
                             }),
                         )
                         .children(heading.map(|heading| note(heading, false).into_element()))
-                        .child(account_row(w, account, form, new))
+                        .child(account_row(w, scope, account, form, new))
                         .child(
                             view()
                                 .gap(px(8.0))
@@ -507,6 +509,7 @@ fn matches(preview: Signal<Option<RulePreview>>) -> impl IntoElement {
 /// one that exists.
 fn account_row(
     w: Window,
+    scope: Scope,
     account: Signal<AccountId>,
     form: Signal<RuleForm>,
     new: bool,
@@ -533,7 +536,7 @@ fn account_row(
             };
             accounts.iter().map(item).collect()
         });
-        drop(popup_menu(items));
+        scope.open_menu(items);
     };
     let shown = match (several, new) {
         (false, _) => None,
@@ -555,7 +558,7 @@ fn account_row(
     }))
 }
 
-fn choose_folder(form: Signal<RuleForm>, offers: Memo<Offers>) {
+fn choose_folder(scope: Scope, form: Signal<RuleForm>, offers: Memo<Offers>) {
     let choices = offers.with_untracked(|o| o.choices(form.with_untracked(RuleForm::moves_to)));
     let item = |(folder, name, chosen): (Option<FolderId>, i18n::Text, bool)| {
         MenuItem::new(i18n::text_now(&name))
@@ -564,7 +567,7 @@ fn choose_folder(form: Signal<RuleForm>, offers: Memo<Offers>) {
                 offers.with_untracked(|o| form.update(|f| f.move_to(folder, o)));
             })
     };
-    drop(popup_menu(choices.into_iter().map(item).collect()));
+    scope.open_menu(choices.into_iter().map(item).collect());
 }
 
 /// A field by its name, the names in a column.
