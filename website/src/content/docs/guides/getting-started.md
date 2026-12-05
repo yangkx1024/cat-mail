@@ -64,7 +64,7 @@ More details: [NetEase Mail Help Center](https://help.mail.163.com/).
 
 ## Settings
 
-Accounts, sender addresses, reading preferences, themes, and AI assistant access are all in **Settings** (`Ctrl+,`, or `Cmd+,` on a Mac).
+Accounts, sender addresses, reading preferences, rules, themes, and AI assistant access are all in **Settings** (`Ctrl+,`, or `Cmd+,` on a Mac).
 
 ## Background sync
 

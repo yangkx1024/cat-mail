@@ -2,7 +2,7 @@
 title: Themes
 description: Pick catmail's colors, or import the color scheme of your terminal.
 sidebar:
-  order: 3
+  order: 4
 ---
 
 In **Settings › Appearance**, choose **System**, **Light** or **Dark**. **System** follows your

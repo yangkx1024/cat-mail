@@ -2,7 +2,7 @@
 title: 数据存放位置
 description: catmail 存放邮件、设置和日志的文件夹。
 sidebar:
-  order: 7
+  order: 8
 ---
 
 catmail 的所有数据都在你的设备上，分两个文件夹：

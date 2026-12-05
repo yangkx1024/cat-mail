@@ -40,6 +40,11 @@ Choose **System**, **Light** or **Dark**, and a theme for each. See [Themes](/gu
   message's images, choose **Show remote images** in it. The images you chose to show are kept on
   this computer and show again without being loaded; **Clear image cache** deletes them.
 
+## Rules
+
+Automatically sort arriving mail, review rules drafted by AI agents, and manage blocked senders.
+See [Rules and blocked senders](/guides/rules/).
+
 ## Agents
 
 Lets AI agents use your mail over MCP. See [AI agents (MCP)](/guides/ai-agents/).

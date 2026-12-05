@@ -2,7 +2,7 @@
 title: キーボードショートカット
 description: catmail のメインウィンドウと作成ウィンドウのショートカット一覧。
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Mac では `Ctrl` の代わりに `Cmd` を使います。

@@ -2,7 +2,7 @@
 title: 快速鍵
 description: catmail 主視窗與撰寫視窗的快速鍵。
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Mac 請將 `Ctrl` 換為 `Cmd`。

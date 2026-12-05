@@ -2,7 +2,7 @@
 title: AI agents (MCP)
 description: Let AI agents such as Claude Code or Codex read, organize and write your mail, with the access you give each one.
 sidebar:
-  order: 6
+  order: 7
 ---
 
 catmail can let AI agents use your mail over [MCP](https://modelcontextprotocol.io), the protocol
@@ -61,13 +61,18 @@ Each token has one of these levels, and each level includes the ones above it:
 | In the app | `--tier` | The agent can also |
 |---|---|---|
 | Read only | `read` | List, search and read mail, and sync |
-| Read and organize | `organize` | Mark, flag, move, archive, label and move to Trash |
+| Read and organize | `organize` | Mark, flag, move, archive, label, move to Trash, and draft rules for your review |
 | Read, organize and write drafts | `draft` | Write drafts, replies and forwards for you to send |
 | Also send, asking first | `send` | Send drafts, once you confirm each one in the agent |
 | Also send, without asking | `send_unasked` | Send drafts without asking |
 
 A token sees every account, or only the one you choose (`--account`, which you can repeat on the
 command line). To an agent, accounts outside its token don't exist.
+
+Agents with **Read and organize** (or higher) can also draft mail rules and preview what they would
+match. A draft does nothing until you review and apply it in **Settings › Rules** (see
+[Rules and blocked senders](/guides/rules/#rules-drafted-by-ai-agents)) or with
+`catmail rules apply`.
 
 With **Also send, asking first**, the agent's app shows you the message before it goes: who it's from
 and to, the subject, the attachments and the start of the text. If the agent's app can't ask, the

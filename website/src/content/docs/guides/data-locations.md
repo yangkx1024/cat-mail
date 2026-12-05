@@ -2,7 +2,7 @@
 title: Where your data is
 description: The folders where catmail keeps your mail, settings and logs.
 sidebar:
-  order: 7
+  order: 8
 ---
 
 catmail keeps everything on your device, in two folders:
