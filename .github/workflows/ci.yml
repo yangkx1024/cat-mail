@@ -94,7 +94,7 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         if: runner.os == 'Linux'
 
       # In the background, so fetching the dev shell overlaps the cache restore and clippy.
