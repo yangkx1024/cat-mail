@@ -86,7 +86,7 @@ pub fn write_file(config: &Config, frontend: &str) {
         locale = system::locale(),
         cpus = std::thread::available_parallelism().map_or(0, |n| n.get()),
         // The file's times are UTC; a user tells theirs in local time.
-        utc_offset = %jiff::Zoned::now().offset(),
+        utc_offset = %jiff::ZonedDateTime::now().offset(),
         data_dir = %config.data_dir().display(),
         "running on"
     );
