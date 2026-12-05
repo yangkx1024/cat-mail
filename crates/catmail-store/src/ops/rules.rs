@@ -107,29 +107,31 @@ impl<'c> Rules<'c> {
             .ok_or(Error::RuleNotFound(id))
     }
 
-    /// Puts the account's active rules in the order of `ids`, which must be all of them.
-    pub fn reorder(&self, account: AccountId, ids: &[RuleId]) -> Result<()> {
-        let mut active: Vec<RuleId> = self
-            .list(Some(account))?
+    /// Puts the active rule `id` at `position` among its account's, from 0; last if that
+    /// is past the end. Its account, and the place it is at.
+    pub fn move_to(&self, id: RuleId, position: usize) -> Result<(AccountId, usize)> {
+        let rule = self.get(id)?.ok_or(Error::RuleNotFound(id))?;
+        if rule.state != RuleState::Active {
+            return Err(Error::Invalid(format!(
+                "rule {} is a draft; it has no place until applied",
+                id.0
+            )));
+        }
+        let mut order: Vec<RuleId> = self
+            .list(Some(rule.account_id))?
             .into_iter()
-            .filter(|r| r.state == RuleState::Active)
+            .filter(|r| r.state == RuleState::Active && r.id != id)
             .map(|r| r.id)
             .collect();
-        let mut given = ids.to_vec();
-        active.sort_unstable();
-        given.sort_unstable();
-        if active != given {
-            return Err(Error::Invalid(
-                "the order must list each of the account's rules once".into(),
-            ));
-        }
+        let at = position.min(order.len());
+        order.insert(at, id);
         let mut stmt = self
             .conn
             .prepare_cached("UPDATE rules SET position = ?2 WHERE id = ?1")?;
-        for (position, id) in ids.iter().enumerate() {
+        for (position, id) in order.iter().enumerate() {
             stmt.execute(params![id.0, position as i64])?;
         }
-        Ok(())
+        Ok((rule.account_id, at))
     }
 
     /// A draft of a rule, proposed by the MCP token `proposed_by`: a new rule, or one to
@@ -817,6 +819,46 @@ mod tests {
         // As the user's changes are: queued for the server, a message's flags in one op.
         let ops = fx.store.read(|db| db.ops().list(None)).unwrap();
         assert_eq!(ops.len(), 4, "{ops:?}");
+    }
+
+    #[test]
+    fn a_rule_moves_among_its_accounts_active_rules() {
+        let fx = setup();
+        let other = test_util::account(&fx.store, "other@example.com");
+        let shop = |name: &str| RuleSpec {
+            name: name.into(),
+            ..spec(criteria(|c| c.from = "shop.example".into()), |a| {
+                a.flag = true
+            })
+        };
+        let [a, b, c] = ["a", "b", "c"].map(|name| fx.create(&shop(name)).id);
+        let elsewhere = fx
+            .store
+            .write(|db| db.rules().create(other, &shop("elsewhere")))
+            .unwrap();
+        let draft = fx
+            .store
+            .write(|db| db.rules().draft(fx.account, &shop("draft"), "claude", None))
+            .unwrap();
+        let order = || -> Vec<RuleId> {
+            let rules = fx
+                .store
+                .read(|db| db.rules().list(Some(fx.account)))
+                .unwrap();
+            let active = rules.into_iter().filter(|r| r.state == RuleState::Active);
+            active.map(|r| r.id).collect()
+        };
+        let moved = |id, position| fx.store.write(|db| db.rules().move_to(id, position));
+        assert_eq!(moved(c, 0).unwrap(), (fx.account, 0));
+        assert_eq!(order(), [c, a, b]);
+        // Past the end is last.
+        assert_eq!(moved(c, 9).unwrap(), (fx.account, 2));
+        assert_eq!(order(), [a, b, c]);
+        assert_eq!(moved(a, 1).unwrap(), (fx.account, 1));
+        assert_eq!(order(), [b, a, c]);
+        assert_eq!(moved(elsewhere.id, 3).unwrap(), (other, 0));
+        assert!(matches!(moved(draft.id, 0), Err(Error::Invalid(_))));
+        assert!(matches!(moved(RuleId(99), 0), Err(Error::RuleNotFound(_))));
     }
 
     #[test]

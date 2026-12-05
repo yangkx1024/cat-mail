@@ -2,7 +2,8 @@
 
 use catmail_core::{
     DeleteOutcome, Folder, FolderId, FolderRole, MessageSummary, MovePlan, Rule, RuleActions,
-    RuleProblem, RuleSpec, can_change_folder, can_create_in, rule_folders, special_folder,
+    RuleProblem, RuleSpec, can_change_folder, can_create_in, is_gmail, rule_folders,
+    special_folder,
 };
 
 use crate::i18n::{self, Text};
@@ -200,6 +201,12 @@ impl AccountFolders {
     /// `actions` without those the account has no folder for ([`RuleActions::usable`]).
     pub(crate) fn rule_actions(&self, actions: &RuleActions) -> RuleActions {
         actions.usable(&self.folders)
+    }
+
+    /// Whether the folders are Gmail's labels ([`is_gmail`]), as the engine reads them:
+    /// a rule adds one rather than move to it.
+    pub(crate) fn are_labels(&self) -> bool {
+        is_gmail(&self.folders)
     }
 
     /// The folders a rule may move mail to, or on Gmail the labels it may add

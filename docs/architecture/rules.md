@@ -386,7 +386,7 @@ MailClient::create_rule(account, RuleSpec) -> Rule            // 用户新建，
 MailClient::update_rule(RuleId, RuleSpec) -> Rule
 MailClient::set_rule_enabled(RuleId, bool) -> Rule
 MailClient::delete_rule(RuleId)
-MailClient::reorder_rules(account, Vec<RuleId>)
+MailClient::move_rule(RuleId, position) -> usize            // 放到账户生效规则的第 position 位（从 0 起，超出则放最后），返回实际位置；草稿没有位置
 MailClient::preview_rule(account, RuleCriteria, limit, ask_servers) -> RulePreview  // 收件箱里匹配的最新几封，和总数；条件不成立（RuleCriteria::check）时 InvalidInput
 MailClient::apply_rule(RuleId) -> RuleApplied                // 先同步收件箱，再应用到其中已有的：匹配了几封，和排进队列的改动
 
@@ -450,12 +450,13 @@ MailClient::unblock_address(String) -> bool
   ```
 
   - "Add label" 在普通账户上是 "Move to"，选项是"None"和规则能用的文件夹。大小是带单位的文本（`5 MB`、`500 KB`，
-    只写数字按 MB），已有规则的大小原样读回，不丢精度。
+    只写数字按 MB，与 CLI 的 `--larger` / `--smaller` 共用 `parse_size`），已有规则的大小原样读回，不丢精度。
   - 改条件时预览随之更新（与搜索框一样等输入停顿，`preview_rule` 也问服务器）：收件箱里匹配的数量和最新的三封。
     匹配的邮件直接列在对话框里，不换掉主窗口的列表：对话框开着时看不到它后面的列表。有匹配时才有"Also apply"。
     条件或账户一变，勾选就取消，新的预览回来之前也不给这个选项：勾选是对着看到的那些邮件做的，不能带到没看过的条件上。
   - 哪些动作可选（账户没有那个文件夹的变灰；规则里已经选了的仍可以取消，否则这条规则再也存不了）、哪些互斥（归档与移到文件夹、垃圾邮件、删除只能选一个去向，选一个就
-    取消别的）由 `catmail_frontend` 的规则模型按引擎的函数给出；保存不了时原因留在对话框里。
+    取消别的；Gmail 上归档和标签可以并存）由 `catmail_frontend` 的规则模型按引擎的函数给出：`RuleActions::send_to` 与
+    `RuleSpec::check` 用同一张表（`Destination::goes_with`），是不是 Gmail 也和引擎一样看文件夹（`is_gmail`）；保存不了时原因留在对话框里。
   - 审核草稿：标题下说明谁起草的、改的是哪条规则；与旧规则不同的字段和动作用强调色标出，文本字段和两个大小下面是旧值；
     会把邮件移走的动作（垃圾邮件、废纸篓）选中时用警告色。用户改过表单再 Apply，生效的是改过的。
   - 审核期间草稿被 agent 改了（修订号不同）：Apply 不生效，对话框换成草稿现在的内容并说明它变了，用户看过再 Apply。
@@ -483,7 +484,7 @@ MailClient::unblock_address(String) -> bool
 ```text
 catmail rules [list] [--account A]          列出生效中的和草稿
 catmail rules add --account A --from … --archive --read [--folder F] [--apply-to-inbox]
-catmail rules edit ID … / rm ID / mv ID --to N / enable ID / disable ID
+catmail rules edit ID … / rm ID / mv ID --to N / enable ID / disable ID   # mv 的 N 从 1 起，超出放最后
 catmail rules run ID                         应用到收件箱里已有的
 catmail rules preview --account A --from … [--local]   收件箱里匹配的
 catmail rules drafts                         等待审核的草稿
