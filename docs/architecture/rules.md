@@ -233,7 +233,8 @@
   再把计数加进去（`ReplayReport::add`、`Replays::add`）。与命令之后的回放同一套口径，退出码和 `--json` 的 `accounts` 照常。前几轮按字段从
   `FolderSyncReport`（为打开一个文件夹设计，按文件夹计数）往外搬，每轮漏一个：不搬字段，交出整份账户级报告。
   `activate_rule` 要应用时先同步、再生效：同步失败草稿不变。生效之后再匹配、应用，这期间规则被改、目标文件夹被删时
-  应用会失败，规则已经生效（窗口只有问服务器的那几秒，不为它把生效和应用放进一个事务）。预览不同步：它只读，数字可能差一两封。
+  应用会失败，规则已经生效（窗口只有问服务器的那几秒，不为它把生效和应用放进一个事务）。所以它只在没生效（草稿还是原样，或者
+  不在了）时返回错误；生效之后应用的结果单独交回（`Option<Result<RuleApplied>>`），调用方不用再读一次规则去猜是哪一步失败的。预览不同步：它只读，数字可能差一两封。
 - 规则有动作做不了（失效、账户没了 Archive / Junk / Trash）时拒绝应用（`RuleProblem::ActionGone`，`Rule::doable`），
   而不是报匹配 0 封或只做其余的：core 在同步、问服务器之前查一次，`Rules::apply` 在事务里再查。
 - 匹配在前（要问服务器，可能要一会儿），动手在后的写事务里：事务里再确认规则还是匹配时的那条（`Rules::apply` 拿匹配用的
@@ -390,7 +391,7 @@ MailClient::apply_rule(RuleId) -> RuleApplied                // 先同步收件�
 MailClient::draft_rule(account, RuleSpec, proposed_by, replaces: Option<RuleId>) -> Rule
 MailClient::update_rule_draft(RuleId, proposed_by: String, RuleSpec) -> Rule
 MailClient::discard_rule_draft(RuleId, proposed_by: String)   // 用户丢掉草稿用 delete_rule
-MailClient::activate_rule(RuleId, revision, edited: Option<RuleSpec>, apply_to_inbox) -> (Rule, Option<RuleApplied>)
+MailClient::activate_rule(RuleId, revision, edited: Option<RuleSpec>, apply_to_inbox) -> (Rule, Option<Result<RuleApplied>>)
 
 MailClient::blocked_senders() -> Vec<BlockedSender>
 MailClient::block_sender(MessageId) -> ChangeReport           // 加入列表并把这封移到垃圾邮件

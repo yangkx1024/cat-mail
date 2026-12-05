@@ -139,19 +139,16 @@ async fn save(
         } => {
             let edited = review.edited(spec);
             let failed = match client.activate_rule(id, revision, edited, apply).await {
-                Ok((_, applied)) => return Ok(Saved::Done(applied.map(Ok))),
+                Ok((_, applied)) => return Ok(Saved::Done(applied)),
                 Err(e) => e,
             };
+            // Not active: the draft is as it was, another now, or gone.
             return match client.rule(id).await {
                 Ok(now) if now.state == RuleState::Draft && now.revision != revision => {
                     Ok(Saved::Changed(Box::new(now)))
                 }
-                // Still the draft shown: it couldn't be applied.
-                Ok(now) if now.state == RuleState::Draft => Err(failed),
                 Err(_) if failed.kind() == ErrorKind::NotFound => Ok(Saved::Gone),
-                // Active now, or part of the rule it replaced: only applying it to the
-                // mail in INBOX failed.
-                Ok(_) | Err(_) => Ok(Saved::Done(Some(Err(failed)))),
+                Ok(_) | Err(_) => Err(failed),
             };
         }
     };

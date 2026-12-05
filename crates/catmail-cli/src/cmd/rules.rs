@@ -552,6 +552,14 @@ async fn apply(
     let (rule, applied) = client
         .activate_rule(draft.id, draft.revision, None, apply_to_inbox)
         .await?;
+    let applied = match applied.transpose() {
+        Ok(applied) => applied,
+        // Active all the same, as `add` says.
+        Err(e) => {
+            print_rule(client, &rule, "Applied", json).await?;
+            return Err(e.into());
+        }
+    };
     print_applied(client, &rule, "Applied", applied, json).await
 }
 
