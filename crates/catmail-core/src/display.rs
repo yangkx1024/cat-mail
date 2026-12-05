@@ -28,7 +28,7 @@ pub(crate) fn local_date(timestamp: Option<i64>) -> Option<String> {
     let timestamp = jiff::Timestamp::from_second(timestamp?).ok()?;
     Some(
         timestamp
-            .to_zoned(jiff::tz::TimeZone::system())
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .strftime("%Y-%m-%d %H:%M")
             .to_string(),
     )

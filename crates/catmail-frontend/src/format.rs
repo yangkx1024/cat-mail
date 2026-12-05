@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use jiff::civil::{Date, Weekday};
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 use catmail_core::Address;
 
@@ -87,7 +87,7 @@ pub fn date(timestamp: Option<i64>, clock: &Clock) -> Option<Text> {
     })
 }
 
-fn time_of_day(t: &Zoned, hours: Hours) -> Text {
+fn time_of_day(t: &ZonedDateTime, hours: Hours) -> Text {
     match hours {
         Hours::TwentyFour => t.strftime("%H:%M").to_string().into(),
         Hours::Twelve => Text::key("format.time_12h")
@@ -114,10 +114,10 @@ pub struct Calendar {
 
 impl Calendar {
     pub fn now(zone: &TimeZone) -> Self {
-        Self::at(&Zoned::now().with_time_zone(zone.clone()))
+        Self::at(&ZonedDateTime::now().with_time_zone(zone.clone()))
     }
 
-    pub fn at(now: &Zoned) -> Self {
+    pub fn at(now: &ZonedDateTime) -> Self {
         Self {
             tz: now.time_zone().clone(),
             today: now.date(),
@@ -177,17 +177,17 @@ fn weekday(weekday: Weekday) -> &'static str {
 /// How long until the next day starts in `zone`, when the day headings change; `None`
 /// past the last day jiff counts.
 pub fn until_tomorrow(zone: &TimeZone) -> Option<Duration> {
-    until_tomorrow_from(&Zoned::now().with_time_zone(zone.clone()))
+    until_tomorrow_from(&ZonedDateTime::now().with_time_zone(zone.clone()))
 }
 
-fn until_tomorrow_from(now: &Zoned) -> Option<Duration> {
+fn until_tomorrow_from(now: &ZonedDateTime) -> Option<Duration> {
     let tomorrow = now.tomorrow().and_then(|t| t.start_of_day()).ok()?;
     Duration::try_from(tomorrow.duration_since(now)).ok()
 }
 
-fn zoned(timestamp: Option<i64>, tz: &TimeZone) -> Option<Zoned> {
+fn zoned(timestamp: Option<i64>, tz: &TimeZone) -> Option<ZonedDateTime> {
     let t = Timestamp::from_second(timestamp?).ok()?;
-    Some(t.to_zoned(tz.clone()))
+    Some(t.to_zoned_datetime(tz.clone()))
 }
 
 #[cfg(test)]
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn day_headings_depend_on_how_long_ago() {
         let tz = TimeZone::fixed(jiff::tz::offset(8));
-        let now: Zoned = "2026-10-19T15:00:00+08:00[+08:00]".parse().unwrap();
+        let now: ZonedDateTime = "2026-10-19T15:00:00+08:00[+08:00]".parse().unwrap();
         let calendar = Calendar::at(&now);
         assert_eq!(calendar.tz, tz);
         let day = |s| calendar.heading(calendar.day(Some(at(s))));

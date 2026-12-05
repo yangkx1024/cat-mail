@@ -53,7 +53,7 @@ pub(crate) async fn watch(
             if json {
                 json::print_line(&JsonEvent::from(&event))?;
             } else if let Some(line) = describe(client, &emails, &event).await? {
-                let time = jiff::Zoned::now().strftime("%H:%M:%S");
+                let time = jiff::ZonedDateTime::now().strftime("%H:%M:%S");
                 outln!("{time} {line}")?;
             }
         }
