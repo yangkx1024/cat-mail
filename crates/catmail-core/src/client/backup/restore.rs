@@ -437,6 +437,11 @@ pub(crate) fn swap_in(config: &Config, secrets: &dyn SecretStore) -> Result<bool
             tracing::warn!(error = %e, "failed to delete a password the restore left unused");
         }
     }
+    // The list of the entries made for it goes first, on its own: they are the live
+    // rows' now, and a directory half deleted, the marker gone and the list still
+    // there, would be taken for a restore given up on, and they deleted with it.
+    remove_file(&dir.join(MADE))?;
+    sync_dir(&dir)?;
     remove_dir(&dir)?;
     tracing::info!("the data directory was restored from a backup");
     Ok(true)
@@ -639,6 +644,35 @@ mod tests {
             assert!(dir.secrets.get(key).unwrap().is_none(), "{key}");
         }
         assert!(dir.secrets.get("account:kept").unwrap().is_some());
+    }
+
+    /// What is left of a swap whose last step, deleting the staging directory, was cut
+    /// short doesn't cost the restored accounts their passwords.
+    #[cfg(unix)]
+    #[test]
+    fn a_swap_cut_short_while_tidying_up_keeps_the_passwords_it_brought() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = staged();
+        write(&dir.path("restore/made"), r#"["account:brought"]"#);
+        dir.secrets
+            .set("account:brought", &"from the backup".into())
+            .unwrap();
+        // Something in the directory that can't be deleted: the tidying stops there
+        // (unless whoever runs the test may delete anything).
+        let stuck = dir.path("restore/stuck");
+        write(&stuck.join("file"), "");
+        let locked = fs::Permissions::from_mode(0o500);
+        fs::set_permissions(&stuck, locked).unwrap();
+        let swapped = swap_in(&dir.config, &dir.secrets);
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).ok();
+        assert!(!dir.path("restore/made").exists(), "{swapped:?}");
+
+        // The worst it could have left: the marker gone as well.
+        fs::remove_file(dir.path("restore/ready")).ok();
+        swap_in(&dir.config, &dir.secrets).unwrap();
+        assert!(!dir.path("restore").exists());
+        assert!(dir.secrets.get("account:brought").unwrap().is_some());
     }
 
     #[test]
