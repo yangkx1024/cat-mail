@@ -21,7 +21,7 @@ opens it can read your drafts and addresses (and your mail, if it is included), 
 ## Back up
 
 - In the app: **Settings › General › Back up**, then choose where to save the file.
-- On the command line: `catmail backup ~/Backups` writes `catmail-<date>.catmailbackup` in that
+- On the command line: `catmail backup ~/Backups` writes `catmail-<date>-<time>.catmailbackup` in that
   folder; give a file name instead to choose it yourself. It never writes over a file that is there.
 
 ### Including downloaded mail

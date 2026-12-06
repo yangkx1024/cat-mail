@@ -204,7 +204,15 @@ pub fn progress(
         .track_style(|s| s.h(px(6.0)).rounded_full().overflow_hidden())
         .indicator_style(|s| s.h_full().rounded_full())
         .track_class("bg-muted")
-        .indicator_class("bg-primary")
+        // As wide as the track unless told: nothing of it shows before there is a
+        // measure.
+        .indicator_class(move || {
+            let class = match fraction() {
+                Some(_) => "bg-primary",
+                None => "bg-primary w-0",
+            };
+            Some(SharedString::from(class))
+        })
 }
 
 /// A form's buttons, at its end: `other` (going back), then `main`.

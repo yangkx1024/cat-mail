@@ -21,7 +21,7 @@ use crate::output::{self, errln, outln, printable};
 
 #[derive(Args)]
 pub(crate) struct Backup {
-    /// The file to write, or a directory to write `catmail-<date>.catmailbackup` in;
+    /// The file to write, or a directory to write `catmail-<date>-<time>.catmailbackup` in;
     /// never over a file that is there
     file: PathBuf,
     /// Put the mail kept on this computer in it too: nothing to download again after
@@ -90,13 +90,12 @@ async fn passphrase_of(file: &Path, from_stdin: bool) -> Result<Option<SecretStr
     secret_line(from_stdin, "The backup's passphrase: ", PASSPHRASE_STDIN).map(Some)
 }
 
-/// In a directory, a file named after today.
+/// In a directory, a file named after now.
 fn destination(file: PathBuf) -> PathBuf {
     if !file.is_dir() {
         return file;
     }
-    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d");
-    file.join(format!("catmail-{today}.{}", backup::EXTENSION))
+    file.join(backup::file_name())
 }
 
 pub(crate) async fn back_up(
@@ -450,7 +449,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Into a directory: named after today.
+        // Into a directory: named after now.
         let args = backup_args(dir.path());
         back_up(&client, args, Some(config.path().to_owned()), false)
             .await

@@ -87,7 +87,7 @@ catmail blocked
 ## バックアップと復元
 
 ```sh
-catmail backup ~/Backups                 # ここに catmail-<日付>.catmailbackup を書き出す
+catmail backup ~/Backups                 # ここに catmail-<日付>-<時刻>.catmailbackup を書き出す
 catmail backup --full ~/Backups          # ここにダウンロード済みのメールも含める
 catmail backup --passwords ~/Backups     # パスワードも含め、尋ねられたパスフレーズで暗号化する
 catmail restore --check FILE             # ファイル全体を読んで内容を表示する

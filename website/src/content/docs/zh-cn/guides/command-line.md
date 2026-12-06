@@ -87,7 +87,7 @@ catmail blocked
 ## 备份与恢复
 
 ```sh
-catmail backup ~/Backups                 # 在这里写出 catmail-<日期>.catmailbackup
+catmail backup ~/Backups                 # 在这里写出 catmail-<日期>-<时间>.catmailbackup
 catmail backup --full ~/Backups          # 连同已下载到本机的邮件
 catmail backup --passwords ~/Backups     # 带上密码，用它询问的口令加密
 catmail restore --check FILE             # 读完整个文件，说明里面有什么

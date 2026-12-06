@@ -87,7 +87,7 @@ catmail blocked
 ## 備份與還原
 
 ```sh
-catmail backup ~/Backups                 # 在這裡寫出 catmail-<日期>.catmailbackup
+catmail backup ~/Backups                 # 在這裡寫出 catmail-<日期>-<時間>.catmailbackup
 catmail backup --full ~/Backups          # 連同已下載到本機的郵件
 catmail backup --passwords ~/Backups     # 帶上密碼，以它詢問的通行碼加密
 catmail restore --check FILE             # 讀完整個檔案，說明裡面有什麼

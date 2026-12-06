@@ -17,7 +17,7 @@ sidebar:
 ## 备份
 
 - 在应用里：**设置 › 通用 › 备份**，然后选择保存位置。
-- 在命令行里：`catmail backup ~/Backups` 在这个文件夹里写出 `catmail-<日期>.catmailbackup`；也可以直接给出文件名。已有的文件不会被覆盖。
+- 在命令行里：`catmail backup ~/Backups` 在这个文件夹里写出 `catmail-<日期>-<时间>.catmailbackup`；也可以直接给出文件名。已有的文件不会被覆盖。
 
 ### 带上已下载的邮件
 

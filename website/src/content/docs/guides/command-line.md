@@ -112,7 +112,7 @@ account; see [Rules and blocked senders](/guides/rules/).
 ## Back up and restore
 
 ```sh
-catmail backup ~/Backups                 # writes catmail-<date>.catmailbackup there
+catmail backup ~/Backups                 # writes catmail-<date>-<time>.catmailbackup there
 catmail backup --full ~/Backups          # with the mail downloaded here, too
 catmail backup --passwords ~/Backups     # with the passwords, encrypted with a passphrase it asks for
 catmail restore --check FILE             # reads the whole file and says what is in it

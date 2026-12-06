@@ -11,11 +11,9 @@ use crate::i18n::Text;
 /// The extension a backup file has, for the dialogs to show those.
 pub const EXTENSION: &str = backup::EXTENSION;
 
-/// What the save dialog offers as the file's name: `catmail-2026-12-06.catmailbackup`,
-/// after today.
+/// What the save dialog offers as the file's name, after now.
 pub fn file_name() -> String {
-    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d");
-    format!("catmail-{today}.{EXTENSION}")
+    backup::file_name()
 }
 
 /// What the dialogs call the files they show.
@@ -143,7 +141,7 @@ mod tests {
     fn the_file_is_named_after_today() {
         let name = file_name();
         assert!(name.starts_with("catmail-20") && name.ends_with(".catmailbackup"));
-        assert_eq!(name.len(), "catmail-2026-12-06.catmailbackup".len());
+        assert_eq!(name.len(), "catmail-2026-12-06-093015.catmailbackup".len());
     }
 
     #[test]

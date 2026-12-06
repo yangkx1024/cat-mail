@@ -235,9 +235,11 @@ fn save(
     passphrase: Option<SecretString>,
     chosen: impl FnOnce() + 'static,
 ) {
-    let dialog = SaveDialog::new()
-        .file_name(backup::file_name())
-        .filter(filter());
+    let dialog = SaveDialog::new().file_name(backup::file_name());
+    // GTK's dialog adds the file type's ending to a name that has it already
+    // (`.catmailbackup.catmailbackup`): the name says the type there.
+    #[cfg(not(target_os = "linux"))]
+    let dialog = dialog.filter(filter());
     let path = pick_save_path(dialog);
     w.spawn(async move {
         let written = async {

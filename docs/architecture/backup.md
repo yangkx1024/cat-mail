@@ -91,7 +91,7 @@ Message-ID 查重。查重只在"不是第一次尝试"（`attempts > 1`）时�
 
 ## 文件
 
-`catmail-2026-12-06.catmailbackup`，一个文件：
+`catmail-2026-12-06-093015.catmailbackup`（日期加时刻，一天里做几份也不重名），一个文件：
 
 - 没设口令：gzip 压缩的 tar，用户可以 `tar tzf` 看、手工取出里面的东西。完整备份用最快的压缩级别：邮件多半
   压不动，默认级别的时间花在白试上。
@@ -318,7 +318,7 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 `--full` 带上本机保存的邮件。三个命令在 stderr 是终端时显示一行进度（`Backing up: 43% of 280.4 MB`，做完擦掉），
 Ctrl-C（或 SIGTERM）取消：等引擎把临时文件收拾掉再退出，说明什么都没写、什么都没恢复。`restore` 和 `restore --check` 遇到加密的文件先要口令：终端上问一次，否则
-`--passphrase-stdin`（读 stdin 的一行）；口令不对直接失败，不重问。`FILE` 是目录时写成其中的 `catmail-<日期>.catmailbackup`；配置目录取
+`--passphrase-stdin`（读 stdin 的一行）；口令不对直接失败，不重问。`FILE` 是目录时写成其中的 `catmail-<日期>-<时间>.catmailbackup`；配置目录取
 `--config-dir` 或平台默认的那个，设置跟着备份、恢复。`restore` 在打开引擎之前处理：先 `inspect`（不是备份的文件在
 提问之前就失败），已有账户、或旧库打不开时要 `--replace`（终端上先问），然后 `MailClientBuilder::restore`。
 应用开着时两个命令都是 `AlreadyRunning`。

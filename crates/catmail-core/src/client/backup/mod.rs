@@ -35,8 +35,16 @@ use crate::{Error, Result};
 /// The layout of the file this catmail writes. A file with a later one is refused.
 pub const FORMAT: u32 = 1;
 
-/// What a backup file is named, after its date: `catmail-2026-12-06.catmailbackup`.
+/// What a backup file's name ends in.
 pub const EXTENSION: &str = "catmailbackup";
+
+/// What a backup made now is named where nobody says: after the day and the time of
+/// day here, `catmail-2026-12-06-093015.catmailbackup`, so that a second one the same day
+/// is another file.
+pub fn file_name() -> String {
+    let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d-%H%M%S");
+    format!("catmail-{now}.{EXTENSION}")
+}
 
 const MANIFEST: &str = "manifest.json";
 const SECRETS: &str = "secrets.json";

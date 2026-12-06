@@ -17,7 +17,7 @@ sidebar:
 ## 備份
 
 - 在應用程式裡：**設定 › 一般 › 備份**，然後選擇儲存位置。
-- 在命令列裡：`catmail backup ~/Backups` 會在這個資料夾裡寫出 `catmail-<日期>.catmailbackup`；也可以直接指定檔名。既有的檔案不會被覆寫。
+- 在命令列裡：`catmail backup ~/Backups` 會在這個資料夾裡寫出 `catmail-<日期>-<時間>.catmailbackup`；也可以直接指定檔名。既有的檔案不會被覆寫。
 
 ### 帶上已下載的郵件
 

@@ -175,7 +175,7 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
 文件格式见[备份与恢复](backup.md)。
 
 - `backup` 在引擎里做（`MailClient::back_up`），照[写文件](#写文件)的约定不覆盖已有文件；`FILE` 是目录时写成其中的
-  `catmail-<日期>.catmailbackup`。配置目录（`--config-dir` 或平台默认）里的设置、主题、MCP 令牌跟着进备份。
+  `catmail-<日期>-<时间>.catmailbackup`。配置目录（`--config-dir` 或平台默认）里的设置、主题、MCP 令牌跟着进备份。
 - `backup --full` 带上本机保存的邮件（`BackupScope::Full`），文件和数据目录差不多大；输出照实说里面有没有邮件。
 - 三个命令都可能要几分钟（带邮件的备份），所以 stderr 是终端时显示一行进度（`Backing up: 43% of 280.4 MB`，
   `\r` 重画，做完擦掉；`--json` 的 stdout 不受影响），Ctrl-C 或 SIGTERM 取消（`backup::Job::cancel`）：等引擎

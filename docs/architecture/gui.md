@@ -605,7 +605,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   主窗口和设置页都能打开。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
-- **General** 最下面一组是备份：Back up（保存对话框，默认名 `catmail-<日期>.catmailbackup`，`MailClient::back_up`
+- **General** 最下面一组是备份：Back up（保存对话框，默认名 `catmail-<日期>-<时间>.catmailbackup`，`MailClient::back_up`
   连同配置目录）和 Restore（见[登录页](#登录页)的 Restore from a backup，同一个流程）。代码在 `windows/backup.rs`，
   文案和确认对话框的内容在 `catmail_frontend::settings::backup`，设计见[备份与恢复](backup.md#前端)。一个窗口里同时只做一件，
   进行中两个按钮都变灰。选好文件后设置对话框就关掉：它盖在窗口的提示和确认对话框上面，
