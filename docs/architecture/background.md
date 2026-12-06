@@ -363,8 +363,12 @@ nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改�
 - 写信窗口只回答"关不关得了"，不知道退出：起初退出状态放在写信窗口模块里，由最后一个关掉的写信窗口让应用退出，
   退出的决定分在两处，以后加入口（托盘）或退出前的确认都得改两边。
 - 收尾时记一行 `quitting reason=…`（`QuitReason`：`shortcut`、`tray`、`signal`、`last_window_closed`、
-  `engine_failed`、`no_window`、`update`；没记原因的是平台自己的退出，记 `platform`），以前日志只是停住，分不清正常退出和
+  `engine_failed`、`no_window`、`update`、`restore`；没记原因的是平台自己的退出，记 `platform`），以前日志只是停住，分不清正常退出和
   进程被杀、崩溃。
+- 恢复备份之后的重启（`shell::restart_restored`，原因 `restore`）也走这条退出路径，只是最后不调 `quit()` 而调 nsh 的
+  `desktop::restart()`：本进程退出后用原来的参数再启动。Flatpak 里沙箱随进程结束，它起的进程也跟着没了，所以和
+  更新的重启一样经 portal 的 `Spawn`（`quit_then` 给的那一步）。重启后的引擎刚换入了备份（`MailClient::restored`）
+  时一定开窗口，不管原来的参数是不是 `--background`。见[备份与恢复](backup.md#前端)。
 - 引擎在 `quit()` 之前关完：Windows 上 `run_app` 结束时直接结束进程，之后的代码不会跑。不能指望最后一个
   `MailClient` 句柄被 drop（视图、全局、等结果的任务都可能拿着）。外壳从 `engine.rs` 取出引擎并调
   `MailClient::shut_down`：不管谁还拿着句柄，引擎都关闭，记 `engine closed`；runtime 是自建的，进行中的工作随之

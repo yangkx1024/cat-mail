@@ -320,6 +320,19 @@ pub fn confirmed(confirm: Confirm) -> impl Future<Output = bool> {
     }
 }
 
+/// Tells `notice`, whose action is the one button; the future ends as it is closed,
+/// with the button or without.
+pub fn told(notice: Confirm) -> impl Future<Output = ()> {
+    let answer = alert_dialog()
+        .title(i18n::text_now(&notice.title))
+        .description(i18n::text_now(&notice.description))
+        .action("ok", i18n::text_now(&notice.action))
+        .show();
+    async move {
+        let _ = answer.await;
+    }
+}
+
 /// Asks first, then does `go`: what can't be undone.
 pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
     let answer = confirmed(confirm);

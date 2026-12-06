@@ -41,6 +41,8 @@ encoding_rs = "0.8.42"
 cssparser = "0.38.0"
 # Reads CSS colors and converts them to OKLab, for a dark reader.
 color = "0.3.3"
+# Compresses a backup file (`catmail-core`'s backup); the version already in the tree.
+flate2 = "1.1.11"
 # Replies from other threads to the UI's tasks.
 futures-channel = "0.3.34"
 # Runs an outbox pass's SMTP connections side by side within the pass's own task.
@@ -153,6 +155,9 @@ serde_json = "1"
 sha2 = "0.11"
 # TCP keepalive, which tokio's TcpStream doesn't expose.
 socket2 = "0.6.5"
+# A backup file's container, read and written as a stream. Without default features: no
+# extended attributes.
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = "1.53"

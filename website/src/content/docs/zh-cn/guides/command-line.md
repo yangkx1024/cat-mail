@@ -84,6 +84,16 @@ catmail blocked
 
 `catmail rules` 管理每个账户的本地规则（`list`、`add`、`edit`、`mv`、`enable`、`disable`、`rm`、`run`、`preview`），以及审核 AI 智能体起草的规则（`drafts`、`apply`、`discard`）。`catmail block`、`unblock` 和 `blocked` 管理所有账户共用的屏蔽列表，见[规则与屏蔽](/zh-cn/guides/rules/)。
 
+## 备份与恢复
+
+```sh
+catmail backup ~/Backups                 # 在这里写出 catmail-<日期>.catmailbackup
+catmail restore --check FILE             # 读完整个文件，说明里面有什么
+catmail restore FILE                     # 替换本机已有的内容；--replace 不询问
+```
+
+备份里有账户、规则、草稿、发件箱和设置，没有邮件，也没有密码，见[备份与恢复](/zh-cn/guides/backup/)。在另一台电脑上恢复之后，`catmail sync` 会指出哪些账户需要 `catmail account password` 或 `catmail account reauth`。
+
 ## 在脚本里使用
 
 任何命令加上 `--json` 都会输出程序能读的格式。退出码表示结果：

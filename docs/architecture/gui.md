@@ -88,7 +88,8 @@ src/
   clock.rs         系统的时区和 12 / 24 小时设置，日期分组用的今天
   toast.rs         窗口里的通知；report 记日志并提示出错
   icons.rs         Heroicons
-  tests/           nsh-testing 无头窗口测试：mod.rs（Desktop 夹具）、reading.rs、writing.rs、settings.rs、folders.rs
+  tests/           nsh-testing 无头窗口测试：mod.rs（Desktop 夹具）、reading.rs、writing.rs、settings.rs、folders.rs、
+                   backup.rs（设置里备份、登录页恢复并重启、库打不开时恢复、设置写不回去时的对话框）
 ```
 
 ## 外壳
@@ -115,7 +116,8 @@ src/
   `use_context` / `provide_context`。处理函数里要比它的元素活得久的任务用 `w.spawn`（窗口内容的 owner），
   或在更窄的 `shell::Scope` 里跑（登录页、重新登录对话框的：离开页面、关掉对话框就停），不用直接的 `spawn`：
   后者属于处理函数的 owner，一次拿掉自己元素的点击会让它当场被销毁。
-- **引擎**由应用持有（`engine.rs`）：根在引擎线程上 `open_async`，视图用 `engine::opened` 等它；打不开时窗口显示原因。
+- **引擎**由应用持有（`engine.rs`）：根在引擎线程上 `open_async`，视图用 `engine::opened` 等它；打不开时窗口显示原因，库本身打不开时还给出
+  Restore from a backup（`engine::Failure::restorable`，见[备份与恢复](backup.md#前端)）。
   门面的 future 在 nsh 的任务里 await，工作在引擎自己的 runtime 上做。
 - **退出**：`QuitMode::Explicit`，最后一个窗口关掉后由应用决定退出还是常驻。用户的退出（Ctrl+Q、macOS 的应用菜单和
   Dock、托盘、SIGINT / SIGHUP，macOS 上还有注销和 Sparkle 装更新：`QuitRequestOptions::system`）都进 `quit`：先让写信
@@ -603,6 +605,11 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   主窗口和设置页都能打开。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
+- **General** 最下面一组是备份：Back up（保存对话框，默认名 `catmail-<日期>.catmailbackup`，`MailClient::back_up`
+  连同配置目录）和 Restore（见[登录页](#登录页)的 Restore from a backup，同一个流程）。代码在 `windows/backup.rs`，
+  文案和确认对话框的内容在 `catmail_frontend::settings::backup`，设计见[备份与恢复](backup.md#前端)。一个窗口里同时只做一件，
+  进行中两个按钮都变灰。选好文件后设置对话框就关掉：它盖在窗口的提示和确认对话框上面，
+  不关的话"已备份"看不全、"Restore this backup?"看不到；取消文件对话框则留着。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
   对话框（见[登录页](#登录页)）。
@@ -624,11 +631,18 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
   遮住：标题 "Password for <地址>"，Cancel / Save。从两处打开：侧栏底部连接说明旁的 Enter password，和
   Settings › Accounts 的钥匙按钮。是谁的密码由 `catmail_frontend::login::PasswordOf` 说：账户的，或有自己登录的
   发件身份的；谁有密码可给只在它的 `of_account` / `of_identity` 里判断（密码账户、`Identity::own_login`），设置里
-  的按钮和 `connection_note` 都问它。侧栏的按钮来自 `connection_note` 的 `Remedy::Password`：同步的登录被拒
+  的按钮和 `connection_note` 都问它（类型在 `catmail-types`，`catmail_frontend::login` 只是再导出，CLI 的提示也用它）。侧栏的按钮来自 `connection_note` 的 `Remedy::Password`：同步的登录被拒
   （`kind == Auth`）且是密码账户时是账户的；发信被拒时看是哪个地址，它有自己的登录就是它的，否则是账户的。
   OAuth 账户的 `Auth`（服务器不收 token）没有按钮，那不是密码能解决的。Save 调 `PasswordOf::set`
   （`set_account_password` / `set_identity_password(.., Verify::Login)`）：提交时转圈，服务器不收就留在对话框里
   说明原因，收了才存、才关。
+- 没有账户时，第一步下面多一个 Restore from a backup（`windows::backup::restore`）：打开对话框选文件，后台线程读
+  清单（`backup::inspect`，不是备份的文件这里就报错），确认对话框列出备份的日期和账户、会替换掉什么
+  （`catmail_frontend::settings::backup::restore`，本机有没有账户文案不同），确认后 `MailClient::stage_restore` 暂存、
+  停掉设置的写入（`shell::stop_saving_settings`）、把备份里的设置写回配置目录，然后重启
+  （`shell::restart_restored`，见[备份与恢复](backup.md#前端)）。设置写不回去时先用对话框说明哪一半恢复了、
+  为什么另一半没有（`form::told`），再重启。重启后的窗口提示一次"已从备份恢复"
+  （`MailClient::restored`）。
 - 进行中不能取消：`add_account` 一旦开始就会写入，此时离开也撤销不了。
 - 字段怎么读、端口的默认值（与 CLI 相同）、提交的状态和登录页的步骤在 `catmail_frontend::login`
   （`AccountValues`、`IdentityValues`、`Submission`、`SignInPage`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。

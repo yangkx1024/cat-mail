@@ -152,6 +152,11 @@ pub enum Error {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// The file can't be restored: not a backup, damaged or cut short, or made by a
+    /// later catmail. The text says which. Nothing was changed.
+    #[error("{0}")]
+    Backup(String),
+
     #[error("could not determine a data directory; pass one explicitly")]
     NoDataDir,
 
@@ -221,6 +226,7 @@ impl Error {
             Self::OverLimit(_) | Self::TooManyRuleDrafts => K::OverLimit,
             Self::Unsupported(_)
             | Self::InvalidInput(_)
+            | Self::Backup(_)
             | Self::NoDataDir
             | Self::NoBackgroundSync
             | Self::NoOAuthClient(_)

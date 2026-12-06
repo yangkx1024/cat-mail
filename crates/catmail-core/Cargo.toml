@@ -14,13 +14,17 @@ catmail-proto.workspace = true
 # For `test-support`'s fakes of a provider's side of signing in.
 catmail-testkit = { workspace = true, optional = true }
 directories.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 jiff.workspace = true
 keyring.workspace = true
 mime_guess.workspace = true
 secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -42,7 +46,6 @@ catmail-testkit.workspace = true
 mail-parser.workspace = true
 pollster.workspace = true
 rusqlite.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

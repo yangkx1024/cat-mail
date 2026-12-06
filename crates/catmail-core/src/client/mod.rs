@@ -6,15 +6,17 @@ use std::time::Duration;
 use catmail_store::Db;
 use catmail_types::{
     Account, AccountAuth, AccountId, AccountOverview, AccountStatus, Answer, AttachmentId,
-    ChangeReport, DeleteMode, Draft, DraftAttachment, DraftAttachmentId, DraftChanges,
-    DraftContent, DraftId, DraftSummary, Event, Flags, FlushReport, Folder, FolderId, FolderRole,
-    FolderSyncReport, Forwarding, GcReport, Identity, IdentityId, ListQuery, Message, MessageId,
-    MessageSummary, NewAccount, NewFile, NewIdentity, OAuthProvider, OutboxEntry, OutboxId,
-    PendingOp, PendingOpId, ReplayReport, SearchQuery, SyncReport, special_folder,
+    BackupManifest, ChangeReport, DeleteMode, Draft, DraftAttachment, DraftAttachmentId,
+    DraftChanges, DraftContent, DraftId, DraftSummary, Event, Flags, FlushReport, Folder, FolderId,
+    FolderRole, FolderSyncReport, Forwarding, GcReport, Identity, IdentityId, ListQuery, Message,
+    MessageId, MessageSummary, NewAccount, NewFile, NewIdentity, OAuthProvider, OutboxEntry,
+    OutboxId, PasswordOf, PendingOp, PendingOpId, ReplayReport, SearchQuery, SyncReport,
+    special_folder,
 };
 use secrecy::SecretString;
 use tokio::sync::broadcast;
 
+use self::backup::{BackupOptions, StagedRestore};
 use crate::body::images::RemoteImageStream;
 use crate::engine::Engine;
 use crate::engine::runtime::Runtime;
@@ -26,6 +28,7 @@ use crate::{
     body::images, drafts, search, send, sync, sync::folders, sync::ops,
 };
 
+pub mod backup;
 mod builder;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -53,6 +56,8 @@ struct Shared {
     /// reference meanwhile.
     engine: Mutex<Option<Arc<Engine>>>,
     config: Config,
+    /// See [`MailClient::restored`].
+    restored: bool,
     /// The engine's storage, let go of once the engine and the work under way with it
     /// are: kept here to wait on.
     released: Closing,
@@ -75,6 +80,13 @@ impl MailClient {
 
     pub fn config(&self) -> &Config {
         &self.shared.config
+    }
+
+    /// Whether opening this engine put a backup in the data directory's place, one an
+    /// earlier engine staged ([`stage_restore`](Self::stage_restore)): for a frontend to
+    /// say so, once it is up again.
+    pub fn restored(&self) -> bool {
+        self.shared.restored
     }
 
     /// Whether the engine gets through to the account's servers, as its latest attempts
@@ -318,6 +330,25 @@ impl MailClient {
     }
 
     /// The account's identities: the default first, then the others oldest first.
+    /// Gives a password again, the account's or a sending address's own:
+    /// [`set_account_password`](Self::set_account_password) or
+    /// [`set_identity_password`](Self::set_identity_password), whichever `of` is.
+    pub async fn set_password(
+        &self,
+        of: PasswordOf,
+        password: SecretString,
+        verify: Verify,
+    ) -> Result<()> {
+        match of {
+            PasswordOf::Account(account) => {
+                self.set_account_password(account, password, verify).await
+            }
+            PasswordOf::Identity(_, identity) => {
+                self.set_identity_password(identity, password, verify).await
+            }
+        }
+    }
+
     pub async fn list_identities(&self, account: AccountId) -> Result<Vec<Identity>> {
         self.read(move |db| db.identities().list(account)).await
     }
@@ -1172,6 +1203,52 @@ impl MailClient {
         self.shared
             .rt
             .run_blocking(move || storage.collect_garbage())
+            .await
+    }
+
+    /// Writes a backup of what no server has to the new file `dest`: the accounts and
+    /// sending addresses, rules, blocked senders, drafts and the outbox, with the config
+    /// directory's settings if `options` names it. No mail (a sync brings it back), and
+    /// no password or sign-in: those stay in the keyring. Returns what the file says of
+    /// itself. The engine goes on working meanwhile. Fails with
+    /// [`Error::AlreadyExists`] rather than write over a file, unless `options` says to.
+    pub async fn back_up(
+        &self,
+        dest: impl Into<PathBuf>,
+        options: BackupOptions,
+    ) -> Result<BackupManifest> {
+        let storage = self.engine()?.storage();
+        let dest = dest.into();
+        self.shared
+            .rt
+            .run_blocking(move || backup::back_up(&storage, &dest, &options))
+            .await
+    }
+
+    /// Reads the backup `file` and checks it, to take the place of what the data
+    /// directory holds when the engine next opens: the frontend closes this engine and
+    /// opens another (the app restarts). Until then nothing has changed, and what the
+    /// engine does meanwhile is lost with the data replaced. Fails with
+    /// [`Error::Backup`] if the file can't be restored.
+    ///
+    /// In the restored data, messages that were waiting to be sent are held back
+    /// ([`OutboxStatus::Unknown`](crate::OutboxStatus::Unknown)): the computer the backup came from has most likely
+    /// sent them. Accounts whose passwords aren't in this computer's keyring report a
+    /// rejected login until given again ([`set_account_password`](Self::set_account_password),
+    /// [`oauth_sign_in_again`](Self::oauth_sign_in_again)).
+    ///
+    /// The backup's files of the config directory are the caller's to put back
+    /// ([`StagedRestore::write_config`]).
+    pub async fn stage_restore(&self, file: impl Into<PathBuf>) -> Result<StagedRestore> {
+        let storage = self.engine()?.storage();
+        let file = file.into();
+        self.shared
+            .rt
+            .run_blocking(move || {
+                let _one = storage.staging();
+                let local = storage.read(|db| db.secret_uses())?;
+                backup::stage(&file, &storage.config().restore_dir(), Some(local))
+            })
             .await
     }
 

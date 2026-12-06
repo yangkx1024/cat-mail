@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod backup;
 mod draft;
 mod error;
 mod event;
@@ -21,8 +22,9 @@ mod sync;
 
 pub use account::{
     Account, AccountAuth, AccountMode, AccountOverview, AccountStatus, Identity, NewAccount,
-    NewIdentity, OAuthProvider, Security, SendProblem, ServerConfig, ServerProblem,
+    NewIdentity, OAuthProvider, PasswordOf, Security, SendProblem, ServerConfig, ServerProblem,
 };
+pub use backup::{BackupAccount, BackupCounts, BackupManifest, BackupScope, Restored};
 pub use draft::{
     Answer, Attribution, Draft, DraftAttachment, DraftBody, DraftChanges, DraftContent,
     DraftSummary, FORWARD_SEPARATOR, ForwardField, Forwarding, NewFile, Quote, QuoteHead,

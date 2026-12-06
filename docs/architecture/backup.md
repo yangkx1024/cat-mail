@@ -2,8 +2,8 @@
 
 [← 架构](../architecture.md)
 
-> 状态：第 1 期（重新输入密码）已实现，其余是设计、尚未实现，见[分期](#分期)。几处取舍和没选的做法记在
-> [决定](#决定)。
+> 状态：第 1 期（重新输入密码）和第 2 期（设置备份与恢复，不加密、不带密码）已实现；口令加密、完整备份、自动备份
+> 是设计、尚未实现，见[分期](#分期)。几处取舍和没选的做法记在[决定](#决定)。
 
 把一个数据目录里服务器上没有的东西（账户、发件身份、规则、屏蔽名单、草稿、没发出的邮件、设置、主题）存成一个文件，
 之后在本机或另一台机器上恢复；可选带上已下载的邮件和密码。
@@ -81,8 +81,10 @@ id，规则指向的文件夹要等第一次 LIST 之后才能按名字对上；
 只有发信不幂等。备份时还在排队的邮件，原机器多半在几秒后就发出去了；恢复后照队列再发一次，就是"在用户背后重复
 发信"。所以恢复时把每条还没发出的（`!went_out()`：`queued`、`sending`、`failed`）改成 `unknown`，`last_error` 写明是
 从备份恢复的。`unknown` 的含义从"断线时不知道发出去没有"扩大到"不知道原机器发了没有"，它已有的三个出路正好适用：
-重试（先警告可能重复）、标为已发、取消变回草稿。`accepted`、`unsaved` 不动：它们只差存到 Sent，APPEND 能按
-Message-ID 查重。
+重试（先警告可能重复）、标为已发、取消变回草稿。`accepted`、`unsaved` 的状态不动：它们只差存到 Sent，APPEND 之前能按
+Message-ID 查重。查重只在"不是第一次尝试"（`attempts > 1`）时做，所以恢复时把它们的计数至少记成 1：原机器可能在
+备份之后已经存过了。扣下的那些被用户标为已发时也一样（`Outbox::mark_sent` 之后计数为 1）：发出去的那台机器多半
+也存了 Sent。
 
 这一步在[暂存](#恢复)时对暂存的库做，不在备份时做：备份是忠实的快照，知道自己是恢复的只有恢复。
 
@@ -124,6 +126,20 @@ tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）�
 密码只在密钥环里的规则不变：**没有口令的备份里没有任何凭据**，库里只有键名。
 
 - **本机恢复**：密钥环里的条目多半还在，恢复出来的行照旧名字找到它们，OAuth 账户也一样，不用重新登录。
+- **条目只按本机存它时的登录沿用**（`Db::unbind_secrets`，暂存时）：备份里键名和服务器地址写在一起，文件不可信。
+  有人把备份里某个账户的 IMAP 主机改掉、键名不动，恢复后自动同步就会把本机存的密码或 OAuth access token 发到
+  那台主机，而确认对话框只显示邮箱地址。所以恢复出来的每个键，只有本机现有的库也点了同一个键名，而且备份要把它
+  的密码发去的每一处登录（协议、认证方式、用户名、主机、端口、加密方式）本机的库里都有，才沿用；否则这一行换一个
+  新键名，密钥环里没有对应的条目，照"换了机器"那样重新输入密码或重新登录。账户的键还管着"用账户登录"的发件身份
+  的 SMTP，一并比。
+  - 换下来的旧键是"旧库有、新库没提到"的，换入时照常从密钥环删掉。
+  - 本机的库读不出来（损坏）时没有可比的，全部换新键名：恢复后每个账户都要重新输一次密码。旧条目留着不删：
+    键名是随机的，就是因为多个数据目录共用一个密钥环，凭文件里写的名字去删会删到别的数据目录的凭据。
+  - 账户的服务器和用户名在 catmail 里没有就地修改的入口，所以"同一个键名、不同的服务器"不会是 catmail 自己写出
+    来的，日志里记一条 warn。
+  - 这只管"用户什么都没做，凭据就发出去"这一条路。恢复后用户自己把密码输进去、发到备份里写的主机，和钓鱼是
+    一类，不在这里拦；第 3 期的口令加密让带口令的备份改不了。考虑过强制加密（忘了口令就恢复不了，每次备份都要
+    输口令，自动备份没人输）和对不上就拒绝恢复，都没采用。
 - **换了机器、或条目没了**：账户显示登录问题。OAuth 账户有"重新登录"（`Error::Reauthorize`）；密码账户读不到
   密码是 `Error::NoPassword`（算登录被拒），用**重新输入密码**补上（`MailClient::set_account_password`、发件身份
   `set_identity_password`，先登录验证再写密钥环，见[存储 / 凭据](storage.md#凭据)；GUI 在侧栏的登录问题上和
@@ -154,7 +170,7 @@ HKDF、HMAC、ChaCha20-Poly1305 用已有的 `ring`，只新增 `scrypt` 一个 
 
 ## 备份
 
-入口 `MailClient::back_up(options, dest)`，在引擎里跑（GUI，或 CLI 自己打开引擎）：每个数据目录一个引擎的规则不变，
+入口 `MailClient::back_up(dest, BackupOptions)`，在引擎里跑（GUI，或 CLI 自己打开引擎）：每个数据目录一个引擎的规则不变，
 GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。阻塞的工作只拿 `Storage`。
 
 1. **库的快照**，在专门开的一个只读连接上：不占唯一的写连接（否则同步、发信都要等），也不占读池。临时文件在
@@ -162,14 +178,21 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
    - 完整备份：`VACUUM INTO`。一个读事务里的一致快照，顺便去掉空闲页；`user_version` 和 `auto_vacuum` 跟着过去
      （后者必须是 `INCREMENTAL`，见[存储](storage.md#sqlite)，有测试）。WAL 下不挡写入，只是期间 WAL 不能回收，
      `journal_size_limit` 之后会截回去。
-   - 设置备份：新建一个最新 schema 的空库，`ATTACH` 现在的库（只读），一个事务里把要留的表 `INSERT … SELECT` 过去，
-     再清游标、把 `drafts.reply_to_message_id` 置空。**有测试枚举 schema 里所有的表**，每张都必须归到"带"或
-     "缓存"里，新迁移加的表不归类就失败（同 `blob_references` 的做法）。
+   - 设置备份（`Store::snapshot_settings`）：新建一个最新 schema 的空库，在那个只读连接的一个事务里把要留的表
+     逐行读出来写过去，再清游标、把 `drafts.reply_to_message_id` 置空，最后 `foreign_key_check`。没用 `ATTACH`：
+     路径要转义进 SQL，而且源库得和目标在同一个可写连接上；逐行拷贝时源连接始终只读。`sqlite_sequence` 整表带上：
+     恢复出来的库不会把旧库用过的 id 再发一遍（日志、agent 手里的 id 不会指到别的东西上）。**有测试枚举 schema
+     里所有的表**，每张都必须归到"带"或"缓存"里，新迁移加的表不归类就失败（同 `blob_references` 的做法）；指向
+     缓存表的列（`EMPTIED`）同样有测试。
 2. **blob**：对快照（不是现在的库）求 `Db::blob_references`，库和 blob 才一致。逐个流进 tar，期间持有 `BlobStore`
    那把 GC 锁的读锁：GC 等备份写完，不会把快照还引用着的 blob 删掉。
 3. **密码**（设了口令时）、**配置文件**（调用方给出配置目录）。
-4. 写到目标旁边的临时文件，fsync 后 rename，不覆盖已有文件（[CLI 的约定](cli.md)），`0600`。丢弃 future 就是取消，
-   临时文件删掉。进度（字节数）经一个 `watch` 给前端，不走引擎事件。
+4. 写到目标旁边的临时文件，fsync 后 rename，不覆盖已有文件（[CLI 的约定](cli.md)），`0600`。`BackupOptions.replace`
+   只给保存对话框选出来的文件用（对话框已经问过是否替换）：这时覆盖；目标旁边因为没有权限建不了临时文件（Flatpak 的文档 portal
+   只给出那一个文件）就原地写。只认权限不足这一种：别的失败（磁盘满）原地写会先把已有的备份截断，再写不进去，
+   唯一的一份就没了，所以直接报错、不动原文件。portal 在这里报的是不是权限不足还没在 Flatpak 里实测。进度（字节数）和取消等完整备份（第 4 期）再做：设置备份一两秒就完。
+5. 库引用而磁盘上已经没有的 blob 跳过、记日志，清单里的 `counts.blobs` 是真正写进去的个数；恢复时这类 blob 计入
+   `Restored::missing_blobs`。
 
 ## 恢复
 
@@ -180,19 +203,31 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
   毫发无损。
 - 换入是幂等的几步，中途崩溃由下次打开接着做完，不需要另外的日志。
 
-**暂存**（`MailClient::stage_restore`，引擎运行中；`catmail_core::backup::restore`，没有引擎时自己拿锁，暂存后
-立即换入）：
+**暂存**（`MailClient::stage_restore`，引擎运行中，同时只有一个，`Storage` 里一把锁；
+`MailClientBuilder::restore`，没有引擎时自己拿数据目录的锁，暂存后立即换入，旧库打不开或 schema 比程序新也能做，
+这时读不出旧库的键，密钥环里的旧条目留着不删；`MailClientBuilder::stage_restore` 是它的前一半，只暂存，给引擎
+打不开的 GUI 用：换入留给重启后的那次打开，和引擎开着时一样会报 `MailClient::restored`。打开会消耗 builder，
+所以 GUI 在打开之前先要一个同目录、同密钥环、不带锁的 `MailClientBuilder::restorer`）。`backup::check` 把文件暂存到一个临时目录再删掉：和恢复走同一条路，
+什么都不改。`backup::inspect` 只读清单，给确认对话框用。
 
 1. 顺序读文件到 `<data>/restore/`：解密和 gzip 的校验贯穿始终，任何一块不对就删掉 `restore/` 返回错误。
 2. 清单：格式、schema 版本不比程序新。
-3. 库：`Store::open` 打开暂存的库（迁移到最新），`integrity_check`、`foreign_key_check`，`auto_vacuum` 不是
-   `INCREMENTAL` 就 `VACUUM` 换上；[扣下发件箱](#发件箱恢复后扣下)；写入带来的密码并改键；关闭（不留 WAL）。
+3. 库：打开之前先读它的 `user_version`（`schema_version_of`，只读），必须等于清单里的 `schema` 且不是 0：
+   `Store::open` 会把还不是库的文件（空文件）建成一个新库再迁移，校验自然通过，恢复出来的就是一个空的数据目录。
+   然后 `Store::open` 打开暂存的库（迁移到最新），`integrity_check`、`foreign_key_check`，`auto_vacuum` 不是
+   `INCREMENTAL` 就 `VACUUM` 换上；[扣下发件箱](#发件箱恢复后扣下)；[键名只按本机的登录沿用](#凭据)；写入带来的密码并改键（第 3 期）；关闭（不留 WAL）。
    这是在锁下打开一个暂存的文件，不是绕过 `MailClient` 打开数据目录的库。
 4. blob 经 `BlobStore::put` 进 `restore/blobs/`，核对哈希。库引用而文件里没有的 blob 只计数、报告：缓存的会重新
    下载；草稿附件和发件箱快照由备份一侧保证带上。
 5. 最后写 `restore/ready`（fsync）：内容是要从密钥环删掉的旧键。
-6. 配置文件由调用方当场写回配置目录（逐个原子替换）：引擎不认识配置目录。GUI 写完后不再写设置（`SettingsFile`
-   已有只读状态），随即重启。
+6. 配置文件随暂存的结果（`StagedRestore`）在内存里交还调用方，由它用 `StagedRestore::write_config(dir)` 写回
+   配置目录（逐个原子替换，备份里没有的文件不动）：引擎不认识配置目录。带哪些文件是 core 里的白名单
+   （`backup::carries_config`：`settings.json`、`mcp-tokens.json`、`themes/*.json`），不是整个目录：macOS 上配置
+   目录就是数据目录；写这些文件的 crate 各有一个测试断言自己的文件名在名单上。GUI 先停掉设置的写入
+   （`SettingsFile::stop_saving`）再写回，随即重启。
+
+条目名从不拼进路径：只认清单、库、白名单里的配置文件名和 `blobs/<sha256>`，别的一律跳过（更新的 catmail 可能加了
+新条目）。以 `age-encryption.org/` 开头的文件报"加密的备份，请更新 catmail"（第 3 期的格式），不是"不是备份"。
 
 **换入**（拿到数据目录的锁之后、`Store::open` 之前；每一步先看状态，可重入）：
 
@@ -214,21 +249,50 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
 ```sh
 catmail backup FILE [--full] [--passwords]   # --passwords 要口令：提示输入两遍，或 --passphrase-stdin
 catmail restore FILE [--replace]             # 数据目录里已有账户时要 --replace（终端上则先问）
-catmail restore --check FILE                 # 读完整个文件并校验，打印清单，什么都不改
+catmail restore --check FILE                 # 读完整个文件并校验，打印清单，什么都不改（不建数据目录和日志）
 ```
+
+已实现的是不带 `--full`、`--passwords` 的部分。`FILE` 是目录时写成其中的 `catmail-<日期>.catmailbackup`；配置目录取
+`--config-dir` 或平台默认的那个，设置跟着备份、恢复。`restore` 在打开引擎之前处理：先 `inspect`（不是备份的文件在
+提问之前就失败），已有账户、或旧库打不开时要 `--replace`（终端上先问），然后 `MailClientBuilder::restore`。
+应用开着时两个命令都是 `AlreadyRunning`。
 
 **GUI**：
 
-- Settings › General 加一组：Back Up…、Restore…。
-- 登录页（还没有账户）加 Restore from a Backup…：换电脑的人从这里进。
+- Settings › General 加一组：Back Up、Restore。
+- 登录页（还没有账户）加 Restore from a Backup：换电脑的人从这里进。
 - 备份：选项只有"包含已下载的邮件"和"包含密码"（勾了才出现口令的两个输入框），然后是系统的保存对话框；完整备份
   显示进度、可以取消。
 - 恢复：系统的打开对话框 →（加密的问口令）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么 →
-  Restore and Restart。"退出后再做一件事"的钩子已有（`shell::quit_then`），但启动新进程的部分是为更新写的（Linux 经
-  Flatpak 的 portal，Windows 经 Velopack，macOS 靠 Sparkle），要补一个和更新无关的；做不到的地方退出并请用户重新
-  打开，换入照样在下次启动时完成。
+  Restore and restart。重启（`shell::restart_restored`，退出原因 `QuitReason::Restore`）：引擎关掉之后由 nsh 的
+  `desktop::restart()` 在本进程退出后用原来的参数再启动（macOS 的 `.app` 经 Launch Services）；Flatpak 里沙箱随
+  进程结束，改由 portal 启动（和更新共用 `system::update::restart`）。和别的退出一样，有写信窗口关不掉时退出被
+  取消，暂存留着，换入在下次启动时完成。
+- 重启后的引擎知道自己刚换入了一份备份（`MailClient::restored`）：这次启动一定开窗口（哪怕原来是登录时在后台
+  启动的），并提示一次"已从备份恢复"。
+- 提问是窗口的事，回答之后的事是应用的（`shell::in_root`）：暂存、写回设置、重启不跟着问的那个窗口。窗口的任务
+  随窗口结束，而引擎线程上的暂存照样做完；交给窗口的话，确认之后关掉主窗口（开着"关窗后继续运行"），应用就带着
+  一份已经暂存的备份继续用旧库，之后写的草稿在下次启动时被换掉。
+- 设置写回失败时用一个对话框说清楚（不是会消失的提示）：账户、规则、草稿随重启恢复，设置、主题、MCP 令牌没能
+  全部写入（带原因），沿用现有的；只有一个 Restart 按钮，关掉对话框也一样重启。库这时已经暂存好，下次启动一定
+  换入，留在原来的应用里做的任何事都留不下来，所以不给"稍后"。文案在
+  `catmail_frontend::settings::backup::settings_not_restored`。
+- 引擎打不开（库损坏、或是更新的 catmail 留下的）时，主窗口在原因下面多一段说明和 Restore from a backup：同一个
+  流程，确认对话框按"会替换本机的一切"问（打不开的库也是用户的），暂存走 `MailClientBuilder::stage_restore`
+  （`engine::restorer`），然后重启。设置对话框要引擎才开得了，所以入口放在这一页。另一个 catmail 正开着数据目录
+  （`AlreadyRunning`）或目录属于别的用户（`DataDirNotOwned`）时不给：那不是这个应用该换掉的。
 - 恢复之后不需要专门的界面：缺凭据的账户照现有的登录问题显示，扣下的邮件在发件箱里按 `unknown` 显示。
 - 文案四种语言；Flatpak 下文件经 portal 的对话框选取，不需要新的权限。
+
+## 代码在哪
+
+- `catmail-types`：`backup.rs`，清单和恢复的结果，纯数据。
+- `catmail-store`：`schema/backup.rs`，设置快照、`check`、`close`，和迁移放在一起（表的归类跟着 schema 走）。
+- `catmail-core`：`client/backup/`（`mod.rs` 文件格式和白名单，`write.rs`，`restore.rs`），公开路径是
+  `catmail_core::backup`。放在 `client/` 下：调用它的只有 `MailClient` 和 `MailClientBuilder`，换入发生在引擎打开之前。
+  不放进 `engine::storage`：那样 `storage` 成了目录模块，要把它二十来个函数的接口先收窄才不算浅模块，是另一件事。
+- `catmail-frontend`：`settings/backup.rs`，文件名和确认对话框的文案。
+- `catmail-gui`：`windows/backup.rs`。`catmail-cli`：`cmd/backup.rs`。
 
 ## 测试
 
@@ -245,14 +309,15 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 ## 分期
 
 1. **重新输入密码**（独立的小功能）。已实现。
-2. **设置备份与恢复**，不加密、不带密码：CLI、GUI、登录页入口。本机找回已经完整可用（密钥环还在）；换机器要逐个
-   重输密码或重新登录，其余都回来。
-   - 连带要做：CLI 在密码被拒或没有密码（`kind == Auth`）时提示该用的命令，像 `Reauthorize` 提示
-     `account reauth` 那样（`output::reauth_hint`，在 `sync`、`watch`、`outbox`、`main` 四处）。恢复到新机器后
-     每个密码账户都会撞上这个错误。提示要分清三种情况：密码账户的登录是 `account password`，有自己登录的身份
-     发信被拒是 `identity password`，OAuth 账户的 `Auth`（服务器不收 token）不提示。这套判断现在只在
-     `catmail_frontend::login::PasswordOf`（`of_account` / `of_identity`），CLI 依赖不了 frontend，所以先把它下移到
-     `catmail-types`，GUI 和 CLI 共用。
+2. **设置备份与恢复**，不加密、不带密码：CLI、GUI、登录页入口。已实现。本机找回已经完整可用（密钥环还在）；
+   换机器要逐个重输密码或重新登录，其余都回来。
+   - 连带做了：CLI 在密码被拒或没有密码（`kind == Auth`）时提示该用的命令，像 `Reauthorize` 提示
+     `account reauth` 那样（`output::login_hint`，在 `sync`、`watch`、`outbox`、`main` 四处）。恢复到新机器后
+     每个密码账户都会撞上这个错误。提示分清三种情况：密码账户的登录是 `account password`，有自己登录的身份
+     发信被拒是 `identity password`，OAuth 账户的 `Auth`（服务器不收 token）不提示。这套判断
+     （`PasswordOf::of_account` / `of_identity` / `sending`）从 `catmail_frontend::login` 下移到了 `catmail-types`，
+     GUI 和 CLI 共用，`MailClient::set_password(PasswordOf, …)` 按它分派。`main` 里不知道是哪个账户，只对
+     `Error::NoPassword` 给两条命令的通用提示：`AuthFailed` 可能是 `account add` 刚输错的密码，提示会误导。
 3. **口令加密，带密码。**
 4. **完整备份**（`--full`、进度与取消）。
 5. **自动备份**：每次迁移之前和定期（常驻的引擎里）在 `<data>/backups/` 留最近几份设置备份；恢复之前自动留底；

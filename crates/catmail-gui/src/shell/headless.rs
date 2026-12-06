@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use catmail_core::MailClient;
+use catmail_core::{MailClient, MailClientBuilder};
 use nsh_core::platform::{Idiom, Locale, Os};
 use nsh_engine::{EngineConfig, Environment, HostEnvironment, Points, Size};
 use nsh_testing::Headless;
@@ -152,7 +152,24 @@ pub struct Desktop {
 impl Desktop {
     /// Starts the app made of `parts`, on the test's turn, simulating the OS language
     /// `locale` when given.
-    pub fn start(client: MailClient, parts: Parts, locale: Option<&str>, _turn: &Turn) -> Self {
+    pub fn start(client: MailClient, parts: Parts, locale: Option<&str>, turn: &Turn) -> Self {
+        Self::start_on(Ok(client), None, parts, locale, turn)
+    }
+
+    /// [`start`](Self::start), the engine being the one `builder` opens, as the app opens
+    /// its own: also one that can't be opened.
+    pub fn start_opening(builder: MailClientBuilder, parts: Parts, turn: &Turn) -> Self {
+        let restorer = builder.restorer();
+        Self::start_on(builder.open(), Some(restorer), parts, None, turn)
+    }
+
+    fn start_on(
+        engine: catmail_core::Result<MailClient>,
+        restorer: Option<MailClientBuilder>,
+        parts: Parts,
+        locale: Option<&str>,
+        _turn: &Turn,
+    ) -> Self {
         watch_engine_panics();
         lock(&ENGINE_PANICS).clear();
         super::reset();
@@ -164,7 +181,7 @@ impl Desktop {
             .spawn(move || run_main_loop(jobs))
             .expect("the main thread starts");
         super::app::launch_for_test(parts);
-        crate::engine::opened_with(Ok(client));
+        crate::engine::opened_with(engine, restorer);
         let mut environment = Environment {
             // Dialogs show at once, not sliding in.
             reduce_motion: true,

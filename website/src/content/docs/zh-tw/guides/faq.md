@@ -2,7 +2,7 @@
 title: 常見問題
 description: 關於 catmail 的常見問題。
 sidebar:
-  order: 9
+  order: 10
 ---
 
 ## 我的郵件會經過 catmail 的伺服器嗎？

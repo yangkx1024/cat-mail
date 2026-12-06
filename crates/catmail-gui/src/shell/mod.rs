@@ -48,10 +48,14 @@ use self::headless as toolkit;
 #[cfg(all(windows, not(test)))]
 use self::win32 as toolkit;
 
+#[cfg(test)]
+pub use self::app::RESTARTED;
 pub(crate) use self::app::in_root;
 #[cfg(any(target_os = "linux", windows))]
 pub use self::app::main_window_open;
-pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
+pub use self::app::{
+    begin_opening, composer_closed, opened, quit_then, restart_restored, run, stop_closing_all,
+};
 pub use self::locals::{Scope, Window};
 /// Runs a future on the main thread's loop, from the main thread.
 pub use self::toolkit::spawn;
@@ -138,6 +142,15 @@ pub fn update_settings(change: impl FnOnce(&mut Settings)) {
     }
 }
 
+/// Stops writing the settings for the rest of this run: a backup's are about to be put in
+/// the config directory, for the app to take up when it starts again. Blocks while a
+/// write is under way.
+pub fn stop_saving_settings() {
+    if let Some(file) = FILE.get().cloned().flatten() {
+        file.stop_saving();
+    }
+}
+
 /// The settings now, and each time they change, for a view to follow (its appearance,
 /// the dialog that shows them).
 pub fn follow_settings() -> (Settings, mpsc::UnboundedReceiver<Settings>) {
@@ -147,8 +160,16 @@ pub fn follow_settings() -> (Settings, mpsc::UnboundedReceiver<Settings>) {
 /// The folder the settings are in, where the app keeps what is its own: what a part of
 /// the app must keep there is given this folder, as [`tokens`] and [`themes_dir`] are.
 pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = lock(&TEST_CONFIG_DIR).clone() {
+        return Some(dir);
+    }
     FILE.get()?.as_ref().map(|file| file.dir().to_owned())
 }
+
+/// A test's config directory: its app has no settings file, and so none of its own.
+#[cfg(test)]
+pub static TEST_CONFIG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn themes_dir() -> Option<PathBuf> {
     FILE.get()?.as_ref().map(|file| file.themes_dir())
@@ -416,6 +437,7 @@ async fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> O
 #[cfg(test)]
 fn reset() {
     load_settings(None);
+    *lock(&TEST_CONFIG_DIR) = None;
     *lock(&ASKS) = Asks::new();
     *lock(&JOBS) = None;
     MCP_STATUS.set(mcp::Status::Off);

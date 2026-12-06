@@ -237,6 +237,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_backup_carries_the_theme_files() {
+        // Whatever a theme is called: the list is the engine's.
+        let dir = Path::new(crate::settings::THEMES_DIR);
+        for theme in ["Catppuccin Mocha", "a/b\\c:d", ".hidden", &"x".repeat(400)] {
+            for n in [None, Some(2)] {
+                let file = theme_file(dir, theme, n);
+                let name = file.to_str().unwrap().replace('\\', "/");
+                assert!(catmail_core::backup::carries_config(&name), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn theme_files_have_portable_names() {
         let dir = Path::new("themes");
         let name = |theme| {

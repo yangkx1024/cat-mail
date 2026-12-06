@@ -167,12 +167,20 @@ async fn lost_confirmation_is_never_resent_on_its_own() {
     let edit = env.edit(draft, content("edited")).await;
     assert!(matches!(edit, Err(Error::Conflict(_))), "{edit:?}");
 
-    // The user found it arrived: only the copy in Sent is still to do.
+    // The user found it arrived: only the copy in Sent is still to do. Whatever sent
+    // it may have saved one (another computer, after a backup was restored here), so
+    // Sent is looked in first: marked sent counts as tried once.
     let marked = env.client.mark_outbox_sent(entry.id).await.unwrap();
     assert_eq!(marked.status, OutboxStatus::Accepted);
-    assert_eq!(env.flush().await, [(OutboxStatus::Done, 1)]);
+    let start = env.fake.state().log.len();
+    assert_eq!(env.flush().await, [(OutboxStatus::Done, 2)]);
     assert_eq!(env.delivered(), 1, "not sent again");
     assert_eq!(env.sent_folder().len(), 1);
+    // Looked in before the copy is saved (an empty folder needs no search).
+    let commands = env.commands_since(start);
+    let looked = commands.iter().position(|c| c.starts_with("EXAMINE Sent"));
+    let appended = commands.iter().position(|c| c.starts_with("APPEND"));
+    assert!(looked.is_some() && looked < appended, "{commands:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

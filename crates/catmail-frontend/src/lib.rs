@@ -2,7 +2,8 @@
 //! themes (derived from terminal palettes, imported, kept in a folder), one app per data
 //! directory, the sidebar's folders and when the mailbox reads them again, the list's
 //! rows, the commands on messages, when a composer saves, sends and closes, what the
-//! outbox pane offers, the login forms, what Settings › Accounts asks, how message
+//! outbox pane offers, the login forms, what Settings › Accounts asks, what restoring a
+//! backup asks, how message
 //! metadata reads, what the reader says of a message, which parts of a message's HTML it
 //! shows and the page it shows a body as, the tray icon, the new-mail notifications,
 //! running with no window, opening at login, the MCP server for AI agents, the rules that

@@ -9,6 +9,7 @@
 //! ([`watched`]).
 
 pub mod accounts;
+pub mod backup;
 pub mod mcp;
 pub mod theme;
 pub mod watched;
@@ -110,6 +111,12 @@ pub fn image_cache_help(size: Option<u64>) -> Text {
     }
 }
 
+/// The settings' file in the config directory. A backup carries it by this name
+/// (`catmail_core::backup::carries_config`; a test checks).
+const FILE_NAME: &str = "settings.json";
+/// Where imported themes are kept beside it, `.json` files: carried by a backup too.
+pub(crate) const THEMES_DIR: &str = "themes";
+
 /// `settings.json` in a config directory, and the writes to it.
 ///
 /// Writes run on any thread (the frontend's background executor), so one that started
@@ -150,7 +157,7 @@ impl SettingsFile {
     }
 
     pub fn themes_dir(&self) -> PathBuf {
-        self.dir.join("themes")
+        self.dir.join(THEMES_DIR)
     }
 
     /// The settings in the file. A missing file gives the defaults, and so does each value
@@ -218,8 +225,16 @@ impl SettingsFile {
         }
     }
 
+    /// Stops writing the settings for the rest of this run, once a write under way is
+    /// over: the file is about to be another's (a backup's, put back), which the app
+    /// takes up when it next starts.
+    pub fn stop_saving(&self) {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.read_only.store(true, Ordering::Relaxed);
+    }
+
     fn path(&self) -> PathBuf {
-        self.dir.join("settings.json")
+        self.dir.join(FILE_NAME)
     }
 
     fn save(&self, settings: &Settings) -> std::io::Result<()> {
@@ -304,6 +319,12 @@ fn merge(into: &mut Value, from: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_carries_the_settings_file() {
+        // The list is the engine's, since the CLI makes backups too.
+        assert!(catmail_core::backup::carries_config(FILE_NAME));
+    }
 
     #[test]
     fn a_late_write_does_not_put_older_settings_back() {

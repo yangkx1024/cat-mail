@@ -369,6 +369,53 @@ impl ServerProblem {
     }
 }
 
+/// Whose password is given again: the server rejects the one stored, none is (the data
+/// came from another machine), or the user changed it at the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordOf {
+    /// The account's, which its own address sends with too.
+    Account(AccountId),
+    /// An address of the account that sends with a login of its own.
+    Identity(AccountId, IdentityId),
+}
+
+impl PasswordOf {
+    /// The account's, if it signs in with one: not with a provider.
+    pub fn of_account(account: &Account) -> Option<Self> {
+        (account.auth == AccountAuth::Password).then_some(Self::Account(account.id))
+    }
+
+    /// The address's own, if it has one: not one that logs in as its account does.
+    pub fn of_identity(identity: &Identity) -> Option<Self> {
+        let own = Self::Identity(identity.account_id, identity.id);
+        identity.own_login.then_some(own)
+    }
+
+    /// The password a rejected login of `identity`, an address of `account`, needs given
+    /// again: its own, else its account's. `None` if it signs in with a provider.
+    pub fn sending(account: &Account, identity: &Identity) -> Option<Self> {
+        Self::of_identity(identity).or_else(|| Self::of_account(account))
+    }
+
+    pub fn account(self) -> AccountId {
+        match self {
+            Self::Account(account) | Self::Identity(account, _) => account,
+        }
+    }
+
+    /// The address it is the password of, when its account (with these addresses) still
+    /// has one to give.
+    pub fn email<'a>(self, account: &'a Account, identities: &'a [Identity]) -> Option<&'a str> {
+        match self {
+            Self::Account(_) => Self::of_account(account).map(|_| &*account.email),
+            Self::Identity(_, id) => {
+                let identity = identities.iter().find(|i| i.id == id)?;
+                Self::of_identity(identity).map(|_| &*identity.email)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use catmail_proto::TlsConfig;
-use catmail_store::{BlobStore, Store};
+use catmail_store::{BlobStore, SecretUses, Store};
 use catmail_types::{Account, OAuthProvider};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
 use super::{EVENT_CAPACITY, MailClient, Shared};
+use crate::client::backup::{self, StagedRestore};
 use crate::engine::Engine;
 use crate::engine::oauth::OAuthSetup;
 use crate::engine::runtime::Runtime;
@@ -50,6 +51,8 @@ struct Opened {
     config: Config,
     send_in_background: bool,
     collect_garbage_every: Option<Duration>,
+    /// A backup took the data directory's place as it was opened.
+    restored: bool,
 }
 
 impl MailClientBuilder {
@@ -179,17 +182,71 @@ impl MailClientBuilder {
         }
     }
 
-    /// Blocking.
-    fn open_engine(mut self) -> Result<Opened> {
-        let data_dir_lock = match self.lock.take() {
-            Some(lock) => lock,
+    /// A builder on the same data directory and keyring, without this one's lock: for a
+    /// frontend to restore a backup with ([`stage_restore`](Self::stage_restore)) if this
+    /// one can't open what the directory holds. Opening takes the builder.
+    pub fn restorer(&self) -> MailClientBuilder {
+        let mut builder = MailClient::builder(self.config.clone());
+        builder.secrets = self.secrets.clone();
+        builder
+    }
+
+    /// Instead of opening the engine: replaces what the data directory holds with the
+    /// backup `file`, for a frontend without an engine (the CLI). Works on a data
+    /// directory whose database can't be opened any more (damaged, or a later catmail's),
+    /// which is one reason to restore. Blocks. Fails with [`Error::AlreadyRunning`] if an
+    /// engine has the directory open (it restores with [`MailClient::stage_restore`]), and
+    /// with [`Error::Backup`] if the file can't be restored: nothing was changed then.
+    ///
+    /// The backup's files of the config directory are the caller's to put back
+    /// ([`StagedRestore::write_config`]).
+    ///
+    /// [`Error::AlreadyRunning`]: crate::Error::AlreadyRunning
+    /// [`Error::Backup`]: crate::Error::Backup
+    pub fn restore(mut self, file: &Path) -> Result<StagedRestore> {
+        let _lock = self.take_lock()?;
+        let staged = self.stage(file)?;
+        let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        backup::swap_in(&self.config, &*secrets)?;
+        Ok(staged)
+    }
+
+    /// The first half of [`restore`](Self::restore), as [`MailClient::stage_restore`]
+    /// does it with an engine: the backup is read, checked and left for the next opening
+    /// to put in place, which then says so ([`MailClient::restored`]). For a frontend
+    /// whose engine couldn't be opened, and that starts again as it does after restoring
+    /// with one. Blocks, and fails as `restore` does.
+    pub fn stage_restore(mut self, file: &Path) -> Result<StagedRestore> {
+        let _lock = self.take_lock()?;
+        self.stage(file)
+    }
+
+    /// Under the data directory's lock.
+    fn stage(&self, file: &Path) -> Result<StagedRestore> {
+        let local = secret_uses(&self.config);
+        backup::stage(file, &self.config.restore_dir(), local)
+    }
+
+    fn take_lock(&mut self) -> Result<DataDirLock> {
+        match self.lock.take() {
+            Some(lock) => Ok(lock),
             None => {
                 self.config.prepare_data_dir()?;
-                self.config.lock()?
+                self.config.lock()
             }
-        };
+        }
+    }
+
+    /// Blocking.
+    fn open_engine(mut self) -> Result<Opened> {
+        let data_dir_lock = self.take_lock()?;
+        let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        // Before the database is opened: a backup staged by an earlier engine takes its
+        // place now.
+        let restored = backup::swap_in(&self.config, &*secrets)?;
+        clear_dir(&self.config.backup_work_dir());
         let handoff_dir = self.config.handoff_dir();
-        clear_handoff_dir(&handoff_dir);
+        clear_dir(&handoff_dir);
         catmail_store::create_private_dir(&handoff_dir)?;
         let store = Store::open(&self.config.db_path())?;
         // The lock means no engine is sending; see Outbox::recover_interrupted.
@@ -208,9 +265,6 @@ impl MailClientBuilder {
             Vec::new()
         };
         let blobs = BlobStore::open(self.config.blob_dir())?;
-        let secrets = self
-            .secrets
-            .unwrap_or_else(|| Arc::new(KeyringSecrets::default()));
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         tracing::info!(
             background_sync = settings.sync_in_background.is_some(),
@@ -227,6 +281,7 @@ impl MailClientBuilder {
             config: self.config,
             send_in_background: self.send_in_background,
             collect_garbage_every: self.collect_garbage_every,
+            restored,
         })
     }
 }
@@ -297,6 +352,7 @@ impl MailClient {
                 rt,
                 released: engine.storage().released(),
                 config: opened.config,
+                restored: opened.restored,
                 engine: Mutex::new(Some(engine)),
             }),
         }
@@ -308,16 +364,46 @@ impl MailClient {
 /// GUI left open for days would otherwise keep days of them.
 pub(super) const KEEP_HANDED_OFF: Duration = Duration::from_secs(10 * 60);
 
-/// Files handed to other programs in earlier sessions hold whole messages. The lock just
-/// taken means no frontend is writing them any more. Cleared at start rather than on
-/// close: another program may still be reading them then, and destructors don't always
-/// run (macOS terminates the app). Failing only costs disk space.
-fn clear_handoff_dir(dir: &Path) {
+fn default_secrets() -> Arc<dyn SecretStore> {
+    Arc::new(KeyringSecrets::default())
+}
+
+/// The keyring entries the data directory's database names and where it sends their
+/// secrets: for a restore to keep the entries the backup uses the same, and delete the
+/// others. `None` if the database can't be read: no entry is kept for the backup's rows
+/// then, nor deleted.
+fn secret_uses(config: &Config) -> Option<SecretUses> {
+    if !config.db_path().is_file() {
+        return Some(SecretUses::default());
+    }
+    let read = || -> catmail_store::Result<_> {
+        let store = Store::open(&config.db_path())?;
+        let uses = store.read(|db| db.secret_uses())?;
+        store.close()?;
+        Ok(uses)
+    };
+    read()
+        .inspect_err(|e| {
+            tracing::warn!(
+                error = %e,
+                "the database being replaced can't be read: its logins stay in the keyring, \
+                 and the backup's are asked for again"
+            )
+        })
+        .ok()
+}
+
+/// Empties a directory of files earlier sessions left: those handed to other programs,
+/// which hold whole messages, and an interrupted backup's snapshot. The lock just taken
+/// means no frontend is writing them any more. Cleared at start rather than on close:
+/// another program may still be reading a handed-off file then, and destructors don't
+/// always run (macOS terminates the app). Failing only costs disk space.
+fn clear_dir(dir: &Path) {
     match fs::remove_dir_all(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            tracing::warn!(error = %e, dir = %dir.display(), "couldn't clear handed-off files")
+            tracing::warn!(error = %e, dir = %dir.display(), "couldn't clear leftover files")
         }
     }
 }

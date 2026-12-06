@@ -20,6 +20,8 @@ pub enum QuitReason {
     NoWindow,
     /// To start the update installed (the Flatpak's).
     Update,
+    /// To open the data directory again with the backup just read in its place.
+    Restore,
     /// Not by the app: the platform's own Quit (macOS's app menu or Dock).
     Platform,
 }
@@ -34,6 +36,7 @@ impl fmt::Display for QuitReason {
             Self::EngineFailed => "engine_failed",
             Self::NoWindow => "no_window",
             Self::Update => "update",
+            Self::Restore => "restore",
             Self::Platform => "platform",
         })
     }

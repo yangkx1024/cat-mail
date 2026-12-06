@@ -2,7 +2,7 @@
 title: Questions and answers
 description: Answers to common questions about catmail.
 sidebar:
-  order: 9
+  order: 10
 ---
 
 ## Does my mail go through a catmail server?

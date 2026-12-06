@@ -13,8 +13,8 @@
 //! lock goes with the last handle ([`released`](Storage::released)).
 
 use std::io::{self, Read};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use catmail_proto::http::RemoteImage;
@@ -26,8 +26,8 @@ use uuid::Uuid;
 
 use crate::engine::image_cache::{ImageCache, MAX_CACHE_BYTES};
 use crate::engine::secrets::SecretStore;
-use crate::task::Closing;
-use crate::{DataDirLock, Result};
+use crate::task::{Closing, lock};
+use crate::{Config, DataDirLock, Result};
 
 /// How long an unreferenced blob survives. Far longer than the gap between storing a
 /// blob and committing the row that refers to it, which is what GC must not cut into.
@@ -44,7 +44,10 @@ struct Kept {
     secrets: Arc<dyn SecretStore>,
     /// One engine per data directory, so sync workers, the outbox and events are never
     /// split across processes. Other frontends will reach the running engine over IPC.
-    _lock: DataDirLock,
+    lock: DataDirLock,
+    /// Held while a backup is read into the data directory to be restored: one at a
+    /// time, the later one replacing the earlier.
+    staging: Mutex<()>,
     /// Never sent to: dropped with the last handle (see [`Storage::released`]).
     released: watch::Sender<()>,
 }
@@ -55,6 +58,12 @@ impl Drop for Kept {
         // killed or crashed.
         tracing::info!("engine closed");
     }
+}
+
+/// A keyring entry's name for a `kind` (`account`, `identity`) with that address, which
+/// no entry has: random, so that data directories sharing a keyring stay apart.
+pub(crate) fn new_secret_key(kind: &str, email: &str) -> String {
+    format!("{kind}:{email}:{}", Uuid::new_v4().simple())
 }
 
 impl Storage {
@@ -70,7 +79,8 @@ impl Storage {
             blobs,
             images,
             secrets,
-            _lock: lock,
+            lock,
+            staging: Mutex::new(()),
             released: watch::Sender::new(()),
         }))
     }
@@ -79,6 +89,31 @@ impl Storage {
     /// another engine can open it then.
     pub fn released(&self) -> Closing {
         Closing::new(self.0.released.subscribe())
+    }
+
+    /// The data directory this is in.
+    pub fn config(&self) -> &Config {
+        self.0.lock.config()
+    }
+
+    /// Held by whoever stages a restore in the data directory.
+    pub fn staging(&self) -> MutexGuard<'_, ()> {
+        lock(&self.0.staging)
+    }
+
+    /// Writes a database with what no server has to the new file `dest` and runs `f` on
+    /// it; see [`Store::snapshot_settings`].
+    pub fn snapshot_settings<T>(
+        &self,
+        dest: &Path,
+        f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T>,
+    ) -> Result<T> {
+        Ok(self.0.store.snapshot_settings(dest, f)?)
+    }
+
+    /// Runs `f` with no blob deleted meanwhile; see [`BlobStore::pinned`].
+    pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.0.blobs.pinned(f)
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T>) -> Result<T> {
@@ -167,7 +202,7 @@ impl Storage {
         password: &SecretString,
         insert: impl FnOnce(&str) -> Result<T>,
     ) -> Result<T> {
-        let key = format!("{kind}:{email}:{}", Uuid::new_v4().simple());
+        let key = new_secret_key(kind, email);
         self.0.secrets.set(&key, password)?;
         let inserted = insert(&key);
         if inserted.is_err()

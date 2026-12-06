@@ -12,7 +12,7 @@ use clap::Subcommand;
 use crate::cmd::ops::save_to_server;
 use crate::exit::{Exit, Outcome};
 use crate::json::{self, JsonOutboxEntry};
-use crate::output::{errln, outln, print_outbox, printable, reauth_hint};
+use crate::output::{Login, errln, login_hint, outln, print_outbox, printable};
 
 #[derive(Subcommand)]
 pub(crate) enum OutboxCommand {
@@ -48,7 +48,26 @@ async fn flush_and_report(client: &MailClient, entry: OutboxEntry, json: bool) -
         .find(|e| e.id == entry.id)
         .unwrap_or(entry);
     let blocked = errors.get(&entry.identity).filter(|e| blocks(e));
-    report(&entry, blocked, json)
+    let hint = match blocked {
+        Some(e) => sending_hint(client, &entry, e).await,
+        None => None,
+    };
+    report(&entry, blocked, hint, json)
+}
+
+/// What gets the login the entry is sent with working again, if `error` is about that.
+async fn sending_hint(
+    client: &MailClient,
+    entry: &OutboxEntry,
+    error: &ReportedError,
+) -> Option<String> {
+    let account = client.get_account(entry.account_id).await.ok()??;
+    let identities = client.list_identities(account.id).await.ok()?;
+    let login = match identities.iter().find(|i| i.id == entry.identity) {
+        Some(identity) => Login::Sending(&account, identity),
+        None => Login::Account(&account),
+    };
+    login_hint(error.kind, login)
 }
 
 /// Whether why the flush couldn't send as an identity at all means trying again unchanged
@@ -153,8 +172,14 @@ fn unsent(status: OutboxStatus, blocked: bool) -> Option<Outcome> {
 }
 
 /// Tells the user how a send went and what they can do; an error unless it went out.
-/// `blocked` is why its identity can't send, if that [`blocks`].
-fn report(entry: &OutboxEntry, blocked: Option<&ReportedError>, json: bool) -> Result<()> {
+/// `blocked` is why its identity can't send, if that [`blocks`], and `hint` what the user
+/// does about it.
+fn report(
+    entry: &OutboxEntry,
+    blocked: Option<&ReportedError>,
+    hint: Option<String>,
+    json: bool,
+) -> Result<()> {
     if json {
         json::print_keyed("entry", &JsonOutboxEntry::from(entry))?;
     }
@@ -179,9 +204,7 @@ fn report(entry: &OutboxEntry, blocked: Option<&ReportedError>, json: bool) -> R
             "can't send: {}\n{}The message waits in the outbox; `catmail outbox flush` sends \
              it once the account works, `catmail outbox cancel {id}` makes it a draft again.",
             printable(&e.message),
-            reauth_hint(e.kind, Some(entry.account_id))
-                .map(|h| format!("{h}. "))
-                .unwrap_or_default()
+            hint.map(|h| format!("{h}. ")).unwrap_or_default()
         ),
         OutboxStatus::Queued | OutboxStatus::Sending => format!(
             "not sent yet: {error}\n`catmail outbox flush` tries again; \

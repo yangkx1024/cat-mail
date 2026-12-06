@@ -1,6 +1,8 @@
 //! `catmail account`: adding, listing and removing accounts, and signing in to one again
 //! (in the browser, or with its password given again).
 
+mod sign_in;
+
 use std::io::{self, BufRead, IsTerminal};
 
 use anyhow::{Context, Result, bail};
@@ -10,8 +12,8 @@ use catmail_core::{
 };
 use clap::{Args, Subcommand};
 
+use self::sign_in::Console;
 use crate::cmd::resolve_account;
-use crate::cmd::sign_in::Console;
 use crate::json::{self, JsonAccount};
 use crate::output::{outln, print_accounts};
 

@@ -21,7 +21,7 @@ use nsh_core::element::{Spawned, open_url};
 use nsh_core::prelude::*;
 
 use crate::accounts::with_account;
-use crate::buttons::{Size, busy_note, icon_button};
+use crate::buttons::{Size, busy_note, icon_button, text_button};
 use crate::engine::client;
 use crate::form::{self, change, field, modal, text_input};
 use crate::icons::{Icon, icon};
@@ -29,6 +29,7 @@ use crate::shell::chrome;
 use crate::shell::i18n::{self, Label};
 use crate::shell::theme::SelectableText as _;
 use crate::shell::{Scope, Window};
+use crate::windows::backup;
 
 #[derive(Clone, Copy)]
 struct LoginFields {
@@ -401,6 +402,15 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
             Step::Adding => None,
         })
     });
+    // Where signing in starts, while there is no account: a backup has them.
+    let restores = computed(move || {
+        !cancellable
+            && page.with(|p| match p.step() {
+                Step::Choose => true,
+                Step::Password => !has_choice,
+                Step::Browser { .. } | Step::Address(_) | Step::Adding => false,
+            })
+    });
     let corner = move || {
         icon_button(
             || Icon::ArrowLeft,
@@ -450,7 +460,21 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
                                         .into_element(),
                                     Step::Password => password_form(w, submission).into_element(),
                                 }
-                            })),
+                            }))
+                            .child(when(
+                                move || restores.get(),
+                                move || {
+                                    view().items_center().child(text_button(
+                                        i18n::key("login.restore_backup"),
+                                        false,
+                                        move || {
+                                            if !submission.with_untracked(Submission::busy) {
+                                                backup::restore(w, || {});
+                                            }
+                                        },
+                                    ))
+                                },
+                            )),
                     ),
                 ),
             ),
@@ -862,7 +886,10 @@ pub fn enter_password(w: Window, of: PasswordOf) {
             may_be_empty: false,
             masked: true,
             request: Rc::new(move |password| {
-                Box::pin(async move { of.set(&client(), password.into()).await })
+                Box::pin(async move {
+                    let password = password.into();
+                    client().set_password(of, password, Verify::Login).await
+                })
             }),
         },
     );

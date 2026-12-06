@@ -84,6 +84,16 @@ catmail blocked
 
 `catmail rules` はアカウントごとのローカルルール（`list`、`add`、`edit`、`mv`、`enable`、`disable`、`rm`、`run`、`preview`）と、AI エージェントが提案した下書きの確認（`drafts`、`apply`、`discard`）を管理します。`catmail block`、`unblock`、`blocked` はすべてのアカウント共通のブロックリストを管理します。[ルールとブロック](/ja/guides/rules/)を参照してください。
 
+## バックアップと復元
+
+```sh
+catmail backup ~/Backups                 # ここに catmail-<日付>.catmailbackup を書き出す
+catmail restore --check FILE             # ファイル全体を読んで内容を表示する
+catmail restore FILE                     # このコンピュータの内容を置き換える。--replace は確認しない
+```
+
+バックアップにはアカウント、ルール、下書き、送信トレイ、設定が入り、メールとパスワードは入りません。[バックアップと復元](/ja/guides/backup/)を参照してください。別のコンピュータで復元したあと、`catmail sync` がどのアカウントに `catmail account password` や `catmail account reauth` が必要かを示します。
+
 ## スクリプトで使う
 
 どのコマンドも `--json` を付けると、プログラムで読める形式で出力します。終了ステータスは結果を表します：

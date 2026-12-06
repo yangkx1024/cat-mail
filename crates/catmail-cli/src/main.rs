@@ -17,7 +17,8 @@ use catmail_mcp::Tokens;
 use clap::{Parser, Subcommand};
 
 use crate::cmd::{
-    account, compose, folder, gc, identity, mcp, ops, outbox, read, rules, search, sync, watch,
+    account, backup, compose, folder, gc, identity, mcp, ops, outbox, read, rules, search, sync,
+    watch,
 };
 use crate::output::{errln, printable_text};
 
@@ -141,6 +142,11 @@ enum Command {
     Blocked,
     /// Delete stored bodies and attachments that nothing refers to any more
     Gc,
+    /// Save what no server has to a file: accounts, sending addresses, rules, blocked
+    /// senders, drafts, the outbox and the settings. No mail, and no passwords
+    Backup(backup::Backup),
+    /// Replace what this computer has with a backup; the mail comes back with a sync
+    Restore(backup::Restore),
 }
 
 #[tokio::main]
@@ -153,7 +159,11 @@ async fn main() -> ExitCode {
         let kind = e
             .chain()
             .find_map(|e| e.downcast_ref::<catmail_core::Error>());
-        if let Some(hint) = kind.and_then(|e| output::reauth_hint(e.kind(), None)) {
+        let hint = kind.and_then(|e| match e {
+            catmail_core::Error::NoPassword(_) => Some(output::NO_PASSWORD_HINT.to_owned()),
+            e => output::login_hint(e.kind(), output::Login::Unknown),
+        });
+        if let Some(hint) = hint {
             errln!("{hint}");
         }
     }
@@ -161,7 +171,7 @@ async fn main() -> ExitCode {
 }
 
 /// The app holding the data directory may have no window to show it is there.
-fn open_failed(e: catmail_core::Error) -> anyhow::Error {
+pub(crate) fn open_failed(e: catmail_core::Error) -> anyhow::Error {
     let context = match e {
         catmail_core::Error::AlreadyRunning(_) => {
             "failed to open the local mail store (the catmail app keeps running after its \
@@ -176,25 +186,37 @@ async fn run() -> Result<()> {
     catmail_core::logging::init(&format!("catmail=info,{}", catmail_mcp::LOG_FILTER));
 
     let cli = Cli::parse();
+    // The app's too: its settings go into a backup with the mail store's.
+    let config_dir = cli.config_dir.clone().or_else(Config::platform_config_dir);
     let tokens = || -> Result<Tokens> {
-        let dir = match &cli.config_dir {
-            Some(dir) => dir.clone(),
-            None => {
-                Config::platform_config_dir().context("no config directory; use --config-dir")?
-            }
-        };
-        Ok(Tokens::new(dir))
+        let dir = config_dir.clone();
+        Ok(Tokens::new(
+            dir.context("no config directory; use --config-dir")?,
+        ))
     };
     // Tokens are a file of their own: managing them works while `serve` runs.
     if let Command::Mcp(command) = cli.command {
         return mcp::mcp(&tokens()?, command, cli.json);
+    }
+    // Reads a file and changes nothing: not the data directory either, which a log
+    // would make.
+    if let Command::Restore(args) = &cli.command
+        && let Some(file) = args.checked()
+    {
+        return backup::check(file, cli.json).await;
     }
     let config = match cli.data_dir {
         Some(dir) => Config::with_data_dir(dir),
         None => Config::platform_default()?,
     };
     catmail_core::logging::write_file(&config, "cli");
-    let builder = MailClient::builder(config).runtime(tokio::runtime::Handle::current());
+    let open =
+        move || MailClient::builder(config.clone()).runtime(tokio::runtime::Handle::current());
+    // Replaces what an engine would open, so without one.
+    if let Command::Restore(args) = cli.command {
+        return backup::restore(open, args, config_dir, cli.json).await;
+    }
+    let builder = open();
     // While a long-running one holds the data directory, `catmail gc` can't run: it
     // collects garbage itself.
     let builder = match &cli.command {
@@ -243,6 +265,8 @@ async fn run() -> Result<()> {
         Command::Unblock { address } => rules::unblock(&client, address, cli.json).await,
         Command::Blocked => rules::blocked(&client, cli.json).await,
         Command::Gc => gc::gc(&client, cli.json).await,
+        Command::Backup(args) => backup::back_up(&client, args, config_dir, cli.json).await,
+        Command::Restore(_) => unreachable!("handled before opening the engine"),
     }
 }
 

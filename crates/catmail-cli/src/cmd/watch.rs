@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use anyhow::{Result, bail};
-use catmail_core::{AccountId, Event, MailClient, RecvError};
+use catmail_core::{Account, AccountId, Event, MailClient, RecvError};
 
 use crate::json::{self, JsonEvent};
-use crate::output::{errln, outln, printable, reauth_hint, stdout_closed};
+use crate::output::{Login, errln, login_hint, outln, printable, stdout_closed};
 
 /// Prints what changes while background sync keeps every account up to date, until
 /// `stop` resolves. The client must have been built with background sync.
@@ -28,8 +28,7 @@ pub(crate) async fn watch(
         errln!("Watching {}; press Ctrl-C to stop", emails.join(", "));
     }
     // No account can be added or removed meanwhile: this process holds the data directory.
-    let emails: HashMap<AccountId, String> =
-        accounts.into_iter().map(|a| (a.id, a.email)).collect();
+    let accounts: HashMap<AccountId, Account> = accounts.into_iter().map(|a| (a.id, a)).collect();
     let mut stop = std::pin::pin!(stop);
     loop {
         let event = tokio::select! {
@@ -52,7 +51,7 @@ pub(crate) async fn watch(
         for event in batch {
             if json {
                 json::print_line(&JsonEvent::from(&event))?;
-            } else if let Some(line) = describe(client, &emails, &event).await? {
+            } else if let Some(line) = describe(client, &accounts, &event).await? {
                 let time = jiff::ZonedDateTime::now().strftime("%H:%M:%S");
                 outln!("{time} {line}")?;
             }
@@ -67,10 +66,10 @@ pub(crate) async fn watch(
 /// A line about the event, for those worth one.
 async fn describe(
     client: &MailClient,
-    emails: &HashMap<AccountId, String>,
+    accounts: &HashMap<AccountId, Account>,
     event: &Event,
 ) -> Result<Option<String>> {
-    let email = |account| printable(emails.get(&account).map_or("?", String::as_str));
+    let email = |account| printable(accounts.get(&account).map_or("?", |a| a.email.as_str()));
     Ok(match *event {
         Event::MessagesChanged { account, folder } => {
             let Some(folder) = client.get_folder(folder).await? else {
@@ -102,7 +101,10 @@ async fn describe(
             let status = client.account_status(account);
             Some(match status.sync {
                 Some(problem) => {
-                    let hint = reauth_hint(problem.error.kind, Some(account));
+                    let login = accounts
+                        .get(&account)
+                        .map_or(Login::Unknown, Login::Account);
+                    let hint = login_hint(problem.error.kind, login);
                     format!(
                         "{}: can't sync: {}{}",
                         email(account),
@@ -141,7 +143,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let emails = HashMap::from([(account.id, account.email)]);
+        let emails = HashMap::from([(account.id, account.clone())]);
 
         let changed = Event::MessagesChanged {
             account: account.id,
@@ -190,6 +192,11 @@ mod tests {
             line.starts_with("alice@example.com: can't sync: login rejected"),
             "{line}"
         );
+        let hint = format!(
+            "; `catmail account password {}` takes its password again",
+            account.id
+        );
+        assert!(line.ends_with(&hint), "{line}");
 
         // Returns when told to.
         watch(&client, false, async {}).await.unwrap();

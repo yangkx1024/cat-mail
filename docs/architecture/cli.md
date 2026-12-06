@@ -11,10 +11,10 @@
 ```
 src/
   main.rs        clap 的顶层 `Cli` / `Command`，开日志文件（见[日志](logging.md)）、打开 MailClient，分发，按错误决定退出码
-  cmd/           每组命令一个文件，各自带 clap 参数类型：account、sync、search（ls / search）、
+  cmd/           每组命令一个文件，各自带 clap 参数类型：account（`account/`，连同终端里的 OAuth 登录 `sign_in.rs`）、sync、search（ls / search）、
                  read（read / attachment）、ops（mark / mv / archive / rm / label / ops）、folder（新建、重命名、删除文件夹）、
                  compose（compose / reply / forward / draft）、identity（发信身份）、outbox（send / outbox）、watch、gc、
-                 mcp（serve、mcp token）；
+                 backup（backup / restore）、mcp（serve、mcp token）；
                  mod.rs 是它们共用的查找（账户、分页游标、文件夹名）
   output.rs      给人看的输出：写 stdout / stderr、转义陌生人给的文本、对齐的表格、各命令的表格和信件视图
   json.rs        给脚本的 `--json` 输出
@@ -154,6 +154,35 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
   `forward`，草稿一次建成，不再事后 `update_draft`。`--body` 是写在[引文](sending.md#引文)上面的那段；`draft edit --body`
   只换这段，`--no-quote` 去掉引文。`forward --as-attachment` 把原信整封作为 `.eml` 附件，不引用（见
   [发信 / 草稿](sending.md#草稿)）。`draft show` 显示发出时的纯文本（正文和引文），`--json` 里 `text` 和 `quote` 分开。
+
+## 登录出错时的提示
+
+`kind` 为 `reauthorize` 或 `auth` 的错误，只有用户重新给出登录才解决，所以错误下面多一行该用的命令
+（`output::login_hint`，在 `sync`、`watch`、`outbox flush` 和 `main` 的顶层错误四处）。恢复备份到另一台机器之后
+每个密码账户都会遇到（密钥环里没有密码，见[备份与恢复](backup.md#凭据)）。
+
+- `reauthorize`：`catmail account reauth <id>`。
+- `auth`，密码账户（同步，或用账户的登录发信）：`catmail account password <id>`。
+- `auth`，用有自己登录的发件身份发信：`catmail identity password <id>`。
+- `auth`，OAuth 账户（服务器不收 token）：不提示，那不是重新登录能解决的。
+- 是谁的密码由 `catmail_types::PasswordOf` 判断（`of_account`、`sending`），和 GUI 侧栏的 Enter password 同一套。
+- 顶层错误不知道是哪个账户：只对 `Error::NoPassword` 给两条命令的通用提示。`AuthFailed` 不提示：它也可能是
+  `account add` 刚输错的密码。
+
+## 备份与恢复
+
+`catmail backup FILE`、`catmail restore FILE [--replace]`、`catmail restore --check FILE`，设计和文件格式见
+[备份与恢复](backup.md)。
+
+- `backup` 在引擎里做（`MailClient::back_up`），照[写文件](#写文件)的约定不覆盖已有文件；`FILE` 是目录时写成其中的
+  `catmail-<日期>.catmailbackup`。配置目录（`--config-dir` 或平台默认）里的设置、主题、MCP 令牌跟着进备份。
+- `restore` 换掉的是引擎要打开的东西，所以在 `main` 打开引擎之前处理：先读清单，数据目录里已有账户（或库打不开）
+  时要 `--replace`，终端上则先列出本机有什么、备份里有什么再问；然后 `MailClientBuilder::restore` 暂存并换入，
+  把设置写回配置目录。库损坏、或 schema 比程序新时照样能恢复。
+- `--check` 读完整个文件并校验（和恢复走同一条路，暂存在临时目录里），不改任何东西：在 `main` 里先于数据目录和
+  日志文件处理，全新的机器上跑完不留下数据目录。
+- 输出说明扣下了几封待发的邮件、备份里缺几个文件；`--json` 是 `{file, backup}` 和
+  `{backup, withheld, missing_files, settings_restored}`，`backup` 是清单（账户只有地址和登录方式）。
 
 ## 写文件
 
