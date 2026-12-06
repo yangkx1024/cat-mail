@@ -2,14 +2,14 @@
 //! open. The files handed off to other programs are looked after here too, as opening
 //! clears them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use catmail_proto::TlsConfig;
-use catmail_store::{BlobStore, Store};
+use catmail_store::{BlobStore, SecretUses, Store};
 use catmail_types::{Account, OAuthProvider};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
@@ -223,8 +223,8 @@ impl MailClientBuilder {
 
     /// Under the data directory's lock.
     fn stage(&self, file: &Path) -> Result<StagedRestore> {
-        let old_keys = secret_keys(&self.config);
-        backup::stage(file, &self.config.restore_dir(), old_keys)
+        let local = secret_uses(&self.config);
+        backup::stage(file, &self.config.restore_dir(), local)
     }
 
     fn take_lock(&mut self) -> Result<DataDirLock> {
@@ -368,23 +368,26 @@ fn default_secrets() -> Arc<dyn SecretStore> {
     Arc::new(KeyringSecrets::default())
 }
 
-/// The keyring entries the data directory's database names, for a restore to delete
-/// those the backup doesn't: `None` if the database can't be read (the entries stay).
-fn secret_keys(config: &Config) -> Option<HashSet<String>> {
+/// The keyring entries the data directory's database names and where it sends their
+/// secrets: for a restore to keep the entries the backup uses the same, and delete the
+/// others. `None` if the database can't be read: no entry is kept for the backup's rows
+/// then, nor deleted.
+fn secret_uses(config: &Config) -> Option<SecretUses> {
     if !config.db_path().is_file() {
-        return Some(HashSet::new());
+        return Some(SecretUses::default());
     }
     let read = || -> catmail_store::Result<_> {
         let store = Store::open(&config.db_path())?;
-        let keys = store.read(|db| db.secret_keys())?;
+        let uses = store.read(|db| db.secret_uses())?;
         store.close()?;
-        Ok(keys)
+        Ok(uses)
     };
     read()
         .inspect_err(|e| {
             tracing::warn!(
                 error = %e,
-                "the database being replaced can't be read; its passwords stay in the keyring"
+                "the database being replaced can't be read: its logins stay in the keyring, \
+                 and the backup's are asked for again"
             )
         })
         .ok()

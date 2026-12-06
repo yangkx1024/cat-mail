@@ -60,6 +60,12 @@ impl Drop for Kept {
     }
 }
 
+/// A keyring entry's name for a `kind` (`account`, `identity`) with that address, which
+/// no entry has: random, so that data directories sharing a keyring stay apart.
+pub(crate) fn new_secret_key(kind: &str, email: &str) -> String {
+    format!("{kind}:{email}:{}", Uuid::new_v4().simple())
+}
+
 impl Storage {
     pub fn new(
         lock: DataDirLock,
@@ -196,7 +202,7 @@ impl Storage {
         password: &SecretString,
         insert: impl FnOnce(&str) -> Result<T>,
     ) -> Result<T> {
-        let key = format!("{kind}:{email}:{}", Uuid::new_v4().simple());
+        let key = new_secret_key(kind, email);
         self.0.secrets.set(&key, password)?;
         let inserted = insert(&key);
         if inserted.is_err()

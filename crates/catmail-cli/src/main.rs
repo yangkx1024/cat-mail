@@ -198,6 +198,13 @@ async fn run() -> Result<()> {
     if let Command::Mcp(command) = cli.command {
         return mcp::mcp(&tokens()?, command, cli.json);
     }
+    // Reads a file and changes nothing: not the data directory either, which a log
+    // would make.
+    if let Command::Restore(args) = &cli.command
+        && let Some(file) = args.checked()
+    {
+        return backup::check(file, cli.json).await;
+    }
     let config = match cli.data_dir {
         Some(dir) => Config::with_data_dir(dir),
         None => Config::platform_default()?,

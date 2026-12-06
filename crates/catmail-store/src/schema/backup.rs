@@ -1,7 +1,7 @@
 //! Copies of the database for a backup, and what a restored one needs before it takes the
 //! live one's place. See `docs/architecture/backup.md`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -131,7 +131,102 @@ impl Store {
     }
 }
 
+/// A login a keyring entry's secret is presented to: `(protocol, auth, username, host,
+/// port, security)`.
+type Login = (String, String, String, String, i64, String);
+
+/// A keyring entry the rows name: whose it is (`account` or `identity`, and the address),
+/// and every login that presents its secret.
+struct SecretUse {
+    kind: String,
+    email: String,
+    logins: BTreeSet<Login>,
+}
+
+/// The keyring entries a database names, and where the secret of each is sent
+/// ([`Db::secret_uses`]).
+#[derive(Default)]
+pub struct SecretUses(HashMap<String, SecretUse>);
+
+impl SecretUses {
+    /// The entries' names.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+}
+
 impl Db<'_> {
+    /// Every keyring entry a row names, with the logins its secret is presented to: an
+    /// account's to its IMAP server, and to the SMTP server of each sending address that
+    /// logs in as the account; a sending address's own to its SMTP server.
+    pub fn secret_uses(&self) -> Result<SecretUses> {
+        let mut stmt = self.conn.prepare(
+            "SELECT secret_key, 'account', email, 'imap', auth, username, imap_host,
+                    imap_port, imap_security
+             FROM accounts
+             UNION ALL
+             SELECT coalesce(i.secret_key, a.secret_key),
+                    CASE WHEN i.secret_key IS NULL THEN 'account' ELSE 'identity' END,
+                    CASE WHEN i.secret_key IS NULL THEN a.email ELSE i.email END,
+                    'smtp',
+                    CASE WHEN i.secret_key IS NULL THEN a.auth ELSE 'password' END,
+                    i.username, i.smtp_host, i.smtp_port, i.smtp_security
+             FROM identities i JOIN accounts a ON a.id = i.account_id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut uses = SecretUses::default();
+        while let Some(r) = rows.next()? {
+            let (key, kind, email): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            let login = (
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            );
+            let entry = uses.0.entry(key).or_insert_with(|| SecretUse {
+                kind,
+                email,
+                logins: BTreeSet::new(),
+            });
+            entry.logins.insert(login);
+        }
+        Ok(uses)
+    }
+
+    /// In a database that came from elsewhere (a backup), keeps a keyring entry's name
+    /// only where `local`, the database of this computer, names the same entry and sends
+    /// its secret to every login this one would; the other rows are given a new name
+    /// (`new_key` of the kind and the address), which no entry has yet. A file that isn't
+    /// what this computer wrote can then send no secret kept here to a server it wasn't
+    /// stored for: the login is asked for again instead. Without `local` (it couldn't be
+    /// read) every row is renamed.
+    ///
+    /// Returns how many entries were renamed, and how many of those `local` names but
+    /// uses otherwise, which nothing catmail does brings about.
+    pub fn unbind_secrets(
+        &self,
+        local: Option<&SecretUses>,
+        new_key: impl Fn(&str, &str) -> String,
+    ) -> Result<(usize, usize)> {
+        let (mut renamed, mut changed) = (0, 0);
+        for (key, used) in self.secret_uses()?.0 {
+            let known = local.and_then(|local| local.0.get(&key));
+            if known.is_some_and(|known| used.logins.is_subset(&known.logins)) {
+                continue;
+            }
+            let new = new_key(&used.kind, &used.email);
+            for table in ["accounts", "identities"] {
+                let sql = format!("UPDATE {table} SET secret_key = ?2 WHERE secret_key = ?1");
+                self.conn.execute(&sql, [&key, &new])?;
+            }
+            renamed += 1;
+            changed += usize::from(known.is_some());
+        }
+        Ok((renamed, changed))
+    }
+
     /// Every keyring entry a row names: the accounts', and those of the sending addresses
     /// with a login of their own.
     pub fn secret_keys(&self) -> Result<HashSet<String>> {
@@ -419,6 +514,141 @@ mod tests {
             .collect();
         keys.sort();
         assert_eq!(keys, ["key:a@example.com", "key:news"]);
+    }
+
+    #[test]
+    fn a_keyring_entry_is_kept_only_for_the_logins_this_computer_stored_it_for() {
+        let store = test_util::store();
+        let account = test_util::account(&store, "a@example.com");
+        let new = NewIdentity {
+            email: "news@example.com".into(),
+            display_name: None,
+            username: "news".into(),
+            smtp: ServerConfig {
+                host: "smtp.example.com".into(),
+                port: 465,
+                security: Security::Tls,
+            },
+        };
+        store
+            .write(|db| db.identities().insert(account, &new, "key:news", None))
+            .unwrap();
+        let local = store.read(|db| db.secret_uses()).unwrap();
+        let mut named: Vec<_> = local.keys().collect();
+        named.sort();
+        assert_eq!(named, ["key:a@example.com", "key:news"]);
+
+        // What a file changed in a copy, and what is then renamed in it: how many, how
+        // many of those this computer names, and the entries the copy names after.
+        let unbound = |local: Option<&SecretUses>, change: &str| {
+            let copy = snapshot(&store);
+            copy.conn().execute_batch(change).unwrap();
+            let new_key = |kind: &str, email: &str| format!("new:{kind}:{email}");
+            let renamed = copy.write(|db| db.unbind_secrets(local, new_key)).unwrap();
+            let mut keys: Vec<_> = copy
+                .read(|db| db.secret_keys())
+                .unwrap()
+                .into_iter()
+                .collect();
+            keys.sort();
+            (renamed, keys)
+        };
+        let kept = vec!["key:a@example.com".to_owned(), "key:news".to_owned()];
+        let account_renamed = vec![
+            "key:news".to_owned(),
+            "new:account:a@example.com".to_owned(),
+        ];
+
+        // As this computer has it: nothing to rename.
+        assert_eq!(unbound(Some(&local), ""), ((0, 0), kept.clone()));
+        // What this computer has less of than the copy is no reason either way: only
+        // where the copy would send a secret counts.
+        assert_eq!(
+            unbound(
+                Some(&local),
+                "DELETE FROM identities WHERE secret_key = 'key:news'"
+            ),
+            ((0, 0), vec!["key:a@example.com".to_owned()])
+        );
+
+        // The account's password would go to another IMAP server, or log in another way.
+        for change in [
+            "UPDATE accounts SET imap_host = 'imap.elsewhere.example'",
+            "UPDATE accounts SET imap_port = 143, imap_security = 'plain'",
+            "UPDATE accounts SET username = 'someone'",
+            "UPDATE accounts SET auth = 'google'",
+            // To the SMTP server of the sending address that logs in as the account.
+            "UPDATE identities SET smtp_host = 'smtp.elsewhere.example'
+             WHERE secret_key IS NULL",
+        ] {
+            assert_eq!(
+                unbound(Some(&local), change),
+                ((1, 1), account_renamed.clone()),
+                "{change}"
+            );
+        }
+        // A sending address's own.
+        assert_eq!(
+            unbound(
+                Some(&local),
+                "UPDATE identities SET smtp_host = 'smtp.elsewhere.example'
+                 WHERE secret_key = 'key:news'"
+            ),
+            (
+                (1, 1),
+                vec![
+                    "key:a@example.com".to_owned(),
+                    "new:identity:news@example.com".to_owned()
+                ]
+            )
+        );
+        // One made to log in as its account sends the account's there.
+        assert_eq!(
+            unbound(
+                Some(&local),
+                "UPDATE identities SET secret_key = NULL, smtp_host = 'smtp.elsewhere.example'
+                 WHERE secret_key = 'key:news'"
+            ),
+            ((1, 1), vec!["new:account:a@example.com".to_owned()])
+        );
+
+        // Another computer's database names none of them, and one that can't be read
+        // vouches for none.
+        let all = vec![
+            "new:account:a@example.com".to_owned(),
+            "new:identity:news@example.com".to_owned(),
+        ];
+        assert_eq!(
+            unbound(Some(&SecretUses::default()), ""),
+            ((2, 0), all.clone())
+        );
+        assert_eq!(unbound(None, ""), ((2, 0), all));
+    }
+
+    #[test]
+    fn a_file_says_which_schema_it_has_without_being_opened_as_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        // An empty file is no database yet: opened as a store, it would become a new one.
+        let empty = dir.path().join("empty.db");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(super::super::schema_version_of(&empty).unwrap(), 0);
+        assert_eq!(
+            std::fs::metadata(&empty).unwrap().len(),
+            0,
+            "left as it was"
+        );
+
+        let copy = dir.path().join("copy.db");
+        let store = test_util::store();
+        store.snapshot_settings(&copy, |_| Ok(())).unwrap();
+        assert_eq!(
+            super::super::schema_version_of(&copy).unwrap(),
+            SCHEMA_VERSION
+        );
+
+        let not = dir.path().join("not.db");
+        std::fs::write(&not, "not a database, though long enough to be told").unwrap();
+        assert!(super::super::schema_version_of(&not).is_err());
     }
 
     #[test]

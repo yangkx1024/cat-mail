@@ -4,18 +4,18 @@
 //! renames under the data directory's lock before the database is opened; each looks at
 //! what is there first, so one interrupted is finished by the next.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use catmail_store::{BlobStore, Store, private_file_options};
+use catmail_store::{BlobStore, SecretUses, Store, private_file_options, schema_version_of};
 use catmail_types::{BackupManifest, Restored};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use super::{DATABASE, Entry, damaged, manifest, not_a_backup, open, small, sync_dir};
 use crate::engine::secrets::SecretStore;
+use crate::engine::storage::new_secret_key;
 use crate::{Config, Error, Result};
 
 /// Marks a staged restore as whole, and says what goes with the data it replaces.
@@ -78,17 +78,13 @@ pub fn check(file: &Path) -> Result<Restored> {
     Ok(stage(file, &dir.path().join("restore"), None)?.restored)
 }
 
-/// Stages the backup `file` in `dir`, replacing what was staged there before. `old_keys`
-/// are the keyring entries the database to be replaced names, if it could be read.
-/// Blocks. On failure nothing is left in `dir`.
-pub(crate) fn stage(
-    file: &Path,
-    dir: &Path,
-    old_keys: Option<HashSet<String>>,
-) -> Result<StagedRestore> {
+/// Stages the backup `file` in `dir`, replacing what was staged there before. `local` is
+/// the keyring entries the database to be replaced names and where it sends their
+/// secrets, if it could be read. Blocks. On failure nothing is left in `dir`.
+pub(crate) fn stage(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRestore> {
     remove_dir(dir)?;
     catmail_store::create_private_dir(dir)?;
-    let staged = read(file, dir, old_keys);
+    let staged = read(file, dir, local);
     if staged.is_err()
         && let Err(e) = remove_dir(dir)
     {
@@ -97,7 +93,7 @@ pub(crate) fn stage(
     staged
 }
 
-fn read(file: &Path, dir: &Path, old_keys: Option<HashSet<String>>) -> Result<StagedRestore> {
+fn read(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRestore> {
     let database = dir.join(DATABASE);
     let blobs = BlobStore::open(dir.join(STAGED_BLOBS))?;
     let mut archive = open(file)?;
@@ -155,11 +151,37 @@ fn read(file: &Path, dir: &Path, old_keys: Option<HashSet<String>>) -> Result<St
         ));
     }
 
+    // Before it is opened, which makes a database of a file that is none yet (an empty
+    // one) and migrates it: it is the one the backup says it holds, or the backup isn't
+    // what catmail wrote.
+    let schema = schema_version_of(&database).map_err(unusable)?;
+    if schema == 0 || schema != manifest.schema {
+        return Err(Error::Backup(format!(
+            "the backup is damaged: its database is at schema {schema}, not {} as it says",
+            manifest.schema
+        )));
+    }
     // Migrates it to this catmail's schema. A staged file under the caller's lock on the
     // data directory, not the live database.
     let store = Store::open(&database).map_err(unusable)?;
     store.check().map_err(unusable)?;
     let withheld = store.write(|db| db.outbox().withhold(WITHHELD))?;
+    // A keyring entry is kept only for the logins this computer stored it for: the
+    // file names the entries and the servers both, and isn't to be believed on where a
+    // secret kept here goes.
+    let (renamed, changed) = store.write(|db| db.unbind_secrets(local.as_ref(), new_secret_key))?;
+    if changed > 0 {
+        tracing::warn!(
+            changed,
+            "the backup sends logins kept on this computer elsewhere than they were stored \
+             for; they are asked for again"
+        );
+    } else if renamed > 0 {
+        tracing::info!(
+            renamed,
+            "logins not kept on this computer are asked for again"
+        );
+    }
     let (new_keys, referenced) = store.read(|db| Ok((db.secret_keys()?, db.blob_references()?)))?;
     // The WAL into the file: only the file moves.
     store.close()?;
@@ -171,10 +193,13 @@ fn read(file: &Path, dir: &Path, old_keys: Option<HashSet<String>>) -> Result<St
         tracing::warn!(missing, "the backup lacks files its rows refer to");
     }
 
-    let mut forget: Vec<String> = old_keys
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|key| !new_keys.contains(key))
+    // Only what the database being replaced names: other data directories share the
+    // keyring, and their entries aren't this one's to delete on a file's word.
+    let local = local.unwrap_or_default();
+    let mut forget: Vec<String> = local
+        .keys()
+        .filter(|key| !new_keys.contains(*key))
+        .map(str::to_owned)
         .collect();
     forget.sort();
     let ready = serde_json::to_vec(&Ready { forget }).map_err(io::Error::other)?;

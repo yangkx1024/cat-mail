@@ -435,8 +435,23 @@ async fn a_file_that_cannot_be_restored_changes_nothing() {
     pack(&bad, &changed);
     refused(&env, &bad, "database can't be used").await;
 
+    // An empty file where the database is: opened, it would be a new database with
+    // nothing in it, and pass for a backup of nothing.
+    let mut changed = whole.clone();
+    let database = changed.iter_mut().find(|(n, _)| n == "catmail.db");
+    database.unwrap().1 = Vec::new();
+    pack(&bad, &changed);
+    refused(&env, &bad, "its database is at schema 0").await;
+
     // From a later catmail, by its manifest.
     let mut manifest: serde_json::Value = serde_json::from_slice(&whole[0].1).unwrap();
+    // A database that isn't the one the manifest tells of.
+    let mut earlier = manifest.clone();
+    earlier["schema"] = 1.into();
+    let mut changed = whole.clone();
+    changed[0].1 = serde_json::to_vec(&earlier).unwrap();
+    pack(&bad, &changed);
+    refused(&env, &bad, "not 1 as it says").await;
     for (field, why) in [("schema", "newer catmail"), ("format", "newer catmail")] {
         let mut later = manifest.clone();
         later[field] = 99.into();
@@ -511,10 +526,67 @@ async fn a_backup_restores_over_a_database_that_cannot_be_opened() {
         .unwrap();
     let c = client_builder(dir.path(), secrets.clone()).open().unwrap();
     assert_eq!(c.rules(None).await.unwrap().len(), 1);
-    // The keyring entries couldn't be told apart, so all of them stayed.
+    // The keyring entries couldn't be told apart, so all of them stayed. Nor could
+    // what they were stored for: the backup's rows don't use them, and the login is
+    // asked for again.
     assert_eq!(secrets.values().len(), 2);
+    let account = c.list_accounts().await.unwrap().remove(0);
+    let err = c.sync_account(account.id).await.unwrap_err();
+    assert!(matches!(err, Error::NoPassword(_)), "{err:?}");
     // Put in place by the restore itself: the engine opened after it did nothing more.
     assert!(!c.restored());
+}
+
+/// The backup `file` with `change` made to its database, as `to`.
+fn with_database_changed(file: &Path, to: &Path, change: &str) {
+    let mut changed = entries(file);
+    let database = changed.iter_mut().find(|(n, _)| n == "catmail.db").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catmail.db");
+    fs::write(&path, &database.1).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(change).unwrap();
+    conn.close().unwrap();
+    database.1 = fs::read(&path).unwrap();
+    pack(to, &changed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_sends_no_login_kept_here_to_a_server_it_was_not_stored_for() {
+    let mut env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+    let key = |env: &Env, table: &str| -> String {
+        env.query(&format!(
+            "SELECT secret_key FROM {table} WHERE secret_key IS NOT NULL"
+        ))
+    };
+    let (alice, news) = (key(&env, "accounts"), key(&env, "identities"));
+
+    // The backup, made to send the account's password to another IMAP server: it names
+    // the keyring entry and the server both, and the account's address is all the user
+    // is shown.
+    let changed = env.dir.path().join("changed.catmailbackup");
+    with_database_changed(
+        &file,
+        &changed,
+        "UPDATE accounts SET imap_host = 'imap.elsewhere.example'",
+    );
+    env.client.stage_restore(&changed).await.unwrap();
+    env.reopen(|b| b).await;
+    let c = &env.client;
+    assert!(c.restored());
+
+    // The row has an entry of its own, which holds nothing: the password is asked for
+    // again, and nothing is sent anywhere meanwhile.
+    assert_ne!(key(&env, "accounts"), alice);
+    let err = c.sync_account(env.account).await.unwrap_err();
+    assert!(matches!(err, Error::NoPassword(_)), "{err:?}");
+    // What this computer kept for the server it knew is gone with the row that named it.
+    assert_eq!(env.secrets.value(&alice), None);
+    // The sending address's own login is as this computer has it, and stays.
+    assert_eq!(key(&env, "identities"), news);
+    assert_eq!(env.secrets.value(&news).as_deref(), Some("news-pw"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

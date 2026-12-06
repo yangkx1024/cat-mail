@@ -210,3 +210,33 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
 
     restored_in(mail.dir.path());
 }
+
+#[test]
+fn a_restore_agreed_to_goes_on_when_its_window_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_in(dir.path());
+
+    let mail = TestMail::without_account();
+    let (mut desktop, main) = mail.open_window();
+    // The app stays without a window: left to the window that asked, the backup would
+    // be staged and the app go on with mail data about to be replaced.
+    shell::update_settings(|settings| settings.keep_running = true);
+    desktop.app.on_pick_paths(vec![file]).unwrap();
+    desktop.app.answer_dialogs_myself();
+    desktop
+        .app
+        .wait_for_within("Restore from a backup…", WAIT)
+        .unwrap();
+    desktop.app.press("Restore from a backup…").unwrap();
+    asked(&mut desktop.app);
+    desktop
+        .app
+        .answer_dialog(DialogAnswer::Press("Restore and restart".into()))
+        .unwrap();
+    desktop.close(&main);
+
+    desktop.wait_quit();
+    assert!(shell::RESTARTED.load(Ordering::SeqCst));
+    drop(desktop);
+    restored_in(mail.dir.path());
+}

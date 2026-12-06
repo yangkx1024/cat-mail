@@ -359,8 +359,15 @@ impl<'c> Outbox<'c> {
     /// them again from here would deliver them twice. They become `unknown`, with `why`
     /// as their error, which leaves the user the same choices as a send whose outcome
     /// was lost: retry, mark sent, or cancel. Those that went out are only owed their
-    /// copy in Sent, which is looked for before it is saved. Returns how many.
+    /// copy in Sent, which that computer may have saved since too: they count as tried
+    /// once, so that Sent is looked in before the copy is saved. Returns how many were
+    /// held back.
     pub fn withhold(&self, why: &str) -> Result<usize> {
+        self.conn.execute(
+            "UPDATE outbox SET attempts = max(attempts, 1)
+             WHERE status IN ('accepted', 'unsaved')",
+            [],
+        )?;
         Ok(self.conn.execute(
             "UPDATE outbox SET status = 'unknown', next_attempt_at = NULL, last_error = ?1
              WHERE status IN ('queued', 'sending', 'failed')",
@@ -396,7 +403,14 @@ impl<'c> Outbox<'c> {
         if !entry.status.can_mark_sent() {
             return Err(conflict(id, entry.status, "marked sent"));
         }
-        Ok(Some(self.mark_accepted(id, now)?.flatten()))
+        let original = self.mark_accepted(id, now)?.flatten();
+        // Not this engine's own send, whose copy can't be in Sent yet: the message
+        // arrived some way the user knows of (a send whose answer was lost, another
+        // computer's after a backup was restored here), which may have saved it. Counted
+        // as tried once, Sent is looked in first.
+        self.conn
+            .execute("UPDATE outbox SET attempts = 1 WHERE id = ?1", [id.0])?;
+        Ok(Some(original))
     }
 
     /// Whether the user may [`cancel`](Self::cancel) the entry without waiting for its
@@ -548,7 +562,9 @@ mod tests {
         // The user's to decide, as after a send whose outcome was lost.
         assert!(entry.status.can_mark_sent() && entry.status.can_cancel());
 
-        // One the server accepted is only owed its copy in Sent.
+        // One the server accepted is only owed its copy in Sent, which the computer the
+        // backup was made on may have saved since: it counts as tried once, and the
+        // first attempt here is past the first, which looks in Sent before it saves.
         let (store, _, _, id) = setup();
         store
             .write(|db| {
@@ -556,11 +572,20 @@ mod tests {
                 db.outbox().mark_accepted(id, 20)
             })
             .unwrap();
+        assert_eq!(status(&store, id), Some((OutboxStatus::Accepted, 0)));
         assert_eq!(
             store.write(|db| db.outbox().withhold("restored")).unwrap(),
             0
         );
-        assert_eq!(status(&store, id), Some((OutboxStatus::Accepted, 0)));
+        assert_eq!(status(&store, id), Some((OutboxStatus::Accepted, 1)));
+        let job = store.write(|db| db.outbox().begin_save(id)).unwrap();
+        assert_eq!(job.unwrap().entry.attempts, 2);
+
+        // So does one held back that the user then says arrived.
+        let (store, _, _, id) = setup();
+        store.write(|db| db.outbox().withhold("restored")).unwrap();
+        store.write(|db| db.outbox().mark_sent(id, 30)).unwrap();
+        assert_eq!(status(&store, id), Some((OutboxStatus::Accepted, 1)));
     }
 
     #[test]
@@ -853,9 +878,10 @@ mod tests {
             .write(|db| db.outbox().retry(id, 44))
             .unwrap()
             .unwrap();
+        // Marked sent counts as tried once, and this was the attempt after.
         assert_eq!(
             (retried.status, retried.attempts),
-            (OutboxStatus::Accepted, 1)
+            (OutboxStatus::Accepted, 2)
         );
 
         // Giving up on saving: the message went out, so the draft goes too.

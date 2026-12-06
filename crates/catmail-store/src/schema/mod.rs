@@ -6,8 +6,11 @@
 mod backup;
 mod migrate;
 
-use rusqlite::Connection;
+use std::path::Path;
 
+use rusqlite::{Connection, OpenFlags};
+
+pub use self::backup::SecretUses;
 use crate::Result;
 
 /// In order; see [`migrate`].
@@ -19,6 +22,15 @@ const MIGRATIONS: &[&str] = &[
 /// The schema this catmail's migrations end at (`PRAGMA user_version`): a backup says
 /// which one its database has, and one from a later schema can't be restored.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// The schema the database in `file` says it has, read without changing the file: 0 for
+/// one no migration has run on, an empty file among them, which opening it as a store
+/// would make a new database of. For a file that came from elsewhere (a backup), to hold
+/// it to what came with it before it is opened.
+pub fn schema_version_of(file: &Path) -> Result<u32> {
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
 
 /// Brings the database to this schema; an error for one from a newer catmail.
 pub(crate) fn to_latest(conn: &mut Connection) -> Result<()> {

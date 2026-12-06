@@ -40,8 +40,9 @@ If the backup's settings can't be written back, catmail says so before it restar
 ## After restoring
 
 - The mail downloads again as the accounts sync.
-- On the same computer the keyring usually still has your passwords and nothing more is needed. On
-  another computer, each account asks once: **Enter password** in the sidebar (or
+- On the same computer the keyring usually still has your passwords and nothing more is needed. A
+  password kept here is used only for the server it was saved for: if the backup names another, or
+  catmail's data couldn't be opened to compare, the account asks for it again. On another computer, each account asks once: **Enter password** in the sidebar (or
   `catmail account password`), and **Sign in again** for an account signed in with Google or
   Microsoft.
 - Messages that were waiting in the outbox aren't sent on their own: the computer the backup was

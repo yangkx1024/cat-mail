@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use catmail_core::backup::{BackupOptions, StagedRestore, inspect};
 use catmail_frontend::settings::backup;
+use futures_channel::oneshot;
 use nsh_core::element::{pick_paths, pick_save_path};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 
@@ -94,46 +95,32 @@ pub fn restore(w: Window) {
                 None
             }
         };
-        let staged = match file {
-            Some(file) => stage(file).await,
-            None => Ok(Staged::No),
+        let failed = match file {
+            Some(file) => restore_file(file).await.err(),
+            None => None,
         };
         w.local::<Working>().set(Working(false));
-        match staged {
-            Ok(Staged::No) => {}
-            Ok(Staged::Whole) => shell::restart_restored(),
-            // Staged all the same: the app starts again whatever came of the settings,
-            // once the user has read which of the two they have.
-            Ok(Staged::WithoutSettings(e)) => {
-                form::told(backup::settings_not_restored(&e)).await;
-                shell::restart_restored();
-            }
-            Err(e) => report(w, i18n::key("error.restore"), e),
+        if let Some(e) = failed {
+            report(w, i18n::key("error.restore"), e);
         }
     });
 }
 
-/// What came of a backup file picked to restore.
-enum Staged {
-    /// The user turned it down: nothing changed.
-    No,
-    /// Staged for the app to start again with, its settings written back.
-    Whole,
-    /// Staged, but its settings couldn't be written, for this reason.
-    WithoutSettings(String),
-}
-
-/// Stages the backup `file` for the app to start again with, the user having agreed;
-/// else why it couldn't be, nothing changed.
-async fn stage(file: PathBuf) -> Result<Staged, String> {
-    let gone = || "the app is quitting".to_owned();
+/// Restores the backup `file` if the user agrees to what it replaces, and starts the app
+/// again; else why it couldn't be, nothing changed.
+///
+/// Asking is the window's. What follows the answer is the app's: once the backup is
+/// staged it takes the place of what the app has whenever the app next starts, so the
+/// restart must come whether the window that asked is still open or not. Left to the
+/// window, closing it meanwhile would leave the app running on mail data about to be
+/// replaced, with whatever is done in it.
+async fn restore_file(file: PathBuf) -> Result<(), String> {
     let manifest = {
         let file = file.clone();
         let read = off_thread(move || inspect(&file)).await;
-        read.ok_or_else(gone)?.map_err(|e| e.to_string())?
+        read.ok_or_else(quitting)?.map_err(|e| e.to_string())?
     };
-    let engine = engine::open();
-    let replaces = match &engine {
+    let replaces = match engine::open() {
         Some(client) => {
             let accounts = client.list_accounts().await;
             !accounts.map_err(|e| e.to_string())?.is_empty()
@@ -142,21 +129,51 @@ async fn stage(file: PathBuf) -> Result<Staged, String> {
         None => true,
     };
     if !form::confirmed(backup::restore(&manifest, replaces)).await {
-        return Ok(Staged::No);
+        return Ok(());
     }
-    let staged = match engine {
+    let (tell, told) = oneshot::channel();
+    shell::in_root(async move {
+        let settings = match stage(file).await {
+            Ok(settings) => settings,
+            Err(e) => {
+                if tell.send(Err(e.clone())).is_err() {
+                    tracing::error!(error = e, "couldn't restore the backup");
+                }
+                return;
+            }
+        };
+        if let Err(e) = settings {
+            tracing::error!(error = e, "couldn't write the backup's settings back");
+            // Told in the window that asked, if it is still there: which half is
+            // restored, and why the other isn't. The app starts again either way.
+            if !tell.is_canceled() {
+                form::told(backup::settings_not_restored(&e)).await;
+            }
+        }
+        shell::restart_restored();
+        let _ = tell.send(Ok(()));
+    });
+    told.await.unwrap_or(Ok(()))
+}
+
+fn quitting() -> String {
+    "the app is quitting".to_owned()
+}
+
+/// Stages the backup `file` for the app to start again with, and writes its settings
+/// back: `Ok` once it is staged, with what came of the settings; else why it couldn't
+/// be staged, nothing changed.
+async fn stage(file: PathBuf) -> Result<Result<(), String>, String> {
+    let staged = match engine::open() {
         Some(client) => client.stage_restore(file).await,
         None => {
-            let builder = engine::restorer().ok_or_else(gone)?;
+            let builder = engine::restorer().ok_or_else(quitting)?;
             let staged = off_thread(move || builder.stage_restore(&file)).await;
-            staged.ok_or_else(gone)?
+            staged.ok_or_else(quitting)?
         }
     };
     let staged = staged.map_err(|e| e.to_string())?;
-    Ok(match write_settings(staged).await {
-        Ok(()) => Staged::Whole,
-        Err(e) => Staged::WithoutSettings(e),
-    })
+    Ok(write_settings(staged).await)
 }
 
 /// Puts the settings the backup carried in the config directory, for the app that
@@ -172,7 +189,7 @@ async fn write_settings(staged: StagedRestore) -> Result<(), String> {
         staged.write_config(&dir)
     })
     .await;
-    let written = written.ok_or_else(|| "the app is quitting".to_owned())?;
+    let written = written.ok_or_else(quitting)?;
     written.map_err(|e| e.to_string())
 }
 

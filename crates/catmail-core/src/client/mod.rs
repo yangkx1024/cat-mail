@@ -1246,8 +1246,8 @@ impl MailClient {
             .rt
             .run_blocking(move || {
                 let _one = storage.staging();
-                let old_keys = storage.read(|db| db.secret_keys())?;
-                backup::stage(&file, &storage.config().restore_dir(), Some(old_keys))
+                let local = storage.read(|db| db.secret_uses())?;
+                backup::stage(&file, &storage.config().restore_dir(), Some(local))
             })
             .await
     }

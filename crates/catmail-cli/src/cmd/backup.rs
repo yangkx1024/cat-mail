@@ -33,6 +33,14 @@ pub(crate) struct Restore {
     check: bool,
 }
 
+impl Restore {
+    /// The file, if it is only to be checked: nothing of this computer's is read for
+    /// that, nor written.
+    pub(crate) fn checked(&self) -> Option<&Path> {
+        self.check.then_some(&*self.file)
+    }
+}
+
 /// In a directory, a file named after today.
 fn destination(file: PathBuf) -> PathBuf {
     if !file.is_dir() {
@@ -79,15 +87,10 @@ pub(crate) async fn restore(
     config_dir: Option<PathBuf>,
     json: bool,
 ) -> Result<()> {
-    let file = args.file;
-    if args.check {
-        let checked = blocking(move || backup::check(&file)).await?;
-        if json {
-            return json::print(&JsonRestored::new(&checked, false));
-        }
-        outln!("The backup is whole: {}.", described(&checked.manifest))?;
-        return notes(&checked, false);
+    if let Some(file) = args.checked() {
+        return check(file, json).await;
     }
+    let file = args.file;
     // Before anything is asked: a file that isn't a backup fails here.
     let manifest = {
         let file = file.clone();
@@ -119,6 +122,18 @@ pub(crate) async fn restore(
     }
     outln!("Restored {}.", described(&restored.manifest))?;
     notes(restored, true)
+}
+
+/// Reads the whole backup and checks it as restoring it would, changing nothing: needs
+/// no data directory, and leaves none.
+pub(crate) async fn check(file: &Path, json: bool) -> Result<()> {
+    let file = file.to_owned();
+    let checked = blocking(move || backup::check(&file)).await?;
+    if json {
+        return json::print(&JsonRestored::new(&checked, false));
+    }
+    outln!("The backup is whole: {}.", described(&checked.manifest))?;
+    notes(&checked, false)
 }
 
 /// What the data directory holds that a restore would replace, in words; `None` if it

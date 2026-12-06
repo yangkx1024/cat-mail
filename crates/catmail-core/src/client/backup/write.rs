@@ -191,9 +191,11 @@ fn config_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
 /// synced and renamed into place, readable by the user alone. Without `replace` never
 /// over a file that is there.
 ///
-/// Where no file can be made beside it, a file the user picked is written in place: in
-/// a Flatpak the save dialog hands out that one file, in a directory the app can't
-/// otherwise write to.
+/// Where the app may not make a file beside it, a file the user picked is written in
+/// place: in a Flatpak the save dialog hands out that one file, in a directory the app
+/// can't otherwise write to. Only then: any other failure to make the temporary file (a
+/// full disk) fails the backup, with the file that is there left whole, which writing in
+/// place would have emptied first.
 fn write_file(
     dest: &Path,
     replace: bool,
@@ -205,7 +207,7 @@ fn write_file(
         .unwrap_or(Path::new("."));
     let mut tmp = match NamedTempFile::with_prefix_in(".catmail-backup-", dir) {
         Ok(tmp) => tmp,
-        Err(e) if replace => {
+        Err(e) if replace && e.kind() == io::ErrorKind::PermissionDenied => {
             tracing::info!(error = %e, "no file can be made beside the backup; writing it in place");
             let mut file = File::options()
                 .write(true)
@@ -243,4 +245,39 @@ fn finish(
     out.flush()?;
     drop(out);
     file.sync_all()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_file_the_user_picked_is_written_in_place_where_none_can_be_made_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mail.catmailbackup");
+        fs::write(&dest, "an older one").unwrap();
+        // As the one file a save dialog hands out in a Flatpak: the directory takes no
+        // other.
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o500)).unwrap();
+        let written = write_file(&dest, true, |out| out.write_all(b"the backup"));
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+        written.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"the backup");
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "nothing beside it");
+
+        // Not without the user having picked it.
+        let other = dir.path().join("other.catmailbackup");
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o500)).unwrap();
+        let written = write_file(&other, false, |out| out.write_all(b"the backup"));
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+        // Whoever may write anywhere (root) makes the file the usual way.
+        if let Err(e) = written {
+            assert!(matches!(e, Error::Io(_)), "{e:?}");
+            assert!(!other.exists());
+        }
+    }
 }
