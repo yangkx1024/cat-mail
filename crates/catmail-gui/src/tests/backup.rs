@@ -53,28 +53,34 @@ fn backs_up_from_the_settings() {
     app.on_pick_save_path(Some(file.clone())).unwrap();
 
     app.press_key("mod+,").unwrap();
-    app.press("Back up…").unwrap();
-    app.wait_for_within(&format!("Backed up to {}", file.display()), WAIT)
+    app.press("Back up").unwrap();
+    // By its name: the path isn't always where the file is (a Flatpak's portal).
+    app.wait_for_within("Backed up to “mail.catmailbackup”", WAIT)
         .unwrap();
     let manifest = inspect(&file).unwrap();
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
     assert!(!manifest.passwords);
+    // The settings went once the file was picked: they cover what the window says.
+    assert!(!app.screen().shows("Back up"));
 
     // A dialog closed without a file changes nothing, and the buttons work again.
+    // The settings stay, too.
     app.on_pick_save_path(None).unwrap();
-    app.press("Back up…").unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
     app.on_pick_paths(Vec::new()).unwrap();
-    app.press("Restore…").unwrap();
+    app.press("Restore").unwrap();
     // One that is no backup is said to be none, before anything is asked.
     let not = dir.path().join("notes.catmailbackup");
     std::fs::write(&not, "some notes").unwrap();
     app.on_pick_paths(vec![not]).unwrap();
-    app.press("Restore…").unwrap();
+    app.press("Restore").unwrap();
     app.wait_for_within(
         "Couldn't restore the backup: this file is not a catmail backup",
         WAIT,
     )
     .unwrap();
+    assert!(!app.screen().shows("Restore"));
     assert_eq!(mail.account_emails(), ["alice@example.com"]);
 }
 
@@ -92,8 +98,8 @@ fn restores_a_backup_where_there_is_no_account_and_starts_again() {
     app.answer_dialogs_myself();
 
     // Asked first, with what the backup has; turned down, nothing changes.
-    app.wait_for_within("Restore from a backup…", WAIT).unwrap();
-    app.press("Restore from a backup…").unwrap();
+    app.wait_for_within("Restore from a backup", WAIT).unwrap();
+    app.press("Restore from a backup").unwrap();
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
     assert!(question.contains("are put on this computer"), "{question}");
@@ -101,7 +107,7 @@ fn restores_a_backup_where_there_is_no_account_and_starts_again() {
         .unwrap();
     assert!(mail.account_emails().is_empty());
 
-    app.press("Restore from a backup…").unwrap();
+    app.press("Restore from a backup").unwrap();
     asked(app);
     app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
         .unwrap();
@@ -145,7 +151,7 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
     let not = dir.path().join("notes.catmailbackup");
     std::fs::write(&not, "some notes").unwrap();
     app.on_pick_paths(vec![not]).unwrap();
-    app.press("Restore from a backup…").unwrap();
+    app.press("Restore from a backup").unwrap();
     app.wait_for_within(
         "Couldn't restore the backup: this file is not a catmail backup",
         WAIT,
@@ -154,7 +160,7 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
 
     app.on_pick_paths(vec![file]).unwrap();
     app.answer_dialogs_myself();
-    app.press("Restore from a backup…").unwrap();
+    app.press("Restore from a backup").unwrap();
     // What can't be opened is the user's all the same: the question says it goes.
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
@@ -183,8 +189,8 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     app.on_pick_paths(vec![file]).unwrap();
     app.answer_dialogs_myself();
 
-    app.wait_for_within("Restore from a backup…", WAIT).unwrap();
-    app.press("Restore from a backup…").unwrap();
+    app.wait_for_within("Restore from a backup", WAIT).unwrap();
+    app.press("Restore from a backup").unwrap();
     asked(app);
     app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
         .unwrap();
@@ -225,9 +231,9 @@ fn a_restore_agreed_to_goes_on_when_its_window_is_closed() {
     desktop.app.answer_dialogs_myself();
     desktop
         .app
-        .wait_for_within("Restore from a backup…", WAIT)
+        .wait_for_within("Restore from a backup", WAIT)
         .unwrap();
-    desktop.app.press("Restore from a backup…").unwrap();
+    desktop.app.press("Restore from a backup").unwrap();
     asked(&mut desktop.app);
     desktop
         .app

@@ -23,9 +23,12 @@ pub fn file_type() -> Text {
     Text::key("backup.file_type")
 }
 
-/// Said once the backup is written.
+/// Said once the backup is written: by the file's name, as for a saved attachment. The
+/// path a save dialog gives isn't always where the file is (in a Flatpak it is the
+/// document portal's).
 pub fn backed_up(file: &Path) -> Text {
-    Text::key("backup.done").arg("path", file.display().to_string())
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    Text::key("backup.done").arg("name", name.into_owned())
 }
 
 /// Said by the app that came up with the backup in place.

@@ -332,14 +332,15 @@ fn backup_row(w: Window) -> impl IntoElement {
                     i18n::key("settings.general.back_up"),
                     true,
                     move || backup::idle(w),
-                    move || backup::back_up(w),
+                    // The dialog covers what the window says once a file is picked.
+                    move || backup::back_up(w, move || close(w)),
                 ))
                 .child(labelled_button(
                     Icon::ArrowPath,
                     i18n::key("settings.general.restore"),
                     true,
                     move || backup::idle(w),
-                    move || backup::restore(w),
+                    move || backup::restore(w, move || close(w)),
                 )),
         )
 }

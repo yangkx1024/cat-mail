@@ -43,16 +43,21 @@
   - **Sent 里多一份**：`withhold` 的注释说"存之前会先找"，其实只有 `attempts > 1` 才找，而"标记为已发送"把计数
     清零。恢复时已投递、还欠 Sent 副本的条目计数至少为 1；`mark_sent` 之后计数为 1。
   - **原地写**：建临时文件的任何失败都会原地截断再写，现在只认权限不足（Flatpak 的 portal）。portal 报的是不是
-    这个错没实测。
+    这个错后来在 Flatpak 里实测：文档 portal 允许在文档目录里建临时文件再改名，正常情况走不到原地写。
   - **`restore --check`** 提到数据目录和日志之前处理，不再留下 `logs/`。
   - **确认之后关主窗口**：暂存、写回设置、重启改成应用级的任务（`shell::in_root`），不跟着问的那个窗口。
   - 没修的三条：CLI 在锁外检查目标（要另一个进程恰好在几毫秒里加账户）、确认后文件被换（换进来的也得是合法
     备份；第 5 期自动备份时再看）、GUI 不提示缺的附件文件（只在源机器当时就丢了时出现）。
+- **选好文件就关设置对话框**：实测（Flatpak 和本机构建都一样）设置对话框盖在窗口的提示和确认对话框上面，
+  备份完成的提示被挡住一半，恢复的确认对话框完全看不到，像是卡住了。`backup::back_up` / `restore` 多一个
+  `chosen` 回调，文件选定时调用，设置页传 `close`；登录页和打不开库的窗口传空的。取消文件对话框时设置留着。
+- **备份完成的提示只说文件名**：Flatpak 里保存对话框给的是文档 portal 的路径（`/run/user/<uid>/doc/<id>/…`），
+  不是用户选的位置；和保存附件的提示一样只显示文件名。
 - **设置写回失败**：最初做成不重启、弹一条会消失的提示，评审时改了。库这时已经暂存好，下次启动一定换入，留在
   原来的应用里做什么都留不下来，提示还一闪而过。现在用对话框说清楚哪一半恢复了（账户、规则、草稿）、哪一半
   没有（设置、主题、MCP 令牌，带原因，沿用现有的），只有一个 Restart，关掉也照样重启。
 - **引擎打不开时的 GUI 恢复入口**：最初只有 `catmail restore`，评审时补上：库坏了正是最需要恢复的时候，而用户
-  面前只有 GUI 的一行错误。主窗口在原因下面多一段说明和 Restore from a backup…，走同一个流程。
+  面前只有 GUI 的一行错误。主窗口在原因下面多一段说明和 Restore from a backup，走同一个流程。
   - core 加 `MailClientBuilder::stage_restore`（`restore` 的前一半，只暂存）和 `MailClientBuilder::restorer`
     （同目录、同密钥环、不带锁的 builder；打开会消耗 builder，所以要先取）。GUI 只暂存不换入：这样重启后的引擎照样
     报 `restored()`，开窗口、提示一次，和引擎开着时的恢复是一条路。
@@ -86,7 +91,7 @@
   `Error::Backup`。
 - `catmail-frontend`：`settings/backup.rs`（默认文件名、确认对话框的文案），`QuitReason::Restore`，
   `SettingsFile::stop_saving`。
-- `catmail-gui`：`windows/backup.rs`，Settings › General 的一组按钮，登录页的 Restore from a backup…，
+- `catmail-gui`：`windows/backup.rs`，Settings › General 的一组按钮，登录页的 Restore from a backup，
   `shell::restart_restored` / `stop_saving_settings`，四种语言 17 条文案。
 - `catmail-cli`：`cmd/backup.rs`（`backup`、`restore [--replace]`、`restore --check`），`output::login_hint`，
   `JsonBackup` / `JsonRestored`；`confirmed` 从 `rules.rs` 挪到 `cmd/mod.rs` 共用。

@@ -43,8 +43,9 @@ fn filter() -> FileFilter {
 }
 
 /// Asks where to save a backup, then writes it there: what no server has, and the
-/// settings.
-pub fn back_up(w: Window) {
+/// settings. `chosen` runs once a file is picked, before it is written: for what asked
+/// to get out of the way of what the window says next (the settings dialog covers it).
+pub fn back_up(w: Window, chosen: impl FnOnce() + 'static) {
     if !begin(w) {
         return;
     }
@@ -57,6 +58,7 @@ pub fn back_up(w: Window) {
             let Some(path) = path.await.map_err(|e| e.to_string())? else {
                 return Ok(None);
             };
+            chosen();
             let options = BackupOptions {
                 config_dir: shell::config_dir(),
                 // The dialog asked before giving a file that is there.
@@ -79,7 +81,8 @@ pub fn back_up(w: Window) {
 /// Asks for a backup file and, once the user has seen what is in it and what it
 /// replaces, puts it in place: it is staged, the settings are written back, and the app
 /// starts again to open it. With the engine open, or over mail data it couldn't open.
-pub fn restore(w: Window) {
+/// `chosen` as for [`back_up`]: the question comes next.
+pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
     if !begin(w) {
         return;
     }
@@ -96,7 +99,10 @@ pub fn restore(w: Window) {
             }
         };
         let failed = match file {
-            Some(file) => restore_file(file).await.err(),
+            Some(file) => {
+                chosen();
+                restore_file(file).await.err()
+            }
             None => None,
         };
         w.local::<Working>().set(Working(false));

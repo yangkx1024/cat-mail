@@ -259,8 +259,8 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 **GUI**：
 
-- Settings › General 加一组：Back Up…、Restore…。
-- 登录页（还没有账户）加 Restore from a Backup…：换电脑的人从这里进。
+- Settings › General 加一组：Back Up、Restore。
+- 登录页（还没有账户）加 Restore from a Backup：换电脑的人从这里进。
 - 备份：选项只有"包含已下载的邮件"和"包含密码"（勾了才出现口令的两个输入框），然后是系统的保存对话框；完整备份
   显示进度、可以取消。
 - 恢复：系统的打开对话框 →（加密的问口令）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么 →
@@ -277,7 +277,7 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
   全部写入（带原因），沿用现有的；只有一个 Restart 按钮，关掉对话框也一样重启。库这时已经暂存好，下次启动一定
   换入，留在原来的应用里做的任何事都留不下来，所以不给"稍后"。文案在
   `catmail_frontend::settings::backup::settings_not_restored`。
-- 引擎打不开（库损坏、或是更新的 catmail 留下的）时，主窗口在原因下面多一段说明和 Restore from a backup…：同一个
+- 引擎打不开（库损坏、或是更新的 catmail 留下的）时，主窗口在原因下面多一段说明和 Restore from a backup：同一个
   流程，确认对话框按"会替换本机的一切"问（打不开的库也是用户的），暂存走 `MailClientBuilder::stage_restore`
   （`engine::restorer`），然后重启。设置对话框要引擎才开得了，所以入口放在这一页。另一个 catmail 正开着数据目录
   （`AlreadyRunning`）或目录属于别的用户（`DataDirNotOwned`）时不给：那不是这个应用该换掉的。

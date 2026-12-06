@@ -93,7 +93,7 @@ fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
             .child(crate::buttons::text_button(
                 crate::shell::i18n::key("error.open_mail_data_restore"),
                 true,
-                move || crate::windows::backup::restore(w),
+                move || crate::windows::backup::restore(w, || {}),
             ))
     });
     view()

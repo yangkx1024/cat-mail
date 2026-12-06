@@ -17,7 +17,7 @@ Every change takes effect at once, in every open window.
   or menu bar, keeps your mail in sync and sends what's in the outbox. Quit it from the tray
   menu or with `Ctrl+Q`. When this is off, closing the last window quits catmail.
 - **Notify about new mail** (on by default).
-- **Backup**: **Back up…** saves your accounts, rules, drafts and settings to a file, and **Restore…**
+- **Backup**: **Back up** saves your accounts, rules, drafts and settings to a file, and **Restore**
   puts such a file back; see [Back up and restore](/guides/backup/).
 
 ## Appearance

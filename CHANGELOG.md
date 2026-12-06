@@ -8,8 +8,8 @@ can show.
 ## Unreleased
 
 - Back up your accounts, sending addresses, rules, blocked senders, drafts, outbox and
-  settings to one file and restore it on this or another computer: Back up… and Restore…
-  in Settings › General, Restore from a backup… on the sign-in page and in the window that
+  settings to one file and restore it on this or another computer: Back up and Restore
+  in Settings › General, Restore from a backup on the sign-in page and in the window that
   says the mail data couldn't be opened, or `catmail backup` and `catmail restore`. A backup
   holds no mail, which comes back as the accounts sync, and no passwords.
 - When a login is rejected or the keyring has no password for it, the command line names
