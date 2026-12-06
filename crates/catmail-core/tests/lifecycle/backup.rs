@@ -723,6 +723,35 @@ async fn a_file_lost_before_the_backup_is_told_of_when_restoring() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_passphrase_is_never_empty_and_says_nothing_of_passwords_that_are_not_there() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let file = env.dir.path().join("sealed.catmailbackup");
+    let options = BackupOptions {
+        passphrase: Some("".into()),
+        ..Default::default()
+    };
+    let err = env.client.back_up(&file, options).await.unwrap_err();
+    assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+    assert!(!file.exists());
+
+    // Encrypted all the same, with no password to take: it doesn't say it has any.
+    let keys: String = env.query(
+        "SELECT group_concat(secret_key, '\n') FROM
+         (SELECT secret_key FROM accounts UNION
+          SELECT secret_key FROM identities WHERE secret_key IS NOT NULL)",
+    );
+    for key in keys.lines() {
+        SecretStore::delete(&*env.secrets, key).unwrap();
+    }
+    let (file, manifest) = back_up_with_passwords(&env).await;
+    assert!(backup::is_encrypted(&file).unwrap());
+    assert!(!manifest.passwords);
+    let read = backup::inspect(&file, Some(&passphrase())).unwrap();
+    assert!(!read.passwords);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
     let env = env(state()).await;
     settled(&env).await;

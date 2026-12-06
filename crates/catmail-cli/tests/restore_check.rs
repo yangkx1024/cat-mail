@@ -84,6 +84,8 @@ fn a_backup_with_passwords_takes_its_passphrase_from_stdin() {
     assert!(sealed.status.success(), "{sealed:?}");
     let stdout = String::from_utf8_lossy(&sealed.stdout);
     assert!(stdout.contains("encrypted with the passphrase"), "{stdout}");
+    // No account, so no password: it doesn't say it has any.
+    assert!(stdout.contains("No password either"), "{stdout}");
     let bytes = std::fs::read(file).unwrap();
     assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
 
@@ -91,7 +93,7 @@ fn a_backup_with_passwords_takes_its_passphrase_from_stdin() {
     let checked = catmail_told(&fresh, &args, "correct horse\r\n");
     assert!(checked.status.success(), "{checked:?}");
     let stdout = String::from_utf8_lossy(&checked.stdout);
-    assert!(stdout.contains(r#""passwords": true"#), "{stdout}");
+    assert!(stdout.contains(r#""passwords": false"#), "{stdout}");
 
     let wrong = catmail_told(&fresh, &args, "another\n");
     assert!(!wrong.status.success());

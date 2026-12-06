@@ -30,6 +30,13 @@ pub(crate) fn back_up(
     dest: &Path,
     options: &BackupOptions,
 ) -> Result<BackupManifest> {
+    // One anyone knows is none: the passwords would be in a file anyone opens.
+    let empty = |passphrase: &SecretString| passphrase.expose_secret().is_empty();
+    if options.passphrase.as_ref().is_some_and(empty) {
+        return Err(Error::InvalidInput(
+            "the passphrase must not be empty".into(),
+        ));
+    }
     if !options.replace && dest.symlink_metadata().is_ok() {
         return Err(Error::AlreadyExists(dest.display().to_string()));
     }
@@ -81,7 +88,8 @@ pub(crate) fn back_up(
             commit: crate::commit().map(str::to_owned),
             schema: catmail_store::SCHEMA_VERSION,
             scope: BackupScope::Settings,
-            passwords: passwords.is_some(),
+            // Whether any is in it, not whether they were asked for.
+            passwords: passwords.as_ref().is_some_and(|(_, any)| *any),
             accounts: accounts
                 .iter()
                 .map(|account| BackupAccount {
@@ -103,7 +111,7 @@ pub(crate) fn back_up(
             };
             let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
             entry.bytes(&mut tar, MANIFEST, &json)?;
-            if let Some(passwords) = &passwords {
+            if let Some((passwords, _)) = &passwords {
                 entry.bytes(&mut tar, SECRETS, passwords)?;
             }
             for (name, contents) in &config {
@@ -129,8 +137,8 @@ pub(crate) fn back_up(
 
 /// The passwords in the keyring entries `keys`, as `secrets.json`: a map from an entry's
 /// name to what it holds. An entry that isn't there is left out: its account says so
-/// already, and after a restore as well.
-fn passwords(storage: &Storage, keys: Vec<String>) -> Result<Zeroizing<Vec<u8>>> {
+/// already, and after a restore as well. With it, whether there is any.
+fn passwords(storage: &Storage, keys: Vec<String>) -> Result<(Zeroizing<Vec<u8>>, bool)> {
     let mut kept: Vec<(String, SecretString)> = Vec::new();
     for key in keys {
         match storage.secret(&key)? {
@@ -143,7 +151,7 @@ fn passwords(storage: &Storage, keys: Vec<String>) -> Result<Zeroizing<Vec<u8>>>
         .map(|(key, password)| (key.as_str(), password.expose_secret()))
         .collect();
     let json = serde_json::to_vec(&map).map_err(io::Error::other)?;
-    Ok(Zeroizing::new(json))
+    Ok((Zeroizing::new(json), !kept.is_empty()))
 }
 
 /// Where the compressed file goes: as it is, or through the passphrase's seal.

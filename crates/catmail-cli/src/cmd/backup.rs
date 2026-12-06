@@ -120,13 +120,18 @@ pub(crate) async fn back_up(
         display::size(size),
         contents(&manifest)
     )?;
-    match manifest.passwords {
-        true => outln!(
+    match (args.passwords, manifest.passwords) {
+        (true, true) => outln!(
             "No mail is in it (a sync brings it back), and no sign-in with a provider. The \
              passwords are, encrypted with the passphrase: restoring takes it, and nothing \
              gets a forgotten one back."
         )?,
-        false => outln!(
+        (true, false) => outln!(
+            "No mail is in it (a sync brings it back), and no sign-in with a provider. No \
+             password either: the keyring has none for these accounts. It is encrypted \
+             with the passphrase: restoring takes it, and nothing gets a forgotten one back."
+        )?,
+        (false, _) => outln!(
             "No mail is in it (a sync brings it back), and no password or sign-in: those \
              stay in this computer's keyring (`--passwords` takes the passwords along)."
         )?,

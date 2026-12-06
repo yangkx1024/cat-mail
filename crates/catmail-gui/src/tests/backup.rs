@@ -291,6 +291,23 @@ fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
     assert!(manifest.passwords);
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
 
+    // Turned off and on again, the fields are empty, and so is what is taken from them.
+    let hidden = dir.path().join("hidden.catmailbackup");
+    app.on_pick_save_path(Some(hidden.clone())).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.wait_for_within("Include passwords", WAIT).unwrap();
+    app.press("Include passwords").unwrap();
+    app.type_text("label:Passphrase", "correct horse").unwrap();
+    app.type_text("label:Passphrase again", "correct horse")
+        .unwrap();
+    app.press("Include passwords").unwrap();
+    app.press("Include passwords").unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Enter a passphrase", WAIT).unwrap();
+    assert!(!hidden.exists());
+    app.press("Cancel").unwrap();
+
     // Given up on at the question: nothing written, and the buttons work again.
     let other = dir.path().join("other.catmailbackup");
     app.on_pick_save_path(Some(other.clone())).unwrap();

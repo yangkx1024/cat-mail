@@ -188,7 +188,7 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
   占了 stdin，所以这时替换已有账户要带 `--replace`。
 - 输出说明扣下了几封待发的邮件、备份里缺几个文件、带来几条密码；`--json` 是 `{file, backup}` 和
   `{backup, withheld, missing_files, passwords, settings_restored}`，`backup` 是清单（账户只有地址和登录方式，
-  `passwords` 说带没带密码）。
+  `passwords` 说里面有没有密码：加密的备份没有密码可带时是 `false`，`backup` 的输出也照实说）。
 
 ## 写文件
 

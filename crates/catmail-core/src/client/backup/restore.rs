@@ -120,9 +120,12 @@ pub(crate) fn stage(
 }
 
 /// Deletes a staged restore that won't be swapped in: its files, and the keyring entries
-/// made for the passwords it brought.
+/// made for the passwords it brought. Not the entries of one whose swap began and didn't
+/// end: its database is the live one by then, and its rows name them.
 fn discard(dir: &Path, secrets: Option<&dyn SecretStore>) -> io::Result<()> {
+    let installed = dir.join(READY).is_file() && !dir.join(DATABASE).is_file();
     if let Some(secrets) = secrets
+        && !installed
         && let Ok(made) = fs::read(dir.join(MADE))
     {
         // Written whole before any of them was made.
@@ -636,5 +639,31 @@ mod tests {
             assert!(dir.secrets.get(key).unwrap().is_none(), "{key}");
         }
         assert!(dir.secrets.get("account:kept").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_restore_begun_over_a_half_swapped_one_keeps_the_passwords_its_rows_name() {
+        let dir = staged();
+        let made = ["account:brought"];
+        write(
+            &dir.path("restore/made"),
+            &serde_json::to_string(&made).unwrap(),
+        );
+        dir.secrets
+            .set("account:brought", &"from the backup".into())
+            .unwrap();
+        // The database went in, the files didn't: the live rows name the entry now.
+        fs::rename(dir.path("restore/catmail.db"), dir.path("catmail.db")).unwrap();
+
+        // Another backup is staged over it, and can't be read.
+        let not = dir.path("not.catmailbackup");
+        write(&not, "no backup");
+        let to = Staging {
+            dir: &dir.path("restore"),
+            local: None,
+            secrets: Some(&dir.secrets),
+        };
+        stage(&not, None, to).unwrap_err();
+        assert!(dir.secrets.get("account:brought").unwrap().is_some());
     }
 }

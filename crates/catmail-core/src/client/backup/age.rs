@@ -103,6 +103,8 @@ pub(super) struct Writer<W: Write> {
     /// What isn't sealed yet. A full chunk waits for more to come: the last one is
     /// sealed as the last.
     pending: Zeroizing<Vec<u8>>,
+    /// A chunk couldn't be written: the stream ends there.
+    failed: bool,
 }
 
 impl<W: Write> Writer<W> {
@@ -155,10 +157,17 @@ impl<W: Write> Writer<W> {
             key: sealing(&derived(&*file_key, &nonce, b"payload")),
             counter: 0,
             pending: Zeroizing::new(Vec::with_capacity(CHUNK + TAG)),
+            failed: false,
         })
     }
 
     fn seal(&mut self, last: bool) -> io::Result<()> {
+        // What a failed write left pending is sealed already: nothing more goes after
+        // it (gzip writes its end when dropped, after the failure too).
+        if self.failed {
+            return Err(failed("the backup couldn't be written"));
+        }
+        self.failed = true;
         let nonce = chunk_nonce(self.counter, last);
         self.key
             .seal_in_place_append_tag(nonce, Aad::empty(), &mut *self.pending)
@@ -166,6 +175,7 @@ impl<W: Write> Writer<W> {
         self.out.write_all(&self.pending)?;
         self.pending.clear();
         self.counter += 1;
+        self.failed = false;
         Ok(())
     }
 
@@ -180,7 +190,7 @@ impl<W: Write> Write for Writer<W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let mut rest = data;
         while !rest.is_empty() {
-            if self.pending.len() == CHUNK {
+            if self.failed || self.pending.len() == CHUNK {
                 self.seal(false)?;
             }
             let (now, later) = rest.split_at(rest.len().min(CHUNK - self.pending.len()));
@@ -380,6 +390,35 @@ mod tests {
 
     fn passphrase() -> SecretString {
         "correct horse".into()
+    }
+
+    /// Takes the header, then nothing.
+    struct Full(usize);
+
+    impl Write for Full {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > self.0 {
+                return Err(io::Error::other("no space left"));
+            }
+            self.0 -= data.len();
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stream_that_could_not_be_written_takes_nothing_more() {
+        let mut writer = Writer::with_work_factor(Full(1024), &passphrase(), QUICK).unwrap();
+        // The second chunk's first byte has the first one written.
+        let data = vec![7; CHUNK + 1];
+        writer.write_all(&data).unwrap_err();
+        // What comes after (gzip's end, as it is dropped) fails as well, and no more.
+        writer.write_all(&data).unwrap_err();
+        writer.write_all(b"the end").unwrap_err();
+        assert!(writer.finish().is_err());
     }
 
     fn sealed(contents: &[u8]) -> Vec<u8> {

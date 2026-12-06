@@ -108,6 +108,9 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
         move || with_passwords.get(),
         move |with| {
             with_passwords.set(with);
+            // The fields come back empty: what was typed in them goes with them.
+            first.set(String::new());
+            again.set(String::new());
             wrong.set(None);
         },
     );

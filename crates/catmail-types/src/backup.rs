@@ -18,8 +18,8 @@ pub struct BackupManifest {
     /// catmail's is refused; an earlier one is migrated as it is restored.
     pub schema: u32,
     pub scope: BackupScope,
-    /// Whether the passwords are in it, which the file is then encrypted for. Never a
-    /// provider's sign-in.
+    /// Whether any password is in it, which the file is then encrypted for: not so for
+    /// an encrypted one of accounts that have none. Never a provider's sign-in.
     #[serde(default)]
     pub passwords: bool,
     pub accounts: Vec<BackupAccount>,
