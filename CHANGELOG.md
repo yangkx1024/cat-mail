@@ -7,6 +7,13 @@ can show.
 
 ## Unreleased
 
+- Back up your accounts, sending addresses, rules, blocked senders, drafts, outbox and
+  settings to one file and restore it on this or another computer: Back up… and Restore…
+  in Settings › General, Restore from a backup… on the sign-in page, or `catmail backup`
+  and `catmail restore`. A backup holds no mail, which comes back as the accounts sync,
+  and no passwords.
+- When a login is rejected or the keyring has no password for it, the command line names
+  the command that takes the password again.
 - Settings › About links to the website and shows the copyright.
 - After you change a password at your provider, enter the new one instead of removing the
   account and adding it again: with Enter password in the sidebar once the server rejects the

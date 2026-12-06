@@ -354,6 +354,20 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
+    /// Holds back every entry that hasn't gone out, in a database restored from a backup:
+    /// the computer the backup was made on has most likely sent them since, and sending
+    /// them again from here would deliver them twice. They become `unknown`, with `why`
+    /// as their error, which leaves the user the same choices as a send whose outcome
+    /// was lost: retry, mark sent, or cancel. Those that went out are only owed their
+    /// copy in Sent, which is looked for before it is saved. Returns how many.
+    pub fn withhold(&self, why: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET status = 'unknown', next_attempt_at = NULL, last_error = ?1
+             WHERE status IN ('queued', 'sending', 'failed')",
+            [why],
+        )?)
+    }
+
     /// The user asks for another attempt now: of the send if it failed or its outcome
     /// is unknown (which may deliver twice), of saving to Sent if it was accepted.
     pub fn retry(&self, id: OutboxId, now: i64) -> Result<Option<OutboxEntry>> {
@@ -520,6 +534,33 @@ mod tests {
             .read(|db| db.outbox().get(id))
             .unwrap()
             .map(|e| (e.status, e.attempts))
+    }
+
+    #[test]
+    fn what_had_not_gone_out_is_held_back_in_a_restored_database() {
+        let (store, _, _, id) = setup();
+        let held = store.write(|db| db.outbox().withhold("restored")).unwrap();
+        assert_eq!(held, 1);
+        let entry = store.read(|db| db.outbox().get(id)).unwrap().unwrap();
+        assert_eq!(entry.status, OutboxStatus::Unknown);
+        assert_eq!(entry.last_error.as_deref(), Some("restored"));
+        assert_eq!(entry.next_attempt_at, None, "not on its own");
+        // The user's to decide, as after a send whose outcome was lost.
+        assert!(entry.status.can_mark_sent() && entry.status.can_cancel());
+
+        // One the server accepted is only owed its copy in Sent.
+        let (store, _, _, id) = setup();
+        store
+            .write(|db| {
+                db.outbox().begin_send(id)?;
+                db.outbox().mark_accepted(id, 20)
+            })
+            .unwrap();
+        assert_eq!(
+            store.write(|db| db.outbox().withhold("restored")).unwrap(),
+            0
+        );
+        assert_eq!(status(&store, id), Some((OutboxStatus::Accepted, 0)));
     }
 
     #[test]

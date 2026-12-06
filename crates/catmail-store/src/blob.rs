@@ -117,6 +117,15 @@ impl BlobStore {
         }
     }
 
+    /// Runs `f` with no blob deleted meanwhile: a collection waits for it. For copying
+    /// out what a snapshot of the database refers to, which the collection knows nothing
+    /// of. `f` only reads blobs: one that stores or refreshes any could wait for a
+    /// collection that waits for it.
+    pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _gc = self.gc.read().unwrap_or_else(PoisonError::into_inner);
+        f()
+    }
+
     pub fn path(&self, hash: &BlobHash) -> PathBuf {
         let (prefix, rest) = hash.as_str().split_at(2);
         self.root.join(prefix).join(rest)

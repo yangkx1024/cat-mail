@@ -206,6 +206,11 @@ pub(super) fn Catmail() -> impl IntoElement {
             engine::opened_with(builder.open_async().await);
             match engine::open() {
                 Some(client) => {
+                    // Started again to put a backup in place, from a window: one says
+                    // so, however the first launch was (at login, with none).
+                    if client.restored() {
+                        show(None);
+                    }
                     under_root(parts().engine_opened_in_app);
                     let _ = super::on_main(move || {
                         (parts().engine_opened)();
@@ -557,6 +562,51 @@ pub fn quit_then(reason: QuitReason, then: fn()) {
     step(|quit| quit.ask_then(reason, Some(then)));
 }
 
+/// [`quit`]s, and starts the app again once this process has ended: for it to open the
+/// data directory with the backup just staged in its place. Called off like any quit if a
+/// composer stays open; the backup then takes its place whenever the app next starts.
+pub fn restart_restored() {
+    quit_then(QuitReason::Restore, start_in_flatpak);
+}
+
+/// Whether the app runs in its Flatpak, whose sandbox ends with this process, and what
+/// it started with it: only the portal starts the app again there.
+fn in_flatpak() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    return catmail_frontend::in_flatpak();
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    false
+}
+
+/// In the Flatpak, has the portal start the app again: as for an update, it waits for
+/// this process to let go of the data directory. Elsewhere nsh starts it ([`end`]).
+fn start_in_flatpak() {
+    if in_flatpak()
+        && let Err(e) = catmail_frontend::system::update::restart()
+    {
+        tracing::error!(error = %e, "couldn't start the app again; quitting without it");
+    }
+}
+
+/// Ends nsh's run, for `reason`: to start the program again, with the arguments it was
+/// started with, if that is what the quit is for.
+fn end(reason: QuitReason) {
+    let restart = reason == QuitReason::Restore && !in_flatpak();
+    // The headless platform of the tests knows of quitting alone.
+    #[cfg(test)]
+    RESTARTED.store(restart, Ordering::SeqCst);
+    #[cfg(not(test))]
+    if restart {
+        nsh_core::element::desktop::restart();
+        return;
+    }
+    nsh_core::element::desktop::quit();
+}
+
+/// Whether the app's last quit was to start again ([`restart_restored`]).
+#[cfg(test)]
+pub static RESTARTED: AtomicBool = AtomicBool::new(false);
+
 /// SIGHUP, SIGINT or SIGTERM: quits as Ctrl+Q does; a second doesn't wait for the
 /// composers.
 pub(super) fn signalled(signal: &str) {
@@ -628,7 +678,7 @@ async fn exit(reason: QuitReason, then: Option<fn()>) {
     // Off this thread: the windows' last turns don't wait for the MCP server's requests
     // nor for the engine.
     let _ = super::tasks::off_thread(move || shut_down(reason, then)).await;
-    nsh_core::element::desktop::quit();
+    end(reason);
 }
 
 /// The app has stopped without [`exit`]: the platform ended it (a session ending), or a

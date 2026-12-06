@@ -84,6 +84,16 @@ catmail blocked
 
 `catmail rules` 管理每個帳號的本機規則（`list`、`add`、`edit`、`mv`、`enable`、`disable`、`rm`、`run`、`preview`），以及審核 AI 代理程式草擬的規則（`drafts`、`apply`、`discard`）。`catmail block`、`unblock` 與 `blocked` 管理所有帳號共用的封鎖清單，請見[規則與封鎖](/zh-tw/guides/rules/)。
 
+## 備份與還原
+
+```sh
+catmail backup ~/Backups                 # 在這裡寫出 catmail-<日期>.catmailbackup
+catmail restore --check FILE             # 讀完整個檔案，說明裡面有什麼
+catmail restore FILE                     # 取代本機既有的內容；--replace 不詢問
+```
+
+備份裡有帳號、規則、草稿、寄件匣和設定，沒有郵件，也沒有密碼，請見[備份與還原](/zh-tw/guides/backup/)。在另一台電腦上還原之後，`catmail sync` 會指出哪些帳號需要 `catmail account password` 或 `catmail account reauth`。
+
 ## 在指令碼中使用
 
 任何指令加上 `--json` 都會輸出程式可讀的格式。結束狀態碼代表結果：

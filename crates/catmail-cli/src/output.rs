@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use catmail_core::{
-    Account, AccountId, Draft, DraftSummary, ErrorKind, Flags, Folder, FolderId, FolderKind,
-    Identity, Message, MessageSummary, OpKind, OpStatus, OutboxEntry, OutboxStatus, PendingOp,
+    Account, Draft, DraftSummary, ErrorKind, Flags, Folder, FolderId, FolderKind, Identity,
+    Message, MessageSummary, OpKind, OpStatus, OutboxEntry, OutboxStatus, PasswordOf, PendingOp,
     ServerConfig, SyncReport, display,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -108,13 +108,54 @@ fn write_error(text: fmt::Arguments<'_>) {
     }
 }
 
-/// Under an error of `kind` on `account` (unknown: `None`), how to get it working when
-/// only signing in to it again does.
-pub(crate) fn reauth_hint(kind: ErrorKind, account: Option<AccountId>) -> Option<String> {
-    let account = account.map_or_else(|| "<account>".to_owned(), |a| a.to_string());
-    (kind == ErrorKind::Reauthorize)
-        .then(|| format!("`catmail account reauth {account}` signs in to it again"))
+/// Whose login an error was about, as far as the command can tell.
+#[derive(Clone, Copy)]
+pub(crate) enum Login<'a> {
+    /// Some account's or sending address's.
+    Unknown,
+    /// The account's own: reading its mail, or sending as its own address.
+    Account(&'a Account),
+    /// Sending as this address of the account.
+    Sending(&'a Account, &'a Identity),
 }
+
+/// Under an error of `kind` about that login, the command that gets it working, when
+/// only the user giving it again does: signing in to the provider again, or the password
+/// (the server turned it down, or the keyring has none, as after restoring a backup on
+/// another computer). None for a provider's sign-in the server turned down: that isn't
+/// the sign-in's to fix. None either for a password whose owner the command doesn't
+/// know: the error may be about one just typed.
+pub(crate) fn login_hint(kind: ErrorKind, login: Login<'_>) -> Option<String> {
+    let password = |of: PasswordOf| match of {
+        PasswordOf::Account(id) => format!("`catmail account password {id}`"),
+        PasswordOf::Identity(_, id) => format!("`catmail identity password {id}`"),
+    };
+    match (kind, login) {
+        (ErrorKind::Reauthorize, login) => {
+            let account = match login {
+                Login::Unknown => "<account>".to_owned(),
+                Login::Account(account) | Login::Sending(account, _) => account.id.to_string(),
+            };
+            Some(format!(
+                "`catmail account reauth {account}` signs in to it again"
+            ))
+        }
+        (ErrorKind::Auth, Login::Account(account)) => {
+            let of = PasswordOf::of_account(account)?;
+            Some(format!("{} takes its password again", password(of)))
+        }
+        (ErrorKind::Auth, Login::Sending(account, identity)) => {
+            let of = PasswordOf::sending(account, identity)?;
+            Some(format!("{} takes its password again", password(of)))
+        }
+        _ => None,
+    }
+}
+
+/// Under [`Error::NoPassword`](catmail_core::Error::NoPassword) from a command that
+/// doesn't know whose it is: both commands that take one again.
+pub(crate) const NO_PASSWORD_HINT: &str = "`catmail account password <account>` takes it again \
+     (`catmail identity password <id>` for a sending address with a login of its own)";
 
 /// Shortens to at most `width` terminal columns, marking the cut with `…`.
 pub(crate) fn truncate(s: &str, width: usize) -> String {
@@ -657,6 +698,69 @@ mod tests {
     use catmail_core::{AccountId, FolderRole, MessageId};
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_login_error_names_the_command_that_takes_the_login_again() {
+        use catmail_core::{AccountAuth, OAuthProvider, Security};
+        use catmail_testkit::{FakeImap, ServerState};
+
+        use crate::test_support::{add_news_identity, synced};
+
+        let fake = FakeImap::start(ServerState::new("alice", "pw")).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, id) = synced(&fake, dir.path()).await;
+        let account = client.get_account(id).await.unwrap().unwrap();
+        let own = client.list_identities(id).await.unwrap().remove(0);
+        let smtp = ServerConfig {
+            host: "smtp.example.org".into(),
+            port: 465,
+            security: Security::Tls,
+        };
+        let news = add_news_identity(&client, id, smtp).await;
+        let hint = |kind, login| login_hint(kind, login).unwrap_or_default();
+
+        // A password the server turned down, or one the keyring doesn't have: its
+        // owner's command, which for the account's own address is the account's.
+        let password = format!("`catmail account password {id}` takes its password again");
+        assert_eq!(hint(ErrorKind::Auth, Login::Account(&account)), password);
+        assert_eq!(
+            hint(ErrorKind::Auth, Login::Sending(&account, &own)),
+            password
+        );
+        assert_eq!(
+            hint(ErrorKind::Auth, Login::Sending(&account, &news)),
+            format!(
+                "`catmail identity password {}` takes its password again",
+                news.id
+            )
+        );
+        // Not knowing whose: none, the error may be about one just typed.
+        assert_eq!(login_hint(ErrorKind::Auth, Login::Unknown), None);
+
+        // A provider's sign-in has no password to take, and is signed in to again when
+        // the provider says so.
+        let oauth = Account {
+            auth: AccountAuth::OAuth(OAuthProvider::Google),
+            ..account.clone()
+        };
+        assert_eq!(login_hint(ErrorKind::Auth, Login::Account(&oauth)), None);
+        assert_eq!(
+            login_hint(ErrorKind::Auth, Login::Sending(&oauth, &own)),
+            None
+        );
+        let reauth = format!("`catmail account reauth {id}` signs in to it again");
+        assert_eq!(hint(ErrorKind::Reauthorize, Login::Account(&oauth)), reauth);
+        assert_eq!(
+            hint(ErrorKind::Reauthorize, Login::Sending(&oauth, &own)),
+            reauth
+        );
+        assert!(hint(ErrorKind::Reauthorize, Login::Unknown).contains("reauth <account>"));
+        // Nothing the user's login fixes.
+        assert_eq!(
+            login_hint(ErrorKind::Network, Login::Account(&account)),
+            None
+        );
+    }
 
     #[test]
     fn only_a_broken_pipe_is_no_failure() {

@@ -357,6 +357,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_backup_carries_the_tokens_file_and_not_its_lock() {
+        // The list is the engine's, since the CLI makes backups too.
+        assert!(catmail_core::backup::carries_config(FILE_NAME));
+        assert!(!catmail_core::backup::carries_config(LOCK_NAME));
+    }
+
+    #[test]
     fn a_new_token_verifies_until_removed() {
         let dir = tempfile::tempdir().unwrap();
         let tokens = Tokens::new(dir.path().join("config"));

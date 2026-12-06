@@ -109,6 +109,18 @@ catmail blocked
 `discard`). `catmail block`, `unblock` and `blocked` manage the shared block list across every
 account; see [Rules and blocked senders](/guides/rules/).
 
+## Back up and restore
+
+```sh
+catmail backup ~/Backups                 # writes catmail-<date>.catmailbackup there
+catmail restore --check FILE             # reads the whole file and says what is in it
+catmail restore FILE                     # replaces what this computer has; --replace doesn't ask
+```
+
+A backup has your accounts, rules, drafts, outbox and settings, but no mail and no passwords; see
+[Back up and restore](/guides/backup/). After restoring on another computer, `catmail sync` says which
+accounts need `catmail account password` or `catmail account reauth`.
+
 ## Scripts
 
 Add `--json` to any command for output a program can read. The exit status says what happened:

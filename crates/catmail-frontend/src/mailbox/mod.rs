@@ -443,8 +443,7 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
             let mut rejected = status.send.iter().filter(|p| p.problem.login_rejected());
             let remedy = rejected.find_map(|p| {
                 let identity = entry.identities.iter().find(|i| i.id == p.identity)?;
-                let own = PasswordOf::of_identity(identity).map(Remedy::Password);
-                own.or_else(|| account_password(entry))
+                PasswordOf::sending(&entry.account, identity).map(Remedy::Password)
             });
             ConnectionNote {
                 text: Text::key("connection.cant_send_from").arg("addresses", addresses),

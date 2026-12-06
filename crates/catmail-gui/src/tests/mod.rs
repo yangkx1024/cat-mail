@@ -8,6 +8,7 @@
 //! and the settings are the process's). The client syncs and sends in the background, as
 //! the app does: what the window changes reaches the servers on its own.
 
+mod backup;
 mod folders;
 mod reading;
 mod rules;

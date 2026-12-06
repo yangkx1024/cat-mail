@@ -2,6 +2,7 @@
 //! is `output.rs` for people and `json.rs` for scripts.
 
 pub(crate) mod account;
+pub(crate) mod backup;
 pub(crate) mod compose;
 pub(crate) mod folder;
 pub(crate) mod gc;
@@ -12,7 +13,6 @@ pub(crate) mod outbox;
 pub(crate) mod read;
 pub(crate) mod rules;
 pub(crate) mod search;
-mod sign_in;
 pub(crate) mod sync;
 pub(crate) mod watch;
 
@@ -22,6 +22,17 @@ use anyhow::{Context, Result, bail};
 use catmail_core::{
     Account, AccountId, Folder, FolderId, MailClient, MessageCursor, MessageId, MessageSummary,
 };
+
+/// Whether the user answers yes on stdin.
+pub(crate) async fn confirmed(question: &str) -> Result<bool> {
+    crate::output::prompt(question);
+    let line = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    })
+    .await??;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
 
 /// The account `selector` names, or the only account there is.
 pub(crate) async fn one_account(client: &MailClient, selector: Option<&str>) -> Result<Account> {

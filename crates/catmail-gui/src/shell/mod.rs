@@ -48,10 +48,14 @@ use self::headless as toolkit;
 #[cfg(all(windows, not(test)))]
 use self::win32 as toolkit;
 
+#[cfg(test)]
+pub use self::app::RESTARTED;
 pub(crate) use self::app::in_root;
 #[cfg(any(target_os = "linux", windows))]
 pub use self::app::main_window_open;
-pub use self::app::{begin_opening, composer_closed, opened, quit_then, run, stop_closing_all};
+pub use self::app::{
+    begin_opening, composer_closed, opened, quit_then, restart_restored, run, stop_closing_all,
+};
 pub use self::locals::{Scope, Window};
 /// Runs a future on the main thread's loop, from the main thread.
 pub use self::toolkit::spawn;
@@ -135,6 +139,15 @@ pub fn update_settings(change: impl FnOnce(&mut Settings)) {
     if let Some(file) = file {
         // Writes take the newest settings queued, whichever thread finishes first.
         std::thread::spawn(move || file.write_pending());
+    }
+}
+
+/// Stops writing the settings for the rest of this run: a backup's are about to be put in
+/// the config directory, for the app to take up when it starts again. Blocks while a
+/// write is under way.
+pub fn stop_saving_settings() {
+    if let Some(file) = FILE.get().cloned().flatten() {
+        file.stop_saving();
     }
 }
 

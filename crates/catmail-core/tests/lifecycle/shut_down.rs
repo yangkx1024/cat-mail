@@ -8,9 +8,7 @@ use catmail_core::{Config, Error, MailClient, MemorySecrets, Verify};
 use catmail_testkit::{FakeImap, ServerState};
 use tokio::sync::broadcast::error::RecvError;
 
-mod common;
-
-use common::env;
+use crate::common::env;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shutting_down_a_client_on_its_own_runtime_stops_the_work_under_way() {

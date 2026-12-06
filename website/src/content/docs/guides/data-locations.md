@@ -2,7 +2,7 @@
 title: Where your data is
 description: The folders where catmail keeps your mail, settings and logs.
 sidebar:
-  order: 8
+  order: 9
 ---
 
 catmail keeps everything on your device, in two folders:
@@ -21,6 +21,9 @@ The command line can use other folders: `--data-dir` and `--config-dir`, or the
 `CATMAIL_DATA_DIR` and `CATMAIL_CONFIG_DIR` environment variables.
 
 Passwords and sign-in tokens aren't in these folders: they're in the system keyring.
+
+To move catmail to another computer, or to keep a copy of your accounts, rules and drafts, don't copy
+these folders: [back up and restore](/guides/backup/).
 
 Only one catmail can use a data folder at a time. While the app is running, even in the
 background, the command line can't open the same folder, except for `catmail mcp token`.

@@ -10,9 +10,10 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use catmail_core::{
-    Account, AccountMode, Address, Attachment, DraftAttachment, DraftSummary, ErrorKind, Event,
-    Flags, Folder, FolderRole, FolderSyncReport, GcReport, Identity, Message, MessageSummary,
-    OpKind, OutboxEntry, PendingOp, ReplayReport, ReportedError, Rule, ServerConfig, SyncReport,
+    Account, AccountMode, Address, Attachment, BackupManifest, BackupScope, DraftAttachment,
+    DraftSummary, ErrorKind, Event, Flags, Folder, FolderRole, FolderSyncReport, GcReport,
+    Identity, Message, MessageSummary, OpKind, OutboxEntry, PendingOp, ReplayReport, ReportedError,
+    Restored, Rule, ServerConfig, SyncReport,
 };
 use serde::Serialize;
 
@@ -722,6 +723,104 @@ impl From<&GcReport> for JsonGc {
         Self {
             removed: r.removed,
             bytes: r.bytes,
+        }
+    }
+}
+
+/// What a backup file holds, as its manifest says.
+#[derive(Serialize)]
+struct JsonManifest {
+    format: u32,
+    created_at: Option<String>,
+    catmail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
+    schema: u32,
+    /// `settings` or `full`.
+    scope: &'static str,
+    passwords: bool,
+    accounts: Vec<JsonBackupAccount>,
+    identities: u64,
+    rules: u64,
+    blocked_senders: u64,
+    drafts: u64,
+    outbox: u64,
+    files: u64,
+}
+
+#[derive(Serialize)]
+struct JsonBackupAccount {
+    email: String,
+    /// `password`, or the provider it signs in with.
+    auth: String,
+}
+
+impl From<&BackupManifest> for JsonManifest {
+    fn from(m: &BackupManifest) -> Self {
+        Self {
+            format: m.format,
+            created_at: time(m.created_at),
+            catmail: m.catmail.clone(),
+            commit: m.commit.clone(),
+            schema: m.schema,
+            scope: match m.scope {
+                BackupScope::Settings => "settings",
+                BackupScope::Full => "full",
+            },
+            passwords: m.passwords,
+            accounts: m
+                .accounts
+                .iter()
+                .map(|a| JsonBackupAccount {
+                    email: a.email.clone(),
+                    auth: a.auth.clone(),
+                })
+                .collect(),
+            identities: m.counts.identities,
+            rules: m.counts.rules,
+            blocked_senders: m.counts.blocked_senders,
+            drafts: m.counts.drafts,
+            outbox: m.counts.outbox,
+            files: m.counts.blobs,
+        }
+    }
+}
+
+/// `catmail backup`: the file written and what is in it.
+#[derive(Serialize)]
+pub(crate) struct JsonBackup {
+    file: PathBuf,
+    backup: JsonManifest,
+}
+
+impl JsonBackup {
+    pub(crate) fn new(file: &std::path::Path, manifest: &BackupManifest) -> Self {
+        Self {
+            file: file.to_owned(),
+            backup: manifest.into(),
+        }
+    }
+}
+
+/// `catmail restore`: the backup restored, or with `--check` only read.
+#[derive(Serialize)]
+pub(crate) struct JsonRestored {
+    backup: JsonManifest,
+    /// Messages that waited to be sent, held back in the outbox as `unknown`.
+    withheld: u64,
+    /// Files the backup's rows refer to that it doesn't hold.
+    missing_files: u64,
+    /// Whether the settings in the config directory were put back too.
+    settings_restored: bool,
+}
+
+impl JsonRestored {
+    pub(crate) fn new(restored: &Restored, settings_restored: bool) -> Self {
+        Self {
+            backup: (&restored.manifest).into(),
+            withheld: restored.withheld,
+            missing_files: restored.missing_blobs,
+            settings_restored,
         }
     }
 }

@@ -29,13 +29,17 @@
   随 [GC](#blobstore) 一起运行。
   - 必须在新库写入任何内容之前设置（`Store::open` 里先于 WAL），已有内容的库要整库 `VACUUM` 才能换上：
     这是发布前定下来的，不要挪到迁移里或建表之后。没有设置它的旧库上 `release_free_pages` 什么也不做。
-- 迁移在 `crates/catmail-store/migrations/`，由 store 自己的 `migrate::to_latest` 执行：
+- 迁移在 `crates/catmail-store/migrations/`，清单和执行在 `src/schema/`（`schema::to_latest`，`migrate.rs`）：
   `user_version` 记库已经跑过几个迁移，没跑过的按顺序在一个事务里跑完，提交前 `foreign_key_check`，
   失败就整个回滚；库的版本比程序认识的新（较新的 catmail 迁移过）就拒绝打开。
   发布之后迁移文件不可修改，改 schema 一律新增文件，迁移不能重排、删除。
   - 计数与 `rusqlite_migration` 相同，两者可以互换：这是约束，不要改成别的记法。
   - 迁移在事务里，`PRAGMA foreign_keys` 在其中无效。重建表的迁移关不掉外键，弄坏的引用由提交前的
     检查拦下。
+- **设置快照**（`Store::snapshot_settings`，备份用）：在专门开的一个只读连接上，把服务器上没有的表（`schema/backup.rs`
+  的 `KEPT`）逐行拷进一个最新 schema 的新库，`sqlite_sequence` 一并带上，同步游标清空。有测试枚举 schema 里所有的
+  表，新迁移加的表必须归到"带"或"缓存"。`Store::check`（`integrity_check`、`foreign_key_check`，`auto_vacuum`
+  不对就 `VACUUM`）和 `Store::close`（不留 WAL）给恢复暂存的库用。见[备份与恢复](backup.md)。
 - 约定：时间为 unix 秒；枚举列为 TEXT 不加 CHECK（新增变体无需重建表）；地址列表为 JSON；外部可见
   的 ID（accounts / folders / messages / drafts）用 `AUTOINCREMENT`，删除后不复用。
 - **大文本列放在表的最后**（`message_bodies` 的正文，`drafts` 的正文、引文，HTML 又排在纯文本之后）。
@@ -79,8 +83,10 @@ touched、columns
   还有正文的附件（`attachments.rs`）、搜索索引的分词（`fts.rs`，只有邮件用）、正文预取记下的东西（`prefetch.rs`）。
 - `ops/`：本地改动和回放的队列，见[操作队列](op-queue.md)。
 - 其余的 repository（账户、身份、文件夹、草稿、发件箱）、级联（`cascade.rs`）、`touched.rs` 和 `columns.rs`
-  在 `src/` 下，连同数据库本身（`lib.rs`、`migrate.rs`、`error.rs`）、blob 和只给用户读写的文件（`blob.rs`、
+  在 `src/` 下，连同数据库本身（`lib.rs`、`error.rs`）、blob 和只给用户读写的文件（`blob.rs`、
   `private.rs`）。
+- `schema/`：迁移的清单（`mod.rs`）、把库迁到最新（`migrate.rs`）、给备份用的设置快照（`backup.rs`）。放在一起：
+  加表的迁移同时要说这张表在备份的哪一边，测试会拦着。
 
 ## 邮件行
 
@@ -276,6 +282,10 @@ mtime。宽限期要远大于任何写事务的时长；`put` 遇到已存在的
 **谁来运行。** `catmail gc` 打不开别的前端正占着的数据目录，所以长期运行的前端让引擎定期运行
 （`MailClientBuilder::collect_garbage_every`，`gc.rs`）：打开后最多 5 分钟第一次（不与启动时的同步
 抢，也赶在只开一会儿的窗口关掉之前），之后按给定间隔。GUI 和 `catmail watch` 每 6 小时一次。
+
+**备份。** 设置备份带上草稿附件和发件箱快照引用的 blob：对库的快照求引用，拷贝期间持有同一把锁的读锁
+（`BlobStore::pinned`），GC 等备份写完。恢复时每个 blob 经 `put` 进暂存目录，哈希和条目名不符就拒绝整个文件。
+见[备份与恢复](backup.md#备份)。
 
 ## 凭据
 

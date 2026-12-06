@@ -11,9 +11,9 @@ use catmail_core::{
 };
 use clap::{Args, Subcommand};
 
-use crate::cmd::{account_folders, find_folder, one_account, ops};
+use crate::cmd::{account_folders, confirmed, find_folder, one_account, ops};
 use crate::json::{self, JsonApplied, JsonBlocked, JsonRule, JsonRuleApplied, JsonSummary};
-use crate::output::{errln, outln, print_message_table, print_table, printable, prompt};
+use crate::output::{errln, outln, print_message_table, print_table, printable};
 
 #[derive(Subcommand)]
 pub(crate) enum RulesCommand {
@@ -532,17 +532,6 @@ async fn apply(
         }
     };
     print_applied(client, &rule, "Applied", applied, json).await
-}
-
-/// Whether the user answers yes on stdin.
-async fn confirmed(question: &str) -> Result<bool> {
-    prompt(question);
-    let line = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).map(|_| line)
-    })
-    .await??;
-    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
 async fn print_rule(client: &MailClient, rule: &Rule, done: &str, json: bool) -> Result<()> {

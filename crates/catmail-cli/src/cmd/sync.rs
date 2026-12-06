@@ -6,7 +6,9 @@ use catmail_core::{MailClient, SyncReport};
 use crate::cmd::ops::{refused_changes, refused_drafts};
 use crate::cmd::resolve_account;
 use crate::json::{self, JsonAccountSync};
-use crate::output::{ALL_MAIL_HIDDEN, errln, outln, print_sync_report, printable, reauth_hint};
+use crate::output::{
+    ALL_MAIL_HIDDEN, Login, errln, login_hint, outln, print_sync_report, printable,
+};
 
 pub(crate) async fn sync(client: &MailClient, selector: Option<&str>, json: bool) -> Result<()> {
     let accounts = match selector {
@@ -27,7 +29,7 @@ pub(crate) async fn sync(client: &MailClient, selector: Option<&str>, json: bool
             Ok(_) => {}
             Err(e) => {
                 errln!("{}: {}", account.email, printable(&e.to_string()));
-                if let Some(hint) = reauth_hint(e.kind(), Some(account.id)) {
+                if let Some(hint) = login_hint(e.kind(), Login::Account(account)) {
                     errln!("  {hint}");
                 }
             }

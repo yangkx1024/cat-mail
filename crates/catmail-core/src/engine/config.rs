@@ -68,6 +68,17 @@ impl Config {
         self.data_dir.join("logs")
     }
 
+    /// A backup being restored, read and checked here until the engine next opens and
+    /// puts it in the live files' place; see `backup::restore`.
+    pub(crate) fn restore_dir(&self) -> PathBuf {
+        self.data_dir.join("restore")
+    }
+
+    /// Where a backup's snapshot of the database is made. Opening the engine empties it.
+    pub(crate) fn backup_work_dir(&self) -> PathBuf {
+        self.data_dir.join("backup.tmp")
+    }
+
     /// Makes the data directory ready for an engine, before [`lock`](Self::lock): creates
     /// it if needed (see `create_data_dir`), failing with [`Error::DataDirNotOwned`] if
     /// it belongs to another user, and says so if other users can list it. Opening the

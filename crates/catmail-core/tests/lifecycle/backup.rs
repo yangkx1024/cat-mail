@@ -1,0 +1,596 @@
+//! Backing up and restoring a data directory, against the fake IMAP and SMTP servers.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::common::{Env, addr, env};
+use catmail_core::backup::{self, BackupOptions};
+use catmail_core::test_support::{TestSecrets, client_builder, local_server};
+use catmail_core::{
+    BackupManifest, BackupScope, DraftBody, DraftContent, Error, ErrorKind, MailClient, NewFile,
+    NewIdentity, OutboxStatus, RuleSpec, Verify,
+};
+use catmail_testkit::{FakeMailbox, ServerState};
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+
+fn state() -> ServerState {
+    let mut state = ServerState::new("alice", "pw");
+    state.inbox().append_simple("hello");
+    state
+        .mailboxes
+        .push(FakeMailbox::new("Sent").with_attribute("\\Sent"));
+    state.mailboxes.push(FakeMailbox::new("Shopping"));
+    state
+}
+
+fn to_bob(subject: &str) -> DraftContent {
+    DraftContent {
+        subject: subject.into(),
+        to: vec![addr("bob@example.com")],
+        body: DraftBody::plain("hi"),
+        ..Default::default()
+    }
+}
+
+/// What a user made that no server has: a rule into Shopping, a blocked sender, a
+/// sending address with a login of its own, a draft with a file, and a message waiting
+/// to be sent.
+async fn settled(env: &Env) {
+    let c = &env.client;
+    c.sync_account(env.account).await.unwrap();
+    let shopping = c.find_folder(env.account, "Shopping").await.unwrap();
+    let mut rule = RuleSpec {
+        name: "Shops".into(),
+        ..Default::default()
+    };
+    rule.criteria.from = "shop.example".into();
+    rule.actions.folder = Some(shopping.unwrap().id);
+    c.create_rule(env.account, rule).await.unwrap();
+    c.block_address("spam@bad.example".into()).await.unwrap();
+    let news = NewIdentity {
+        email: "news@example.org".into(),
+        display_name: Some("News".into()),
+        username: "news".into(),
+        smtp: local_server(env.smtp.port()),
+    };
+    c.add_identity(env.account, news, "news-pw".into(), Verify::Skip)
+        .await
+        .unwrap();
+    let file = NewFile::Content {
+        name: "notes.txt".into(),
+        content: "the notes".into(),
+    };
+    c.create_draft(env.account, None, to_bob("a draft"), vec![file])
+        .await
+        .unwrap();
+    let queued = c
+        .create_draft(env.account, None, to_bob("waiting"), Vec::new())
+        .await
+        .unwrap();
+    c.send_draft(queued.id).await.unwrap();
+}
+
+async fn back_up(env: &Env, config_dir: Option<&Path>) -> (PathBuf, BackupManifest) {
+    let file = env.dir.path().join("made.catmailbackup");
+    let options = BackupOptions {
+        config_dir: config_dir.map(Path::to_owned),
+        replace: false,
+    };
+    let manifest = env.client.back_up(&file, options).await.unwrap();
+    (file, manifest)
+}
+
+/// The file's entries, in order, with their contents.
+fn entries(file: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut archive = tar::Archive::new(GzDecoder::new(fs::File::open(file).unwrap()));
+    let entries = archive.entries().unwrap();
+    entries
+        .map(|entry| {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_str().unwrap().to_owned();
+            let mut contents = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut contents).unwrap();
+            (name, contents)
+        })
+        .collect()
+}
+
+/// A backup file of these entries.
+fn pack(file: &Path, entries: &[(String, Vec<u8>)]) {
+    let out = fs::File::create(file).unwrap();
+    let mut tar = tar::Builder::new(GzEncoder::new(out, Compression::default()));
+    for (name, contents) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o600);
+        // Written as is: `append_data` refuses the names a test wants refused.
+        let field = &mut header.as_old_mut().name;
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_cksum();
+        tar.append(&header, contents.as_slice()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+}
+
+/// Every file under `dir`, with its size, sorted: to tell that nothing changed.
+fn listing(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for file in fs::read_dir(&dir).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_dir() {
+                dirs.push(file.path());
+            } else {
+                found.push((file.path(), file.metadata().unwrap().len()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+async fn close(client: MailClient) {
+    let closed = client.closed();
+    client.shut_down();
+    closed.await;
+}
+
+/// A client on a new data directory with a keyring of its own: another computer.
+fn elsewhere() -> (tempfile::TempDir, Arc<TestSecrets>) {
+    (tempfile::tempdir().unwrap(), Arc::default())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_restored_elsewhere_has_what_no_server_has() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let (file, manifest) = back_up(&env, None).await;
+
+    assert_eq!(manifest.scope, BackupScope::Settings);
+    assert!(!manifest.passwords);
+    let accounts: Vec<_> = manifest.accounts.iter().map(|a| &*a.email).collect();
+    assert_eq!(accounts, ["alice@example.com"]);
+    assert_eq!(manifest.accounts[0].auth, "password");
+    let counts = manifest.counts;
+    assert_eq!(
+        (counts.identities, counts.rules, counts.blocked_senders),
+        (2, 1, 1)
+    );
+    assert_eq!((counts.drafts, counts.outbox), (2, 1));
+    assert_eq!(counts.blobs, 2, "the draft's file and the message to send");
+    assert_eq!(backup::inspect(&file).unwrap(), manifest);
+    // No password in it, under any name.
+    for (name, contents) in entries(&file) {
+        let text = String::from_utf8_lossy(&contents);
+        assert!(!text.contains("news-pw"), "{name} holds a password");
+    }
+
+    let (dir, secrets) = elsewhere();
+    let staged = client_builder(dir.path(), secrets.clone())
+        .restore(&file)
+        .unwrap();
+    assert_eq!(staged.restored.manifest, manifest);
+    assert_eq!(
+        (staged.restored.withheld, staged.restored.missing_blobs),
+        (1, 0)
+    );
+    assert!(!staged.has_config());
+
+    let c = client_builder(dir.path(), secrets.clone()).open().unwrap();
+    let account = c.list_accounts().await.unwrap().remove(0);
+    assert_eq!(
+        (account.id, &*account.email),
+        (env.account, "alice@example.com")
+    );
+    let identities = c.list_identities(account.id).await.unwrap();
+    let emails: Vec<_> = identities.iter().map(|i| &*i.email).collect();
+    assert_eq!(emails, ["alice@example.com", "news@example.org"]);
+    let rules = c.rules(None).await.unwrap();
+    assert_eq!(rules.len(), 1);
+    // The folder it files into is the one it was, though nothing is synced yet.
+    let shopping = c
+        .find_folder(account.id, "Shopping")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rules[0].spec.actions.folder, Some(shopping.id));
+    assert!(!rules[0].folder_lost);
+    let blocked = c.blocked_senders().await.unwrap();
+    assert_eq!(blocked[0].address, "spam@bad.example");
+    let drafts = c.list_drafts(account.id).await.unwrap();
+    let draft = drafts.iter().find(|d| d.subject == "a draft").unwrap();
+    let draft = c.get_draft(draft.id).await.unwrap().unwrap();
+    assert_eq!(draft.attachments[0].filename, "notes.txt");
+
+    // The message that waited is held back: the other computer may have sent it.
+    let outbox = c.list_outbox(None).await.unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].status, OutboxStatus::Unknown);
+    let why = outbox[0].last_error.as_deref().unwrap();
+    assert!(why.contains("restored from a backup"), "{why}");
+    let flushed = c.flush_outbox(account.id).await.unwrap();
+    assert!(flushed.entries.is_empty(), "{flushed:?}");
+    assert!(env.smtp.state().received.is_empty());
+
+    // No mail came along, and no password: the keyring here has none.
+    assert_eq!(c.list_folders(account.id).await.unwrap()[0].total_count, 0);
+    assert!(secrets.values().is_empty());
+    let err = c.sync_account(account.id).await.unwrap_err();
+    assert!(matches!(err, Error::NoPassword(_)), "{err:?}");
+    c.set_account_password(account.id, "pw".into(), Verify::Login)
+        .await
+        .unwrap();
+    c.sync_account(account.id).await.unwrap();
+    let inbox = c.find_folder(account.id, "INBOX").await.unwrap().unwrap();
+    assert_eq!(
+        inbox.total_count, 1,
+        "the mail is the server's to bring back"
+    );
+    // The draft's file came along: it goes out with the draft.
+    c.send_draft(draft.id).await.unwrap();
+    c.flush_outbox(account.id).await.unwrap();
+    let smtp = env.smtp.state();
+    assert_eq!(smtp.received.len(), 1, "and what was held back stays held");
+    let sent = String::from_utf8_lossy(&smtp.received[0].data);
+    assert!(sent.contains("notes.txt"), "{sent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_staged_by_a_running_engine_takes_over_when_it_next_opens() {
+    let mut env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+
+    // Since the backup: a rule deleted by mistake, and another account.
+    let c = env.client.clone();
+    let rule = c.rules(None).await.unwrap().remove(0);
+    c.delete_rule(rule.id).await.unwrap();
+    let (_other, other) = env
+        .add_fake_account(ServerState::new("carol", "pw"), "carol@example.com")
+        .await;
+    let key = |email: &str| -> String {
+        env.query(&format!(
+            "SELECT secret_key FROM accounts WHERE email = '{email}'"
+        ))
+    };
+    let (alice, carol) = (key("alice@example.com"), key("carol@example.com"));
+
+    let staged = c.stage_restore(&file).await.unwrap();
+    assert_eq!(staged.restored.withheld, 1);
+    // Nothing has changed yet.
+    assert!(c.rules(None).await.unwrap().is_empty());
+    assert_eq!(c.list_accounts().await.unwrap().len(), 2);
+    drop(c);
+
+    env.reopen(|b| b).await;
+    let c = &env.client;
+    assert!(c.restored());
+    assert_eq!(c.rules(None).await.unwrap().len(), 1, "the rule is back");
+    let accounts = c.list_accounts().await.unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert!(c.get_account(other).await.unwrap().is_none());
+    // On the computer it was made on, the keyring still has what the rows name; what
+    // only the replaced data named is gone from it.
+    assert_eq!(env.secrets.value(&alice).as_deref(), Some("pw"));
+    assert_eq!(env.secrets.value(&carol), None);
+    c.sync_account(env.account).await.unwrap();
+    assert!(!env.dir.path().join("restore").exists());
+    // Opening again finds nothing more to do.
+    env.reopen(|b| b).await;
+    assert!(!env.client.restored());
+    assert_eq!(env.client.rules(None).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_staged_restore_given_up_on_is_deleted() {
+    let mut env = env(state()).await;
+    settled(&env).await;
+    let restore = env.dir.path().join("restore");
+    fs::create_dir_all(restore.join("blobs")).unwrap();
+    fs::write(restore.join("catmail.db"), b"half of one").unwrap();
+    fs::create_dir_all(env.dir.path().join("backup.tmp/left")).unwrap();
+
+    env.reopen(|b| b).await;
+    assert!(!restore.exists());
+    assert!(!env.dir.path().join("backup.tmp").exists());
+    assert_eq!(env.client.rules(None).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_config_directorys_files_go_along_and_come_back() {
+    let env = env(state()).await;
+    let config = tempfile::tempdir().unwrap();
+    let write = |name: &str, contents: &str| {
+        let path = config.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    };
+    write("settings.json", "{\"theme\":\"Nord\"}");
+    write("mcp-tokens.json", "[]");
+    write("themes/Nord.json", "{}");
+    write("themes/notes.txt", "not a theme");
+    write("settings.json.bad", "{");
+    write("gui.sock", "");
+    let (file, _) = back_up(&env, Some(config.path())).await;
+    let names: Vec<_> = entries(&file).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        names,
+        [
+            "manifest.json",
+            "config/settings.json",
+            "config/mcp-tokens.json",
+            "config/themes/Nord.json",
+            "catmail.db",
+        ]
+    );
+
+    let (dir, secrets) = elsewhere();
+    let staged = client_builder(dir.path(), secrets).restore(&file).unwrap();
+    assert!(staged.has_config());
+    let restored = tempfile::tempdir().unwrap();
+    // What is there and not in the backup stays; what is in it is replaced.
+    fs::write(restored.path().join("settings.json"), "{}").unwrap();
+    fs::write(restored.path().join("other.json"), "kept").unwrap();
+    staged.write_config(restored.path()).unwrap();
+    let read = |name: &str| fs::read_to_string(restored.path().join(name)).unwrap();
+    assert_eq!(read("settings.json"), "{\"theme\":\"Nord\"}");
+    assert_eq!(read("mcp-tokens.json"), "[]");
+    assert_eq!(read("themes/Nord.json"), "{}");
+    assert_eq!(read("other.json"), "kept");
+    assert_eq!(listing(restored.path()).len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_never_replaces_a_file_unless_told_to() {
+    let env = env(state()).await;
+    let file = env.dir.path().join("taken.catmailbackup");
+    fs::write(&file, b"mine").unwrap();
+    let err = env
+        .client
+        .back_up(&file, BackupOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::AlreadyExists(_)), "{err:?}");
+    assert_eq!(fs::read(&file).unwrap(), b"mine");
+    // Nothing left beside it either.
+    assert_eq!(
+        fs::read_dir(env.dir.path().join("backup.tmp")).map_or(0, Iterator::count),
+        0
+    );
+
+    let replace = BackupOptions {
+        replace: true,
+        ..Default::default()
+    };
+    env.client.back_up(&file, replace).await.unwrap();
+    backup::inspect(&file).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+/// Restoring `file` over `env`'s data fails so, and leaves all of it as it was.
+async fn refused(env: &Env, file: &Path, why: &str) {
+    let before = listing(env.dir.path());
+    let err = env.client.stage_restore(file).await.unwrap_err();
+    assert!(matches!(err, Error::Backup(_)), "{err:?}");
+    assert_eq!(err.kind(), ErrorKind::Invalid);
+    assert!(err.to_string().contains(why), "{err}");
+    assert_eq!(listing(env.dir.path()), before);
+    let err = backup::check(file).unwrap_err();
+    assert!(err.to_string().contains(why), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_restored_changes_nothing() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+    let whole = entries(&file);
+    let bad = env.dir.path().join("bad.catmailbackup");
+    backup::check(&file).unwrap();
+
+    fs::write(&bad, b"just some text, long enough to be read").unwrap();
+    refused(&env, &bad, "not a catmail backup").await;
+    fs::write(&bad, b"age-encryption.org/v1\n-> scrypt").unwrap();
+    refused(&env, &bad, "encrypted").await;
+
+    // Cut short, at the end and in the middle.
+    let bytes = fs::read(&file).unwrap();
+    for len in [bytes.len() - 1, bytes.len() / 2] {
+        fs::write(&bad, &bytes[..len]).unwrap();
+        refused(&env, &bad, "damaged or cut short").await;
+    }
+
+    // Not a backup's first entry.
+    pack(&bad, &whole[1..]);
+    refused(&env, &bad, "not a catmail backup").await;
+    // No database.
+    let without: Vec<_> = whole
+        .iter()
+        .filter(|(name, _)| name != "catmail.db")
+        .cloned()
+        .collect();
+    pack(&bad, &without);
+    refused(&env, &bad, "no database").await;
+
+    // A blob that isn't what its name says.
+    let mut changed = whole.clone();
+    let blob = changed.iter_mut().find(|(n, _)| n.starts_with("blobs/"));
+    blob.unwrap().1.push(b'!');
+    pack(&bad, &changed);
+    refused(&env, &bad, "isn't what it was").await;
+
+    // A database that isn't one.
+    let mut changed = whole.clone();
+    let database = changed.iter_mut().find(|(n, _)| n == "catmail.db");
+    database.unwrap().1 = b"not a database".to_vec();
+    pack(&bad, &changed);
+    refused(&env, &bad, "database can't be used").await;
+
+    // From a later catmail, by its manifest.
+    let mut manifest: serde_json::Value = serde_json::from_slice(&whole[0].1).unwrap();
+    for (field, why) in [("schema", "newer catmail"), ("format", "newer catmail")] {
+        let mut later = manifest.clone();
+        later[field] = 99.into();
+        let mut changed = whole.clone();
+        changed[0].1 = serde_json::to_vec(&later).unwrap();
+        pack(&bad, &changed);
+        refused(&env, &bad, why).await;
+    }
+    // What a later catmail added is skipped.
+    manifest["something_new"] = true.into();
+    let mut changed = whole.clone();
+    changed[0].1 = serde_json::to_vec(&manifest).unwrap();
+    changed.push(("secrets.json".into(), b"{}".to_vec()));
+    pack(&bad, &changed);
+    backup::check(&bad).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_that_point_out_of_the_backup_are_never_followed() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+    let mut changed = entries(&file);
+    for name in [
+        "../escaped",
+        "blobs/../escaped",
+        "config/../escaped",
+        "config/themes/../../escaped",
+        "/tmp/escaped",
+    ] {
+        changed.push((name.into(), b"escaped".to_vec()));
+    }
+    let bad = env.dir.path().join("bad.catmailbackup");
+    pack(&bad, &changed);
+
+    let (dir, secrets) = elsewhere();
+    let parent = tempfile::tempdir().unwrap();
+    let data = parent.path().join("data");
+    let staged = client_builder(&data, secrets).restore(&bad).unwrap();
+    let config = parent.path().join("config");
+    staged.write_config(&config).unwrap();
+    let escaped = listing(parent.path())
+        .into_iter()
+        .any(|(path, _)| path.ends_with("escaped"));
+    assert!(!escaped);
+    assert!(!config.exists(), "the backup carried no config file");
+    drop(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_restores_over_a_database_that_cannot_be_opened() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+    let Env {
+        client,
+        secrets,
+        dir,
+        ..
+    } = env;
+    close(client).await;
+    // As a later catmail left it.
+    rusqlite::Connection::open(dir.path().join("catmail.db"))
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let err = client_builder(dir.path(), secrets.clone()).open().err();
+    assert!(err.is_some(), "this catmail can't open it");
+
+    client_builder(dir.path(), secrets.clone())
+        .restore(&file)
+        .unwrap();
+    let c = client_builder(dir.path(), secrets.clone()).open().unwrap();
+    assert_eq!(c.rules(None).await.unwrap().len(), 1);
+    // The keyring entries couldn't be told apart, so all of them stayed.
+    assert_eq!(secrets.values().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_from_the_first_schema_is_migrated_as_it_is_restored() {
+    // As a catmail before rules made it: only the first migration.
+    let made = tempfile::tempdir().unwrap();
+    let database = made.path().join("catmail.db");
+    {
+        let conn = rusqlite::Connection::open(&database).unwrap();
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .unwrap();
+        conn.execute_batch(include_str!(
+            "../../../catmail-store/migrations/0001_init.sql"
+        ))
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (email, username, imap_host, imap_port, imap_security,
+                                   secret_key)
+             VALUES ('old@example.com', 'old', 'imap.example.com', 993, 'tls', 'account:old');
+             INSERT INTO identities (account_id, email, username, smtp_host, smtp_port,
+                                     smtp_security, is_default)
+             VALUES (1, 'old@example.com', 'old', 'smtp.example.com', 465, 'tls', 1);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let manifest = serde_json::json!({
+        "format": 1,
+        "created_at": 1_700_000_000,
+        "catmail": "0.1.0",
+        "schema": 1,
+        "scope": "settings",
+        "accounts": [{"email": "old@example.com", "auth": "password"}],
+        "counts": {"identities": 1, "rules": 0, "blocked_senders": 0, "drafts": 0, "outbox": 0},
+    });
+    let file = made.path().join("old.catmailbackup");
+    pack(
+        &file,
+        &[
+            (
+                "manifest.json".into(),
+                serde_json::to_vec(&manifest).unwrap(),
+            ),
+            ("catmail.db".into(), fs::read(&database).unwrap()),
+        ],
+    );
+    let read = backup::inspect(&file).unwrap();
+    assert_eq!((read.schema, read.commit, read.passwords), (1, None, false));
+
+    let (dir, secrets) = elsewhere();
+    client_builder(dir.path(), secrets.clone())
+        .restore(&file)
+        .unwrap();
+    let c = client_builder(dir.path(), secrets).open().unwrap();
+    assert_eq!(c.list_accounts().await.unwrap()[0].email, "old@example.com");
+    // What the later migration added is there to use.
+    assert!(c.block_address("spam@bad.example".into()).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_lost_before_the_backup_is_told_of_when_restoring() {
+    let env = env(state()).await;
+    settled(&env).await;
+    // A file, gone from disk, that a draft still names: the backup is made without it,
+    // and restoring says so.
+    let hash: String = env.query("SELECT blob_hash FROM draft_attachments");
+    let (prefix, rest) = hash.split_at(2);
+    fs::remove_file(env.dir.path().join("blobs").join(prefix).join(rest)).unwrap();
+
+    let (file, manifest) = back_up(&env, None).await;
+    assert_eq!(manifest.counts.blobs, 1);
+    let restored = backup::check(&file).unwrap();
+    assert_eq!(restored.missing_blobs, 1);
+    // The engine's own files are as they were: no snapshot left behind.
+    assert_eq!(
+        fs::read_dir(env.dir.path().join("backup.tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}

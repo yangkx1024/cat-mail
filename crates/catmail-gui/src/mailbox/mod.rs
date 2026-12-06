@@ -56,7 +56,10 @@ pub fn window(w: Window) -> impl IntoElement {
     let opening = signal(Opening::Waiting);
     spawn(async move {
         opening.set(match crate::engine::opened().await {
-            Ok(_) => Opening::Open,
+            Ok(client) => {
+                crate::windows::backup::tell_restored(w, &client);
+                Opening::Open
+            }
             Err(e) => Opening::Failed(e),
         });
     });

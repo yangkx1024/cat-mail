@@ -6,7 +6,7 @@
 //! `catmail_frontend::settings::theme`'s, the wording of Accounts `catmail_frontend::settings::accounts`'.
 //!
 //! General: opening at login (the system's, `catmail_frontend::system::autostart`), running in the
-//! background, new mail notifications.
+//! background, new mail notifications, and backing up and restoring (`windows::backup`).
 
 mod about;
 mod accounts;
@@ -22,7 +22,7 @@ use nsh_base::{SwitchElement, switch, theme};
 use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
-use crate::buttons::{Size, icon_button, menu_item};
+use crate::buttons::{Size, icon_button, labelled_button, menu_item};
 use crate::form::{self, modal};
 use crate::icons::Icon;
 use crate::shell;
@@ -30,6 +30,7 @@ use crate::shell::Window;
 use crate::shell::i18n::{self, Label, Language};
 use crate::shell::tasks::off_thread;
 use crate::toast::report;
+use crate::windows::backup;
 
 use accounts::accounts_section;
 
@@ -302,6 +303,45 @@ fn general(w: Window) -> impl IntoElement {
             move || prefs(w, |s| s.notify_new_mail),
             |on| shell::update_settings(|s| s.notify_new_mail = on),
         ))
+        .child(backup_row(w))
+}
+
+/// Saving what no server has to a file, and putting such a file back.
+fn backup_row(w: Window) -> impl IntoElement {
+    view()
+        .gap(px(12.0))
+        .pt(px(16.0))
+        .border_t_1()
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .gap(px(2.0))
+                .child(
+                    text(|| i18n::t("settings.general.backup"))
+                        .text_sm()
+                        .text_color(move || theme().foreground),
+                )
+                .child(help(i18n::key("settings.general.backup_help"))),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(labelled_button(
+                    Icon::ArrowDownTray,
+                    i18n::key("settings.general.back_up"),
+                    true,
+                    move || backup::idle(w),
+                    move || backup::back_up(w),
+                ))
+                .child(labelled_button(
+                    Icon::ArrowPath,
+                    i18n::key("settings.general.restore"),
+                    true,
+                    move || backup::idle(w),
+                    move || backup::restore(w),
+                )),
+        )
 }
 
 fn choose_language(w: Window) {

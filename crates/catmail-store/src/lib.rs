@@ -13,14 +13,14 @@ mod error;
 mod folders;
 mod identities;
 mod messages;
-mod migrate;
 mod ops;
 mod outbox;
 mod private;
+mod schema;
 mod touched;
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ pub use ops::rules::{Rules, RulesRun};
 pub use ops::{CopyCheckpoint, Moved, PendingOps, ReplayFolder, ReplayKind, ReplayOp};
 pub use outbox::{NewOutboxEntry, Outbox, OutboxJob};
 pub use private::{create_private_dir, private_file_options};
+pub use schema::SCHEMA_VERSION;
 pub use touched::Touched;
 
 /// Every `*_blob_hash` column (a test checks none is missing).
@@ -50,12 +51,6 @@ const BLOB_REFERENCES: &str = "
     UNION ALL SELECT blob_hash FROM attachments WHERE blob_hash IS NOT NULL
     UNION ALL SELECT blob_hash FROM draft_attachments
     UNION ALL SELECT raw_blob_hash FROM outbox";
-
-/// In order; see [`migrate`].
-const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/0001_init.sql"),
-    include_str!("../migrations/0002_rules.sql"),
-];
 
 /// Read connections, opened with the store; further concurrent reads wait for one to
 /// come back.
@@ -88,6 +83,8 @@ pub struct Store {
 }
 
 struct Inner {
+    /// For a connection of its own to what the others have open (a snapshot).
+    path: PathBuf,
     // Declared first so readers close first: the last connection to close checkpoints
     // the WAL, which a read-only one can't.
     readers: Readers,
@@ -263,9 +260,10 @@ impl Store {
         conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        migrate::to_latest(&mut conn, MIGRATIONS)?;
+        schema::to_latest(&mut conn)?;
         Ok(Self {
             inner: Arc::new(Inner {
+                path: path.to_path_buf(),
                 // After the migration, so no read sees an older schema.
                 readers: Readers::open(path)?,
                 writer: Mutex::new(conn),
@@ -367,6 +365,16 @@ pub(crate) mod test_util {
     pub(crate) struct TestStore {
         store: Store,
         _dir: TempDir,
+    }
+
+    impl TestStore {
+        /// The database at `path` in `dir`, which goes with the store.
+        pub(crate) fn at(dir: TempDir, path: &std::path::Path) -> Self {
+            Self {
+                store: Store::open(path).unwrap(),
+                _dir: dir,
+            }
+        }
     }
 
     impl std::ops::Deref for TestStore {

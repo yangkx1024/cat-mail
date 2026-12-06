@@ -1,0 +1,74 @@
+# 设置备份与恢复
+
+- 日期：2026-12-06
+- 类型：功能
+
+## 背景
+
+- 换电脑、重装系统后要逐个重配账户、发件地址和规则；删错账户会带走它的规则和草稿，库损坏时没有任何找回的办法。
+- 这是[备份与恢复](../../docs/architecture/backup.md)的第 2 期：不加密、不带密码的设置备份，CLI、GUI、登录页入口。
+  第 1 期（重新输入密码）已经让"没有密码的账户"有路可走。
+
+## 决策
+
+- **文件**：`*.catmailbackup` 是 gzip 的 tar（`tar` 0.4 去掉默认特性 + `flate2`）：`manifest.json` 在最前，然后是
+  `config/` 下白名单里的配置文件、`catmail.db`、`blobs/<sha256>`。条目名从不拼进路径，只认这几种，别的跳过；
+  blob 经 `BlobStore::put`，哈希和名字不符就拒绝整个文件；gzip 读到流的结尾才算数（CRC）。
+- **快照**：新建最新 schema 的库，在专门开的只读连接的一个事务里把要留的表逐行拷过去。没用 `ATTACH`：路径要
+  转义进 SQL，源库也得挂在可写连接上。`sqlite_sequence` 一并带上，恢复出来的库不会把旧库用过的 id 再发一遍。
+  每张表必须归到"带"或"缓存"（测试枚举 schema），新迁移漏归类就失败。
+- **恢复分两步**：暂存到 `<data>/restore/`（读、校验、迁移、扣下发件箱、算出要删的密钥环条目，最后写 `ready`），
+  换入在拿到数据目录的锁之后、`Store::open` 之前做，每一步可重入，中途崩溃由下次打开做完（测试在 8 个中断点上
+  各断一次）。没有 `ready` 的 `restore/` 是放弃了的暂存，打开时删掉。
+- **两条恢复的路**：`MailClient::stage_restore`（引擎开着，GUI 暂存后重启）和 `MailClientBuilder::restore`（没有
+  引擎，CLI；旧库打不开或 schema 太新也能恢复，这时读不出旧键，密钥环条目留着不删）。设计里写的自由函数
+  `backup::restore` 没做：拿锁、取密钥环都是 builder 已有的。
+- **配置文件**：带哪些是 core 里的白名单（`settings.json`、`mcp-tokens.json`、`themes/*.json`），因为 CLI 也做备份，
+  而 macOS 上配置目录就是数据目录，不能整个目录打包。写这些文件的 crate 各有一个测试断言文件名在名单上。恢复时
+  内容随 `StagedRestore` 在内存里交还，调用方用 `write_config` 写回：引擎不认识配置目录。
+- **不覆盖文件**：`catmail backup` 照 CLI 的约定从不覆盖。GUI 的保存对话框已经问过，所以 `BackupOptions.replace`；
+  这时目标旁边建不了临时文件（Flatpak 的文档 portal）就原地写。
+- **发件箱扣下**：恢复出来还在排队的邮件改成 `unknown`，由用户决定重发还是取消：做备份的机器之后可能已经发了。
+- **GUI 的重启**：走正常的退出路径（`QuitReason::Restore`），最后调 nsh 的 `desktop::restart()`；Flatpak 里沙箱随
+  进程结束，改用更新已有的 portal `Spawn`。重启后的引擎知道自己刚换入了备份（`MailClient::restored`）：一定开
+  窗口，提示一次。写信窗口关不掉时退出被取消，暂存留着，下次启动生效。设置写回失败时不重启，说明库会在下次
+  启动时恢复。
+- **引擎打不开时 GUI 没有恢复入口**：只有 `catmail restore`。主窗口那时只有一行错误，加入口要另开一条不经引擎的
+  路，先不做，文档里写明。
+- **CLI 的登录提示**：`reauth_hint` 换成 `login_hint`，`auth` 也提示（`account password` / `identity password`），
+  OAuth 账户的 `auth` 不提示。`PasswordOf` 从 `catmail_frontend::login` 下移到 `catmail-types`，加 `sending`
+  （发信用谁的登录），GUI 和 CLI 共用；`MailClient::set_password(PasswordOf, …)` 按它分派。顶层错误不知道是哪个
+  账户，只对 `Error::NoPassword` 给通用提示：`AuthFailed` 可能是 `account add` 刚输错的密码。
+- 以 `age-encryption.org/` 开头的文件报"加密的备份，请更新 catmail"：第 3 期的文件落到这一版手里时说得清。
+
+- **模块放在哪**：五个目录各自正好到了 deslop-please 的 15 项上限，新模块不加白名单，按层次归位：
+  - store 的快照和迁移合成 `schema/`：快照要一个最新 schema 的空库，表的归类也跟着迁移走。
+  - core 的 `backup/` 放到 `client/` 下：只有 `MailClient` 和 builder 调它。试过放进 `engine::storage`，`storage`
+    变成目录模块后被判浅模块（露出 26 / 48 个函数），还和 `logging` 成环（`commit()`），收窄 `Storage` 的接口是另
+    一件事，所以没走这条路。
+  - core 的集成测试 `shut_down.rs` 和 `backup.rs` 合成一个测试 crate `tests/lifecycle/`：都是数据目录在两个引擎
+    之间的事（放开、换入）。
+  - CLI 的 `sign_in.rs` 只有 `account` 用，成了 `cmd/account/sign_in.rs`。
+  - frontend 的文案放进 `settings/backup.rs`：入口在 Settings › General，带的也是设置文件。
+
+## 方案
+
+- `catmail-types`：`backup.rs`（`BackupManifest`、`BackupScope`、`BackupAccount`、`BackupCounts`、`Restored`），
+  `PasswordOf`。
+- `catmail-store`：`schema/`（原来的 `migrate.rs` 和迁移清单挪进来；`backup.rs`：`SCHEMA_VERSION`、`Store::snapshot_settings` / `check` / `close`、
+  `Db::secret_keys` / `backup_counts`），`Outbox::withhold`，`BlobStore::pinned`。
+- `catmail-core`：`client/backup/`（`mod.rs` 格式与白名单、`write.rs`、`restore.rs`；公开路径 `catmail_core::backup`），`MailClient::back_up` /
+  `stage_restore` / `restored` / `set_password`，`MailClientBuilder::restore`，打开引擎时的换入和清 `backup.tmp/`，
+  `Error::Backup`。
+- `catmail-frontend`：`settings/backup.rs`（默认文件名、确认对话框的文案），`QuitReason::Restore`，
+  `SettingsFile::stop_saving`。
+- `catmail-gui`：`windows/backup.rs`，Settings › General 的一组按钮，登录页的 Restore from a backup…，
+  `shell::restart_restored` / `stop_saving_settings`，四种语言 17 条文案。
+- `catmail-cli`：`cmd/backup.rs`（`backup`、`restore [--replace]`、`restore --check`），`output::login_hint`，
+  `JsonBackup` / `JsonRestored`；`confirmed` 从 `rules.rs` 挪到 `cmd/mod.rs` 共用。
+- 测试：store 9 个（表的归类、快照内容、id 不复用、扣下发件箱等）；core 单元 6 个（白名单、条目名、换入与中断）、
+  `tests/lifecycle/backup.rs` 10 个（往返、引擎开着暂存、放弃的暂存、配置文件、不覆盖、坏文件什么都不改、条目名带 `../`、
+  盖过打不开的库、`0001` 时期的备份迁移、缺的 blob）；frontend、mcp 的白名单与文案；GUI 两个 headless
+  （设置里备份、登录页恢复并重启）；CLI 的往返和 `login_hint`。
+- 文档：`docs/architecture/` 的 backup、storage、cli、gui、background 和总览；网站四种语言新的"备份与恢复"指南，
+  数据位置、设置、命令行三页；CHANGELOG。
