@@ -165,6 +165,9 @@ fn a_draft_is_discarded_from_its_review_in_settings() {
     .unwrap();
     let (mut desktop, _main) = mail.open();
     let app = &mut desktop.app;
+    // The button shows once the window has read the rules, after it opens.
+    app.wait_for_within("label:Proposed rules to review: 1", WAIT)
+        .unwrap();
     app.press("label:Proposed rules to review: 1").unwrap();
     // By what it takes and does, and who proposed it.
     app.wait_for_within("Mark as read · claude · alice@example.com", WAIT)

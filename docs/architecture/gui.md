@@ -606,8 +606,9 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   确认文案在 `catmail_frontend::settings::accounts`。
 - **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
-  （`catmail_core::commit`，开发构建不问 git，只显示版本）、仓库地址（`Cargo.toml` 的 `repository`，点了在浏览器里打开）。
-  版本一行可以选中复制，报 bug 时用。
+  （`catmail_core::commit`，开发构建不问 git，只显示版本）、网站和仓库地址（`Cargo.toml` 的 `homepage` 和
+  `repository`，点了在浏览器里打开），最下面一行版权（年份同 `LICENSE-MIT`，作者是 `Cargo.toml` 的 `authors`，
+  各语言都不翻译）。版本一行可以选中复制，报 bug 时用。
 
 ## 登录页
 

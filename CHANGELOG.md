@@ -7,6 +7,8 @@ can show.
 
 ## Unreleased
 
+- Settings › About links to the website and shows the copyright.
+
 ## 0.1.3 - 2026-12-05
 
 - Rules sort the mail arriving in each account's inbox: by sender, recipient, subject,
