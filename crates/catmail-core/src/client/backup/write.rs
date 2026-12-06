@@ -1,5 +1,6 @@
 //! Making a backup: a snapshot of the database, the blobs it refers to and the config
-//! directory's files, into one file.
+//! directory's files, into one file; with a passphrase the passwords too, and all of it
+//! sealed.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -8,11 +9,13 @@ use std::path::{Path, PathBuf};
 use catmail_types::{BackupAccount, BackupManifest, BackupScope, BlobHash};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use secrecy::zeroize::Zeroizing;
+use secrecy::{ExposeSecret, SecretString};
 use tempfile::NamedTempFile;
 
 use super::{
-    BLOBS, BackupOptions, CONFIG, CONFIG_FILES, DATABASE, FORMAT, MANIFEST, THEMES, carries_config,
-    sync_dir,
+    BLOBS, BackupOptions, CONFIG, CONFIG_FILES, DATABASE, FORMAT, MANIFEST, SECRETS, THEMES, age,
+    carries_config, sync_dir,
 };
 use crate::engine::storage::Storage;
 use crate::task::now;
@@ -42,13 +45,21 @@ pub(crate) fn back_up(
     // No blob goes while the snapshot's are copied: a collection after the snapshot was
     // made knows nothing of what it refers to.
     storage.pinned(|| {
-        let (accounts, mut counts, referenced) = storage.snapshot_settings(&snapshot, |db| {
-            Ok((
-                db.accounts().list()?,
-                db.backup_counts()?,
-                db.blob_references()?,
-            ))
-        })?;
+        let (accounts, mut counts, referenced, password_keys) =
+            storage.snapshot_settings(&snapshot, |db| {
+                Ok((
+                    db.accounts().list()?,
+                    db.backup_counts()?,
+                    db.blob_references()?,
+                    db.password_keys()?,
+                ))
+            })?;
+        let passphrase = options.passphrase.as_ref();
+        // Only into a file that is sealed.
+        let passwords = match passphrase {
+            Some(_) => Some(passwords(storage, password_keys)?),
+            None => None,
+        };
         let mut blobs: Vec<(BlobHash, PathBuf, u64)> = Vec::new();
         for hash in referenced {
             let path = storage.blob_path(&hash);
@@ -70,7 +81,7 @@ pub(crate) fn back_up(
             commit: crate::commit().map(str::to_owned),
             schema: catmail_store::SCHEMA_VERSION,
             scope: BackupScope::Settings,
-            passwords: false,
+            passwords: passwords.is_some(),
             accounts: accounts
                 .iter()
                 .map(|account| BackupAccount {
@@ -82,12 +93,19 @@ pub(crate) fn back_up(
         };
 
         write_file(dest, options.replace, |out| {
+            let out = match passphrase {
+                Some(passphrase) => Sink::Sealed(Box::new(age::Writer::new(out, passphrase)?)),
+                None => Sink::Plain(out),
+            };
             let mut tar = tar::Builder::new(GzEncoder::new(out, Compression::default()));
             let entry = Entries {
                 mtime: manifest.created_at.max(0) as u64,
             };
             let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
             entry.bytes(&mut tar, MANIFEST, &json)?;
+            if let Some(passwords) = &passwords {
+                entry.bytes(&mut tar, SECRETS, passwords)?;
+            }
             for (name, contents) in &config {
                 entry.bytes(&mut tar, &format!("{CONFIG}{name}"), contents)?;
             }
@@ -96,16 +114,67 @@ pub(crate) fn back_up(
                 let name = format!("{BLOBS}{hash}");
                 entry.stream(&mut tar, &name, File::open(path)?.take(*len), *len)?;
             }
-            tar.into_inner()?.finish()?;
+            tar.into_inner()?.finish()?.finish()?;
             Ok(())
         })?;
         tracing::info!(
             accounts = manifest.accounts.len(),
             blobs = manifest.counts.blobs,
+            passwords = manifest.passwords,
             "backed up"
         );
         Ok(manifest)
     })
+}
+
+/// The passwords in the keyring entries `keys`, as `secrets.json`: a map from an entry's
+/// name to what it holds. An entry that isn't there is left out: its account says so
+/// already, and after a restore as well.
+fn passwords(storage: &Storage, keys: Vec<String>) -> Result<Zeroizing<Vec<u8>>> {
+    let mut kept: Vec<(String, SecretString)> = Vec::new();
+    for key in keys {
+        match storage.secret(&key)? {
+            Some(password) => kept.push((key, password)),
+            None => tracing::warn!("a password the backup should hold isn't in the keyring"),
+        }
+    }
+    let map: std::collections::BTreeMap<&str, &str> = kept
+        .iter()
+        .map(|(key, password)| (key.as_str(), password.expose_secret()))
+        .collect();
+    let json = serde_json::to_vec(&map).map_err(io::Error::other)?;
+    Ok(Zeroizing::new(json))
+}
+
+/// Where the compressed file goes: as it is, or through the passphrase's seal.
+enum Sink<W: Write> {
+    Plain(W),
+    Sealed(Box<age::Writer<W>>),
+}
+
+impl<W: Write> Sink<W> {
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Self::Plain(_) => Ok(()),
+            Self::Sealed(sealed) => sealed.finish().map(drop),
+        }
+    }
+}
+
+impl<W: Write> Write for Sink<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(out) => out.write(data),
+            Self::Sealed(out) => out.write(data),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(out) => out.flush(),
+            Self::Sealed(out) => out.flush(),
+        }
+    }
 }
 
 /// Entries all alike: the user's own, made when the backup was.

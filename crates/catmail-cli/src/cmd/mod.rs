@@ -17,11 +17,31 @@ pub(crate) mod sync;
 pub(crate) mod watch;
 
 use std::collections::HashMap;
+use std::io::{self, BufRead, IsTerminal};
 
 use anyhow::{Context, Result, bail};
 use catmail_core::{
     Account, AccountId, Folder, FolderId, MailClient, MessageCursor, MessageId, MessageSummary,
+    SecretString,
 };
+
+/// A secret the user gives: a line of stdin (without its end) when `from_stdin`, else
+/// asked for at the terminal with `prompt`. `flag` is the option that pipes it, named
+/// when there is no terminal to ask at.
+pub(crate) fn secret_line(from_stdin: bool, prompt: &str, flag: &str) -> Result<SecretString> {
+    if from_stdin {
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        // Trimmed in place, so no copy is left behind unzeroed.
+        let len = line.trim_end_matches(['\r', '\n']).len();
+        line.truncate(len);
+        return Ok(line.into());
+    }
+    if !io::stdin().is_terminal() {
+        bail!("stdin is not a terminal; use {flag} to pipe it");
+    }
+    Ok(rpassword::prompt_password(prompt)?.into())
+}
 
 /// Whether the user answers yes on stdin.
 pub(crate) async fn confirmed(question: &str) -> Result<bool> {

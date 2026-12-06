@@ -212,7 +212,7 @@ runtime 上（`runtime`）和自己发现睡眠（`sleep`）。上面是各项�
 | [IMAP / SMTP 连接](architecture/protocol.md) | IMAP 库（改用 imap-proto 的决定）、连接层的严格解析、连接池、认证、TLS |
 | [OAuth 登录](architecture/oauth.md) | Microsoft 与 Google 账户的 XOAUTH2、应用注册与审核、浏览器授权与本机回调、token 的存放与刷新、重新授权、发件地址、登录页与 CLI |
 | [存储](architecture/storage.md) | SQLite 约定、计数、跨账户约束、全文搜索、BlobStore 与 GC、凭据 |
-| [备份与恢复](architecture/backup.md) | 已实现重新输入密码和设置备份（`catmail backup` / `restore`、Settings › General、登录页）；口令加密、完整备份、自动备份是设计：备份什么、文件格式、凭据、暂存再换入的恢复、发件箱恢复后扣下 |
+| [备份与恢复](architecture/backup.md) | 已实现重新输入密码、设置备份（`catmail backup` / `restore`、Settings › General、登录页）和口令加密带密码（age 格式）；完整备份、自动备份是设计：备份什么、文件格式、凭据、暂存再换入的恢复、发件箱恢复后扣下 |
 | [CLI](architecture/cli.md) | 命令的代码结构、`--json` 的结构与版本、退出码、添加账户前的登录检查、不覆盖文件 |
 | [GUI](architecture/gui.md) | 选型、外壳与线程、视图结构、事件刷新、正文在 WebView 里（断网、图片、深色）、写信窗口、发件箱、主题与设置、已知问题 |
 | [后台运行](architecture/background.md) | 关窗后常驻、单实例与唤起、睡眠唤醒、新邮件事件；通知、托盘、开机启动 |

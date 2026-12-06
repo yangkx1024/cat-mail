@@ -2,7 +2,7 @@
 
 [← 架构](../architecture.md)
 
-> 状态：第 1 期（重新输入密码）和第 2 期（设置备份与恢复，不加密、不带密码）已实现；口令加密、完整备份、自动备份
+> 状态：第 1 期（重新输入密码）、第 2 期（设置备份与恢复）和第 3 期（口令加密、带密码）已实现；完整备份、自动备份
 > 是设计、尚未实现，见[分期](#分期)。几处取舍和没选的做法记在[决定](#决定)。
 
 把一个数据目录里服务器上没有的东西（账户、发件身份、规则、屏蔽名单、草稿、没发出的邮件、设置、主题）存成一个文件，
@@ -93,14 +93,15 @@ Message-ID 查重。查重只在"不是第一次尝试"（`attempts > 1`）时�
 `catmail-2026-12-06.catmailbackup`，一个文件：
 
 - 没设口令：gzip 压缩的 tar，用户可以 `tar tzf` 看、手工取出里面的东西。
-- 设了口令：整个 tar.gz 再加密（见[加密](#加密)），所有内容都在密文里，包括清单。
+- 设了口令：整个 tar.gz 再加密（见[加密](#加密)），所有内容都在密文里，包括清单。口令和密码是一回事
+  （`BackupOptions::passphrase`）：带密码就加密，加密就带密码，没有"加密但不带密码"的备份。
 
 tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）：
 
 | 条目 | 内容 |
 |---|---|
 | `manifest.json` | 格式版本、创建时间、catmail 版本和 commit、schema 版本（`user_version`）、范围、各账户的地址和登录方式、带没带密码、数量 |
-| `secrets.json` | 密钥环的键 → 密码。只在加密的备份里 |
+| `secrets.json` | 密钥环的键 → 密码（`Db::password_keys`：密码账户的，和有自己登录的发件身份的）。只在加密的备份里；恢复时不加密的文件里出现这个条目一律不认 |
 | `config/settings.json`、`config/mcp-tokens.json`、`config/themes/*.json` | 配置目录里列在白名单上的文件 |
 | `catmail.db` | 数据库快照 |
 | `blobs/<sha256>` | 快照引用的 blob |
@@ -126,7 +127,7 @@ tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）�
 密码只在密钥环里的规则不变：**没有口令的备份里没有任何凭据**，库里只有键名。
 
 - **本机恢复**：密钥环里的条目多半还在，恢复出来的行照旧名字找到它们，OAuth 账户也一样，不用重新登录。
-- **条目只按本机存它时的登录沿用**（`Db::unbind_secrets`，暂存时）：备份里键名和服务器地址写在一起，文件不可信。
+- **条目只按本机存它时的登录沿用**（`Db::rekey_secrets`，暂存时）：备份里键名和服务器地址写在一起，文件不可信。
   有人把备份里某个账户的 IMAP 主机改掉、键名不动，恢复后自动同步就会把本机存的密码或 OAuth access token 发到
   那台主机，而确认对话框只显示邮箱地址。所以恢复出来的每个键，只有本机现有的库也点了同一个键名，而且备份要把它
   的密码发去的每一处登录（协议、认证方式、用户名、主机、端口、加密方式）本机的库里都有，才沿用；否则这一行换一个
@@ -138,7 +139,7 @@ tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）�
   - 账户的服务器和用户名在 catmail 里没有就地修改的入口，所以"同一个键名、不同的服务器"不会是 catmail 自己写出
     来的，日志里记一条 warn。
   - 这只管"用户什么都没做，凭据就发出去"这一条路。恢复后用户自己把密码输进去、发到备份里写的主机，和钓鱼是
-    一类，不在这里拦；第 3 期的口令加密让带口令的备份改不了。考虑过强制加密（忘了口令就恢复不了，每次备份都要
+    一类，不在这里拦；口令加密让带口令的备份改不了。考虑过强制加密（忘了口令就恢复不了，每次备份都要
     输口令，自动备份没人输）和对不上就拒绝恢复，都没采用。
 - **换了机器、或条目没了**：账户显示登录问题。OAuth 账户有"重新登录"（`Error::Reauthorize`）；密码账户读不到
   密码是 `Error::NoPassword`（算登录被拒），用**重新输入密码**补上（`MailClient::set_account_password`、发件身份
@@ -147,9 +148,18 @@ tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）�
   add it again"，而删掉账户会带走它的规则。这个功能和备份无关也该有：用户在服务商那里改了密码，以前同样只能
   删了重加。
 - **带密码**（设了口令才行）：应用专用密码、授权码大多只在生成时显示一次，QQ 重新生成还要短信验证，五个账户搬一次家
-  很费事。备份时从密钥环读出密码账户和发件身份的密码写进 `secrets.json`。恢复暂存时每条密码写进密钥环的**新键**
+  很费事。备份时从密钥环读出密码账户和发件身份的密码写进 `secrets.json`（密钥环里已经没有的那条跳过、记日志：
+  那个账户本来就在报登录问题）。恢复暂存时每条密码写进密钥环的**新键**
   （`account:{email}:{新 uuid}`），再把暂存库里的 `secret_key` 改成新键：先存密钥、再写行，和添加账户同一条规则；
   不和现有的行抢同一个键，明文也不落盘。
+  - 带来密码的行不走"只按本机的登录沿用"那一步（`Db::rekey_secrets` 的 `brought`）：它的密码就是备份里的，
+    发到备份里写的服务器。本机同一个账户原来的键成了"旧库有、新库没提到"的，换入时删掉。所以在本机恢复一份
+    带密码的备份，用的是备份里的密码，不是之后在本机改过的那个。
+  - 只认暂存库里的行点了名、而且是密码登录的键（`SecretUses::password_of`）；`secrets.json` 里别的键不理。
+  - **放弃的暂存不留密钥环条目。** 新键的名字在写第一条之前先落盘（`restore/made`）。暂存失败、被下一次暂存
+    替换、或者没有 `ready` 就被下次打开清掉时，照这份名单删（`restore::discard`）；换入完成后名单随 `restore/`
+    一起删，条目归恢复出来的行。
+  - `backup::check`（`catmail restore --check`）不给密钥环：只数出会带来几条（`Restored::passwords`）。
 - **不带 OAuth 的 refresh token。** 重新登录只是在浏览器里点一次；Microsoft 每次刷新都换 token，备份里的那个很快
   作废；Google 的受限权限要求 token 妥善保管，写进一个会被拷来拷去的文件不合适。
 - **换掉的行的密钥**：恢复换入之后，旧库有、新库没提到的键从密钥环删除（清单在暂存时算好，随"就绪"标记存下）。
@@ -159,9 +169,21 @@ tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）�
 
 要的是：口令经内存困难的 KDF 得到密钥，内容分块做 AEAD（可以流式写、流式读，截断和篡改都能发现）。
 
-用 **age 的文件格式**（scrypt 口令接收者，ChaCha20-Poly1305 的 STREAM 分块，64 KiB 一块），自己实现读写：
-HKDF、HMAC、ChaCha20-Poly1305 用已有的 `ring`，只新增 `scrypt` 一个 crate。格式是公开、审过的，有现成的测试向量；
-用户不装 catmail 也能 `age -d x.catmailbackup | tar tzf -`，CI 里用 age 命令行互相解一遍。
+用 **age 的文件格式**（scrypt 口令接收者，ChaCha20-Poly1305 的 STREAM 分块，64 KiB 一块），自己实现读写
+（`client/backup/age.rs`，`Writer` / `Reader` 套在 gzip 外面）：HKDF、HMAC、ChaCha20-Poly1305 用已有的 `ring`，
+只新增 `scrypt` 一个 crate（连带 RustCrypto 的 `pbkdf2`、`salsa20`）。格式是公开、审过的；用户不装 catmail 也能
+`age -d x.catmailbackup | tar tzf -`，CI 里用 age 命令行互相解一遍。
+
+- **work factor 18**（N = 2^18，r = 8，p = 1：256 MB、约一秒），和 age 工具写的一样。读的时候文件自己报 work
+  factor，而内存每加 1 翻一倍，所以超过 20（1 GB）直接拒绝，不去试。
+- **只认 scrypt 一个接收者**：给密钥加密的 age 文件（`-> X25519`）不是备份；`age-encryption.org/v2` 报"请更新
+  catmail"。
+- **口令错和文件坏分得开**：解不开文件密钥是 `Error::WrongPassphrase`（前端据此再问一次）；密钥解开了而头部的
+  MAC 不对、或者后面某一块验不过，是 `Error::Backup`（损坏或被截断）。
+- **读到文件末尾**：gzip 的校验之后再把密文读完，最后一块带"结束"标记，截断在块边界上也能发现。一块没验过就
+  不交出其中任何字节。
+- 口令按输入的字节用，不做规范化（和 age 一致）；只拒绝空口令，强度不管。
+- 开发和测试构建里 `scrypt`、`salsa20` 按 `opt-level = 3` 编（根 `Cargo.toml`）：不优化时一次要大半分钟。
 
 - 考虑过 `age` crate：不用自己写，但带进来几十个依赖（i18n、fluent、x25519 等用不上的），每周的 `cargo deny` 都要
   跟着它们。
@@ -186,7 +208,8 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
      缓存表的列（`EMPTIED`）同样有测试。
 2. **blob**：对快照（不是现在的库）求 `Db::blob_references`，库和 blob 才一致。逐个流进 tar，期间持有 `BlobStore`
    那把 GC 锁的读锁：GC 等备份写完，不会把快照还引用着的 blob 删掉。
-3. **密码**（设了口令时）、**配置文件**（调用方给出配置目录）。
+3. **密码**（设了口令时，紧跟在清单后面）、**配置文件**（调用方给出配置目录）。设了口令时整个 tar.gz 流经
+   `age::Writer` 再落盘。
 4. 写到目标旁边的临时文件，fsync 后 rename，不覆盖已有文件（[CLI 的约定](cli.md)），`0600`。`BackupOptions.replace`
    只给保存对话框选出来的文件用（对话框已经问过是否替换）：这时覆盖；目标旁边因为没有权限建不了临时文件（Flatpak 的文档 portal
    只给出那一个文件）就原地写。只认权限不足这一种：别的失败（磁盘满）原地写会先把已有的备份截断，再写不进去，
@@ -208,14 +231,17 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
 这时读不出旧库的键，密钥环里的旧条目留着不删；`MailClientBuilder::stage_restore` 是它的前一半，只暂存，给引擎
 打不开的 GUI 用：换入留给重启后的那次打开，和引擎开着时一样会报 `MailClient::restored`。打开会消耗 builder，
 所以 GUI 在打开之前先要一个同目录、同密钥环、不带锁的 `MailClientBuilder::restorer`）。`backup::check` 把文件暂存到一个临时目录再删掉：和恢复走同一条路，
-什么都不改。`backup::inspect` 只读清单，给确认对话框用。
+什么都不改。`backup::inspect` 只读清单，给确认对话框用。这几个入口都多一个口令参数：`backup::is_encrypted`
+看文件开头，前端据此先问口令；加密的文件没给口令是 `Error::PassphraseNeeded`，给错了是 `Error::WrongPassphrase`。
+`inspect` 和暂存各做一次 scrypt（各约一秒）。
 
 1. 顺序读文件到 `<data>/restore/`：解密和 gzip 的校验贯穿始终，任何一块不对就删掉 `restore/` 返回错误。
 2. 清单：格式、schema 版本不比程序新。
 3. 库：打开之前先读它的 `user_version`（`schema_version_of`，只读），必须等于清单里的 `schema` 且不是 0：
    `Store::open` 会把还不是库的文件（空文件）建成一个新库再迁移，校验自然通过，恢复出来的就是一个空的数据目录。
    然后 `Store::open` 打开暂存的库（迁移到最新），`integrity_check`、`foreign_key_check`，`auto_vacuum` 不是
-   `INCREMENTAL` 就 `VACUUM` 换上；[扣下发件箱](#发件箱恢复后扣下)；[键名只按本机的登录沿用](#凭据)；写入带来的密码并改键（第 3 期）；关闭（不留 WAL）。
+   `INCREMENTAL` 就 `VACUUM` 换上；[扣下发件箱](#发件箱恢复后扣下)；把带来的密码写进密钥环的新键（先把新键的名单
+   写到 `restore/made`）；[其余的键名只按本机的登录沿用](#凭据)，带来密码的行改成新键；关闭（不留 WAL）。
    这是在锁下打开一个暂存的文件，不是绕过 `MailClient` 打开数据目录的库。
 4. blob 经 `BlobStore::put` 进 `restore/blobs/`，核对哈希。库引用而文件里没有的 blob 只计数、报告：缓存的会重新
    下载；草稿附件和发件箱快照由备份一侧保证带上。
@@ -227,11 +253,11 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
    （`SettingsFile::stop_saving`）再写回，随即重启。
 
 条目名从不拼进路径：只认清单、库、白名单里的配置文件名和 `blobs/<sha256>`，别的一律跳过（更新的 catmail 可能加了
-新条目）。以 `age-encryption.org/` 开头的文件报"加密的备份，请更新 catmail"（第 3 期的格式），不是"不是备份"。
+新条目）。以 `age-encryption.org/` 开头的文件是加密的备份，先过[加密](#加密)那一层。
 
 **换入**（拿到数据目录的锁之后、`Store::open` 之前；每一步先看状态，可重入）：
 
-1. 没有 `restore/ready`：`restore/` 是放弃了的暂存，删掉（连同为它建的密钥环条目），照常打开。
+1. 没有 `restore/ready`：`restore/` 是放弃了的暂存，删掉（连同 `restore/made` 里为它建的密钥环条目），照常打开。
 2. 删掉 `catmail.db-wal`、`catmail.db-shm`，再删 `catmail.db`：旧库的 WAL 留在新库旁边会被当成新库的。
 3. `restore/catmail.db` → `catmail.db`。
 4. `blobs/` → `blobs.replaced/`，`restore/blobs/` → `blobs/`，再删 `blobs.replaced/`（遗留的由下次打开清）。
@@ -252,7 +278,8 @@ catmail restore FILE [--replace]             # 数据目录里已有账户时要
 catmail restore --check FILE                 # 读完整个文件并校验，打印清单，什么都不改（不建数据目录和日志）
 ```
 
-已实现的是不带 `--full`、`--passwords` 的部分。`FILE` 是目录时写成其中的 `catmail-<日期>.catmailbackup`；配置目录取
+已实现的是不带 `--full` 的部分。`restore` 和 `restore --check` 遇到加密的文件先要口令：终端上问一次，否则
+`--passphrase-stdin`（读 stdin 的一行）；口令不对直接失败，不重问。`FILE` 是目录时写成其中的 `catmail-<日期>.catmailbackup`；配置目录取
 `--config-dir` 或平台默认的那个，设置跟着备份、恢复。`restore` 在打开引擎之前处理：先 `inspect`（不是备份的文件在
 提问之前就失败），已有账户、或旧库打不开时要 `--replace`（终端上先问），然后 `MailClientBuilder::restore`。
 应用开着时两个命令都是 `AlreadyRunning`。
@@ -261,9 +288,12 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 - Settings › General 加一组：Back Up、Restore。
 - 登录页（还没有账户）加 Restore from a Backup：换电脑的人从这里进。
-- 备份：选项只有"包含已下载的邮件"和"包含密码"（勾了才出现口令的两个输入框），然后是系统的保存对话框；完整备份
-  显示进度、可以取消。
-- 恢复：系统的打开对话框 →（加密的问口令）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么 →
+- 备份：选项只有"包含已下载的邮件"（第 4 期）和"包含密码"，然后是系统的保存对话框；完整备份显示进度、可以取消。
+  点 Back up 先出一个对话框（`backup::options_dialog`）：一个"包含密码"的开关，默认关；打开后才出现口令的两个
+  输入框（`backup::new_passphrase`：空的、两次不一样都留在对话框里说明），说明忘了口令找不回来。Continue 之后
+  是保存对话框。每次都重新问，不记上次的选择：带不带密码是这一次备份的参数，不是窗口或设置的状态。
+- 恢复：系统的打开对话框 →（加密的问口令：单行的密码对话框，试一次约一秒，错了留在对话框里再输，取消就什么都
+  不做）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么、密码是随备份来还是之后再问 →
   Restore and restart。重启（`shell::restart_restored`，退出原因 `QuitReason::Restore`）：引擎关掉之后由 nsh 的
   `desktop::restart()` 在本进程退出后用原来的参数再启动（macOS 的 `.app` 经 Launch Services）；Flatpak 里沙箱随
   进程结束，改由 portal 启动（和更新共用 `system::update::restart`）。和别的退出一样，有写信窗口关不掉时退出被
@@ -288,7 +318,7 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 - `catmail-types`：`backup.rs`，清单和恢复的结果，纯数据。
 - `catmail-store`：`schema/backup.rs`，设置快照、`check`、`close`，和迁移放在一起（表的归类跟着 schema 走）。
-- `catmail-core`：`client/backup/`（`mod.rs` 文件格式和白名单，`write.rs`，`restore.rs`），公开路径是
+- `catmail-core`：`client/backup/`（`mod.rs` 文件格式和白名单，`write.rs`，`restore.rs`，`age.rs` 口令加密），公开路径是
   `catmail_core::backup`。放在 `client/` 下：调用它的只有 `MailClient` 和 `MailClientBuilder`，换入发生在引擎打开之前。
   不放进 `engine::storage`：那样 `storage` 成了目录模块，要把它二十来个函数的接口先收窄才不算浅模块，是另一件事。
 - `catmail-frontend`：`settings/backup.rs`，文件名和确认对话框的文案。
@@ -303,7 +333,14 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
   登录问题，`set_account_password` 之后恢复正常。
 - 故障：换入的每一步之后中断再打开，都能做完；口令错、文件截断、blob 哈希不符、条目名带 `../`，数据目录原样不动；
   更新 schema 的备份被拒绝；`0001_init` 时期的备份能迁移上来。
-- 加密：age 的测试向量；Linux CI 里和 age 命令行互解。
+- 加密（`age.rs` 的单元测试）：各种长度（空、不满一块、正好一块两块）往返；口令错；改一个字节、截断在块内和
+  块边界、两块对调、末尾多一块、末尾补一个空块，都读不出来；头部的 work factor 过大、MAC 被改、给密钥加密的、
+  更新的版本、各种不合格式的行；age 工具（`age -p`）写的一个样本文件能解开。
+- 和 age 命令行互解（`tests/lifecycle/backup.rs`）：catmail 加密的 `age -d` 解开是那个 tar.gz，`age -e` 加密的
+  catmail 能恢复。口令经 age 的 `batchpass` 插件给（没有终端）。age 来自 flake 的 `testenv` 环境，`run.sh` 打印
+  `CATMAIL_TEST_AGE`；没有这个变量就跳过，Linux CI 上必须有。
+- 带密码的往返：换机器恢复后不用输密码就能同步；本机恢复用的是备份里的密码，旧键删掉；暂存被替换、被放弃后
+  密钥环里不留条目；不加密的文件里的 `secrets.json` 不认。
 - GUI（headless）：登录页恢复的流程。三个系统的 CI 都跑。
 
 ## 分期
@@ -318,7 +355,8 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
      （`PasswordOf::of_account` / `of_identity` / `sending`）从 `catmail_frontend::login` 下移到了 `catmail-types`，
      GUI 和 CLI 共用，`MailClient::set_password(PasswordOf, …)` 按它分派。`main` 里不知道是哪个账户，只对
      `Error::NoPassword` 给两条命令的通用提示：`AuthFailed` 可能是 `account add` 刚输错的密码，提示会误导。
-3. **口令加密，带密码。**
+3. **口令加密，带密码。** 已实现：`BackupOptions::passphrase`、`catmail backup --passwords`、备份对话框里的"包含密码"；
+   恢复的各个入口认加密的文件。
 4. **完整备份**（`--full`、进度与取消）。
 5. **自动备份**：每次迁移之前和定期（常驻的引擎里）在 `<data>/backups/` 留最近几份设置备份；恢复之前自动留底；
    可选一个用户指定的目录（Flatpak 要经 portal 持久授权）。

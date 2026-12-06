@@ -114,6 +114,8 @@ fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
                 .text_color(move || theme().muted_foreground),
         )
         .children(restore)
+        // Which an encrypted backup's passphrase is asked for with.
+        .child(form::name_dialog(w))
 }
 
 fn mailbox(w: Window) -> impl IntoElement {
@@ -176,6 +178,7 @@ fn mailbox(w: Window) -> impl IntoElement {
         .child(login::identity_dialog(w))
         .child(login::sign_in_again_dialog(w))
         .child(crate::windows::rules::dialog::dialog(w))
+        .child(crate::windows::backup::options_dialog(w))
         .child(form::name_dialog(w))
 }
 

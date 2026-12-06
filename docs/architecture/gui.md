@@ -89,7 +89,7 @@ src/
   toast.rs         窗口里的通知；report 记日志并提示出错
   icons.rs         Heroicons
   tests/           nsh-testing 无头窗口测试：mod.rs（Desktop 夹具）、reading.rs、writing.rs、settings.rs、folders.rs、
-                   backup.rs（设置里备份、登录页恢复并重启、库打不开时恢复、设置写不回去时的对话框）
+                   backup.rs（设置里备份、带密码的备份输两遍口令、登录页恢复并重启、加密的备份问口令、库打不开时恢复、设置写不回去时的对话框）
 ```
 
 ## 外壳
@@ -609,7 +609,10 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   连同配置目录）和 Restore（见[登录页](#登录页)的 Restore from a backup，同一个流程）。代码在 `windows/backup.rs`，
   文案和确认对话框的内容在 `catmail_frontend::settings::backup`，设计见[备份与恢复](backup.md#前端)。一个窗口里同时只做一件，
   进行中两个按钮都变灰。选好文件后设置对话框就关掉：它盖在窗口的提示和确认对话框上面，
-  不关的话"已备份"看不全、"Restore this backup?"看不到；取消文件对话框则留着。
+  不关的话"已备份"看不全、"Restore this backup?"看不到；取消文件对话框则留着。Back up 先出选项对话框
+  （`backup::options_dialog`）：Include passwords 开关，打开后是两个密码框
+  （`catmail_frontend::settings::backup::new_passphrase` 判空和两次是否一致），Continue 之后才是保存对话框；
+  取消这个对话框什么都不写。开关是 `form::toggle`，和设置里的开关同一个。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
   对话框（见[登录页](#登录页)）。
@@ -637,7 +640,9 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
   （`set_account_password` / `set_identity_password(.., Verify::Login)`）：提交时转圈，服务器不收就留在对话框里
   说明原因，收了才存、才关。
 - 没有账户时，第一步下面多一个 Restore from a backup（`windows::backup::restore`）：打开对话框选文件，后台线程读
-  清单（`backup::inspect`，不是备份的文件这里就报错），确认对话框列出备份的日期和账户、会替换掉什么
+  清单（`backup::inspect`，不是备份的文件这里就报错；加密的文件先用单行的密码对话框 `form::ask_name` 问口令，
+  对话框开着试，口令不对就留着说明，试对了把口令和清单交回流程，关掉对话框等于放弃），确认对话框列出备份的
+  日期和账户、会替换掉什么、密码随不随备份来
   （`catmail_frontend::settings::backup::restore`，本机有没有账户文案不同），确认后 `MailClient::stage_restore` 暂存、
   停掉设置的写入（`shell::stop_saving_settings`）、把备份里的设置写回配置目录，然后重启
   （`shell::restart_restored`，见[备份与恢复](backup.md#前端)）。设置写不回去时先用对话框说明哪一半恢复了、

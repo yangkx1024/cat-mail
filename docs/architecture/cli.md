@@ -171,8 +171,8 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
 
 ## 备份与恢复
 
-`catmail backup FILE`、`catmail restore FILE [--replace]`、`catmail restore --check FILE`，设计和文件格式见
-[备份与恢复](backup.md)。
+`catmail backup FILE [--passwords]`、`catmail restore FILE [--replace]`、`catmail restore --check FILE`，设计和
+文件格式见[备份与恢复](backup.md)。
 
 - `backup` 在引擎里做（`MailClient::back_up`），照[写文件](#写文件)的约定不覆盖已有文件；`FILE` 是目录时写成其中的
   `catmail-<日期>.catmailbackup`。配置目录（`--config-dir` 或平台默认）里的设置、主题、MCP 令牌跟着进备份。
@@ -181,8 +181,14 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
   把设置写回配置目录。库损坏、或 schema 比程序新时照样能恢复。
 - `--check` 读完整个文件并校验（和恢复走同一条路，暂存在临时目录里），不改任何东西：在 `main` 里先于数据目录和
   日志文件处理，全新的机器上跑完不留下数据目录。
-- 输出说明扣下了几封待发的邮件、备份里缺几个文件；`--json` 是 `{file, backup}` 和
-  `{backup, withheld, missing_files, settings_restored}`，`backup` 是清单（账户只有地址和登录方式）。
+- `backup --passwords` 把密码带进备份，整个文件用口令加密：终端上问两遍（两遍不一样就失败），否则
+  `--passphrase-stdin` 读 stdin 的一行，和 `--password-stdin` 一样去掉行尾；空口令拒绝。`restore` 和
+  `restore --check` 遇到加密的文件（`backup::is_encrypted`）先要口令，在读清单之前：终端上问一次，否则
+  `--passphrase-stdin`；口令不对（`Error::WrongPassphrase`）直接失败，什么都没问、什么都没改。`--passphrase-stdin`
+  占了 stdin，所以这时替换已有账户要带 `--replace`。
+- 输出说明扣下了几封待发的邮件、备份里缺几个文件、带来几条密码；`--json` 是 `{file, backup}` 和
+  `{backup, withheld, missing_files, passwords, settings_restored}`，`backup` 是清单（账户只有地址和登录方式，
+  `passwords` 说带没带密码）。
 
 ## 写文件
 

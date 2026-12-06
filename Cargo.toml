@@ -134,7 +134,8 @@ image = { version = "0.25.10", default-features = false, features = ["ico"] }
 # Reads iTerm2 color schemes (XML property lists).
 quick-xml = "0.42.0"
 rcgen = "0.14"
-# Checks the signature of the Windows app's update feed (Ed25519): the ring rustls runs on.
+# Checks the signature of the Windows app's update feed (Ed25519), and encrypts a backup
+# with a passphrase (ChaCha20-Poly1305, HKDF, HMAC): the ring rustls runs on.
 ring = "0.17.14"
 # The Model Context Protocol (`catmail-mcp`): its tool macros and Streamable HTTP
 # service, without the client side, OAuth or reqwest.
@@ -148,6 +149,9 @@ rustls-platform-verifier = "0.7.1"
 rustix = { version = "1.1.5", features = ["process"] }
 # The JSON schemas of the MCP tools' input and output; the version rmcp uses.
 schemars = "1.2.3"
+# The key of a backup encrypted with a passphrase (the age format's scrypt recipient);
+# ring has no memory-hard KDF.
+scrypt = { version = "0.12.0", default-features = false }
 # Keeps passwords out of Debug output and zeroes them when dropped.
 secrecy = "0.10.3"
 serde = { version = "1", features = ["derive"] }
@@ -215,6 +219,13 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io", "
 # every link. Runs faster too: SQLite, HTML sanitizing, IMAP parsing.
 [profile.dev.package."*"]
 opt-level = 1
+
+# A backup's passphrase is stretched with 256 MB of scrypt on purpose: a second
+# optimized, most of a minute at opt-level 1, in every test that encrypts one.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
 
 # Thin LTO with one codegen unit, and stripped of symbols: a smaller binary. A panic's
 # backtrace then shows addresses only; the message and location are still logged.

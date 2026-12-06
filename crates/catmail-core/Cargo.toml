@@ -13,6 +13,7 @@ catmail-html.workspace = true
 catmail-proto.workspace = true
 # For `test-support`'s fakes of a provider's side of signing in.
 catmail-testkit = { workspace = true, optional = true }
+base64.workspace = true
 directories.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
@@ -20,6 +21,8 @@ hex.workspace = true
 jiff.workspace = true
 keyring.workspace = true
 mime_guess.workspace = true
+ring.workspace = true
+scrypt.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -40,7 +43,6 @@ test-support = ["dep:catmail-testkit"]
 rustix.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 catmail-core = { workspace = true, features = ["test-support"] }
 catmail-testkit.workspace = true
 mail-parser.workspace = true

@@ -1,5 +1,7 @@
 # Raw RFC 5322 fixtures: keep their CRLF line endings byte for byte.
 testenv/fixtures/*.eml -text
+# A file the age tool encrypted: a header of text lines, then ciphertext.
+*.age -text
 # Compared byte for byte with what the test generates (`include_str!`): LF everywhere,
 # also where Git checks text out with CRLF (Windows).
 *.snapshot.json text eol=lf

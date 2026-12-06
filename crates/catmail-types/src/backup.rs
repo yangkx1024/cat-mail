@@ -18,7 +18,8 @@ pub struct BackupManifest {
     /// catmail's is refused; an earlier one is migrated as it is restored.
     pub schema: u32,
     pub scope: BackupScope,
-    /// Whether the passwords are in it. Never a provider's sign-in.
+    /// Whether the passwords are in it, which the file is then encrypted for. Never a
+    /// provider's sign-in.
     #[serde(default)]
     pub passwords: bool,
     pub accounts: Vec<BackupAccount>,
@@ -71,4 +72,7 @@ pub struct Restored {
     pub withheld: u64,
     /// Files the backup's rows refer to that the file didn't hold.
     pub missing_blobs: u64,
+    /// Passwords the backup brought, put in this computer's keyring: accounts and
+    /// sending addresses that needn't be given theirs again.
+    pub passwords: u64,
 }

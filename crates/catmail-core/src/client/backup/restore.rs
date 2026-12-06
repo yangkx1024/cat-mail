@@ -4,22 +4,28 @@
 //! renames under the data directory's lock before the database is opened; each looks at
 //! what is there first, so one interrupted is finished by the next.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use catmail_store::{BlobStore, SecretUses, Store, private_file_options, schema_version_of};
 use catmail_types::{BackupManifest, Restored};
+use secrecy::SecretString;
+use secrecy::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use super::{DATABASE, Entry, damaged, manifest, not_a_backup, open, small, sync_dir};
+use super::{DATABASE, Entry, Opened, damaged, manifest, not_a_backup, open, small, sync_dir};
 use crate::engine::secrets::SecretStore;
 use crate::engine::storage::new_secret_key;
 use crate::{Config, Error, Result};
 
 /// Marks a staged restore as whole, and says what goes with the data it replaces.
 const READY: &str = "ready";
+/// The keyring entries made for a staged restore, written before the first of them is:
+/// they go with a restore given up on, as the files it read do.
+const MADE: &str = "made";
 const STAGED_BLOBS: &str = "blobs";
 
 /// The error an outbox entry held back by a restore shows.
@@ -56,50 +62,153 @@ impl StagedRestore {
     /// starts over on them after.
     pub fn write_config(&self, dir: &Path) -> Result<()> {
         for (name, contents) in &self.config {
-            let path = name
-                .split('/')
-                .fold(dir.to_path_buf(), |path, part| path.join(part));
-            let parent = path.parent().unwrap_or(dir);
-            fs::create_dir_all(parent)?;
-            let mut file = NamedTempFile::new_in(parent)?;
-            file.write_all(contents)?;
-            file.as_file().sync_all()?;
-            file.persist(&path).map_err(|e| e.error)?;
-            sync_dir(parent)?;
+            let mut parts: Vec<&str> = name.split('/').collect();
+            let file = parts.pop().unwrap_or_default();
+            let parent = parts
+                .iter()
+                .fold(dir.to_path_buf(), |dir, part| dir.join(part));
+            fs::create_dir_all(&parent)?;
+            write_whole(&parent, file, contents)?;
         }
         Ok(())
     }
 }
 
 /// Reads the whole of the backup `file` and checks it as restoring it would, changing
-/// nothing: the copy made for that is deleted again. Blocks.
-pub fn check(file: &Path) -> Result<Restored> {
+/// nothing: the copy made for that is deleted again, and no password is put in the
+/// keyring. An encrypted one takes its passphrase, as [`inspect`](super::inspect) does.
+/// Blocks.
+pub fn check(file: &Path, passphrase: Option<&SecretString>) -> Result<Restored> {
     let dir = tempfile::tempdir()?;
-    Ok(stage(file, &dir.path().join("restore"), None)?.restored)
+    let to = Staging {
+        dir: &dir.path().join("restore"),
+        local: None,
+        secrets: None,
+    };
+    Ok(stage(file, passphrase, to)?.restored)
 }
 
-/// Stages the backup `file` in `dir`, replacing what was staged there before. `local` is
-/// the keyring entries the database to be replaced names and where it sends their
-/// secrets, if it could be read. Blocks. On failure nothing is left in `dir`.
-pub(crate) fn stage(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRestore> {
-    remove_dir(dir)?;
+/// Where a backup is staged, and what of this computer's goes into that.
+pub(crate) struct Staging<'a> {
+    pub dir: &'a Path,
+    /// The keyring entries the database to be replaced names and where it sends their
+    /// secrets, if it could be read.
+    pub local: Option<SecretUses>,
+    /// The keyring, for the passwords the backup brings and those made for a restore
+    /// staged here before. `None` to only check the file.
+    pub secrets: Option<&'a dyn SecretStore>,
+}
+
+/// Stages the backup `file` (with the passphrase of an encrypted one) in `to.dir`,
+/// replacing what was staged there before. Blocks. On failure nothing is left there, nor
+/// in the keyring.
+pub(crate) fn stage(
+    file: &Path,
+    passphrase: Option<&SecretString>,
+    to: Staging<'_>,
+) -> Result<StagedRestore> {
+    let (dir, secrets) = (to.dir, to.secrets);
+    discard(dir, secrets)?;
     catmail_store::create_private_dir(dir)?;
-    let staged = read(file, dir, local);
+    let staged = read(file, passphrase, to);
     if staged.is_err()
-        && let Err(e) = remove_dir(dir)
+        && let Err(e) = discard(dir, secrets)
     {
         tracing::warn!(error = %e, "couldn't delete what was read of the backup");
     }
     staged
 }
 
-fn read(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRestore> {
+/// Deletes a staged restore that won't be swapped in: its files, and the keyring entries
+/// made for the passwords it brought.
+fn discard(dir: &Path, secrets: Option<&dyn SecretStore>) -> io::Result<()> {
+    if let Some(secrets) = secrets
+        && let Ok(made) = fs::read(dir.join(MADE))
+    {
+        // Written whole before any of them was made.
+        let made: Vec<String> = serde_json::from_slice(&made).unwrap_or_default();
+        for key in made {
+            if let Err(e) = secrets.delete(&key) {
+                tracing::warn!(error = %e, "failed to delete a password a restore given up on brought");
+            }
+        }
+    }
+    remove_dir(dir)
+}
+
+/// The passwords an encrypted backup carries, by the names its rows have for their
+/// keyring entries.
+type Passwords = HashMap<String, SecretString>;
+
+fn passwords(json: Zeroizing<Vec<u8>>) -> Result<Passwords> {
+    let map: HashMap<String, String> = serde_json::from_slice(&json)
+        .map_err(|_| Error::Backup("the backup is damaged: its passwords can't be read".into()))?;
+    Ok(map
+        .into_iter()
+        .map(|(key, password)| (key, password.into()))
+        .collect())
+}
+
+/// Puts the passwords the backup carries for its rows in the keyring, each in a new
+/// entry: none that a row of this computer names, whose password it may no longer be.
+/// Returns the entries' new names by the ones the backup's rows have, for the rows to
+/// take ([`Db::rekey_secrets`](catmail_store::Db::rekey_secrets)). Secret first, row
+/// second, as for a new account. Without a keyring (a check) none is made.
+fn bring(
+    passwords: &Passwords,
+    store: &Store,
+    dir: &Path,
+    secrets: Option<&dyn SecretStore>,
+) -> Result<HashMap<String, String>> {
+    if passwords.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let uses = store.read(|db| db.secret_uses())?;
+    let brought: HashMap<String, String> = passwords
+        .keys()
+        .filter_map(|key| {
+            let (kind, email) = uses.password_of(key)?;
+            Some((key.clone(), new_secret_key(kind, email)))
+        })
+        .collect();
+    if let Some(secrets) = secrets.filter(|_| !brought.is_empty()) {
+        // Their names first, on disk: whatever happens next, a restore that isn't
+        // swapped in leaves none of them behind.
+        let made: Vec<&String> = brought.values().collect();
+        let made = serde_json::to_vec(&made).map_err(io::Error::other)?;
+        write_whole(dir, MADE, &made)?;
+        for (key, new) in &brought {
+            secrets.set(new, &passwords[key])?;
+        }
+    }
+    Ok(brought)
+}
+
+/// Writes the small file `name` in `dir`, whole or not at all, and to the disk.
+fn write_whole(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(contents)?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(name)).map_err(|e| e.error)?;
+    sync_dir(dir)
+}
+
+fn read(file: &Path, passphrase: Option<&SecretString>, to: Staging<'_>) -> Result<StagedRestore> {
+    let Staging {
+        dir,
+        local,
+        secrets,
+    } = to;
     let database = dir.join(DATABASE);
     let blobs = BlobStore::open(dir.join(STAGED_BLOBS))?;
-    let mut archive = open(file)?;
+    let Opened {
+        mut archive,
+        encrypted,
+    } = open(file, passphrase)?;
     let mut found: Option<BackupManifest> = None;
     let mut has_database = false;
     let mut config = Vec::new();
+    let mut carried = Passwords::new();
     for entry in archive.entries().map_err(damaged)? {
         let mut entry = entry.map_err(damaged)?;
         if found.is_none() {
@@ -111,6 +220,12 @@ fn read(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRest
         }
         match Entry::named(&entry.path_bytes()) {
             Some(Entry::Manifest) | None => {}
+            // Only out of a file sealed with the passphrase: whoever wrote them knew it.
+            // In any other they aren't catmail's doing, and are left alone.
+            Some(Entry::Secrets) if encrypted => {
+                carried = passwords(Zeroizing::new(small(&mut entry)?))?;
+            }
+            Some(Entry::Secrets) => {}
             Some(Entry::Database) => {
                 // Never over one already read: `create_new`.
                 let mut options = private_file_options();
@@ -141,9 +256,11 @@ fn read(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRest
         }
     }
     // To the end of the compressed stream, which is where its checksum is: the entries
-    // end before it.
+    // end before it. Then to the end of the file: a sealed one says there that nothing
+    // was cut off.
     let mut rest = archive.into_inner();
     io::copy(&mut rest, &mut io::sink()).map_err(damaged)?;
+    io::copy(&mut rest.into_inner(), &mut io::sink()).map_err(damaged)?;
     let manifest = found.ok_or_else(not_a_backup)?;
     if !has_database {
         return Err(Error::Backup(
@@ -169,16 +286,20 @@ fn read(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRest
     // A keyring entry is kept only for the logins this computer stored it for: the
     // file names the entries and the servers both, and isn't to be believed on where a
     // secret kept here goes.
-    let (renamed, changed) = store.write(|db| db.unbind_secrets(local.as_ref(), new_secret_key))?;
-    if changed > 0 {
+    // Except where the backup brought the password: that one goes where the backup
+    // says, in an entry of its own.
+    let brought = bring(&carried, &store, dir, secrets)?;
+    drop(carried);
+    let rekeyed = store.write(|db| db.rekey_secrets(local.as_ref(), &brought, new_secret_key))?;
+    if rekeyed.changed > 0 {
         tracing::warn!(
-            changed,
+            changed = rekeyed.changed,
             "the backup sends logins kept on this computer elsewhere than they were stored \
              for; they are asked for again"
         );
-    } else if renamed > 0 {
+    } else if rekeyed.unbound > 0 {
         tracing::info!(
-            renamed,
+            renamed = rekeyed.unbound,
             "logins not kept on this computer are asked for again"
         );
     }
@@ -203,16 +324,13 @@ fn read(file: &Path, dir: &Path, local: Option<SecretUses>) -> Result<StagedRest
         .collect();
     forget.sort();
     let ready = serde_json::to_vec(&Ready { forget }).map_err(io::Error::other)?;
-    let mut marker = NamedTempFile::new_in(dir)?;
-    marker.write_all(&ready)?;
-    marker.as_file().sync_all()?;
-    marker.persist(dir.join(READY)).map_err(|e| e.error)?;
-    sync_dir(dir)?;
+    write_whole(dir, READY, &ready)?;
     Ok(StagedRestore {
         restored: Restored {
             manifest,
             withheld: withheld as u64,
             missing_blobs: missing as u64,
+            passwords: rekeyed.brought as u64,
         },
         config,
     })
@@ -265,7 +383,8 @@ fn remove_file(file: &Path) -> io::Result<()> {
 
 /// Puts a staged restore in the live files' place, if one is ready: the database, the
 /// blobs. Returns whether it did. For under the data directory's lock, before the
-/// database is opened. A restore staged and given up on (no marker) is deleted.
+/// database is opened. A restore staged and given up on (no marker) is deleted, with the
+/// passwords it brought.
 ///
 /// Each step looks at what is there, so that after a crash the next call goes on where
 /// this one stopped; nothing is written down of how far it got.
@@ -275,7 +394,7 @@ pub(crate) fn swap_in(config: &Config, secrets: &dyn SecretStore) -> Result<bool
     let ready = match fs::read(dir.join(READY)) {
         Ok(ready) => ready,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            remove_dir(&dir)?;
+            discard(&dir, Some(secrets))?;
             return Ok(false);
         }
         Err(e) => return Err(e.into()),
@@ -482,5 +601,40 @@ mod tests {
         assert_eq!(dir.read("catmail.db").as_deref(), Some("old"));
         assert_eq!(dir.read("blobs/aa/old").as_deref(), Some("old blob"));
         assert!(dir.secrets.get("account:gone").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_passwords_a_restore_brought_go_with_it_when_it_is_given_up_on() {
+        let dir = staged();
+        let made = ["account:brought", "identity:brought"];
+        write(
+            &dir.path("restore/made"),
+            &serde_json::to_string(&made).unwrap(),
+        );
+        for key in made {
+            dir.secrets.set(key, &"from the backup".into()).unwrap();
+        }
+        // Swapped in, they are the restored accounts'.
+        assert!(swap_in(&dir.config, &dir.secrets).unwrap());
+        dir.assert_swapped();
+        for key in made {
+            assert!(dir.secrets.get(key).unwrap().is_some(), "{key}");
+        }
+
+        // Given up on, they are no one's.
+        let dir = staged();
+        write(
+            &dir.path("restore/made"),
+            &serde_json::to_string(&made).unwrap(),
+        );
+        for key in made {
+            dir.secrets.set(key, &"from the backup".into()).unwrap();
+        }
+        fs::remove_file(dir.path("restore/ready")).unwrap();
+        assert!(!swap_in(&dir.config, &dir.secrets).unwrap());
+        for key in made {
+            assert!(dir.secrets.get(key).unwrap().is_none(), "{key}");
+        }
+        assert!(dir.secrets.get("account:kept").unwrap().is_some());
     }
 }

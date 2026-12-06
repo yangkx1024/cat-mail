@@ -19,7 +19,10 @@ and the mail servers of the accounts you add, and to an AI agent only if you con
   configuration folders on your device ([where they are](/guides/data-locations/)).
 - **Passwords and sign-in tokens** are in your system's keyring (Keychain on macOS, a Secret
   Service provider such as GNOME Keyring on Linux, Credential Manager on Windows), never in the
-  database. Access tokens, which expire within about an hour, are only kept in memory.
+  database. A password is written anywhere else only if you choose to include passwords in a
+  [backup file](/guides/backup/) you make, which is then encrypted with a passphrase of yours;
+  sign-in tokens are never in a backup. Access tokens, which expire within about an hour, are only
+  kept in memory.
 - **The log** (`logs/catmail.log` in the data folder) records what the app does to help find
   problems: when it connects, the servers' names, how long things take, and errors. Each time it
   starts, it notes the app's version and your system: its name and version, kernel, desktop,

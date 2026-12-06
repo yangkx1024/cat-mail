@@ -7,7 +7,7 @@ use std::rc::Rc;
 use catmail_frontend::confirm::Confirm;
 use catmail_frontend::login::Submission;
 use futures_util::future::LocalBoxFuture;
-use nsh_base::{alert_dialog, button, dialog, theme};
+use nsh_base::{SwitchElement, alert_dialog, button, dialog, switch, theme};
 use nsh_core::ModalAnimation;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
@@ -45,6 +45,35 @@ pub fn keys_without_dialog(w: Window, bind: impl Fn() + 'static) {
             untracked(&bind);
         }
     });
+}
+
+/// The switch every setting that is on or off has.
+pub fn switch_(
+    checked: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> SwitchElement {
+    switch()
+        .checked(checked)
+        .on_change(move |on: &bool| change(*on))
+        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
+        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
+}
+
+/// A [`switch_`] with what it turns on beside it.
+pub fn toggle(
+    label: impl Label,
+    checked: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> SwitchElement {
+    switch_(checked, change)
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            text(label.into_label())
+                .text_sm()
+                .text_color(move || theme().foreground),
+        )
 }
 
 /// A dialog `width` points wide over the window, dimming it; `cancel` is what Escape

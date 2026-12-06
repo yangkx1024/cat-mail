@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use catmail_core::backup::{BackupOptions, inspect};
+use catmail_core::backup::{BackupOptions, inspect, is_encrypted};
 use nsh_testing::{DialogAnswer, Headless};
 
 use super::{TestMail, WAIT, open_app_on, open_client};
@@ -12,6 +12,11 @@ use crate::shell;
 
 /// A backup of [`TestMail::start`]'s account in `dir`, carrying a settings file.
 fn backup_in(dir: &std::path::Path) -> std::path::PathBuf {
+    backup_with(dir, None)
+}
+
+/// [`backup_in`], with the account's password in it if it has a passphrase.
+fn backup_with(dir: &std::path::Path, passphrase: Option<&str>) -> std::path::PathBuf {
     let file = dir.join("mail.catmailbackup");
     let config = dir.join("made-with");
     std::fs::create_dir(&config).unwrap();
@@ -20,6 +25,7 @@ fn backup_in(dir: &std::path::Path) -> std::path::PathBuf {
     let options = BackupOptions {
         config_dir: Some(config),
         replace: false,
+        passphrase: passphrase.map(Into::into),
     };
     pollster::block_on(mail.client.back_up(&file, options)).unwrap();
     file
@@ -54,10 +60,11 @@ fn backs_up_from_the_settings() {
 
     app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
+    app.press("Continue").unwrap();
     // By its name: the path isn't always where the file is (a Flatpak's portal).
     app.wait_for_within("Backed up to “mail.catmailbackup”", WAIT)
         .unwrap();
-    let manifest = inspect(&file).unwrap();
+    let manifest = inspect(&file, None).unwrap();
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
     assert!(!manifest.passwords);
     // The settings went once the file was picked: they cover what the window says.
@@ -68,6 +75,7 @@ fn backs_up_from_the_settings() {
     app.on_pick_save_path(None).unwrap();
     app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
+    app.press("Continue").unwrap();
     app.on_pick_paths(Vec::new()).unwrap();
     app.press("Restore").unwrap();
     // One that is no backup is said to be none, before anything is asked.
@@ -244,5 +252,111 @@ fn a_restore_agreed_to_goes_on_when_its_window_is_closed() {
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
+    restored_in(mail.dir.path());
+}
+
+#[test]
+fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sealed.catmailbackup");
+    app.on_pick_save_path(Some(file.clone())).unwrap();
+
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    // Before any file is asked for; the passphrase only once the passwords go along.
+    app.wait_for_within("Include passwords", WAIT).unwrap();
+    assert!(!app.screen().shows("Passphrase again"));
+    app.press("Include passwords").unwrap();
+    // A slip in one of the two is caught here.
+    app.type_text("label:Passphrase", "correct horse").unwrap();
+    app.type_text("label:Passphrase again", "correct hrose")
+        .unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("The two passphrases differ", WAIT)
+        .unwrap();
+    assert!(!file.exists());
+    app.clear("label:Passphrase again").unwrap();
+    app.type_text("label:Passphrase again", "correct horse")
+        .unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Backed up to “sealed.catmailbackup”", WAIT)
+        .unwrap();
+
+    assert!(is_encrypted(&file).unwrap());
+    let passphrase = "correct horse".into();
+    let manifest = inspect(&file, Some(&passphrase)).unwrap();
+    assert!(manifest.passwords);
+    assert_eq!(manifest.accounts[0].email, "alice@example.com");
+
+    // Given up on at the question: nothing written, and the buttons work again.
+    let other = dir.path().join("other.catmailbackup");
+    app.on_pick_save_path(Some(other.clone())).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.wait_for_within("Include passwords", WAIT).unwrap();
+    app.press("Cancel").unwrap();
+    assert!(!app.screen().shows("Include passwords"));
+    assert!(!other.exists());
+    // Asked anew each time, and without them unless told.
+    app.press("Back up").unwrap();
+    app.wait_for_within("Include passwords", WAIT).unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Backed up to “other.catmailbackup”", WAIT)
+        .unwrap();
+    assert!(!is_encrypted(&other).unwrap());
+}
+
+#[test]
+fn restores_an_encrypted_backup_once_given_its_passphrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_with(dir.path(), Some("correct horse"));
+
+    let mail = TestMail::without_account();
+    let (mut desktop, _main) = mail.open_window();
+    *shell::lock(&shell::TEST_CONFIG_DIR) = Some(dir.path().join("config"));
+    let app = &mut desktop.app;
+    app.on_pick_paths(vec![file]).unwrap();
+    app.answer_dialogs_myself();
+
+    // Given up on at the passphrase: nothing is asked, and the page is as it was.
+    app.wait_for_within("Restore from a backup", WAIT).unwrap();
+    app.press("Restore from a backup").unwrap();
+    app.wait_for_within("Passphrase of the backup", WAIT)
+        .unwrap();
+    app.press("Cancel").unwrap();
+    assert!(!app.screen().shows("Passphrase of the backup"));
+    assert!(app.pending_dialog().is_none());
+
+    // Another than its own is said to be, with the dialog left open to try again.
+    app.press("Restore from a backup").unwrap();
+    app.wait_for_within("Passphrase of the backup", WAIT)
+        .unwrap();
+    app.type_text("label:Passphrase of the backup", "correct hrose")
+        .unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within(
+        "Couldn't open the backup: the passphrase isn't the one the backup was made with",
+        WAIT,
+    )
+    .unwrap();
+    app.clear("label:Passphrase of the backup").unwrap();
+    app.type_text("label:Passphrase of the backup", "correct horse")
+        .unwrap();
+    app.press("Continue").unwrap();
+    let question = asked(app);
+    assert!(question.contains("alice@example.com"), "{question}");
+    assert!(
+        question.contains("The passwords are in the backup and come along"),
+        "{question}"
+    );
+    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
+        .unwrap();
+    desktop.wait_quit();
+    assert!(shell::RESTARTED.load(Ordering::SeqCst));
+    drop(desktop);
+
     restored_in(mail.dir.path());
 }
