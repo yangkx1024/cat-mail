@@ -343,6 +343,8 @@ pub struct NameRequest {
     pub failure_key: &'static str,
     /// Whether no name will do: an address goes alone without one, a folder can't.
     pub may_be_empty: bool,
+    /// Whether what is typed is hidden: the line asked for is a password.
+    pub masked: bool,
     /// The change, given the name as typed.
     pub request: Rc<dyn Fn(String) -> LocalBoxFuture<'static, catmail_core::Result<()>>>,
 }
@@ -408,6 +410,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
                     .default_value(request.name.clone())
                     .placeholder(move || placeholder_key.map(i18n::t).unwrap_or_default())
                     .selected_range((0, length))
+                    .masked(request.masked)
                     .auto_focus(true)
                     .on_change(move |name: &str| value.set(name.to_owned()))
                     .on_submit(move |_: &str| on_enter()),

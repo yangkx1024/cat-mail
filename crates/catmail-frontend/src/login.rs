@@ -3,7 +3,10 @@
 //! submit the same way. The sign-in page first asks how to sign in: with a provider in
 //! the browser (OAuth, docs/architecture/oauth.md), or with a password in that form.
 
-use catmail_core::{NewAccount, NewIdentity, OAuthProvider, SecretString, Security, ServerConfig};
+use catmail_core::{
+    Account, AccountAuth, AccountId, Identity, IdentityId, MailClient, NewAccount, NewIdentity,
+    OAuthProvider, SecretString, Security, ServerConfig, Verify,
+};
 
 use crate::i18n::Text;
 
@@ -376,6 +379,70 @@ pub fn in_browser(provider: OAuthProvider) -> Text {
 /// The dialog that signs an account in again.
 pub fn sign_in_again_title(email: &str) -> Text {
     Text::key("login.sign_in_again_title").arg("email", email)
+}
+
+/// Whose password is given again: the server rejects the one stored, none is (the data
+/// came from another machine), or the user changed it at the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordOf {
+    /// The account's, which its own address sends with too.
+    Account(AccountId),
+    /// An address of the account that sends with a login of its own.
+    Identity(AccountId, IdentityId),
+}
+
+impl PasswordOf {
+    /// The account's, if it signs in with one: not with a provider.
+    pub fn of_account(account: &Account) -> Option<Self> {
+        (account.auth == AccountAuth::Password).then_some(Self::Account(account.id))
+    }
+
+    /// The address's own, if it has one: not one that logs in as its account does.
+    pub fn of_identity(identity: &Identity) -> Option<Self> {
+        let own = Self::Identity(identity.account_id, identity.id);
+        identity.own_login.then_some(own)
+    }
+
+    pub fn account(self) -> AccountId {
+        match self {
+            Self::Account(account) | Self::Identity(account, _) => account,
+        }
+    }
+
+    /// The address it is the password of, when its account (with these addresses) still
+    /// has one to give.
+    pub fn email<'a>(self, account: &'a Account, identities: &'a [Identity]) -> Option<&'a str> {
+        match self {
+            Self::Account(_) => Self::of_account(account).map(|_| &*account.email),
+            Self::Identity(_, id) => {
+                let identity = identities.iter().find(|i| i.id == id)?;
+                Self::of_identity(identity).map(|_| &*identity.email)
+            }
+        }
+    }
+
+    /// Stores `password` as it, once the server takes the login with it.
+    pub async fn set(
+        self,
+        client: &MailClient,
+        password: SecretString,
+    ) -> catmail_core::Result<()> {
+        match self {
+            Self::Account(account) => {
+                let set = client.set_account_password(account, password, Verify::Login);
+                set.await
+            }
+            Self::Identity(_, identity) => {
+                let set = client.set_identity_password(identity, password, Verify::Login);
+                set.await
+            }
+        }
+    }
+}
+
+/// The dialog that takes a password again.
+pub fn password_title(email: &str) -> Text {
+    Text::key("login.password_title").arg("email", email)
 }
 
 #[cfg(test)]

@@ -293,6 +293,16 @@ token，看 `accounts.auth`（`password`，或服务商 `microsoft` | `google`�
 - 改写：OAuth 账户的 refresh token 被服务商换掉（Microsoft 每次刷新都换）或用户重新登录时，原地改写条目
   （`Storage::set_secret`）。access token 不进 keyring，只在内存里（见 [OAuth 登录](oauth.md#凭据与存储)）。
   删除账户时拿着它的 token 缓存的锁删条目，刷新不会在删除之后把条目写回来。
+- 重新输入密码（`MailClient::set_account_password` / `set_identity_password`）：密码在服务商那里改了，或条目
+  不在了（数据搬到另一台机器，见[备份与恢复](backup.md#凭据)）。`Verify::Login` 先用新密码登录（账户只登 IMAP：
+  配置没变，SMTP 不通不该拦着收信；身份登它的 SMTP），成功才原地改写条目，键不变，行不动。账户和身份
+  的写入是同一套（`Storage::replace_secret`）：写完再读一次行，行不再指着这个键（刚被删掉）就把条目删回去。
+  不拿 token 缓存的锁：那把锁防的是刷新在删除之后把 refresh token 写回来，密码账户没有刷新，写的人自己善后
+  就够了，锁只管 OAuth。之后清掉"登录被拒"的状态、把等着的发信提前、叫醒
+  后台同步（`Engine::signed_in_again` / `identity_signed_in_again`）。OAuth 账户和用账户登录的身份没有自己的
+  密码，是 `InvalidInput`。
+- 读不到：行在、条目不在时是 `Error::NoPassword`（`ErrorKind::Auth`），和服务器拒绝密码一样算
+  `login_rejected()`：后台同步等着不重试，前端给出"输入密码"。
 
 任何能看到这一行的人也一定能看到它的密钥，所以并发删除不会留下孤立凭据。唯一的残留窗口是进程恰好
 在"写密钥"与"插入行"之间崩溃，只会留下一条无害的孤立条目。

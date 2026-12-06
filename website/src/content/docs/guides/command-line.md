@@ -24,13 +24,15 @@ catmail account list
 With a password, `account add` asks for it, or reads it from the first line of standard input with
 `--password-stdin`. The servers use TLS on ports 993 and 465 unless you say otherwise
 (`--imap-security`, `--smtp-security`, `--imap-port`, `--smtp-port`). The account is saved only once
-the servers accept the login.
+the servers accept the login. After you change the password at your provider,
+`catmail account password <account>` takes the new one.
 
 `--oauth google` or `--oauth microsoft` signs in in the browser. On a machine without one, open the
 address it prints on any device, then paste back the address the browser ends up on. When a sign-in
 expires, `catmail account reauth <account>` signs in again.
 
-`catmail identity add` adds another address to send as; `catmail identity --help` lists the rest.
+`catmail identity add` adds another address to send as, and `catmail identity password <id>` gives
+it a new password or API key; `catmail identity --help` lists the rest.
 
 ## Sync and read
 

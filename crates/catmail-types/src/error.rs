@@ -8,7 +8,8 @@ pub enum ErrorKind {
     /// The server couldn't be reached, or the connection broke. Trying again later may
     /// work.
     Network,
-    /// The server rejected the login: the password needs fixing.
+    /// The server rejected the login, or there is no password to log in with: the
+    /// password needs fixing.
     Auth,
     /// The account signs in with OAuth, and its sign-in ran out or was taken back
     /// (revoked, a changed password, a policy that wants another factor): only signing

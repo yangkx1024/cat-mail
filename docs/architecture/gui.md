@@ -73,7 +73,7 @@ src/
     composer/      写信窗口：mod.rs 状态、保存发送关闭、附件、发件人、格式与图片；rich.rs 正文的编辑器；
                    quote.rs 引文；view.rs 窗口
     settings/      设置对话框：mod.rs 设置的跟随、对话框和 General；appearance.rs、accounts.rs、reading.rs、agents.rs、about.rs 各一节
-    login.rs       登录页（先选 Google、Microsoft 或密码）、发件身份的表单和重新登录的对话框
+    login.rs       登录页（先选 Google、Microsoft 或密码）、发件身份的表单、重新登录的对话框，重新输入密码的入口
   system/          窗口之外、跟着引擎的部分，有没有窗口都在
     tray/          托盘：mod.rs 在应用的根里计数、设 nsh 的托盘（何时数、图标和文字由 frontend 定），linux.rs 跟着
                    portal 的亮暗
@@ -604,6 +604,8 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
+  密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
+  对话框（见[登录页](#登录页)）。
   确认文案在 `catmail_frontend::settings::accounts`。
 - **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
   （`catmail_core::commit`，开发构建不问 git，只显示版本）、网站和仓库地址（`Cargo.toml` 的 `homepage` 和
@@ -616,13 +618,22 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 各一个按钮（Sign in with Google / Microsoft，在浏览器里登录，见 [OAuth](oauth.md#gui)），和 Sign in with
 password；一个服务商都没有时直接是密码表单。内容在窗口里居中，左上角的返回图标回到上一步，第一步从设置打开时
 回到邮箱（没有账户时没有）。密码表单调用 `MailClient::add_account(.., Verify::Login)`。之后由后台同步做首次同步；密码或服务器填错不会留下账户行或孤立的密钥环条目。账户的登录失效时，侧栏底部
-多一个 Sign in again，在对话框里重新登录。
+多一个 Sign in again，在对话框里重新登录；密码被服务器拒绝（或密钥环里没有密码）时是 Enter password。
 
+- 重新输入密码（`login::enter_password`）用的是 `form.rs` 那个只要一行字的对话框，`NameRequest::masked` 把输入
+  遮住：标题 "Password for <地址>"，Cancel / Save。从两处打开：侧栏底部连接说明旁的 Enter password，和
+  Settings › Accounts 的钥匙按钮。是谁的密码由 `catmail_frontend::login::PasswordOf` 说：账户的，或有自己登录的
+  发件身份的；谁有密码可给只在它的 `of_account` / `of_identity` 里判断（密码账户、`Identity::own_login`），设置里
+  的按钮和 `connection_note` 都问它。侧栏的按钮来自 `connection_note` 的 `Remedy::Password`：同步的登录被拒
+  （`kind == Auth`）且是密码账户时是账户的；发信被拒时看是哪个地址，它有自己的登录就是它的，否则是账户的。
+  OAuth 账户的 `Auth`（服务器不收 token）没有按钮，那不是密码能解决的。Save 调 `PasswordOf::set`
+  （`set_account_password` / `set_identity_password(.., Verify::Login)`）：提交时转圈，服务器不收就留在对话框里
+  说明原因，收了才存、才关。
 - 进行中不能取消：`add_account` 一旦开始就会写入，此时离开也撤销不了。
 - 字段怎么读、端口的默认值（与 CLI 相同）、提交的状态和登录页的步骤在 `catmail_frontend::login`
   （`AccountValues`、`IdentityValues`、`Submission`、`SignInPage`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。
-- 登录页和发件身份的表单共用字段；任一字段按 Enter 提交。对话框的外框、按钮和只要一个名字的对话框（文件夹的
-  名字、发件身份的名字）在 `form.rs`：提交时转圈，失败留在对话框里说明原因，存好才关。
+- 登录页和发件身份的表单共用字段；任一字段按 Enter 提交。对话框的外框、按钮和只要一行字的对话框（文件夹的
+  名字、发件身份的名字、重新输入的密码）在 `form.rs`：提交时转圈，失败留在对话框里说明原因，存好才关。
 
 ## 窗口里的通知
 

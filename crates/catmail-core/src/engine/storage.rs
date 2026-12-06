@@ -184,9 +184,31 @@ impl Storage {
     }
 
     /// Replaces what the keyring entry `key`, which a row names already, holds: a
-    /// refresh token the provider replaced, or one from signing in again.
+    /// refresh token the provider replaced, or one from signing in again. The caller
+    /// keeps a removal of the row from deleting the entry first (the account's token
+    /// slot); [`replace_secret`](Self::replace_secret) where nothing does.
     pub fn set_secret(&self, key: &str, secret: &SecretString) -> Result<()> {
         self.0.secrets.set(key, secret)
+    }
+
+    /// [`set_secret`](Self::set_secret) for a row that may be removed meanwhile (a
+    /// password given again, an account's or an identity's); `named` reads the key the
+    /// row names now. A removal deletes the row, then the entry: one
+    /// that deleted the entry before this wrote it had deleted the row already, so
+    /// nothing names what was just written, and it is deleted again. Whether the row
+    /// still has it.
+    pub fn replace_secret(
+        &self,
+        key: &str,
+        secret: &SecretString,
+        named: impl FnOnce(&Db<'_>) -> catmail_store::Result<Option<String>>,
+    ) -> Result<bool> {
+        self.set_secret(key, secret)?;
+        let kept = self.read(named)?.as_deref() == Some(key);
+        if !kept {
+            self.forget_secret(key);
+        }
+        Ok(kept)
     }
 
     /// Deletes the keyring entry of a row already deleted: left behind, it would only be

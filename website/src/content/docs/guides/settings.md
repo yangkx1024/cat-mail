@@ -27,6 +27,9 @@ Choose **System**, **Light** or **Dark**, and a theme for each. See [Themes](/gu
 - **Add account** opens the same sign-in as the first time you opened catmail.
 - **Remove account** deletes the account's mail, drafts and outbox from this computer, and its
   password or sign-in from the keyring. Nothing changes on the server.
+- **Change password** (the key button) takes a new password for an account that signs in with
+  one, or for a sending address with a login of its own, after you change it at your provider.
+  It is saved once the server accepts it.
 - **Add sending address** lets an account send as another address, through that address's
   own SMTP server. **Make default** picks the address new messages are from. Removing an
   address sends its drafts from the default address instead.

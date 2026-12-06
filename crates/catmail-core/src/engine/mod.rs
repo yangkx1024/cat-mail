@@ -400,6 +400,26 @@ impl Engine {
         Ok(())
     }
 
+    /// The user gave `identity`, which sends with a login of its own, another password:
+    /// what was found of that login being turned down is forgotten, and what the outbox
+    /// put off for it comes due and is looked at at once.
+    pub async fn identity_signed_in_again(
+        &self,
+        account: AccountId,
+        identity: IdentityId,
+    ) -> Result<()> {
+        let now = now();
+        self.write(move |db| db.outbox().bring_forward_identity(identity, now))
+            .await?;
+        if let Some(state) = self.existing(account)
+            && lock(&state.status).forget_rejected_send(identity)
+        {
+            self.emit(Event::AccountStatusChanged { account });
+        }
+        self.kick_outbox();
+        Ok(())
+    }
+
     /// Waits for any other sync of `account` to finish.
     pub async fn sync_permit(&self, account: AccountId) -> Permit {
         self.permit(account, |state| &state.sync).await

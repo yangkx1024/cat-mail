@@ -17,11 +17,11 @@ catmail account add --oauth google
 catmail account list
 ```
 
-パスワードで追加する場合、`account add` はパスワードの入力を求めます。`--password-stdin` を付けると標準入力の 1 行目から読み取ります。サーバーは特に指定しなければ TLS、ポート 993 と 465 を使います（`--imap-security`、`--smtp-security`、`--imap-port`、`--smtp-port` で変更できます）。サーバーがログインを受け付けてから、アカウントが保存されます。
+パスワードで追加する場合、`account add` はパスワードの入力を求めます。`--password-stdin` を付けると標準入力の 1 行目から読み取ります。サーバーは特に指定しなければ TLS、ポート 993 と 465 を使います（`--imap-security`、`--smtp-security`、`--imap-port`、`--smtp-port` で変更できます）。サーバーがログインを受け付けてから、アカウントが保存されます。プロバイダーでパスワードを変更したあとは、`catmail account password <アカウント>` で新しいパスワードを入力します。
 
 `--oauth google` または `--oauth microsoft` はブラウザでサインインします。ブラウザのないマシンでは、表示されたアドレスを任意の端末で開き、最後にブラウザが移動した先のアドレスを貼り付けます。サインインの期限が切れたら `catmail account reauth <アカウント>` で再サインインします。
 
-`catmail identity add` で送信アドレスを追加できます。そのほかの操作は `catmail identity --help` を参照してください。
+`catmail identity add` で送信アドレスを追加でき、`catmail identity password <id>` でそのパスワードや API キーを変更できます。そのほかの操作は `catmail identity --help` を参照してください。
 
 ## 同期と閲覧
 

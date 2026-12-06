@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use catmail_core::{Account, AccountId, Identity, IdentityId};
+use catmail_frontend::login::PasswordOf;
 use catmail_frontend::settings::accounts;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -107,6 +108,10 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                             Size::Row,
                             move || rename_identity(w, account_id, id),
                         ))
+                        // Its own login's, when it has one.
+                        .children(
+                            PasswordOf::of_identity(identity).map(|of| change_password(w, of)),
+                        )
                         // Filled for the default, which stays so until another is made it.
                         .child(icon_button(
                             move || if default { Icon::StarSolid } else { Icon::Star },
@@ -164,6 +169,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                             i18n::text(&accounts::signs_in(&account_for_signs_in))
                         })),
                 )
+                .children(PasswordOf::of_account(account).map(|of| change_password(w, of)))
                 // The confirmation says what goes, and that the server keeps it all.
                 .child(icon_button(
                     || Icon::Trash,
@@ -188,6 +194,18 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                 )),
         )
         .into_element()
+}
+
+/// Opens the dialog that takes the password again: changed at the provider, say.
+fn change_password(w: Window, of: PasswordOf) -> AnyElement {
+    icon_button(
+        || Icon::Key,
+        i18n::key("settings.accounts.change_password"),
+        || true,
+        Size::Row,
+        move || login::enter_password(w, of),
+    )
+    .into_element()
 }
 
 fn entry(w: Window, id: AccountId) -> Option<catmail_frontend::mailbox::AccountEntry> {
@@ -255,6 +273,7 @@ fn rename_identity(w: Window, account: AccountId, id: IdentityId) {
             ok_key: "common.save",
             failure_key: "error.change_name",
             may_be_empty: true,
+            masked: false,
             request: Rc::new(move |name| {
                 Box::pin(async move { client().set_identity_name(id, Some(&name)).await.map(drop) })
             }),

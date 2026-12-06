@@ -278,6 +278,45 @@ impl MailClient {
             .await
     }
 
+    /// Gives the account, which logs in with a password, its password again: the server
+    /// rejected the stored one (the user changed it at the provider), or the keyring has
+    /// none any more ([`Error::NoPassword`]: the data came from a backup). With
+    /// [`Verify::Login`] it first logs in to the IMAP server with it, storing nothing if
+    /// that fails; then the keyring entry is written over, and syncing and sending start
+    /// again at once, as after [`reauthorize`](Self::reauthorize). Identities with a
+    /// password of their own keep theirs
+    /// ([`set_identity_password`](Self::set_identity_password)). [`Error::InvalidInput`]
+    /// for an account that signs in with OAuth.
+    pub async fn set_account_password(
+        &self,
+        account: AccountId,
+        password: SecretString,
+        verify: Verify,
+    ) -> Result<()> {
+        accounts::check_password(&password)?;
+        let engine = self.engine()?;
+        let set = accounts::set_account_password(engine, account, password, verify);
+        self.shared.rt.run(set).await
+    }
+
+    /// Gives the identity its password again, as
+    /// [`set_account_password`](Self::set_account_password) does an account: with
+    /// [`Verify::Login`] it first logs in to the identity's SMTP server with it (a
+    /// failure comes wrapped in [`Error::OutgoingServer`]), and what the outbox put off
+    /// for the identity goes out at once. [`Error::InvalidInput`] for an identity that
+    /// logs in as its account does ([`Identity::own_login`]).
+    pub async fn set_identity_password(
+        &self,
+        id: IdentityId,
+        password: SecretString,
+        verify: Verify,
+    ) -> Result<()> {
+        accounts::check_password(&password)?;
+        let engine = self.engine()?;
+        let set = accounts::set_identity_password(engine, id, password, verify);
+        self.shared.rt.run(set).await
+    }
+
     /// The account's identities: the default first, then the others oldest first.
     pub async fn list_identities(&self, account: AccountId) -> Result<Vec<Identity>> {
         self.read(move |db| db.identities().list(account)).await

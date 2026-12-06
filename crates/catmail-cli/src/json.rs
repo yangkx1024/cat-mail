@@ -125,6 +125,9 @@ pub(crate) struct JsonIdentity {
     username: String,
     smtp: JsonServer,
     is_default: bool,
+    /// It logs in to its SMTP server with a password of its own (`identity password`),
+    /// not as the account does.
+    own_login: bool,
     /// Its server saves what it sends to Sent itself: no copy is saved.
     server_saves_sent: bool,
     /// `server_saves_sent` is guessed, not what the user said.
@@ -142,6 +145,7 @@ impl JsonIdentity {
             username: i.username.clone(),
             smtp: (&i.smtp).into(),
             is_default: i.is_default,
+            own_login: i.own_login,
             server_saves_sent: i.server_saves_sent(account),
             server_saves_sent_auto: i.saves_sent.is_none(),
             created_at: time(i.created_at),

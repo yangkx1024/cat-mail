@@ -243,6 +243,9 @@ pub struct Identity {
     pub smtp: ServerConfig,
     /// New messages are from it. Exactly one of an account's identities is.
     pub is_default: bool,
+    /// It logs in to its SMTP server with a password of its own; not the identity made
+    /// with the account, which logs in as the account does.
+    pub own_login: bool,
     /// Whether its SMTP server saves what it sends to the account's Sent itself, as the
     /// user said; `None` until they do, for a guess (see
     /// [`server_saves_sent`](Self::server_saves_sent)).
@@ -413,6 +416,7 @@ mod tests {
             username: username.into(),
             smtp: server(smtp_host),
             is_default: true,
+            own_login: false,
             saves_sent: None,
             created_at: 0,
         }

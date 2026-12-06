@@ -146,6 +146,7 @@
   "sidebar.collapse": "Collapse %{name}",
   "sidebar.expand": "Expand %{name}",
   "sidebar.sign_in_again": "Sign in again",
+  "sidebar.enter_password": "Enter password",
   "sidebar.rules_to_review": "Proposed rules to review: %{count}",
   "sidebar.all_mail_hidden": "Labels show as folders because All Mail is hidden from IMAP. Turn on “Show in IMAP” for it in Gmail’s settings.",
 
@@ -322,6 +323,7 @@
   "login.open_page_again": "Open the page again",
   "login.signing_in_servers": "Signing in to the mail servers…",
   "login.sign_in_again_title": "Sign in to %{email} again",
+  "login.password_title": "Password for %{email}",
   "login.email": "Email",
   "login.password": "Password",
   "login.name": "Name",
@@ -396,6 +398,7 @@
   "settings.accounts.add_address": "Add sending address",
   "settings.accounts.remove_account": "Remove account",
   "settings.accounts.remove_address": "Remove address",
+  "settings.accounts.change_password": "Change password",
   "settings.accounts.default": "Default",
   "settings.accounts.make_default": "Make default",
   "settings.accounts.server_saves_sent": "Server saves to Sent",

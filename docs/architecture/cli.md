@@ -30,7 +30,8 @@ types 加变体会编译失败）。
 
 - 每次输出是一个对象，带 `"schema_version": 1`。项目尚未发布，发布前调整结构保持版本 1；首次发布后，
   删除字段、改名或改变含义时加一，只增加字段不加。
-  只做改动、没有东西可交回的命令（`draft rm`、`identity default` / `name` / `rm` / `saves-sent`、
+  只做改动、没有东西可交回的命令（`draft rm`、`account password`、`identity default` / `name` / `password` /
+  `rm` / `saves-sent`、
   `mcp token rm`、`ops dismiss`）在 `--json` 下什么也不输出，做成没有看退出码。改了一个对象、手里有它新样子的
   照常输出它（`draft edit`、`draft detach` 输出改后的草稿）。
   列表放在对象的一个键下（`{"messages": [...]}`），以后可以并列加分页等信息。
@@ -53,7 +54,7 @@ types 加变体会编译失败）。
   移到 INBOX。`mv --from <标签>` 是从哪个标签移走（缺省是邮件的位置）。
 - `--json` 只增加字段：文件夹的 `kind`、`listed`，邮件的 `labels`（标签文件夹的 id，系统标签也在内），账户的
   `mode`（第一次同步之前为 `null`）、`gmail_server`、`all_mail_hidden`，`sync` 每个账户的 `all_mail_hidden`，身份的 `server_saves_sent`
-  与 `server_saves_sent_auto`（是不是猜的）。
+  与 `server_saves_sent_auto`（是不是猜的）、`own_login`（有没有自己的 SMTP 密码，`identity password` 只认这种）。
 
 ## 文件夹
 
@@ -129,6 +130,11 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
   是哪一个。`--no-verify` 换成 `Verify::Skip`，用于离线时或脚本里的本地测试服务器；这时密码错误要到第一次
   `sync` 或发信才发现。`account list` 的 SMTP 列和 `--json` 的 `smtp` 是默认身份的服务器；AUTH 列和 `--json` 的
   `auth` 是登录方式（`password`、`microsoft`、`google`）。
+- **重新输入密码**：`account password <账户> [--password-stdin] [--no-verify]` 给密码账户换上新密码
+  （`set_account_password`，见[存储 / 凭据](storage.md#凭据)）：在服务商那里改了密码，或密钥环里的条目不在了。
+  默认先用它登录 IMAP，被拒绝就不动原来的；`--no-verify` 直接存。OAuth 账户在问密码之前就报错，并指向
+  `account reauth`。`identity password <id>` 对有自己登录的发件身份做同样的事（登录它的 SMTP）；随账户建出的
+  身份用账户的密码，报错并指向 `account password`。成功时 `--json` 下不输出。
 - **OAuth 账户**：`account add --oauth microsoft|google [--email <地址>] [--no-verify]` 在浏览器里登录（见
   [OAuth 登录 / CLI](oauth.md#cli)），和密码、服务器参数、`--name` 互斥（服务器是服务商的预设，名字取服务商的，
   之后可用 `identity name` 改）。授权地址和提示都在 stderr，`--json` 的 stdout 照旧只有账户。

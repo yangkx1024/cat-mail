@@ -1,8 +1,10 @@
 //! `catmail identity`: other addresses an account sends as, each through an SMTP server
 //! of its own, and `--from`, which picks one for a message.
 
-use anyhow::{Context, Result};
-use catmail_core::{Account, AccountId, Draft, IdentityId, MailClient, NewIdentity, SecretString};
+use anyhow::{Context, Result, bail};
+use catmail_core::{
+    Account, AccountId, Draft, Identity, IdentityId, MailClient, NewIdentity, SecretString,
+};
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cmd::account::{Login, SmtpServer, read_password};
@@ -33,6 +35,14 @@ pub(crate) enum IdentityCommand {
         id: i64,
         /// Left out or empty: the address alone
         name: Option<String>,
+    },
+    /// Give an identity that logs in to its SMTP server on its own its password (or API
+    /// key) again, once the server accepts it
+    Password {
+        /// Identity id, as shown by `catmail identity list`
+        id: i64,
+        #[command(flatten)]
+        login: Login,
     },
     /// Remove an identity other than the default; its drafts are sent as the default
     Rm {
@@ -121,6 +131,14 @@ pub(crate) async fn identity(client: &MailClient, cmd: IdentityCommand, json: bo
                 outln!("Updated identity {id}.")?;
             }
         }
+        IdentityCommand::Password { id, login } => {
+            let identity = with_own_login(client, id).await?;
+            let password = read_password(&identity.email, login.password_stdin)?;
+            set_password(client, &identity, password, &login).await?;
+            if !json {
+                outln!("Changed the password of identity {id} ({})", identity.email)?;
+            }
+        }
         IdentityCommand::Rm { id } => {
             client.remove_identity(IdentityId(id)).await?;
             if !json {
@@ -168,6 +186,39 @@ async fn add(
         )?;
     }
     Ok(())
+}
+
+/// Identity `id`, of whichever account, for a password of its own; fails, before one is
+/// asked for, for one that logs in as its account does.
+async fn with_own_login(client: &MailClient, id: i64) -> Result<Identity> {
+    for account in client.list_accounts().await? {
+        let identities = client.list_identities(account.id).await?;
+        let Some(identity) = identities.into_iter().find(|i| i.id.0 == id) else {
+            continue;
+        };
+        if !identity.own_login {
+            bail!(
+                "identity {id} ({}) sends with its account's login; see `catmail account password`",
+                identity.email
+            );
+        }
+        return Ok(identity);
+    }
+    bail!("no identity {id}; see `catmail identity list`")
+}
+
+/// Logs in to its SMTP server with it first, unless told not to, as `catmail account
+/// password` does.
+async fn set_password(
+    client: &MailClient,
+    identity: &Identity,
+    password: SecretString,
+    login: &Login,
+) -> Result<()> {
+    let stored = client
+        .set_identity_password(identity.id, password, login.verify())
+        .await;
+    login.stored(stored)
 }
 
 /// The identity of the account `--from` names, by id or address (for an address two of
@@ -288,6 +339,23 @@ mod tests {
         .unwrap();
         let identities = client.list_identities(account.id).await.unwrap();
         let (own, identity) = (&identities[0], &identities[1]);
+
+        // The key replaced at the service, and given again.
+        let found = with_own_login(&client, identity.id.0).await.unwrap();
+        assert_eq!(found.email, "news@example.org");
+        smtp.state().password = "newer-key".into();
+        let login = args(smtp.port(), false).login;
+        let err = set_password(&client, &found, "typo".into(), &login)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("--no-verify"), "{err:#}");
+        set_password(&client, &found, "newer-key".into(), &login)
+            .await
+            .unwrap();
+        let err = with_own_login(&client, own.id.0).await.unwrap_err();
+        assert!(err.to_string().contains("account password"), "{err}");
+        let err = with_own_login(&client, 99).await.unwrap_err();
+        assert!(err.to_string().contains("no identity 99"), "{err}");
         for from in ["News@example.org", &identity.id.to_string()] {
             assert_eq!(
                 resolve_from(&client, account.id, from).await.unwrap(),

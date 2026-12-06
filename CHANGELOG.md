@@ -8,6 +8,10 @@ can show.
 ## Unreleased
 
 - Settings › About links to the website and shows the copyright.
+- After you change a password at your provider, enter the new one instead of removing the
+  account and adding it again: with Enter password in the sidebar once the server rejects the
+  old one, with the key button in Settings › Accounts, or with `catmail account password`
+  (`catmail identity password` for a sending address with its own login).
 
 ## 0.1.3 - 2026-12-05
 
