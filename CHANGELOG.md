@@ -11,7 +11,9 @@ can show.
   settings to one file and restore it on this or another computer: Back up and Restore
   in Settings › General, Restore from a backup on the sign-in page and in the window that
   says the mail data couldn't be opened, or `catmail backup` and `catmail restore`. A backup
-  holds no mail, which comes back as the accounts sync, and no passwords.
+  holds no mail, which comes back as the accounts sync. It holds no passwords unless you
+  turn on Include passwords when backing up (`catmail backup --passwords`), which encrypts the whole file
+  with a passphrase you choose; restoring takes the same passphrase.
 - When a login is rejected or the keyring has no password for it, the command line names
   the command that takes the password again.
 - Settings › About links to the website and shows the copyright.

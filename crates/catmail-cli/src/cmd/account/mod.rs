@@ -3,8 +3,6 @@
 
 mod sign_in;
 
-use std::io::{self, BufRead, IsTerminal};
-
 use anyhow::{Context, Result, bail};
 use catmail_core::{
     Account, AccountAuth, ExposeSecret, Identity, MailClient, NewAccount, OAuthProvider,
@@ -348,19 +346,8 @@ async fn with_identities(
 }
 
 pub(crate) fn read_password(email: &str, from_stdin: bool) -> Result<SecretString> {
-    let password = if from_stdin {
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line)?;
-        // Trimmed in place, so no copy is left behind unzeroed.
-        let len = line.trim_end_matches(['\r', '\n']).len();
-        line.truncate(len);
-        SecretString::from(line)
-    } else {
-        if !io::stdin().is_terminal() {
-            bail!("stdin is not a terminal; use --password-stdin to pipe the password");
-        }
-        rpassword::prompt_password(format!("Password for {email}: "))?.into()
-    };
+    let prompt = format!("Password for {email}: ");
+    let password = super::secret_line(from_stdin, &prompt, "--password-stdin")?;
     if password.expose_secret().is_empty() {
         bail!("password must not be empty");
     }

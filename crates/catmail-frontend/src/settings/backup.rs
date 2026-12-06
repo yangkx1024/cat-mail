@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use catmail_core::{BackupManifest, backup, display};
+use catmail_core::{BackupManifest, SecretString, backup, display};
 
 use crate::confirm::Confirm;
 use crate::i18n::Text;
@@ -36,8 +36,33 @@ pub fn restored() -> Text {
     Text::key("backup.restored")
 }
 
+/// The passphrase a backup with the passwords in it is encrypted with, from the two
+/// fields that take it: twice, since a slip of the hand in one would lock the backup for
+/// good. As typed, spaces and all.
+pub fn new_passphrase(first: &str, again: &str) -> Result<SecretString, Text> {
+    if first.is_empty() {
+        return Err(Text::key("backup.passphrase_empty"));
+    }
+    if first != again {
+        return Err(Text::key("backup.passphrase_differs"));
+    }
+    Ok(first.into())
+}
+
+/// What the dialog a backup starts with is called: it asks whether the passwords go
+/// along, and the passphrase if so.
+pub fn options_title() -> Text {
+    Text::key("backup.options_title")
+}
+
+/// What the dialog that asks for an encrypted backup's passphrase is called.
+pub fn passphrase_title() -> Text {
+    Text::key("backup.passphrase_title")
+}
+
 /// Asked before the backup takes the place of what this computer has, with accounts or
-/// (`replaces` false) without any: the first leaves nothing of them.
+/// (`replaces` false) without any: the first leaves nothing of them. Says whether the
+/// passwords come with it or are asked for after.
 pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
     let accounts = match manifest.accounts.is_empty() {
         true => Text::key("backup.no_accounts"),
@@ -51,7 +76,14 @@ pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
         title: Text::key("backup.restore_title"),
         description: Text::key(description)
             .arg("date", display::date(Some(manifest.created_at)))
-            .arg("accounts", accounts),
+            .arg("accounts", accounts)
+            .arg(
+                "passwords",
+                Text::key(match manifest.passwords {
+                    true => "backup.with_passwords",
+                    false => "backup.without_passwords",
+                }),
+            ),
         action: Text::key("backup.restore_action"),
     }
 }
@@ -105,5 +137,20 @@ mod tests {
         assert_ne!(over, new);
         manifest.accounts.clear();
         assert_ne!(restore(&manifest, false), new, "says there are none");
+        let without = restore(&manifest, false);
+        manifest.passwords = true;
+        assert_ne!(restore(&manifest, false), without, "says they come along");
+    }
+
+    #[test]
+    fn a_new_passphrase_is_typed_twice_the_same() {
+        use catmail_core::ExposeSecret;
+
+        let empty = new_passphrase("", "").unwrap_err();
+        assert_eq!(empty.key_of(), Some("backup.passphrase_empty"));
+        let differs = new_passphrase("correct horse", "correct hrose").unwrap_err();
+        assert_eq!(differs.key_of(), Some("backup.passphrase_differs"));
+        let taken = new_passphrase(" correct horse ", " correct horse ").unwrap();
+        assert_eq!(taken.expose_secret(), " correct horse ");
     }
 }

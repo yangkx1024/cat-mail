@@ -88,11 +88,12 @@ catmail blocked
 
 ```sh
 catmail backup ~/Backups                 # 在这里写出 catmail-<日期>.catmailbackup
+catmail backup --passwords ~/Backups     # 带上密码，用它询问的口令加密
 catmail restore --check FILE             # 读完整个文件，说明里面有什么
 catmail restore FILE                     # 替换本机已有的内容；--replace 不询问
 ```
 
-备份里有账户、规则、草稿、发件箱和设置，没有邮件，也没有密码，见[备份与恢复](/zh-cn/guides/backup/)。在另一台电脑上恢复之后，`catmail sync` 会指出哪些账户需要 `catmail account password` 或 `catmail account reauth`。
+备份里有账户、规则、草稿、发件箱和设置，没有邮件；加 `--passwords` 才带密码（恢复时会问口令，`--passphrase-stdin` 从标准输入读取），见[备份与恢复](/zh-cn/guides/backup/)。在另一台电脑上恢复之后，`catmail sync` 会指出哪些账户需要 `catmail account password` 或 `catmail account reauth`。
 
 ## 在脚本里使用
 

@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use catmail_core::backup::{self, BackupOptions, StagedRestore};
-use catmail_core::{BackupManifest, Error, MailClient, MailClientBuilder, Restored, display};
+use catmail_core::{
+    BackupManifest, Error, ExposeSecret, MailClient, MailClientBuilder, Restored, SecretString,
+    display,
+};
 use clap::Args;
 
-use crate::cmd::confirmed;
+use crate::cmd::{confirmed, secret_line};
 use crate::json::{self, JsonBackup, JsonRestored};
 use crate::output::{errln, outln, printable};
 
@@ -19,6 +22,13 @@ pub(crate) struct Backup {
     /// The file to write, or a directory to write `catmail-<date>.catmailbackup` in;
     /// never over a file that is there
     file: PathBuf,
+    /// Put the passwords in it too, encrypted with a passphrase (asked for twice):
+    /// restoring takes the same one, and nothing gets a forgotten one back
+    #[arg(long)]
+    passwords: bool,
+    /// Read the passphrase from stdin instead of asking
+    #[arg(long, requires = "passwords")]
+    passphrase_stdin: bool,
 }
 
 #[derive(Args)]
@@ -31,14 +41,47 @@ pub(crate) struct Restore {
     /// Read the whole file and check it, and change nothing
     #[arg(long, conflicts_with = "replace")]
     check: bool,
+    /// Read an encrypted backup's passphrase from stdin instead of asking
+    #[arg(long)]
+    passphrase_stdin: bool,
 }
 
 impl Restore {
-    /// The file, if it is only to be checked: nothing of this computer's is read for
+    /// Whether the file is only to be checked: nothing of this computer's is read for
     /// that, nor written.
-    pub(crate) fn checked(&self) -> Option<&Path> {
-        self.check.then_some(&*self.file)
+    pub(crate) fn only_checks(&self) -> bool {
+        self.check
     }
+}
+
+const PASSPHRASE_STDIN: &str = "--passphrase-stdin";
+
+/// The passphrase a new backup is encrypted with: asked for twice, since a slip of the
+/// hand would lock the backup for good.
+fn new_passphrase(from_stdin: bool) -> Result<SecretString> {
+    let passphrase = secret_line(from_stdin, "Passphrase: ", PASSPHRASE_STDIN)?;
+    if !from_stdin {
+        let again = secret_line(false, "Passphrase again: ", PASSPHRASE_STDIN)?;
+        if passphrase.expose_secret() != again.expose_secret() {
+            bail!("the two passphrases differ");
+        }
+    }
+    if passphrase.expose_secret().is_empty() {
+        bail!("the passphrase must not be empty");
+    }
+    Ok(passphrase)
+}
+
+/// The passphrase of the backup `file`, if it is encrypted with one.
+async fn passphrase_of(file: &Path, from_stdin: bool) -> Result<Option<SecretString>> {
+    let encrypted = {
+        let file = file.to_owned();
+        blocking(move || backup::is_encrypted(&file)).await?
+    };
+    if !encrypted {
+        return Ok(None);
+    }
+    secret_line(from_stdin, "The backup's passphrase: ", PASSPHRASE_STDIN).map(Some)
 }
 
 /// In a directory, a file named after today.
@@ -57,9 +100,14 @@ pub(crate) async fn back_up(
     json: bool,
 ) -> Result<()> {
     let file = destination(args.file);
+    let passphrase = match args.passwords {
+        true => Some(new_passphrase(args.passphrase_stdin)?),
+        false => None,
+    };
     let options = BackupOptions {
         config_dir,
         replace: false,
+        passphrase,
     };
     let manifest = client.back_up(&file, options).await?;
     if json {
@@ -72,10 +120,22 @@ pub(crate) async fn back_up(
         display::size(size),
         contents(&manifest)
     )?;
-    outln!(
-        "No mail is in it (a sync brings it back), and no password or sign-in: those stay \
-         in this computer's keyring."
-    )?;
+    match (args.passwords, manifest.passwords) {
+        (true, true) => outln!(
+            "No mail is in it (a sync brings it back), and no sign-in with a provider. The \
+             passwords are, encrypted with the passphrase: restoring takes it, and nothing \
+             gets a forgotten one back."
+        )?,
+        (true, false) => outln!(
+            "No mail is in it (a sync brings it back), and no sign-in with a provider. No \
+             password either: the keyring has none for these accounts. It is encrypted \
+             with the passphrase: restoring takes it, and nothing gets a forgotten one back."
+        )?,
+        (false, _) => outln!(
+            "No mail is in it (a sync brings it back), and no password or sign-in: those \
+             stay in this computer's keyring (`--passwords` takes the passwords along)."
+        )?,
+    }
     Ok(())
 }
 
@@ -87,14 +147,16 @@ pub(crate) async fn restore(
     config_dir: Option<PathBuf>,
     json: bool,
 ) -> Result<()> {
-    if let Some(file) = args.checked() {
-        return check(file, json).await;
+    if args.only_checks() {
+        return check(&args, json).await;
     }
     let file = args.file;
-    // Before anything is asked: a file that isn't a backup fails here.
+    let passphrase = passphrase_of(&file, args.passphrase_stdin).await?;
+    // Before anything else is asked: a file that isn't a backup fails here, and so does
+    // a passphrase that isn't its own.
     let manifest = {
-        let file = file.clone();
-        blocking(move || backup::inspect(&file)).await?
+        let (file, passphrase) = (file.clone(), passphrase.clone());
+        blocking(move || backup::inspect(&file, passphrase.as_ref())).await?
     };
     if !args.replace {
         let here = here(&open).await?;
@@ -110,7 +172,8 @@ pub(crate) async fn restore(
         }
     }
     let builder = open();
-    let staged = tokio::task::spawn_blocking(move || builder.restore(&file)).await?;
+    let staged =
+        tokio::task::spawn_blocking(move || builder.restore(&file, passphrase.as_ref())).await?;
     let staged = staged.map_err(|e| match e {
         Error::AlreadyRunning(_) => crate::open_failed(e),
         e => e.into(),
@@ -126,9 +189,10 @@ pub(crate) async fn restore(
 
 /// Reads the whole backup and checks it as restoring it would, changing nothing: needs
 /// no data directory, and leaves none.
-pub(crate) async fn check(file: &Path, json: bool) -> Result<()> {
-    let file = file.to_owned();
-    let checked = blocking(move || backup::check(&file)).await?;
+pub(crate) async fn check(args: &Restore, json: bool) -> Result<()> {
+    let file = args.file.clone();
+    let passphrase = passphrase_of(&file, args.passphrase_stdin).await?;
+    let checked = blocking(move || backup::check(&file, passphrase.as_ref())).await?;
     if json {
         return json::print(&JsonRestored::new(&checked, false));
     }
@@ -200,6 +264,13 @@ fn notes(restored: &Restored, done: bool) -> Result<()> {
             if n == 1 { "is" } else { "are" },
         )?,
     }
+    match restored.passwords {
+        0 => {}
+        n => outln!(
+            "{} from the backup {will} in this computer's keyring.",
+            count(n, "password", "passwords"),
+        )?,
+    }
     if done {
         outln!(
             "The mail comes back with `catmail sync`. An account whose password this \
@@ -248,6 +319,9 @@ fn contents(manifest: &BackupManifest) -> String {
     let rest = rest.into_iter().filter(|(n, ..)| *n > 0);
     let mut parts = vec![accounts];
     parts.extend(rest.map(|(n, one, many)| count(n, one, many)));
+    if manifest.passwords {
+        parts.push("the passwords".to_owned());
+    }
     parts.join(", ")
 }
 
@@ -276,6 +350,15 @@ mod tests {
             file: file.to_owned(),
             replace,
             check,
+            passphrase_stdin: false,
+        }
+    }
+
+    fn backup_args(file: &Path) -> Backup {
+        Backup {
+            file: file.to_owned(),
+            passwords: false,
+            passphrase_stdin: false,
         }
     }
 
@@ -292,21 +375,19 @@ mod tests {
             .unwrap();
 
         // Into a directory: named after today.
-        let args = Backup {
-            file: dir.path().to_owned(),
-        };
+        let args = backup_args(dir.path());
         back_up(&client, args, Some(config.path().to_owned()), false)
             .await
             .unwrap();
         let file = destination(dir.path().to_owned());
         assert!(file.to_str().unwrap().ends_with(".catmailbackup"));
-        let manifest = backup::inspect(&file).unwrap();
+        let manifest = backup::inspect(&file, None).unwrap();
         assert_eq!(
             contents(&manifest),
             "1 account (alice@example.com), 1 sending address, 1 blocked sender"
         );
         // Never over the one just made.
-        let again = Backup { file: file.clone() };
+        let again = backup_args(&file);
         let err = back_up(&client, again, None, false).await.unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
 
@@ -381,5 +462,42 @@ mod tests {
             "no accounts, 2 sending addresses, 3 rules, 1 message in the outbox"
         );
         assert!(described(&manifest).contains("(catmail 0.1.3): no accounts"));
+        let with = BackupManifest {
+            passwords: true,
+            counts: counts(0),
+            ..manifest
+        };
+        assert_eq!(
+            contents(&with),
+            "no accounts, 2 sending addresses, 3 rules, the passwords"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_encrypted_backup_is_not_read_without_its_passphrase() {
+        let fake = FakeImap::start(ServerState::new("alice", "pw")).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, _) = synced(&fake, &dir.path().join("data")).await;
+        let file = dir.path().join("sealed.catmailbackup");
+        let options = BackupOptions {
+            passphrase: Some("correct horse".into()),
+            ..Default::default()
+        };
+        client.back_up(&file, options).await.unwrap();
+
+        // The tests' stdin is no terminal: nothing to ask, and nothing piped.
+        let other = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(TestSecrets::default());
+        let open = || client_builder(&other.path().join("data"), secrets.clone());
+        for check in [true, false] {
+            let err = restore(open, restore_args(&file, false, check), None, false)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("--passphrase-stdin"), "{err}");
+        }
+        assert!(secrets.values().is_empty());
+        // Asking for a new one is the same.
+        let err = new_passphrase(false).unwrap_err();
+        assert!(err.to_string().contains("--passphrase-stdin"), "{err}");
     }
 }

@@ -63,7 +63,9 @@
 `testenv/dovecot/run.sh` 以当前用户在临时目录里启动 Dovecot 和 mailpit（来自 flake 的 `testenv`
 开发环境，版本随 `flake.lock` 固定）。测试读 `run.sh` 打印的变量，没有就跳过，
 `CATMAIL_TESTENV_REQUIRED=1` 时失败。它们是一个测试 crate（`tests/dovecot/`），IMAP 和 SMTP 各一个模块，共用
-`testenv.rs`（建客户端和账户、在 Sent 里找邮件）。
+`testenv.rs`（建客户端和账户、在 Sent 里找邮件）。`testenv` 环境里还有 age 命令行，`run.sh` 一并打印它的路径
+（`CATMAIL_TEST_AGE`）：加密的备份和它互相解一遍（`tests/lifecycle/backup.rs`，见[备份与恢复](backup.md#测试)），
+同样是没有就跳过、`CATMAIL_TESTENV_REQUIRED=1` 时失败。
 
 - **IMAP**（`crates/catmail-core/tests/dovecot/imap.rs`）：预置 `testenv/fixtures/` 里的邮件，包括中文
   文件夹、层级文件夹、各种编码、HTML 加内嵌图片与 RFC 2231 文件名；另投递一封超过 2 MiB 的邮件走按

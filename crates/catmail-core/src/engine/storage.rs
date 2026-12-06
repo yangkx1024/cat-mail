@@ -213,6 +213,11 @@ impl Storage {
         inserted
     }
 
+    /// The keyring itself, for a restore to put a backup's passwords in.
+    pub fn secrets(&self) -> &dyn SecretStore {
+        &*self.0.secrets
+    }
+
     /// The password in the keyring entry `key`.
     pub fn secret(&self, key: &str) -> Result<Option<SecretString>> {
         self.0.secrets.get(key)

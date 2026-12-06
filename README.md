@@ -34,7 +34,7 @@
 
 ### Private & Secure
 
-- **Credential isolation**: Passwords and OAuth refresh tokens stay in the system keyring and never enter SQLite; access tokens live only in memory.
+- **Credential isolation**: Passwords and OAuth refresh tokens stay in the system keyring and never enter SQLite; access tokens live only in memory. Passwords leave the keyring only into a backup you choose to encrypt with a passphrase.
 - **Untrusted content isolation**: Email HTML and stylesheets are sanitized before display. The reader disables scripts and blocks network access via CSP; remote images are blocked by default and fetched through the engine (without cookies or `Referer`) only when you ask to show them.
 - **Read-only by default**: Syncing and reading use `EXAMINE` and `BODY.PEEK` only without changing server state; "Mark messages as read when opened" can be turned off in Settings.
 - **No silent resends**: Outgoing messages whose delivery wasn't confirmed by the server (`unknown`) are never resent automatically—you decide whether to retry or mark them sent.

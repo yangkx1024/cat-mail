@@ -42,7 +42,7 @@ pub use ops::rules::{Rules, RulesRun};
 pub use ops::{CopyCheckpoint, Moved, PendingOps, ReplayFolder, ReplayKind, ReplayOp};
 pub use outbox::{NewOutboxEntry, Outbox, OutboxJob};
 pub use private::{create_private_dir, private_file_options};
-pub use schema::{SCHEMA_VERSION, SecretUses, schema_version_of};
+pub use schema::{Rekeyed, SCHEMA_VERSION, SecretUses, schema_version_of};
 pub use touched::Touched;
 
 /// Every `*_blob_hash` column (a test checks none is missing).

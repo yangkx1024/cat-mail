@@ -201,9 +201,9 @@ async fn run() -> Result<()> {
     // Reads a file and changes nothing: not the data directory either, which a log
     // would make.
     if let Command::Restore(args) = &cli.command
-        && let Some(file) = args.checked()
+        && args.only_checks()
     {
-        return backup::check(file, cli.json).await;
+        return backup::check(args, cli.json).await;
     }
     let config = match cli.data_dir {
         Some(dir) => Config::with_data_dir(dir),

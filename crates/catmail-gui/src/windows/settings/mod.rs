@@ -18,12 +18,12 @@ mod rules;
 use catmail_frontend::settings::Settings;
 use catmail_frontend::system::autostart::{self, State};
 use futures_util::StreamExt as _;
-use nsh_base::{SwitchElement, switch, theme};
+use nsh_base::{SwitchElement, theme};
 use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::buttons::{Size, icon_button, labelled_button, menu_item};
-use crate::form::{self, modal};
+use crate::form::{self, modal, switch_, toggle};
 use crate::icons::Icon;
 use crate::shell;
 use crate::shell::Window;
@@ -224,34 +224,6 @@ fn part(heading: impl Label) -> View {
             .font_weight(FontWeight::MEDIUM)
             .text_color(move || theme().foreground),
     )
-}
-
-/// The switch every setting that is on or off has.
-fn switch_(
-    checked: impl Fn() -> bool + Copy + 'static,
-    change: impl Fn(bool) + 'static,
-) -> SwitchElement {
-    switch()
-        .checked(checked)
-        .on_change(move |on: &bool| change(*on))
-        .track_class("w-9 h-5 rounded-full p-0.5 bg-input checked:bg-primary")
-        .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
-}
-
-fn toggle(
-    label: impl Label,
-    checked: impl Fn() -> bool + Copy + 'static,
-    change: impl Fn(bool) + 'static,
-) -> SwitchElement {
-    switch_(checked, change)
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            text(label.into_label())
-                .text_sm()
-                .text_color(move || theme().foreground),
-        )
 }
 
 /// A [`toggle`] with nothing beside it, in a row that says what it turns on: `name` is

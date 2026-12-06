@@ -10,7 +10,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
 
-pub use self::backup::SecretUses;
+pub use self::backup::{Rekeyed, SecretUses};
 use crate::Result;
 
 /// In order; see [`migrate`].

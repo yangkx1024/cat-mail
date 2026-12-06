@@ -1209,8 +1209,8 @@ impl MailClient {
     /// Writes a backup of what no server has to the new file `dest`: the accounts and
     /// sending addresses, rules, blocked senders, drafts and the outbox, with the config
     /// directory's settings if `options` names it. No mail (a sync brings it back), and
-    /// no password or sign-in: those stay in the keyring. Returns what the file says of
-    /// itself. The engine goes on working meanwhile. Fails with
+    /// no sign-in with a provider; the passwords only if `options` has a passphrase,
+    /// which the file is then encrypted with. Returns what the file says of itself. The engine goes on working meanwhile. Fails with
     /// [`Error::AlreadyExists`] rather than write over a file, unless `options` says to.
     pub async fn back_up(
         &self,
@@ -1237,17 +1237,30 @@ impl MailClient {
     /// rejected login until given again ([`set_account_password`](Self::set_account_password),
     /// [`oauth_sign_in_again`](Self::oauth_sign_in_again)).
     ///
+    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes it, and
+    /// fails with [`Error::WrongPassphrase`] on another. The passwords in it go into the
+    /// keyring now, in entries of their own, and out of it again if the restore is given
+    /// up on.
+    ///
     /// The backup's files of the config directory are the caller's to put back
     /// ([`StagedRestore::write_config`]).
-    pub async fn stage_restore(&self, file: impl Into<PathBuf>) -> Result<StagedRestore> {
+    pub async fn stage_restore(
+        &self,
+        file: impl Into<PathBuf>,
+        passphrase: Option<SecretString>,
+    ) -> Result<StagedRestore> {
         let storage = self.engine()?.storage();
         let file = file.into();
         self.shared
             .rt
             .run_blocking(move || {
                 let _one = storage.staging();
-                let local = storage.read(|db| db.secret_uses())?;
-                backup::stage(&file, &storage.config().restore_dir(), Some(local))
+                let to = backup::Staging {
+                    dir: &storage.config().restore_dir(),
+                    local: Some(storage.read(|db| db.secret_uses())?),
+                    secrets: Some(storage.secrets()),
+                };
+                backup::stage(&file, passphrase.as_ref(), to)
             })
             .await
     }

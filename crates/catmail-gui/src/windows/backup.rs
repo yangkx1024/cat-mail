@@ -3,14 +3,18 @@
 //! file is the engine's (`catmail_core::backup`), what the dialogs say
 //! `catmail_frontend::settings::backup`'s.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use catmail_core::backup::{BackupOptions, StagedRestore, inspect};
+use catmail_core::backup::{BackupOptions, StagedRestore, inspect, is_encrypted};
+use catmail_core::{BackupManifest, SecretString};
 use catmail_frontend::settings::backup;
 use futures_channel::oneshot;
 use nsh_core::element::{pick_paths, pick_save_path};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
+use nsh_core::prelude::*;
 
 use crate::engine::{self, client};
 use crate::form;
@@ -42,13 +46,113 @@ fn filter() -> FileFilter {
     FileFilter::new(i18n::text_now(&backup::file_type()), [backup::EXTENSION])
 }
 
-/// Asks where to save a backup, then writes it there: what no server has, and the
-/// settings. `chosen` runs once a file is picked, before it is written: for what asked
-/// to get out of the way of what the window says next (the settings dialog covers it).
-pub fn back_up(w: Window, chosen: impl FnOnce() + 'static) {
-    if !begin(w) {
-        return;
+/// The dialog a backup starts with, while it is open: what runs once the backup's file
+/// is picked.
+#[derive(Clone, Default)]
+struct Asking(Option<Rc<dyn Fn()>>);
+
+/// Asks whether the backup takes the passwords along (under a passphrase, typed twice),
+/// then where to save it, and writes it there: what no server has, and the settings.
+/// `chosen` runs once a file is picked, before it is written: for what asked to get out
+/// of the way of what the window says next (the settings dialog covers it).
+pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
+    if begin(w) {
+        w.local::<Asking>().set(Asking(Some(Rc::new(chosen))));
     }
+}
+
+/// The dialog [`back_up`] asks with.
+pub fn options_dialog(w: Window) -> impl IntoElement {
+    dynamic(move || match w.local::<Asking>().get().0 {
+        Some(chosen) => options_form(w, chosen).into_element(),
+        None => view().into_element(),
+    })
+}
+
+fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
+    let with_passwords = signal(false);
+    let (first, again) = (signal(String::new()), signal(String::new()));
+    let wrong = signal(None::<i18n::Text>);
+    let close = move || w.local::<Asking>().set(Asking(None));
+    let cancel = move || {
+        close();
+        w.local::<Working>().set(Working(false));
+    };
+    let submit = Rc::new(move || {
+        let passphrase = if with_passwords.get_untracked() {
+            let typed = first.with_untracked(|first| {
+                again.with_untracked(|again| backup::new_passphrase(first, again))
+            });
+            match typed {
+                Ok(passphrase) => Some(passphrase),
+                Err(why) => return wrong.set(Some(why)),
+            }
+        } else {
+            None
+        };
+        close();
+        let chosen = chosen.clone();
+        save(w, passphrase, move || chosen());
+    });
+    let on_enter = submit.clone();
+    let field = move |label: &'static str, help: Option<&'static str>, value: Signal<String>| {
+        let submit = on_enter.clone();
+        let input = form::text_input()
+            .masked(true)
+            .on_change(move |typed: &str| value.set(typed.to_owned()))
+            .on_submit(move |_: &str| submit());
+        form::field(i18n::key(label), help.map(i18n::Text::key), input)
+    };
+    let include = form::toggle(
+        i18n::key("backup.include_passwords"),
+        move || with_passwords.get(),
+        move |with| {
+            with_passwords.set(with);
+            // The fields come back empty: what was typed in them goes with them.
+            first.set(String::new());
+            again.set(String::new());
+            wrong.set(None);
+        },
+    );
+    // The passphrase only once the passwords are to go along.
+    let fields = dynamic(move || {
+        if !with_passwords.get() {
+            return view().into_element();
+        }
+        view()
+            .gap(px(12.0))
+            .child(field("backup.passphrase", None, first))
+            .child(field(
+                "backup.passphrase_again",
+                Some("backup.passphrase_help"),
+                again,
+            ))
+            .into_element()
+    });
+    form::modal(
+        w,
+        400.0,
+        cancel,
+        view()
+            .gap(px(12.0))
+            .child(form::title(backup::options_title()))
+            .child(include)
+            .child(fields)
+            .child(form::error_text(move || {
+                wrong.with(|wrong| wrong.as_ref().map(i18n::text))
+            }))
+            .child(form::actions(
+                Some(Rc::new(cancel)),
+                i18n::key("common.continue"),
+                || false,
+                move || submit(),
+            )),
+    )
+}
+
+/// Asks where to save the backup and writes it, with the passwords if it has a
+/// passphrase to encrypt them with.
+fn save(w: Window, passphrase: Option<SecretString>, chosen: impl FnOnce() + 'static) {
     let dialog = SaveDialog::new()
         .file_name(backup::file_name())
         .filter(filter());
@@ -63,6 +167,7 @@ pub fn back_up(w: Window, chosen: impl FnOnce() + 'static) {
                 config_dir: shell::config_dir(),
                 // The dialog asked before giving a file that is there.
                 replace: true,
+                passphrase,
             };
             let made = client().back_up(path.clone(), options).await;
             made.map_err(|e| e.to_string())?;
@@ -101,7 +206,7 @@ pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
         let failed = match file {
             Some(file) => {
                 chosen();
-                restore_file(file).await.err()
+                restore_file(w, file).await.err()
             }
             None => None,
         };
@@ -120,11 +225,23 @@ pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
 /// restart must come whether the window that asked is still open or not. Left to the
 /// window, closing it meanwhile would leave the app running on mail data about to be
 /// replaced, with whatever is done in it.
-async fn restore_file(file: PathBuf) -> Result<(), String> {
-    let manifest = {
+async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
+    let encrypted = {
         let file = file.clone();
-        let read = off_thread(move || inspect(&file)).await;
+        let read = off_thread(move || is_encrypted(&file)).await;
         read.ok_or_else(quitting)?.map_err(|e| e.to_string())?
+    };
+    let (passphrase, manifest) = if encrypted {
+        // Given up on: nothing was restored, and nothing is wrong.
+        let Some((passphrase, manifest)) = passphrase_of(w, file.clone()).await else {
+            return Ok(());
+        };
+        (Some(passphrase), manifest)
+    } else {
+        let file = file.clone();
+        let read = off_thread(move || inspect(&file, None)).await;
+        let manifest = read.ok_or_else(quitting)?.map_err(|e| e.to_string())?;
+        (None, manifest)
     };
     let replaces = match engine::open() {
         Some(client) => {
@@ -139,7 +256,7 @@ async fn restore_file(file: PathBuf) -> Result<(), String> {
     }
     let (tell, told) = oneshot::channel();
     shell::in_root(async move {
-        let settings = match stage(file).await {
+        let settings = match stage(file, passphrase).await {
             Ok(settings) => settings,
             Err(e) => {
                 if tell.send(Err(e.clone())).is_err() {
@@ -166,15 +283,55 @@ fn quitting() -> String {
     "the app is quitting".to_owned()
 }
 
+/// Asks for the passphrase of the encrypted backup `file` until one opens it, and gives
+/// it with what the backup then says is in it; `None` if the user gave up. The dialog
+/// stays open while a passphrase is tried (a second or so), and says when it is wrong.
+fn passphrase_of(
+    w: Window,
+    file: PathBuf,
+) -> impl Future<Output = Option<(SecretString, BackupManifest)>> {
+    let (tell, told) = oneshot::channel();
+    // Dropped with the dialog, which is how a closed one answers.
+    let tell = Rc::new(RefCell::new(Some(tell)));
+    let request = form::NameRequest {
+        title: backup::passphrase_title(),
+        name: String::new(),
+        placeholder_key: None,
+        ok_key: "common.continue",
+        failure_key: "error.restore_passphrase",
+        may_be_empty: false,
+        masked: true,
+        request: Rc::new(move |typed| {
+            let (file, tell) = (file.clone(), tell.clone());
+            Box::pin(async move {
+                let passphrase = SecretString::from(typed);
+                let tried = passphrase.clone();
+                let read = off_thread(move || inspect(&file, Some(&tried))).await;
+                let manifest = read.unwrap_or(Err(catmail_core::Error::Closed))?;
+                if let Some(tell) = tell.borrow_mut().take() {
+                    let _ = tell.send((passphrase, manifest));
+                }
+                Ok(())
+            })
+        }),
+    };
+    form::ask_name(w, request);
+    async move { told.await.ok() }
+}
+
 /// Stages the backup `file` for the app to start again with, and writes its settings
 /// back: `Ok` once it is staged, with what came of the settings; else why it couldn't
 /// be staged, nothing changed.
-async fn stage(file: PathBuf) -> Result<Result<(), String>, String> {
+async fn stage(
+    file: PathBuf,
+    passphrase: Option<SecretString>,
+) -> Result<Result<(), String>, String> {
     let staged = match engine::open() {
-        Some(client) => client.stage_restore(file).await,
+        Some(client) => client.stage_restore(file, passphrase).await,
         None => {
             let builder = engine::restorer().ok_or_else(quitting)?;
-            let staged = off_thread(move || builder.stage_restore(&file)).await;
+            let staged =
+                off_thread(move || builder.stage_restore(&file, passphrase.as_ref())).await;
             staged.ok_or_else(quitting)?
         }
     };

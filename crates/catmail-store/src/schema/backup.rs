@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use catmail_types::BackupCounts;
+use catmail_types::{AccountAuth, BackupCounts};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params_from_iter};
 
@@ -143,6 +143,18 @@ struct SecretUse {
     logins: BTreeSet<Login>,
 }
 
+/// What [`Db::rekey_secrets`] did to the keyring entries a database names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rekeyed {
+    /// Entries renamed to one that doesn't exist, for the login to be asked for again.
+    pub unbound: usize,
+    /// Of those, the ones this computer names but uses otherwise, which nothing catmail
+    /// does brings about.
+    pub changed: usize,
+    /// Entries renamed to the one their password came into with the backup.
+    pub brought: usize,
+}
+
 /// The keyring entries a database names, and where the secret of each is sent
 /// ([`Db::secret_uses`]).
 #[derive(Default)]
@@ -152,6 +164,15 @@ impl SecretUses {
     /// The entries' names.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
+    }
+
+    /// Whose password the entry `key` holds, as `(kind, address)`: `None` for an entry
+    /// no row names, and for one that holds a provider's sign-in.
+    pub fn password_of(&self, key: &str) -> Option<(&str, &str)> {
+        let used = self.0.get(key)?;
+        let password = AccountAuth::Password.as_str();
+        let password = used.logins.iter().all(|(_, auth, ..)| auth == password);
+        password.then_some((&used.kind, &used.email))
     }
 }
 
@@ -195,7 +216,8 @@ impl Db<'_> {
         Ok(uses)
     }
 
-    /// In a database that came from elsewhere (a backup), keeps a keyring entry's name
+    /// Names the keyring entries of a database that came from elsewhere (a backup) for
+    /// this computer. It keeps a keyring entry's name
     /// only where `local`, the database of this computer, names the same entry and sends
     /// its secret to every login this one would; the other rows are given a new name
     /// (`new_key` of the kind and the address), which no entry has yet. A file that isn't
@@ -203,28 +225,49 @@ impl Db<'_> {
     /// stored for: the login is asked for again instead. Without `local` (it couldn't be
     /// read) every row is renamed.
     ///
-    /// Returns how many entries were renamed, and how many of those `local` names but
-    /// uses otherwise, which nothing catmail does brings about.
-    pub fn unbind_secrets(
+    /// An entry whose password came with the backup is neither: `brought` maps its name
+    /// to the entry the password was put in, new as well, which its rows are given.
+    ///
+    pub fn rekey_secrets(
         &self,
         local: Option<&SecretUses>,
+        brought: &HashMap<String, String>,
         new_key: impl Fn(&str, &str) -> String,
-    ) -> Result<(usize, usize)> {
-        let (mut renamed, mut changed) = (0, 0);
+    ) -> Result<Rekeyed> {
+        let mut rekeyed = Rekeyed::default();
         for (key, used) in self.secret_uses()?.0 {
             let known = local.and_then(|local| local.0.get(&key));
-            if known.is_some_and(|known| used.logins.is_subset(&known.logins)) {
-                continue;
-            }
-            let new = new_key(&used.kind, &used.email);
+            let new = match brought.get(&key) {
+                Some(new) => {
+                    rekeyed.brought += 1;
+                    new.clone()
+                }
+                None if known.is_some_and(|known| used.logins.is_subset(&known.logins)) => {
+                    continue;
+                }
+                None => {
+                    rekeyed.unbound += 1;
+                    rekeyed.changed += usize::from(known.is_some());
+                    new_key(&used.kind, &used.email)
+                }
+            };
             for table in ["accounts", "identities"] {
                 let sql = format!("UPDATE {table} SET secret_key = ?2 WHERE secret_key = ?1");
                 self.conn.execute(&sql, [&key, &new])?;
             }
-            renamed += 1;
-            changed += usize::from(known.is_some());
         }
-        Ok((renamed, changed))
+        Ok(rekeyed)
+    }
+
+    /// The keyring entries that hold a password: those of the accounts that log in with
+    /// one, and of the sending addresses with a login of their own. Not a provider's
+    /// sign-in.
+    pub fn password_keys(&self) -> Result<Vec<String>> {
+        let uses = self.secret_uses()?;
+        let keys = uses.keys().filter(|key| uses.password_of(key).is_some());
+        let mut keys: Vec<String> = keys.map(str::to_owned).collect();
+        keys.sort();
+        Ok(keys)
     }
 
     /// Every keyring entry a row names: the accounts', and those of the sending addresses
@@ -489,8 +532,9 @@ mod tests {
         assert!(second.0 > first.0, "{second} after {first}");
     }
 
-    #[test]
-    fn a_snapshot_names_the_keyring_entries_its_rows_do() {
+    /// A store with the account `a@example.com` (`key:a@example.com`) and its sending
+    /// address `news@example.com`, which has a login of its own (`key:news`).
+    fn with_an_identity() -> TestStore {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
         let new = NewIdentity {
@@ -506,33 +550,30 @@ mod tests {
         store
             .write(|db| db.identities().insert(account, &new, "key:news", None))
             .unwrap();
-        let copy = snapshot(&store);
-        let mut keys: Vec<_> = copy
+        store
+    }
+
+    /// The keyring entries the store's rows name, in order.
+    fn sorted_keys(store: &Store) -> Vec<String> {
+        let mut keys: Vec<_> = store
             .read(|db| db.secret_keys())
             .unwrap()
             .into_iter()
             .collect();
         keys.sort();
-        assert_eq!(keys, ["key:a@example.com", "key:news"]);
+        keys
+    }
+
+    #[test]
+    fn a_snapshot_names_the_keyring_entries_its_rows_do() {
+        let store = with_an_identity();
+        let copy = snapshot(&store);
+        assert_eq!(sorted_keys(&copy), ["key:a@example.com", "key:news"]);
     }
 
     #[test]
     fn a_keyring_entry_is_kept_only_for_the_logins_this_computer_stored_it_for() {
-        let store = test_util::store();
-        let account = test_util::account(&store, "a@example.com");
-        let new = NewIdentity {
-            email: "news@example.com".into(),
-            display_name: None,
-            username: "news".into(),
-            smtp: ServerConfig {
-                host: "smtp.example.com".into(),
-                port: 465,
-                security: Security::Tls,
-            },
-        };
-        store
-            .write(|db| db.identities().insert(account, &new, "key:news", None))
-            .unwrap();
+        let store = with_an_identity();
         let local = store.read(|db| db.secret_uses()).unwrap();
         let mut named: Vec<_> = local.keys().collect();
         named.sort();
@@ -544,14 +585,11 @@ mod tests {
             let copy = snapshot(&store);
             copy.conn().execute_batch(change).unwrap();
             let new_key = |kind: &str, email: &str| format!("new:{kind}:{email}");
-            let renamed = copy.write(|db| db.unbind_secrets(local, new_key)).unwrap();
-            let mut keys: Vec<_> = copy
-                .read(|db| db.secret_keys())
-                .unwrap()
-                .into_iter()
-                .collect();
-            keys.sort();
-            (renamed, keys)
+            let none = HashMap::new();
+            let renamed = copy.write(|db| db.rekey_secrets(local, &none, new_key));
+            let renamed = renamed.unwrap();
+            let renamed = (renamed.unbound, renamed.changed);
+            (renamed, sorted_keys(&copy))
         };
         let kept = vec!["key:a@example.com".to_owned(), "key:news".to_owned()];
         let account_renamed = vec![
@@ -623,6 +661,56 @@ mod tests {
             ((2, 0), all.clone())
         );
         assert_eq!(unbound(None, ""), ((2, 0), all));
+    }
+
+    #[test]
+    fn a_password_the_backup_brought_goes_with_its_rows_whatever_this_computer_has() {
+        let store = with_an_identity();
+        let local = store.read(|db| db.secret_uses()).unwrap();
+        assert_eq!(
+            store.read(|db| db.password_keys()).unwrap(),
+            ["key:a@example.com", "key:news"]
+        );
+        assert_eq!(
+            local.password_of("key:a@example.com"),
+            Some(("account", "a@example.com"))
+        );
+        assert_eq!(
+            local.password_of("key:news"),
+            Some(("identity", "news@example.com"))
+        );
+        assert_eq!(local.password_of("key:nobody"), None);
+
+        // The account's came with the backup, into an entry made for it: its rows name
+        // that one, though this computer keeps the old entry for the very same login.
+        let brought = HashMap::from([("key:a@example.com".to_owned(), "made:a".to_owned())]);
+        let new_key = |kind: &str, email: &str| format!("new:{kind}:{email}");
+        let copy = snapshot(&store);
+        let rekeyed = |unbound, brought| Rekeyed {
+            unbound,
+            changed: 0,
+            brought,
+        };
+        let renamed = copy.write(|db| db.rekey_secrets(Some(&local), &brought, new_key));
+        assert_eq!(renamed.unwrap(), rekeyed(0, 1), "none is asked for again");
+        assert_eq!(sorted_keys(&copy), ["key:news", "made:a"]);
+        // On a computer that has neither, the other is asked for again.
+        let copy = snapshot(&store);
+        let renamed = copy.write(|db| db.rekey_secrets(None, &brought, new_key));
+        assert_eq!(renamed.unwrap(), rekeyed(1, 1));
+        assert_eq!(
+            sorted_keys(&copy),
+            ["made:a", "new:identity:news@example.com"]
+        );
+
+        // A provider's sign-in is no password, and none is carried for it.
+        let copy = snapshot(&store);
+        copy.conn()
+            .execute_batch("UPDATE accounts SET auth = 'google'")
+            .unwrap();
+        assert_eq!(copy.read(|db| db.password_keys()).unwrap(), ["key:news"]);
+        let uses = copy.read(|db| db.secret_uses()).unwrap();
+        assert_eq!(uses.password_of("key:a@example.com"), None);
     }
 
     #[test]

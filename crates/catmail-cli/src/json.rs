@@ -810,6 +810,9 @@ pub(crate) struct JsonRestored {
     withheld: u64,
     /// Files the backup's rows refer to that it doesn't hold.
     missing_files: u64,
+    /// Passwords the backup brought into this computer's keyring; with `--check`, how
+    /// many it would.
+    passwords: u64,
     /// Whether the settings in the config directory were put back too.
     settings_restored: bool,
 }
@@ -820,6 +823,7 @@ impl JsonRestored {
             backup: (&restored.manifest).into(),
             withheld: restored.withheld,
             missing_files: restored.missing_blobs,
+            passwords: restored.passwords,
             settings_restored,
         }
     }

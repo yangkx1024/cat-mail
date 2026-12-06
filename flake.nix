@@ -80,6 +80,8 @@
               pkgs.dovecot
               pkgs.mailpit
               pkgs.openssl
+              # Opens the backups catmail encrypts, and encrypts some for it to open.
+              pkgs.age
             ];
             inherit (default) RUST_SRC_PATH LD_LIBRARY_PATH;
             env = linkWithMold;

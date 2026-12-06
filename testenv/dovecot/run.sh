@@ -2,7 +2,9 @@
 # Starts throwaway servers for the real-server tests: Dovecot with the fixtures in
 # testenv/fixtures for IMAP (crates/catmail-core/tests/dovecot/imap.rs), and Dovecot's
 # submission service relaying to a mailpit sink for SMTP (tests/dovecot/submission.rs).
-# Everything lives in a temp directory that is removed on exit.
+# Everything lives in a temp directory that is removed on exit. Also says where the age
+# tool is, which an encrypted backup is read with and written for
+# (tests/lifecycle/backup.rs).
 #
 #   nix develop .#testenv -c testenv/dovecot/run.sh [port]
 #
@@ -81,7 +83,8 @@ sed -e "s|@WORK@|$work|g" -e "s|@RUN@|$run|g" -e "s|@PORT@|$port|g" \
 echo "export CATMAIL_TEST_IMAP=127.0.0.1:$port CATMAIL_TEST_MAILDIR=$maildir" \
     "CATMAIL_TEST_SUBMISSION=127.0.0.1:$submission" \
     "CATMAIL_TEST_SUBMISSIONS=127.0.0.1:$submissions" \
-    "CATMAIL_TEST_CERT=$work/cert.der CATMAIL_TEST_MAILPIT=127.0.0.1:$api"
+    "CATMAIL_TEST_CERT=$work/cert.der CATMAIL_TEST_MAILPIT=127.0.0.1:$api" \
+    "CATMAIL_TEST_AGE=$(command -v age)"
 dovecot -F -c "$work/dovecot.conf" &
 pid=$!
 # Either one stopping ends the test environment.

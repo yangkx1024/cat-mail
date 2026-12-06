@@ -157,6 +157,16 @@ pub enum Error {
     #[error("{0}")]
     Backup(String),
 
+    /// The backup is encrypted with a passphrase, and none was given. Nothing was
+    /// changed.
+    #[error("the backup is encrypted: it takes the passphrase it was made with")]
+    PassphraseNeeded,
+
+    /// The backup is encrypted, and the passphrase given isn't the one it was made
+    /// with. Nothing was changed; another may be tried.
+    #[error("the passphrase isn't the one the backup was made with")]
+    WrongPassphrase,
+
     #[error("could not determine a data directory; pass one explicitly")]
     NoDataDir,
 
@@ -227,6 +237,8 @@ impl Error {
             Self::Unsupported(_)
             | Self::InvalidInput(_)
             | Self::Backup(_)
+            | Self::PassphraseNeeded
+            | Self::WrongPassphrase
             | Self::NoDataDir
             | Self::NoBackgroundSync
             | Self::NoOAuthClient(_)

@@ -11,6 +11,7 @@ use std::time::Duration;
 use catmail_proto::TlsConfig;
 use catmail_store::{BlobStore, SecretUses, Store};
 use catmail_types::{Account, OAuthProvider};
+use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
@@ -203,10 +204,20 @@ impl MailClientBuilder {
     ///
     /// [`Error::AlreadyRunning`]: crate::Error::AlreadyRunning
     /// [`Error::Backup`]: crate::Error::Backup
-    pub fn restore(mut self, file: &Path) -> Result<StagedRestore> {
+    ///
+    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes it, and
+    /// fails with [`Error::WrongPassphrase`] on another; the passwords in it go into the
+    /// keyring.
+    ///
+    /// [`Error::WrongPassphrase`]: crate::Error::WrongPassphrase
+    pub fn restore(
+        mut self,
+        file: &Path,
+        passphrase: Option<&SecretString>,
+    ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
-        let staged = self.stage(file)?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        let staged = self.stage(file, passphrase, &*secrets)?;
         backup::swap_in(&self.config, &*secrets)?;
         Ok(staged)
     }
@@ -216,15 +227,29 @@ impl MailClientBuilder {
     /// to put in place, which then says so ([`MailClient::restored`]). For a frontend
     /// whose engine couldn't be opened, and that starts again as it does after restoring
     /// with one. Blocks, and fails as `restore` does.
-    pub fn stage_restore(mut self, file: &Path) -> Result<StagedRestore> {
+    pub fn stage_restore(
+        mut self,
+        file: &Path,
+        passphrase: Option<&SecretString>,
+    ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
-        self.stage(file)
+        let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        self.stage(file, passphrase, &*secrets)
     }
 
     /// Under the data directory's lock.
-    fn stage(&self, file: &Path) -> Result<StagedRestore> {
-        let local = secret_uses(&self.config);
-        backup::stage(file, &self.config.restore_dir(), local)
+    fn stage(
+        &self,
+        file: &Path,
+        passphrase: Option<&SecretString>,
+        secrets: &dyn SecretStore,
+    ) -> Result<StagedRestore> {
+        let to = backup::Staging {
+            dir: &self.config.restore_dir(),
+            local: secret_uses(&self.config),
+            secrets: Some(secrets),
+        };
+        backup::stage(file, passphrase, to)
     }
 
     fn take_lock(&mut self) -> Result<DataDirLock> {

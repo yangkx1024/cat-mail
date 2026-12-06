@@ -3,24 +3,27 @@
 //!
 //! The file is a gzipped tar: `manifest.json` first, then the files of the config
 //! directory a backup carries, the database, and the blobs its rows refer to. A restore
-//! reads it front to back, once.
+//! reads it front to back, once. One made with a passphrase is that same file sealed
+//! with it (`age`), and has the passwords too, in `secrets.json`: they are in no other.
 //!
 //! No entry's name is ever joined to a path: a name is looked up among the ones a backup
 //! may have, and anything else is skipped.
 
+mod age;
 mod restore;
 mod write;
 
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use catmail_types::{BackupManifest, BlobHash};
 use flate2::read::GzDecoder;
+use secrecy::SecretString;
 use serde::Deserialize;
 
 pub use restore::{StagedRestore, check};
-pub(crate) use restore::{stage, swap_in};
+pub(crate) use restore::{Staging, stage, swap_in};
 pub(crate) use write::back_up;
 
 use crate::{Error, Result};
@@ -32,6 +35,7 @@ pub const FORMAT: u32 = 1;
 pub const EXTENSION: &str = "catmailbackup";
 
 const MANIFEST: &str = "manifest.json";
+const SECRETS: &str = "secrets.json";
 const DATABASE: &str = "catmail.db";
 const CONFIG: &str = "config/";
 const BLOBS: &str = "blobs/";
@@ -48,10 +52,6 @@ const THEME_EXTENSION: &str = ".json";
 /// A manifest or a config file larger than this isn't one.
 const SMALL_FILE: u64 = 8 << 20;
 
-/// What a file encrypted with a passphrase begins with (the age format): made by a later
-/// catmail, with the passwords in it.
-const ENCRYPTED: &[u8] = b"age-encryption.org/";
-
 /// How to make a backup.
 #[derive(Debug, Clone, Default)]
 pub struct BackupOptions {
@@ -62,6 +62,11 @@ pub struct BackupOptions {
     /// a save dialog, which asked. Otherwise the backup fails with
     /// [`Error::AlreadyExists`] rather than write over anything.
     pub replace: bool,
+    /// With a passphrase the passwords go along (the accounts', and those of the sending
+    /// addresses that have one; never a provider's sign-in), and the whole file is
+    /// encrypted with it: restoring takes the same passphrase, and nothing gets a
+    /// forgotten one back. Without, no password leaves the keyring.
+    pub passphrase: Option<SecretString>,
 }
 
 /// Whether a backup carries the config directory's file `name` (relative, with `/`):
@@ -86,6 +91,8 @@ pub fn carries_config(name: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
     Manifest,
+    /// The passwords, by their keyring entries' names in the database.
+    Secrets,
     Database,
     /// A file of the config directory, by its name there.
     Config(String),
@@ -99,6 +106,7 @@ impl Entry {
         let name = std::str::from_utf8(name).ok()?;
         match name {
             MANIFEST => Some(Self::Manifest),
+            SECRETS => Some(Self::Secrets),
             DATABASE => Some(Self::Database),
             _ => {
                 if let Some(file) = name.strip_prefix(CONFIG) {
@@ -111,43 +119,50 @@ impl Entry {
 }
 
 /// What the backup `file` says is in it, from its first entry: to show before restoring
-/// it. The rest of the file isn't read ([`check`] does that). Blocks.
-pub fn inspect(file: &Path) -> Result<BackupManifest> {
-    let mut archive = open(file)?;
+/// it. The rest of the file isn't read ([`check`] does that). An encrypted one
+/// ([`is_encrypted`]) takes its passphrase, and about a second to try it; fails with
+/// [`Error::PassphraseNeeded`] without one and [`Error::WrongPassphrase`] if it is
+/// another. Blocks.
+pub fn inspect(file: &Path, passphrase: Option<&SecretString>) -> Result<BackupManifest> {
+    let mut archive = open(file, passphrase)?.archive;
     let mut entries = archive.entries().map_err(damaged)?;
     let first = entries.next().ok_or_else(not_a_backup)?.map_err(damaged)?;
     manifest(first)
 }
 
-/// The file's entries, in order.
-fn open(file: &Path) -> Result<tar::Archive<GzDecoder<BufReader<File>>>> {
-    let mut file = File::open(file)?;
-    let mut start = [0; ENCRYPTED.len()];
-    let read = read_up_to(&mut file, &mut start)?;
-    if start[..read] == *ENCRYPTED {
-        return Err(Error::Backup(
-            "the backup is encrypted with a passphrase, which this catmail can't open; \
-             update catmail to restore it"
-                .into(),
-        ));
-    }
-    // What gzip begins with. Without it the decoder says so only once read from.
-    if read < 2 || start[..2] != [0x1f, 0x8b] {
-        return Err(not_a_backup());
-    }
-    io::Seek::rewind(&mut file)?;
-    Ok(tar::Archive::new(GzDecoder::new(BufReader::new(file))))
+/// Whether `file` is encrypted with a passphrase, which reading it then takes: to ask
+/// for it first. Says nothing of whether the file is a backup.
+pub fn is_encrypted(file: &Path) -> Result<bool> {
+    let mut file = BufReader::new(File::open(file)?);
+    Ok(file.fill_buf()?.starts_with(age::MAGIC))
 }
 
-fn read_up_to(from: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
-    let mut read = 0;
-    while read < buf.len() {
-        match from.read(&mut buf[read..])? {
-            0 => break,
-            n => read += n,
+/// A backup file being read.
+struct Opened {
+    /// Its entries, in order.
+    archive: tar::Archive<GzDecoder<Box<dyn Read>>>,
+    /// Whether it was sealed with a passphrase: no one without it wrote what is in it.
+    encrypted: bool,
+}
+
+fn open(path: &Path, passphrase: Option<&SecretString>) -> Result<Opened> {
+    let mut file = BufReader::new(File::open(path)?);
+    let start = file.fill_buf()?;
+    let encrypted = start.starts_with(age::MAGIC);
+    let contents: Box<dyn Read> = if encrypted {
+        let passphrase = passphrase.ok_or(Error::PassphraseNeeded)?;
+        Box::new(age::Reader::new(file, passphrase)?)
+    } else {
+        // What gzip begins with. Without it the decoder says so only once read from.
+        if !start.starts_with(&[0x1f, 0x8b]) {
+            return Err(not_a_backup());
         }
-    }
-    Ok(read)
+        Box::new(file)
+    };
+    Ok(Opened {
+        archive: tar::Archive::new(GzDecoder::new(contents)),
+        encrypted,
+    })
 }
 
 /// Reads the manifest from the file's first entry, and refuses a backup this catmail is
@@ -240,6 +255,7 @@ mod tests {
         let hash = "ab".repeat(32);
         assert_eq!(Entry::named(b"manifest.json"), Some(Entry::Manifest));
         assert_eq!(Entry::named(b"catmail.db"), Some(Entry::Database));
+        assert_eq!(Entry::named(b"secrets.json"), Some(Entry::Secrets));
         assert_eq!(
             Entry::named(b"config/settings.json"),
             Some(Entry::Config("settings.json".into()))
@@ -255,7 +271,7 @@ mod tests {
             "/etc/passwd",
             "./catmail.db",
             "catmail.db-wal",
-            "secrets.json",
+            "config/secrets.json",
         ] {
             assert_eq!(Entry::named(name.as_bytes()), None, "{name}");
         }
