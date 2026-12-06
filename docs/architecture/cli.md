@@ -134,7 +134,8 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
   （`set_account_password`，见[存储 / 凭据](storage.md#凭据)）：在服务商那里改了密码，或密钥环里的条目不在了。
   默认先用它登录 IMAP，被拒绝就不动原来的；`--no-verify` 直接存。OAuth 账户在问密码之前就报错，并指向
   `account reauth`。`identity password <id>` 对有自己登录的发件身份做同样的事（登录它的 SMTP）；随账户建出的
-  身份用账户的密码，报错并指向 `account password`。成功时 `--json` 下不输出。
+  身份用账户的登录，报错并指向账户该用的命令（密码账户是 `account password <id>`，OAuth 账户是
+  `account reauth <id>`）。成功时 `--json` 下不输出。
 - **OAuth 账户**：`account add --oauth microsoft|google [--email <地址>] [--no-verify]` 在浏览器里登录（见
   [OAuth 登录 / CLI](oauth.md#cli)），和密码、服务器参数、`--name` 互斥（服务器是服务商的预设，名字取服务商的，
   之后可用 `identity name` 改）。授权地址和提示都在 stderr，`--json` 的 stdout 照旧只有账户。

@@ -300,15 +300,24 @@ async fn reauth(client: &MailClient, account: &Account, console: &mut Console) -
     Ok(client.reauthorize(account.id, grant).await?)
 }
 
+/// The command that gives the account's own login again: its password, or signing in to
+/// its provider.
+pub(crate) fn login_again(account: &Account) -> String {
+    let command = match account.auth {
+        AccountAuth::Password => "password",
+        AccountAuth::OAuth(_) => "reauth",
+    };
+    format!("catmail account {command} {}", account.id)
+}
+
 /// Fails, before a password is asked for, for an account that signs in with a provider.
 fn takes_password(account: &Account) -> Result<()> {
     if let AccountAuth::OAuth(provider) = account.auth {
         bail!(
-            "{} signs in with {}, not with a password; `catmail account reauth {}` signs in \
-             to it again",
+            "{} signs in with {}, not with a password; `{}` signs in to it again",
             account.email,
             provider.name(),
-            account.id
+            login_again(account)
         );
     }
     Ok(())
@@ -465,6 +474,7 @@ mod tests {
             .unwrap();
         let account = client.list_accounts().await.unwrap().remove(0);
         takes_password(&account).unwrap();
+        assert_eq!(login_again(&account), "catmail account password 1");
         {
             let mut state = fake.state();
             state.password = "newer".into();

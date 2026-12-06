@@ -437,9 +437,11 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
         // Every address whose server is out of reach.
         (!status.send.is_empty()).then(|| {
             let addresses = Text::list(status.send.iter().map(|p| p.email.as_str()));
-            // The first whose login was rejected: its own, or the account's.
-            let rejected = status.send.iter().find(|p| p.problem.login_rejected());
-            let remedy = rejected.and_then(|p| {
+            // The first whose login was rejected and has a password to give: its own, or
+            // the account's. A provider's sign-in the server turned down has none, and
+            // doesn't hide another address's.
+            let mut rejected = status.send.iter().filter(|p| p.problem.login_rejected());
+            let remedy = rejected.find_map(|p| {
                 let identity = entry.identities.iter().find(|i| i.id == p.identity)?;
                 let own = PasswordOf::of_identity(identity).map(Remedy::Password);
                 own.or_else(|| account_password(entry))
@@ -554,6 +556,10 @@ mod tests {
         // But its other addresses have passwords of their own.
         entry.status.sync = None;
         entry.status.send = vec![send(2, ErrorKind::Auth)];
+        assert_eq!(remedy(&entry), Some(own));
+        // Also when the account's own address can't send either (SMTP turned off for
+        // the mailbox, say), which comes first.
+        entry.status.send = vec![send(1, ErrorKind::Auth), send(2, ErrorKind::Auth)];
         assert_eq!(remedy(&entry), Some(own));
     }
 

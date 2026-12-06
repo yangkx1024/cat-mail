@@ -7,7 +7,7 @@ use catmail_core::{
 };
 use clap::{Args, Subcommand, ValueEnum};
 
-use crate::cmd::account::{Login, SmtpServer, read_password};
+use crate::cmd::account::{Login, SmtpServer, login_again, read_password};
 use crate::cmd::one_account;
 use crate::json::{self, JsonIdentity};
 use crate::output::{outln, print_identities};
@@ -189,7 +189,8 @@ async fn add(
 }
 
 /// Identity `id`, of whichever account, for a password of its own; fails, before one is
-/// asked for, for one that logs in as its account does.
+/// asked for, for one that logs in as its account does, naming the command for that
+/// login.
 async fn with_own_login(client: &MailClient, id: i64) -> Result<Identity> {
     for account in client.list_accounts().await? {
         let identities = client.list_identities(account.id).await?;
@@ -198,8 +199,9 @@ async fn with_own_login(client: &MailClient, id: i64) -> Result<Identity> {
         };
         if !identity.own_login {
             bail!(
-                "identity {id} ({}) sends with its account's login; see `catmail account password`",
-                identity.email
+                "identity {id} ({}) sends with its account's login; see `{}`",
+                identity.email,
+                login_again(&account)
             );
         }
         return Ok(identity);
@@ -353,7 +355,7 @@ mod tests {
             .await
             .unwrap();
         let err = with_own_login(&client, own.id.0).await.unwrap_err();
-        assert!(err.to_string().contains("account password"), "{err}");
+        assert!(err.to_string().contains("account password 1"), "{err}");
         let err = with_own_login(&client, 99).await.unwrap_err();
         assert!(err.to_string().contains("no identity 99"), "{err}");
         for from in ["News@example.org", &identity.id.to_string()] {

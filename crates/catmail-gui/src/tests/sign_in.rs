@@ -169,8 +169,9 @@ fn takes_a_password_again_once_the_server_rejects_it() {
     app.press("Enter password").unwrap();
     let field = "label:Password for alice@example.com";
     app.wait_for_within(field, WAIT).unwrap();
-    // A wrong one: the dialog says so and stays, and nothing is stored.
-    app.type_text(field, "wrong").unwrap();
+    // A wrong one, taken as typed (a name of spaces only is none): the dialog says so
+    // and stays, and nothing is stored.
+    app.type_text(field, "  ").unwrap();
     app.press("Save").unwrap();
     app.wait_for_within("text:/^Couldn't sign in: /", WAIT)
         .unwrap();

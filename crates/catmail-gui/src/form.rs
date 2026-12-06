@@ -378,10 +378,17 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let value = signal(request.name.clone());
     let submission = signal(Submission::new(request.failure_key));
     let busy = move || submission.with(Submission::busy);
-    let (may_be_empty, ask) = (request.may_be_empty, request.request.clone());
+    let (may_be_empty, masked) = (request.may_be_empty, request.masked);
+    let ask = request.request.clone();
     let submit_ = move || {
         let name = value.get_untracked();
-        if !may_be_empty && name.trim().is_empty() {
+        // A password is taken as typed, spaces and all.
+        let none = if masked {
+            name.is_empty()
+        } else {
+            name.trim().is_empty()
+        };
+        if !may_be_empty && none {
             return;
         }
         submit(w, submission, Ok(ask(name)), move |()| close_name_dialog(w));
