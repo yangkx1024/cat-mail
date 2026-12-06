@@ -145,7 +145,8 @@ pub enum Error {
         error: ReportedError,
     },
 
-    /// The account was removed while the operation ran.
+    /// The account was removed while the operation ran, or whoever started it stopped it
+    /// (a backup, a restore).
     #[error("cancelled")]
     Cancelled,
 

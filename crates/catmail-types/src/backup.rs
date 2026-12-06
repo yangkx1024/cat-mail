@@ -27,14 +27,17 @@ pub struct BackupManifest {
 }
 
 /// How much of the data directory a backup holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackupScope {
     /// What the servers don't have: accounts, sending addresses, rules, blocked senders,
     /// drafts and the outbox, with the folders those refer to. The mail comes back with
     /// the first sync.
+    #[default]
     Settings,
-    /// The mail kept on this computer too.
+    /// The mail kept on this computer too, as much of it as was downloaded, with the
+    /// changes to it that hadn't reached the server: nothing to download again after
+    /// restoring it, and the search works at once.
     Full,
 }
 
@@ -61,6 +64,9 @@ pub struct BackupCounts {
     /// The files the rows refer to: attachments of drafts, messages waiting to be sent.
     #[serde(default)]
     pub blobs: u64,
+    /// The messages kept on the computer that made it, in a backup that holds the mail.
+    #[serde(default)]
+    pub messages: u64,
 }
 
 /// What restoring a backup put in the data directory's place.

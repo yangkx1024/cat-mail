@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::common::{Env, addr, env};
-use catmail_core::backup::{self, BackupOptions};
+use catmail_core::backup::{self, BackupOptions, Job};
 use catmail_core::test_support::{TestSecrets, client_builder, local_server};
 use catmail_core::{
-    BackupManifest, BackupScope, DraftBody, DraftContent, Error, ErrorKind, MailClient, NewFile,
-    NewIdentity, OutboxStatus, RuleSpec, SecretStore, SecretString, Verify,
+    BackupManifest, BackupScope, DraftBody, DraftContent, Error, ErrorKind, Flags, ListQuery,
+    MailClient, NewFile, NewIdentity, OutboxStatus, RuleSpec, SecretStore, SecretString, Verify,
 };
 use catmail_testkit::{FakeMailbox, ServerState};
 use flate2::Compression;
@@ -79,7 +79,11 @@ async fn back_up(env: &Env, config_dir: Option<&Path>) -> (PathBuf, BackupManife
         config_dir: config_dir.map(Path::to_owned),
         ..Default::default()
     };
-    let manifest = env.client.back_up(&file, options).await.unwrap();
+    let manifest = env
+        .client
+        .back_up(&file, options, Job::new())
+        .await
+        .unwrap();
     (file, manifest)
 }
 
@@ -94,7 +98,11 @@ async fn back_up_with_passwords(env: &Env) -> (PathBuf, BackupManifest) {
         passphrase: Some(passphrase()),
         ..Default::default()
     };
-    let manifest = env.client.back_up(&file, options).await.unwrap();
+    let manifest = env
+        .client
+        .back_up(&file, options, Job::new())
+        .await
+        .unwrap();
     (file, manifest)
 }
 
@@ -186,7 +194,7 @@ async fn a_backup_restored_elsewhere_has_what_no_server_has() {
 
     let (dir, secrets) = elsewhere();
     let staged = client_builder(dir.path(), secrets.clone())
-        .restore(&file, None)
+        .restore(&file, None, &Job::new())
         .unwrap();
     assert_eq!(staged.restored.manifest, manifest);
     assert_eq!(
@@ -255,6 +263,135 @@ async fn a_backup_restored_elsewhere_has_what_no_server_has() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_full_backup_brings_the_mail_kept_here_and_a_sync_catches_up() {
+    let env = env(state()).await;
+    settled(&env).await;
+    // Mail kept here: a message with its source, read since, which the server hasn't
+    // heard of yet.
+    let hello = env.id_of("INBOX", "hello").await;
+    let source = env.client.raw_message(hello).await.unwrap();
+    let seen = env
+        .client
+        .set_flags(vec![hello], Flags::SEEN, Flags::empty());
+    seen.await.unwrap();
+
+    let file = env.dir.path().join("full.catmailbackup");
+    let job = Job::new();
+    let options = BackupOptions {
+        scope: BackupScope::Full,
+        ..Default::default()
+    };
+    let made = env.client.back_up(&file, options, job.clone());
+    let manifest = made.await.unwrap();
+    assert_eq!(manifest.scope, BackupScope::Full);
+    assert_eq!(manifest.counts.messages, 1);
+    assert_eq!(manifest.counts.rules, 1);
+    assert_eq!(backup::inspect(&file, None).unwrap(), manifest);
+    // Followed to its end: the database and every file were read.
+    let end = job.progress().unwrap();
+    assert_eq!(end.done, end.total);
+    let entries = entries(&file);
+    let size = |name: &str| -> u64 {
+        let named = entries.iter().filter(|(entry, _)| entry.starts_with(name));
+        named.map(|(_, contents)| contents.len() as u64).sum()
+    };
+    assert_eq!(end.total, size("catmail.db") + size("blobs/"));
+    assert!(manifest.counts.blobs > 2, "the message's source too");
+    assert!(entries.iter().any(|(_, contents)| *contents == source));
+
+    // Since then: one more arrived.
+    env.fake.state().inbox().append_simple("later");
+
+    let (dir, secrets) = elsewhere();
+    let job = Job::new();
+    let staged = client_builder(dir.path(), secrets.clone())
+        .restore(&file, None, &job)
+        .unwrap();
+    assert_eq!(staged.restored.manifest, manifest);
+    assert_eq!(staged.restored.missing_blobs, 0);
+    let read = job.progress().unwrap();
+    assert_eq!(read.done, fs::metadata(&file).unwrap().len());
+    assert_eq!(read.done, read.total);
+
+    // The mail is there before any server is asked: the list, the source, the search.
+    let asked = env.fake.state().log.len();
+    let c = client_builder(dir.path(), secrets.clone()).open().unwrap();
+    let account = c.list_accounts().await.unwrap().remove(0).id;
+    let inbox = c.find_folder(account, "INBOX").await.unwrap().unwrap();
+    assert_eq!((inbox.total_count, inbox.unread_count), (1, 0));
+    let list = c.list_messages(inbox.id, ListQuery::new(100)).await;
+    let list = list.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].subject.as_deref(), Some("hello"));
+    assert!(list[0].flags.contains(Flags::SEEN));
+    assert_eq!(c.raw_message(list[0].id).await.unwrap(), source);
+    // What hadn't reached the server still waits to.
+    assert_eq!(c.list_pending(None).await.unwrap().len(), 1);
+    assert_eq!(env.fake.state().log.len(), asked, "nothing was fetched");
+
+    // The password stayed behind, as with any backup without a passphrase.
+    c.set_account_password(account, "pw".into(), Verify::Login)
+        .await
+        .unwrap();
+    c.sync_account(account).await.unwrap();
+    let list = c.list_messages(inbox.id, ListQuery::new(100)).await;
+    let mut subjects: Vec<_> = list.unwrap().into_iter().map(|m| m.subject).collect();
+    subjects.sort();
+    assert_eq!(subjects, [Some("hello".into()), Some("later".into())]);
+    // And the server heard of what waited: a sync starts with that.
+    assert!(c.list_pending(None).await.unwrap().is_empty());
+    let mut state = env.fake.state();
+    let flags = &state.inbox().messages[0].flags;
+    assert_eq!(*flags, ["\\Seen"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_or_a_restore_stopped_leaves_nothing_behind() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+    let stopped = || {
+        let job = Job::new();
+        job.cancel();
+        job
+    };
+
+    for scope in [BackupScope::Settings, BackupScope::Full] {
+        let dest = env.dir.path().join("stopped.catmailbackup");
+        let options = BackupOptions {
+            scope,
+            ..Default::default()
+        };
+        let err = env
+            .client
+            .back_up(&dest, options, stopped())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err:?}");
+    }
+    let before = listing(env.dir.path());
+    assert!(!before.iter().any(|(file, _)| {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        name.contains("stopped") || name.starts_with(".catmail-backup-")
+    }));
+    let snapshots = fs::read_dir(env.dir.path().join("backup.tmp")).unwrap();
+    assert_eq!(snapshots.count(), 0);
+
+    let staged = env.client.stage_restore(&file, None, stopped()).await;
+    assert!(matches!(staged, Err(Error::Cancelled)), "{staged:?}");
+    let checked = backup::check(&file, None, &stopped());
+    assert!(matches!(checked, Err(Error::Cancelled)), "{checked:?}");
+    assert_eq!(listing(env.dir.path()), before);
+    // And nothing is put in place by the next engine.
+    let (dir, secrets) = elsewhere();
+    let restored = client_builder(dir.path(), secrets.clone()).restore(&file, None, &stopped());
+    assert!(matches!(restored, Err(Error::Cancelled)), "{restored:?}");
+    let c = client_builder(dir.path(), secrets).open().unwrap();
+    assert!(!c.restored());
+    assert!(c.list_accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restore_staged_by_a_running_engine_takes_over_when_it_next_opens() {
     let mut env = env(state()).await;
     settled(&env).await;
@@ -274,7 +411,7 @@ async fn a_restore_staged_by_a_running_engine_takes_over_when_it_next_opens() {
     };
     let (alice, carol) = (key("alice@example.com"), key("carol@example.com"));
 
-    let staged = c.stage_restore(&file, None).await.unwrap();
+    let staged = c.stage_restore(&file, None, Job::new()).await.unwrap();
     assert_eq!(staged.restored.withheld, 1);
     // Nothing has changed yet.
     assert!(c.rules(None).await.unwrap().is_empty());
@@ -345,7 +482,7 @@ async fn the_config_directorys_files_go_along_and_come_back() {
 
     let (dir, secrets) = elsewhere();
     let staged = client_builder(dir.path(), secrets)
-        .restore(&file, None)
+        .restore(&file, None, &Job::new())
         .unwrap();
     assert!(staged.has_config());
     let restored = tempfile::tempdir().unwrap();
@@ -368,7 +505,7 @@ async fn a_backup_never_replaces_a_file_unless_told_to() {
     fs::write(&file, b"mine").unwrap();
     let err = env
         .client
-        .back_up(&file, BackupOptions::default())
+        .back_up(&file, BackupOptions::default(), Job::new())
         .await
         .unwrap_err();
     assert!(matches!(err, Error::AlreadyExists(_)), "{err:?}");
@@ -383,7 +520,10 @@ async fn a_backup_never_replaces_a_file_unless_told_to() {
         replace: true,
         ..Default::default()
     };
-    env.client.back_up(&file, replace).await.unwrap();
+    env.client
+        .back_up(&file, replace, Job::new())
+        .await
+        .unwrap();
     backup::inspect(&file, None).unwrap();
     #[cfg(unix)]
     {
@@ -396,13 +536,17 @@ async fn a_backup_never_replaces_a_file_unless_told_to() {
 /// Restoring `file` over `env`'s data fails so, and leaves all of it as it was.
 async fn refused(env: &Env, file: &Path, why: &str) {
     let before = listing(env.dir.path());
-    let err = env.client.stage_restore(file, None).await.unwrap_err();
+    let err = env
+        .client
+        .stage_restore(file, None, Job::new())
+        .await
+        .unwrap_err();
     let known = matches!(err, Error::Backup(_) | Error::PassphraseNeeded);
     assert!(known, "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Invalid);
     assert!(err.to_string().contains(why), "{err}");
     assert_eq!(listing(env.dir.path()), before);
-    let err = backup::check(file, None).unwrap_err();
+    let err = backup::check(file, None, &Job::new()).unwrap_err();
     assert!(err.to_string().contains(why), "{err}");
 }
 
@@ -413,7 +557,7 @@ async fn a_file_that_cannot_be_restored_changes_nothing() {
     let (file, _) = back_up(&env, None).await;
     let whole = entries(&file);
     let bad = env.dir.path().join("bad.catmailbackup");
-    backup::check(&file, None).unwrap();
+    backup::check(&file, None, &Job::new()).unwrap();
 
     fs::write(&bad, b"just some text, long enough to be read").unwrap();
     refused(&env, &bad, "not a catmail backup").await;
@@ -484,7 +628,7 @@ async fn a_file_that_cannot_be_restored_changes_nothing() {
     changed[0].1 = serde_json::to_vec(&manifest).unwrap();
     changed.push(("secrets.json".into(), b"{}".to_vec()));
     pack(&bad, &changed);
-    backup::check(&bad, None).unwrap();
+    backup::check(&bad, None, &Job::new()).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -508,7 +652,9 @@ async fn names_that_point_out_of_the_backup_are_never_followed() {
     let (dir, secrets) = elsewhere();
     let parent = tempfile::tempdir().unwrap();
     let data = parent.path().join("data");
-    let staged = client_builder(&data, secrets).restore(&bad, None).unwrap();
+    let staged = client_builder(&data, secrets)
+        .restore(&bad, None, &Job::new())
+        .unwrap();
     let config = parent.path().join("config");
     staged.write_config(&config).unwrap();
     let escaped = listing(parent.path())
@@ -540,7 +686,7 @@ async fn a_backup_restores_over_a_database_that_cannot_be_opened() {
     assert!(err.is_some(), "this catmail can't open it");
 
     client_builder(dir.path(), secrets.clone())
-        .restore(&file, None)
+        .restore(&file, None, &Job::new())
         .unwrap();
     let c = client_builder(dir.path(), secrets.clone()).open().unwrap();
     assert_eq!(c.rules(None).await.unwrap().len(), 1);
@@ -590,7 +736,10 @@ async fn a_backup_sends_no_login_kept_here_to_a_server_it_was_not_stored_for() {
         &changed,
         "UPDATE accounts SET imap_host = 'imap.elsewhere.example'",
     );
-    env.client.stage_restore(&changed, None).await.unwrap();
+    env.client
+        .stage_restore(&changed, None, Job::new())
+        .await
+        .unwrap();
     env.reopen(|b| b).await;
     let c = &env.client;
     assert!(c.restored());
@@ -629,11 +778,17 @@ async fn a_frontend_whose_engine_cannot_open_stages_a_backup_for_the_next() {
     let not = dir.path().join("not.catmailbackup");
     fs::write(&not, "some text").unwrap();
     let before = listing(dir.path());
-    let err = restorer.restorer().stage_restore(&not, None).unwrap_err();
+    let err = restorer
+        .restorer()
+        .stage_restore(&not, None, &Job::new())
+        .unwrap_err();
     assert!(matches!(err, Error::Backup(_)), "{err:?}");
     assert_eq!(listing(dir.path()), before);
 
-    restorer.restorer().stage_restore(&file, None).unwrap();
+    restorer
+        .restorer()
+        .stage_restore(&file, None, &Job::new())
+        .unwrap();
     // Only staged: the database is still the one that can't be opened.
     let database = fs::read(dir.path().join("catmail.db")).unwrap();
     assert_eq!(database, b"no database at all");
@@ -691,7 +846,7 @@ async fn a_backup_from_the_first_schema_is_migrated_as_it_is_restored() {
 
     let (dir, secrets) = elsewhere();
     client_builder(dir.path(), secrets.clone())
-        .restore(&file, None)
+        .restore(&file, None, &Job::new())
         .unwrap();
     let c = client_builder(dir.path(), secrets).open().unwrap();
     assert_eq!(c.list_accounts().await.unwrap()[0].email, "old@example.com");
@@ -711,7 +866,7 @@ async fn a_file_lost_before_the_backup_is_told_of_when_restoring() {
 
     let (file, manifest) = back_up(&env, None).await;
     assert_eq!(manifest.counts.blobs, 1);
-    let restored = backup::check(&file, None).unwrap();
+    let restored = backup::check(&file, None, &Job::new()).unwrap();
     assert_eq!(restored.missing_blobs, 1);
     // The engine's own files are as they were: no snapshot left behind.
     assert_eq!(
@@ -731,7 +886,11 @@ async fn a_passphrase_is_never_empty_and_says_nothing_of_passwords_that_are_not_
         passphrase: Some("".into()),
         ..Default::default()
     };
-    let err = env.client.back_up(&file, options).await.unwrap_err();
+    let err = env
+        .client
+        .back_up(&file, options, Job::new())
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
     assert!(!file.exists());
 
@@ -779,7 +938,7 @@ async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
     let passphrase = passphrase();
     assert_eq!(backup::inspect(&file, Some(&passphrase)).unwrap(), manifest);
     // A check says how many it would bring, and brings none.
-    let checked = backup::check(&file, Some(&passphrase)).unwrap();
+    let checked = backup::check(&file, Some(&passphrase), &Job::new()).unwrap();
     assert_eq!(
         checked.passwords, 2,
         "the account's and the sending address's"
@@ -787,13 +946,16 @@ async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
 
     // The wrong passphrase, or a file cut short, changes nothing here.
     let before = (listing(env.dir.path()), env.secrets.values().len());
-    let err = env.client.stage_restore(&file, Some(wrong)).await;
+    let err = env
+        .client
+        .stage_restore(&file, Some(wrong), Job::new())
+        .await;
     assert!(matches!(err, Err(Error::WrongPassphrase)), "{err:?}");
     let cut = env.dir.path().join("cut.catmailbackup");
     fs::write(&cut, &sealed[..sealed.len() - 40]).unwrap();
     let err = env
         .client
-        .stage_restore(&cut, Some(passphrase.clone()))
+        .stage_restore(&cut, Some(passphrase.clone()), Job::new())
         .await;
     let err = err.unwrap_err();
     assert!(err.to_string().contains("damaged or cut short"), "{err}");
@@ -806,7 +968,7 @@ async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
     // On another computer: the accounts log in without being asked for anything.
     let (dir, secrets) = elsewhere();
     let staged = client_builder(dir.path(), secrets.clone())
-        .restore(&file, Some(&passphrase))
+        .restore(&file, Some(&passphrase), &Job::new())
         .unwrap();
     assert_eq!(staged.restored.passwords, 2);
     let mut kept = secrets.values();
@@ -843,14 +1005,19 @@ async fn the_passwords_a_backup_brought_are_in_entries_of_their_own() {
 
     // Staged: the backup's passwords are in the keyring beside this computer's.
     let c = env.client.clone();
-    let staged = c.stage_restore(&sealed, Some(passphrase())).await.unwrap();
+    let staged = c
+        .stage_restore(&sealed, Some(passphrase()), Job::new())
+        .await
+        .unwrap();
     assert_eq!(staged.restored.passwords, 2);
     assert_eq!(env.secrets.values().len(), 4);
     // Another backup staged in its place: they went with it.
-    c.stage_restore(&plain, None).await.unwrap();
+    c.stage_restore(&plain, None, Job::new()).await.unwrap();
     assert_eq!(env.secrets.values().len(), 2);
     // Staged again and given up on before the app starts again: gone as well.
-    c.stage_restore(&sealed, Some(passphrase())).await.unwrap();
+    c.stage_restore(&sealed, Some(passphrase()), Job::new())
+        .await
+        .unwrap();
     assert_eq!(env.secrets.values().len(), 4);
     fs::remove_file(env.dir.path().join("restore/ready")).unwrap();
     drop(c);
@@ -861,7 +1028,9 @@ async fn the_passwords_a_backup_brought_are_in_entries_of_their_own() {
 
     // Swapped in: the rows name the new entries, and the ones they replace are gone.
     let c = env.client.clone();
-    c.stage_restore(&sealed, Some(passphrase())).await.unwrap();
+    c.stage_restore(&sealed, Some(passphrase()), Job::new())
+        .await
+        .unwrap();
     drop(c);
     env.reopen(|b| b).await;
     assert!(env.client.restored());
@@ -891,7 +1060,7 @@ async fn passwords_are_only_taken_from_a_file_sealed_with_a_passphrase() {
 
     let (dir, secrets) = elsewhere();
     let staged = client_builder(dir.path(), secrets.clone())
-        .restore(&forged, None)
+        .restore(&forged, None, &Job::new())
         .unwrap();
     assert_eq!(staged.restored.passwords, 0);
     assert!(secrets.values().is_empty());
@@ -943,5 +1112,5 @@ async fn the_age_tool_opens_what_catmail_seals_and_seals_what_catmail_opens() {
     let passphrase = passphrase();
     let read = backup::inspect(&theirs, Some(&passphrase)).unwrap();
     assert_eq!(read, backup::inspect(&plain, None).unwrap());
-    backup::check(&theirs, Some(&passphrase)).unwrap();
+    backup::check(&theirs, Some(&passphrase), &Job::new()).unwrap();
 }

@@ -16,7 +16,9 @@ and the mail servers of the accounts you add, and to an AI agent only if you con
 ## What stays on your device
 
 - **Your mail and attachments**, your accounts' settings and the app's settings are in the data and
-  configuration folders on your device ([where they are](/guides/data-locations/)).
+  configuration folders on your device ([where they are](/guides/data-locations/)). A
+  [backup file](/guides/backup/) you make holds a copy of the mail downloaded here only if you choose
+  to include it, and is saved where you choose.
 - **Passwords and sign-in tokens** are in your system's keyring (Keychain on macOS, a Secret
   Service provider such as GNOME Keyring on Linux, Credential Manager on Windows), never in the
   database. A password is written anywhere else only if you choose to include passwords in a

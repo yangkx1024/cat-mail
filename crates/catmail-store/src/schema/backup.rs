@@ -54,7 +54,18 @@ const FORGET_WHAT_WAS_SYNCED: &str = "
 #[cfg(test)]
 const EMPTIED: &[(&str, &str)] = &[("drafts", "reply_to_message_id")];
 
+const READ_ONLY: OpenFlags =
+    OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+
 impl Store {
+    /// A connection of a snapshot's own to read the database with: neither the one
+    /// writer nor one of the readers waits for a copy that takes a while.
+    fn own_reader(&self) -> Result<Connection> {
+        let reader = Connection::open_with_flags(&self.inner.path, READ_ONLY)?;
+        reader.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(reader)
+    }
+
     /// Writes a database holding what no server has, as it is at one moment, to the new
     /// file `dest`, and runs `f` on it before it is closed. One file, without a WAL.
     /// On a connection of its own: writes and other reads go on meanwhile.
@@ -66,11 +77,7 @@ impl Store {
         dest: &Path,
         f: impl FnOnce(&Db<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut source = Connection::open_with_flags(
-            &self.inner.path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        source.busy_timeout(BUSY_TIMEOUT)?;
+        let mut source = self.own_reader()?;
         // One snapshot for every table.
         let source = source.transaction_with_behavior(TransactionBehavior::Deferred)?;
 
@@ -96,16 +103,57 @@ impl Store {
         Ok(out)
     }
 
+    /// Writes the whole database, the mail kept here included, as it is at one moment, to
+    /// the new file `dest`, and runs `f` on it. One file, without a WAL and without the
+    /// room deleted rows left. On a connection of its own: writes and other reads go on
+    /// meanwhile, though the WAL can't be folded in before it ends.
+    ///
+    /// `stop` is asked now and then while the copy is made (seconds, of a large
+    /// database); once it says so, the copy is given up and this fails.
+    pub fn snapshot_full<T>(
+        &self,
+        dest: &Path,
+        stop: impl Fn() -> bool + Send + 'static,
+        f: impl FnOnce(&Db<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut source = self.own_reader()?;
+        // Bound, never written into the statement; SQLite takes the name as text.
+        let to = dest.to_str().ok_or_else(|| {
+            Error::Invalid(format!("{} is no name for a database", dest.display()))
+        })?;
+        // Made here, for the user alone; SQLite fills a file that is there and empty.
+        private::new_file(dest)?;
+        source.progress_handler(1000, Some(stop))?;
+        source.execute("VACUUM INTO ?1", [to])?;
+        drop(source);
+
+        let copy = Connection::open_with_flags(dest, READ_ONLY)?;
+        let out = f(&Db { conn: &copy })?;
+        copy.close().map_err(|(_, e)| e)?;
+        Ok(out)
+    }
+
     /// Checks a database that came from elsewhere (a backup) before it is used: that the
     /// file is sound and no row points at one that isn't there. Lets it shrink as rows
     /// are deleted, if it was made unable to (see [`Store::open`]).
-    pub fn check(&self) -> Result<()> {
-        let conn = self.conn();
+    ///
+    /// `stop` is asked now and then meanwhile (a large database takes a while to read
+    /// through); once it says so, the check is given up and this fails.
+    pub fn check(&self, stop: impl Fn() -> bool + Send + 'static) -> Result<()> {
+        let mut conn = self.conn();
+        conn.progress_handler(1000, Some(stop))?;
+        let checked = Self::checked(&conn);
+        // The connection is the store's, for whatever it does next.
+        conn.progress_handler(0, None::<fn() -> bool>)?;
+        checked
+    }
+
+    fn checked(conn: &Connection) -> Result<()> {
         let found: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
         if found != "ok" {
             return Err(Error::Invalid(format!("the database is damaged: {found}")));
         }
-        check_foreign_keys(&conn)?;
+        check_foreign_keys(conn)?;
         let auto_vacuum: u32 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
         // 2 is INCREMENTAL. It was asked for on opening; only a VACUUM puts it in place.
         if auto_vacuum != 2 {
@@ -281,8 +329,8 @@ impl Db<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many of each thing a settings backup carries there are, for its manifest. The
-    /// files are the caller's to count.
+    /// How many of each thing a backup carries there are, for its manifest. The files are
+    /// the caller's to count.
     pub fn backup_counts(&self) -> Result<BackupCounts> {
         let count = |table: &str| -> Result<u64> {
             let sql = format!("SELECT count(*) FROM {table}");
@@ -296,6 +344,7 @@ impl Db<'_> {
             drafts: count("drafts")?,
             outbox: count("outbox")?,
             blobs: 0,
+            messages: count("messages")?,
         })
     }
 }
@@ -497,7 +546,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(reply_to, None);
-        copy.check().unwrap();
+        copy.check(|| false).unwrap();
     }
 
     #[test]
@@ -520,6 +569,102 @@ mod tests {
             |name: &str| -> u32 { conn.pragma_query_value(None, name, |r| r.get(0)).unwrap() };
         assert_eq!(pragma("user_version"), SCHEMA_VERSION);
         assert_eq!(pragma("auto_vacuum"), 2, "INCREMENTAL");
+    }
+
+    #[test]
+    fn a_full_snapshot_is_the_database_as_it_is() {
+        let store = test_util::store();
+        let (account, folders) = test_util::gmail(&store);
+        let all = folders["[Gmail]/All Mail"];
+        store
+            .write(|db| {
+                db.conn.execute(
+                    "INSERT INTO messages (account_id, folder_id, uid, subject)
+                     VALUES (?1, ?2, 7, 'kept here too')",
+                    params![account.0, all.0],
+                )?;
+                db.conn.execute(
+                    "UPDATE folders SET uidvalidity = 3, uidnext = 8 WHERE id = ?1",
+                    [all.0],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catmail.db");
+        let counts = store
+            .snapshot_full(&path, || false, |db| db.backup_counts())
+            .unwrap();
+        assert_eq!(counts.messages, 1);
+        let files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["catmail.db"], "no journal or WAL beside it");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let pragma =
+                |name: &str| -> u32 { conn.pragma_query_value(None, name, |r| r.get(0)).unwrap() };
+            assert_eq!(pragma("user_version"), SCHEMA_VERSION);
+            assert_eq!(pragma("auto_vacuum"), 2, "INCREMENTAL");
+        }
+
+        // Every table, row for row; the cursors with the mail they are about.
+        let copy = TestStore::at(dir, &path);
+        for table in tables(&store.conn()) {
+            assert_eq!(count(&copy, &table), count(&store, &table), "{table}");
+        }
+        let cursor: (Option<i64>, Option<i64>, i64) = copy
+            .read(|db| {
+                Ok(db.conn.query_row(
+                    "SELECT uidvalidity, uidnext, total_count FROM folders WHERE id = ?1",
+                    [all.0],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(cursor, (Some(3), Some(8), 1));
+        copy.check(|| false).unwrap();
+    }
+
+    #[test]
+    fn a_full_snapshot_and_a_check_stop_when_told_to() {
+        let store = test_util::store();
+        let (account, folders) = test_util::gmail(&store);
+        let all = folders["[Gmail]/All Mail"];
+        // Enough rows for the copy to be asked while it is under way.
+        store
+            .write(|db| {
+                for uid in 1..=2000 {
+                    db.conn.execute(
+                        "INSERT INTO messages (account_id, folder_id, uid, subject)
+                         VALUES (?1, ?2, ?3, 'one of many')",
+                        params![account.0, all.0, uid],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catmail.db");
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = {
+            let asked = asked.clone();
+            // Not at once: partway through.
+            move || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
+        };
+        let stopped = store.snapshot_full(&path, stop, |_| Ok(()));
+        assert!(stopped.is_err());
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 3);
+
+        // So does reading through one that came from elsewhere, and the store goes on
+        // as it was: nothing asks any more.
+        assert!(store.check(|| true).is_err());
+        store.check(|| false).unwrap();
+        store
+            .write(|db| Ok(db.conn.execute("DELETE FROM messages", [])?))
+            .unwrap();
     }
 
     #[test]
@@ -743,7 +888,7 @@ mod tests {
     fn a_damaged_database_is_told_apart() {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
-        store.check().unwrap();
+        store.check(|| false).unwrap();
         // As a file put together by hand might be: a folder of no account.
         {
             let conn = store.conn();
@@ -755,7 +900,7 @@ mod tests {
             .unwrap();
             conn.pragma_update(None, "foreign_keys", true).unwrap();
         }
-        let err = store.check().unwrap_err();
+        let err = store.check(|| false).unwrap_err();
         assert!(err.to_string().contains("folders"), "{err}");
     }
 

@@ -16,7 +16,7 @@ use secrecy::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use super::{DATABASE, Entry, Opened, damaged, manifest, not_a_backup, open, small, sync_dir};
+use super::{DATABASE, Entry, Job, Opened, damaged, manifest, not_a_backup, open, small, sync_dir};
 use crate::engine::secrets::SecretStore;
 use crate::engine::storage::new_secret_key;
 use crate::{Config, Error, Result};
@@ -77,13 +77,14 @@ impl StagedRestore {
 /// Reads the whole of the backup `file` and checks it as restoring it would, changing
 /// nothing: the copy made for that is deleted again, and no password is put in the
 /// keyring. An encrypted one takes its passphrase, as [`inspect`](super::inspect) does.
-/// Blocks.
-pub fn check(file: &Path, passphrase: Option<&SecretString>) -> Result<Restored> {
+/// Blocks; `job` follows it and stops it, with [`Error::Cancelled`].
+pub fn check(file: &Path, passphrase: Option<&SecretString>, job: &Job) -> Result<Restored> {
     let dir = tempfile::tempdir()?;
     let to = Staging {
         dir: &dir.path().join("restore"),
         local: None,
         secrets: None,
+        job,
     };
     Ok(stage(file, passphrase, to)?.restored)
 }
@@ -97,20 +98,23 @@ pub(crate) struct Staging<'a> {
     /// The keyring, for the passwords the backup brings and those made for a restore
     /// staged here before. `None` to only check the file.
     pub secrets: Option<&'a dyn SecretStore>,
+    /// Whoever asked for it follows the reading of the file with it, and stops it.
+    pub job: &'a Job,
 }
 
 /// Stages the backup `file` (with the passphrase of an encrypted one) in `to.dir`,
 /// replacing what was staged there before. Blocks. On failure nothing is left there, nor
-/// in the keyring.
+/// in the keyring; stopped (`to.job`) it fails with [`Error::Cancelled`].
 pub(crate) fn stage(
     file: &Path,
     passphrase: Option<&SecretString>,
     to: Staging<'_>,
 ) -> Result<StagedRestore> {
-    let (dir, secrets) = (to.dir, to.secrets);
+    let (dir, secrets, job) = (to.dir, to.secrets, to.job);
+    job.check()?;
     discard(dir, secrets)?;
     catmail_store::create_private_dir(dir)?;
-    let staged = read(file, passphrase, to);
+    let staged = job.outcome(read(file, passphrase, to));
     if staged.is_err()
         && let Err(e) = discard(dir, secrets)
     {
@@ -213,13 +217,14 @@ fn read(file: &Path, passphrase: Option<&SecretString>, to: Staging<'_>) -> Resu
         dir,
         local,
         secrets,
+        job,
     } = to;
     let database = dir.join(DATABASE);
     let blobs = BlobStore::open(dir.join(STAGED_BLOBS))?;
     let Opened {
         mut archive,
         encrypted,
-    } = open(file, passphrase)?;
+    } = open(file, passphrase, job)?;
     let mut found: Option<BackupManifest> = None;
     let mut has_database = false;
     let mut config = Vec::new();
@@ -296,7 +301,13 @@ fn read(file: &Path, passphrase: Option<&SecretString>, to: Staging<'_>) -> Resu
     // Migrates it to this catmail's schema. A staged file under the caller's lock on the
     // data directory, not the live database.
     let store = Store::open(&database).map_err(unusable)?;
-    store.check().map_err(unusable)?;
+    let stop = {
+        let job = job.clone();
+        move || job.is_cancelled()
+    };
+    store.check(stop).map_err(unusable)?;
+    // Before anything of it reaches the keyring.
+    job.check()?;
     let withheld = store.write(|db| db.outbox().withhold(WITHHELD))?;
     // A keyring entry is kept only for the logins this computer stored it for: the
     // file names the entries and the servers both, and isn't to be believed on where a
@@ -339,6 +350,8 @@ fn read(file: &Path, passphrase: Option<&SecretString>, to: Staging<'_>) -> Resu
         .collect();
     forget.sort();
     let ready = serde_json::to_vec(&Ready { forget }).map_err(io::Error::other)?;
+    // The last chance: with the marker it is staged.
+    job.check()?;
     write_whole(dir, READY, &ready)?;
     Ok(StagedRestore {
         restored: Restored {
@@ -703,6 +716,7 @@ mod tests {
             dir: &dir.path("restore"),
             local: None,
             secrets: Some(&dir.secrets),
+            job: &Job::new(),
         };
         stage(&not, None, to).unwrap_err();
         assert!(dir.secrets.get("account:brought").unwrap().is_some());

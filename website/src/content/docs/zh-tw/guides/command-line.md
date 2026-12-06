@@ -87,13 +87,14 @@ catmail blocked
 ## 備份與還原
 
 ```sh
-catmail backup ~/Backups                 # 在這裡寫出 catmail-<日期>.catmailbackup
+catmail backup ~/Backups                 # 在這裡寫出 catmail-<日期>-<時間>.catmailbackup
+catmail backup --full ~/Backups          # 連同已下載到本機的郵件
 catmail backup --passwords ~/Backups     # 帶上密碼，以它詢問的通行碼加密
 catmail restore --check FILE             # 讀完整個檔案，說明裡面有什麼
 catmail restore FILE                     # 取代本機既有的內容；--replace 不詢問
 ```
 
-備份裡有帳號、規則、草稿、寄件匣和設定，沒有郵件；加上 `--passwords` 才帶密碼（還原時會詢問通行碼，`--passphrase-stdin` 從標準輸入讀取），請見[備份與還原](/zh-tw/guides/backup/)。在另一台電腦上還原之後，`catmail sync` 會指出哪些帳號需要 `catmail account password` 或 `catmail account reauth`。
+備份裡有帳號、規則、草稿、寄件匣和設定；加上 `--full` 才帶郵件，加上 `--passwords` 才帶密碼（還原時會詢問通行碼，`--passphrase-stdin` 從標準輸入讀取），請見[備份與還原](/zh-tw/guides/backup/)。在另一台電腦上還原之後，`catmail sync` 會指出哪些帳號需要 `catmail account password` 或 `catmail account reauth`。
 
 ## 在指令碼中使用
 

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use catmail_core::{BackupManifest, SecretString, backup, display};
+use catmail_core::{BackupManifest, BackupScope, SecretString, backup, display};
 
 use crate::confirm::Confirm;
 use crate::i18n::Text;
@@ -11,11 +11,9 @@ use crate::i18n::Text;
 /// The extension a backup file has, for the dialogs to show those.
 pub const EXTENSION: &str = backup::EXTENSION;
 
-/// What the save dialog offers as the file's name: `catmail-2026-12-06.catmailbackup`,
-/// after today.
+/// What the save dialog offers as the file's name, after now.
 pub fn file_name() -> String {
-    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d");
-    format!("catmail-{today}.{EXTENSION}")
+    backup::file_name()
 }
 
 /// What the dialogs call the files they show.
@@ -49,10 +47,35 @@ pub fn new_passphrase(first: &str, again: &str) -> Result<SecretString, Text> {
     Ok(first.into())
 }
 
-/// What the dialog a backup starts with is called: it asks whether the passwords go
-/// along, and the passphrase if so.
+/// What the dialog a backup starts with is called: it asks whether the mail kept here
+/// and the passwords go along, and the passphrase for those.
 pub fn options_title() -> Text {
     Text::key("backup.options_title")
+}
+
+/// What a backup's options make of it: the mail kept here goes along or it doesn't.
+pub fn scope(with_mail: bool) -> BackupScope {
+    match with_mail {
+        true => BackupScope::Full,
+        false => BackupScope::Settings,
+    }
+}
+
+/// Whether a backup of that scope takes long enough, written or read, to say how far it
+/// is and to offer to stop it: one with the mail in it does, minutes. One of the
+/// settings is over before a dialog would be read.
+pub fn takes_a_while(scope: BackupScope) -> bool {
+    scope == BackupScope::Full
+}
+
+/// What the dialog that follows a backup being written is called.
+pub fn backing_up_title() -> Text {
+    Text::key("backup.progress_title")
+}
+
+/// What the dialog that follows a backup being read is called.
+pub fn restoring_title() -> Text {
+    Text::key("backup.restoring_title")
 }
 
 /// What the dialog that asks for an encrypted backup's passphrase is called.
@@ -62,7 +85,8 @@ pub fn passphrase_title() -> Text {
 
 /// Asked before the backup takes the place of what this computer has, with accounts or
 /// (`replaces` false) without any: the first leaves nothing of them. Says whether the
-/// passwords come with it or are asked for after.
+/// mail comes with it or from the servers, and whether the passwords come with it or are
+/// asked for after.
 pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
     let accounts = match manifest.accounts.is_empty() {
         true => Text::key("backup.no_accounts"),
@@ -77,6 +101,13 @@ pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
         description: Text::key(description)
             .arg("date", display::date(Some(manifest.created_at)))
             .arg("accounts", accounts)
+            .arg(
+                "mail",
+                Text::key(match manifest.scope {
+                    BackupScope::Settings => "backup.mail_from_servers",
+                    BackupScope::Full => "backup.mail_in_backup",
+                }),
+            )
             .arg(
                 "passwords",
                 Text::key(match manifest.passwords {
@@ -102,7 +133,7 @@ pub fn settings_not_restored(error: &str) -> Confirm {
 
 #[cfg(test)]
 mod tests {
-    use catmail_core::{BackupAccount, BackupCounts, BackupScope};
+    use catmail_core::{BackupAccount, BackupCounts};
 
     use super::*;
 
@@ -110,7 +141,7 @@ mod tests {
     fn the_file_is_named_after_today() {
         let name = file_name();
         assert!(name.starts_with("catmail-20") && name.ends_with(".catmailbackup"));
-        assert_eq!(name.len(), "catmail-2026-12-06.catmailbackup".len());
+        assert_eq!(name.len(), "catmail-2026-12-06-093015.catmailbackup".len());
     }
 
     #[test]
@@ -140,6 +171,21 @@ mod tests {
         let without = restore(&manifest, false);
         manifest.passwords = true;
         assert_ne!(restore(&manifest, false), without, "says they come along");
+        let from_servers = restore(&manifest, false);
+        manifest.scope = BackupScope::Full;
+        assert_ne!(
+            restore(&manifest, false),
+            from_servers,
+            "says the mail does"
+        );
+    }
+
+    #[test]
+    fn only_a_backup_with_the_mail_is_followed() {
+        assert_eq!(scope(false), BackupScope::Settings);
+        assert_eq!(scope(true), BackupScope::Full);
+        assert!(!takes_a_while(scope(false)));
+        assert!(takes_a_while(scope(true)));
     }
 
     #[test]

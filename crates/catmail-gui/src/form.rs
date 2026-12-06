@@ -7,7 +7,10 @@ use std::rc::Rc;
 use catmail_frontend::confirm::Confirm;
 use catmail_frontend::login::Submission;
 use futures_util::future::LocalBoxFuture;
-use nsh_base::{SwitchElement, alert_dialog, button, dialog, switch, theme};
+use nsh_base::{
+    ProgressElement, SwitchElement, alert_dialog, button, dialog, progress as progress_, switch,
+    theme,
+};
 use nsh_core::ModalAnimation;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
@@ -186,6 +189,30 @@ pub fn actions(
         }),
         Some(form_button(ok, true, busy, submit).into_element()),
     )
+}
+
+/// How far something that takes a while is, from 0 to 1: a bar that fills, empty while
+/// there is no saying (`None`). `label` is what is under way, for a screen reader.
+pub fn progress(
+    label: String,
+    fraction: impl Fn() -> Option<f32> + Copy + 'static,
+) -> ProgressElement {
+    progress_()
+        .accessibility_label(label)
+        .value(move || fraction().unwrap_or(0.0) * 100.0)
+        .indeterminate(move || fraction().is_none())
+        .track_style(|s| s.h(px(6.0)).rounded_full().overflow_hidden())
+        .indicator_style(|s| s.h_full().rounded_full())
+        .track_class("bg-muted")
+        // As wide as the track unless told: nothing of it shows before there is a
+        // measure.
+        .indicator_class(move || {
+            let class = match fraction() {
+                Some(_) => "bg-primary",
+                None => "bg-primary w-0",
+            };
+            Some(SharedString::from(class))
+        })
 }
 
 /// A form's buttons, at its end: `other` (going back), then `main`.

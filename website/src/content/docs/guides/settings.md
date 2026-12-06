@@ -19,7 +19,7 @@ Every change takes effect at once, in every open window.
 - **Notify about new mail** (on by default).
 - **Backup**: **Back up** saves your accounts, rules, drafts and settings to a file, and **Restore**
   puts such a file back; see [Back up and restore](/guides/backup/). **Back up** asks whether to
-  include passwords: with them the backup is encrypted with a passphrase you enter.
+  include downloaded mail and passwords: with passwords the backup is encrypted with a passphrase you enter.
 
 ## Appearance
 

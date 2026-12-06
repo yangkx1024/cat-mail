@@ -40,6 +40,8 @@
   的 `KEPT`）逐行拷进一个最新 schema 的新库，`sqlite_sequence` 一并带上，同步游标清空。有测试枚举 schema 里所有的
   表，新迁移加的表必须归到"带"或"缓存"。`Store::check`（`integrity_check`、`foreign_key_check`，`auto_vacuum`
   不对就 `VACUUM`）和 `Store::close`（不留 WAL）给恢复暂存的库用。见[备份与恢复](backup.md)。
+- **完整快照**（`Store::snapshot_full`，带邮件的备份用）：同样在专门开的只读连接上 `VACUUM INTO`，整个库原样
+  拷成一个文件；连接上的 progress handler 让它能中途停下。
 - 约定：时间为 unix 秒；枚举列为 TEXT 不加 CHECK（新增变体无需重建表）；地址列表为 JSON；外部可见
   的 ID（accounts / folders / messages / drafts）用 `AUTOINCREMENT`，删除后不复用。
 - **大文本列放在表的最后**（`message_bodies` 的正文，`drafts` 的正文、引文，HTML 又排在纯文本之后）。
@@ -85,7 +87,7 @@ touched、columns
 - 其余的 repository（账户、身份、文件夹、草稿、发件箱）、级联（`cascade.rs`）、`touched.rs` 和 `columns.rs`
   在 `src/` 下，连同数据库本身（`lib.rs`、`error.rs`）、blob 和只给用户读写的文件（`blob.rs`、
   `private.rs`）。
-- `schema/`：迁移的清单（`mod.rs`）、把库迁到最新（`migrate.rs`）、给备份用的设置快照（`backup.rs`）。放在一起：
+- `schema/`：迁移的清单（`mod.rs`）、把库迁到最新（`migrate.rs`）、给备份用的两种快照（`backup.rs`）。放在一起：
   加表的迁移同时要说这张表在备份的哪一边，测试会拦着。
 
 ## 邮件行
@@ -283,8 +285,10 @@ mtime。宽限期要远大于任何写事务的时长；`put` 遇到已存在的
 （`MailClientBuilder::collect_garbage_every`，`gc.rs`）：打开后最多 5 分钟第一次（不与启动时的同步
 抢，也赶在只开一会儿的窗口关掉之前），之后按给定间隔。GUI 和 `catmail watch` 每 6 小时一次。
 
-**备份。** 设置备份带上草稿附件和发件箱快照引用的 blob：对库的快照求引用，拷贝期间持有同一把锁的读锁
-（`BlobStore::pinned`），GC 等备份写完。恢复时每个 blob 经 `put` 进暂存目录，哈希和条目名不符就拒绝整个文件。
+**备份。** 设置备份带上草稿附件和发件箱快照引用的 blob，完整备份带上全部被引用的：对库的快照求引用，拷贝
+期间钉住 blob（`BlobStore::pinned`，一个计数）：这期间来的 GC 一个都不删，留给下一轮。不是一直拿着读锁：
+完整备份要几分钟，等写锁的 GC 会把 `put`、`refresh` 一起挡住。GC 在写锁下删之前看计数，计数在读锁下加。
+恢复时每个 blob 经 `put` 进暂存目录，哈希和条目名不符就拒绝整个文件。
 见[备份与恢复](backup.md#备份)。
 
 ## 凭据

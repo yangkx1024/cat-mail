@@ -89,7 +89,7 @@ src/
   toast.rs         窗口里的通知；report 记日志并提示出错
   icons.rs         Heroicons
   tests/           nsh-testing 无头窗口测试：mod.rs（Desktop 夹具）、reading.rs、writing.rs、settings.rs、folders.rs、
-                   backup.rs（设置里备份、带密码的备份输两遍口令、登录页恢复并重启、加密的备份问口令、库打不开时恢复、设置写不回去时的对话框）
+                   backup.rs（设置里备份、带密码的备份输两遍口令、带邮件的备份及其取消、登录页恢复并重启、恢复带邮件的备份、加密的备份问口令、库打不开时恢复、设置写不回去时的对话框）
 ```
 
 ## 外壳
@@ -605,14 +605,16 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   主窗口和设置页都能打开。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
-- **General** 最下面一组是备份：Back up（保存对话框，默认名 `catmail-<日期>.catmailbackup`，`MailClient::back_up`
+- **General** 最下面一组是备份：Back up（保存对话框，默认名 `catmail-<日期>-<时间>.catmailbackup`，`MailClient::back_up`
   连同配置目录）和 Restore（见[登录页](#登录页)的 Restore from a backup，同一个流程）。代码在 `windows/backup.rs`，
   文案和确认对话框的内容在 `catmail_frontend::settings::backup`，设计见[备份与恢复](backup.md#前端)。一个窗口里同时只做一件，
   进行中两个按钮都变灰。选好文件后设置对话框就关掉：它盖在窗口的提示和确认对话框上面，
   不关的话"已备份"看不全、"Restore this backup?"看不到；取消文件对话框则留着。Back up 先出选项对话框
-  （`backup::options_dialog`）：Include passwords 开关，打开后是两个密码框
-  （`catmail_frontend::settings::backup::new_passphrase` 判空和两次是否一致），Continue 之后才是保存对话框；
-  取消这个对话框什么都不写。开关是 `form::toggle`，和设置里的开关同一个。
+  （`backup::options_dialog`）：Include downloaded mail 开关（带邮件的完整备份）和 Include passwords 开关，后者
+  打开后是两个密码框（`catmail_frontend::settings::backup::new_passphrase` 判空和两次是否一致），Continue 之后才是
+  保存对话框；取消这个对话框什么都不写。开关是 `form::toggle`，和设置里的开关同一个。带邮件的备份写和读都要
+  一阵子，期间出进度对话框（`backup::progress_dialog`：标题、`form::progress` 的进度条、Cancel，跟着
+  `backup::Job`）；取消不提示、不算错。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
   对话框（见[登录页](#登录页)）。

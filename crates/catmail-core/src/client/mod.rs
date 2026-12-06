@@ -1208,20 +1208,27 @@ impl MailClient {
 
     /// Writes a backup of what no server has to the new file `dest`: the accounts and
     /// sending addresses, rules, blocked senders, drafts and the outbox, with the config
-    /// directory's settings if `options` names it. No mail (a sync brings it back), and
-    /// no sign-in with a provider; the passwords only if `options` has a passphrase,
-    /// which the file is then encrypted with. Returns what the file says of itself. The engine goes on working meanwhile. Fails with
+    /// directory's settings if `options` names it. No mail (a sync brings it back) unless
+    /// `options` ask for it ([`BackupScope::Full`](crate::BackupScope::Full)): then what
+    /// is kept of it here goes along, and the file is about as large as the data
+    /// directory. No sign-in with a provider; the passwords only if `options` has a
+    /// passphrase, which the file is then encrypted with. Returns what the file says of
+    /// itself. The engine goes on working meanwhile. Fails with
     /// [`Error::AlreadyExists`] rather than write over a file, unless `options` says to.
+    ///
+    /// `job` follows it and stops it: it fails with [`Error::Cancelled`] then, and no
+    /// file is left.
     pub async fn back_up(
         &self,
         dest: impl Into<PathBuf>,
         options: BackupOptions,
+        job: backup::Job,
     ) -> Result<BackupManifest> {
         let storage = self.engine()?.storage();
         let dest = dest.into();
         self.shared
             .rt
-            .run_blocking(move || backup::back_up(&storage, &dest, &options))
+            .run_blocking(move || backup::back_up(&storage, &dest, &options, &job))
             .await
     }
 
@@ -1244,10 +1251,15 @@ impl MailClient {
     ///
     /// The backup's files of the config directory are the caller's to put back
     /// ([`StagedRestore::write_config`]).
+    ///
+    /// `job` follows the reading of the file (one with the mail in it takes a while),
+    /// and stops it until the file is read and checked: [`Error::Cancelled`], nothing
+    /// staged.
     pub async fn stage_restore(
         &self,
         file: impl Into<PathBuf>,
         passphrase: Option<SecretString>,
+        job: backup::Job,
     ) -> Result<StagedRestore> {
         let storage = self.engine()?.storage();
         let file = file.into();
@@ -1259,6 +1271,7 @@ impl MailClient {
                     dir: &storage.config().restore_dir(),
                     local: Some(storage.read(|db| db.secret_uses())?),
                     secrets: Some(storage.secrets()),
+                    job: &job,
                 };
                 backup::stage(&file, passphrase.as_ref(), to)
             })

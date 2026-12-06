@@ -112,13 +112,14 @@ account; see [Rules and blocked senders](/guides/rules/).
 ## Back up and restore
 
 ```sh
-catmail backup ~/Backups                 # writes catmail-<date>.catmailbackup there
+catmail backup ~/Backups                 # writes catmail-<date>-<time>.catmailbackup there
+catmail backup --full ~/Backups          # with the mail downloaded here, too
 catmail backup --passwords ~/Backups     # with the passwords, encrypted with a passphrase it asks for
 catmail restore --check FILE             # reads the whole file and says what is in it
 catmail restore FILE                     # replaces what this computer has; --replace doesn't ask
 ```
 
-A backup has your accounts, rules, drafts, outbox and settings, but no mail, and passwords only with
+A backup has your accounts, rules, drafts, outbox and settings, mail only with `--full`, and passwords only with
 `--passwords` (restoring then asks for the passphrase; `--passphrase-stdin` pipes it); see
 [Back up and restore](/guides/backup/). After restoring on another computer, `catmail sync` says which
 accounts need `catmail account password` or `catmail account reauth`.
