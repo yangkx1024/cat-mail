@@ -137,28 +137,39 @@ fn backs_up_with_the_mail_kept_here_when_asked_to() {
     assert_eq!(inspect(&other, None).unwrap().scope, BackupScope::Settings);
 }
 
-/// The backup is held where it starts to write, for the test to look at what the window
-/// shows meanwhile: its file is one that takes nothing until someone reads it (a FIFO),
-/// in a directory where no other file can be made.
+/// The backup is held partway, for the test to look at what the window shows meanwhile:
+/// a file it reads gives nothing until someone writes to it (a FIFO). Stopped before it
+/// got there, it ends the same way, and the test waits for neither.
 #[cfg(unix)]
 #[test]
 fn a_backup_with_the_mail_says_it_is_under_way_and_stops_when_cancelled() {
-    use std::os::unix::fs::PermissionsExt;
-
     let mail = TestMail::start();
+    // A message read here: its file is kept, and goes into the backup.
+    let account = pollster::block_on(mail.client.list_accounts()).unwrap()[0].id;
+    let inbox = pollster::block_on(mail.client.find_folder(account, "INBOX")).unwrap();
+    let listed = mail
+        .client
+        .list_messages(inbox.unwrap().id, catmail_core::ListQuery::new(1));
+    let read = pollster::block_on(listed).unwrap()[0].id;
+    pollster::block_on(mail.client.raw_message(read)).unwrap();
     let (mut desktop, _main) = mail.open();
     let app = &mut desktop.app;
     let dir = tempfile::tempdir().unwrap();
-    let held = dir.path().join("held");
-    std::fs::create_dir(&held).unwrap();
-    let file = held.join("held.catmailbackup");
-    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    let file = dir.path().join("held.catmailbackup");
+    // One of the files the backup takes along is a pipe nobody writes to: the backup
+    // waits to read it, for as long as the test likes.
+    let blobs = mail.dir.path().join("blobs");
+    let kept = std::fs::read_dir(&blobs).unwrap().find_map(|entry| {
+        let within = entry.unwrap().path();
+        if within.ends_with("tmp") {
+            return None;
+        }
+        std::fs::read_dir(within).unwrap().next()
+    });
+    let blob = kept.expect("no mail kept here").unwrap().path();
+    std::fs::remove_file(&blob).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&blob).status();
     assert!(made.unwrap().success());
-    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
-    // Whoever may write anywhere (root) isn't held by it.
-    if std::fs::write(held.join("probe"), "").is_ok() {
-        return;
-    }
     app.on_pick_save_path(Some(file.clone())).unwrap();
 
     app.press_key("mod+,").unwrap();
@@ -167,14 +178,17 @@ fn a_backup_with_the_mail_says_it_is_under_way_and_stops_when_cancelled() {
     app.press("Continue").unwrap();
     app.wait_for_within("Backing up", WAIT).unwrap();
     app.press("Cancel").unwrap();
-    // Let it go on: it finds itself stopped at the first thing it reads.
-    let mut written = Vec::new();
-    let mut reader = std::fs::File::open(&file).unwrap();
-    std::io::Read::read_to_end(&mut reader, &mut written).unwrap();
+    // Let it go on, whether it got as far as the pipe or gets there yet: it finds itself
+    // stopped at the next thing it reads. Open for both, which waits for no other end,
+    // and held until it is over: closed before the backup opened it, the backup would
+    // wait again.
+    let pipe = std::fs::File::options().read(true).write(true).open(&blob);
     app.wait_for_gone("Backing up", WAIT).unwrap();
-    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
+    drop(pipe.unwrap());
+    std::fs::remove_file(&blob).unwrap();
 
     // Nothing was backed up, and nothing went wrong.
+    assert!(!file.exists());
     assert!(!app.screen().shows("Backed up to “held.catmailbackup”"));
     assert!(!app.screen().shows("Couldn't back up"));
     // The buttons work again.

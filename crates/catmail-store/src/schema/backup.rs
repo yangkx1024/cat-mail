@@ -136,13 +136,24 @@ impl Store {
     /// Checks a database that came from elsewhere (a backup) before it is used: that the
     /// file is sound and no row points at one that isn't there. Lets it shrink as rows
     /// are deleted, if it was made unable to (see [`Store::open`]).
-    pub fn check(&self) -> Result<()> {
-        let conn = self.conn();
+    ///
+    /// `stop` is asked now and then meanwhile (a large database takes a while to read
+    /// through); once it says so, the check is given up and this fails.
+    pub fn check(&self, stop: impl Fn() -> bool + Send + 'static) -> Result<()> {
+        let mut conn = self.conn();
+        conn.progress_handler(1000, Some(stop))?;
+        let checked = Self::checked(&conn);
+        // The connection is the store's, for whatever it does next.
+        conn.progress_handler(0, None::<fn() -> bool>)?;
+        checked
+    }
+
+    fn checked(conn: &Connection) -> Result<()> {
         let found: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
         if found != "ok" {
             return Err(Error::Invalid(format!("the database is damaged: {found}")));
         }
-        check_foreign_keys(&conn)?;
+        check_foreign_keys(conn)?;
         let auto_vacuum: u32 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
         // 2 is INCREMENTAL. It was asked for on opening; only a VACUUM puts it in place.
         if auto_vacuum != 2 {
@@ -535,7 +546,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(reply_to, None);
-        copy.check().unwrap();
+        copy.check(|| false).unwrap();
     }
 
     #[test]
@@ -614,11 +625,11 @@ mod tests {
             })
             .unwrap();
         assert_eq!(cursor, (Some(3), Some(8), 1));
-        copy.check().unwrap();
+        copy.check(|| false).unwrap();
     }
 
     #[test]
-    fn a_full_snapshot_stops_when_told_to() {
+    fn a_full_snapshot_and_a_check_stop_when_told_to() {
         let store = test_util::store();
         let (account, folders) = test_util::gmail(&store);
         let all = folders["[Gmail]/All Mail"];
@@ -646,6 +657,14 @@ mod tests {
         let stopped = store.snapshot_full(&path, stop, |_| Ok(()));
         assert!(stopped.is_err());
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 3);
+
+        // So does reading through one that came from elsewhere, and the store goes on
+        // as it was: nothing asks any more.
+        assert!(store.check(|| true).is_err());
+        store.check(|| false).unwrap();
+        store
+            .write(|db| Ok(db.conn.execute("DELETE FROM messages", [])?))
+            .unwrap();
     }
 
     #[test]
@@ -869,7 +888,7 @@ mod tests {
     fn a_damaged_database_is_told_apart() {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
-        store.check().unwrap();
+        store.check(|| false).unwrap();
         // As a file put together by hand might be: a folder of no account.
         {
             let conn = store.conn();
@@ -881,7 +900,7 @@ mod tests {
             .unwrap();
             conn.pragma_update(None, "foreign_keys", true).unwrap();
         }
-        let err = store.check().unwrap_err();
+        let err = store.check(|| false).unwrap_err();
         assert!(err.to_string().contains("folders"), "{err}");
     }
 

@@ -44,6 +44,8 @@ pub struct Job(Arc<Inner>);
 #[derive(Debug, Default)]
 struct Inner {
     cancelled: AtomicBool,
+    /// Past where it can be stopped: what fails from here on failed of itself.
+    settled: AtomicBool,
     /// Every byte read, where `progress` has the count it last told of.
     done: AtomicU64,
     progress: watch::Sender<Option<Progress>>,
@@ -96,11 +98,21 @@ impl Job {
         }
     }
 
+    /// [`check_io`](Self::check_io) for the last time: not stopped by now, the work goes
+    /// on to its end whatever [`cancel`](Self::cancel) says, and a failure after this
+    /// is its own ([`outcome`](Self::outcome)), not that it was stopped.
+    pub(crate) fn settle(&self) -> io::Result<()> {
+        self.check_io()?;
+        self.0.settled.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
     /// What a failure of the job's work is to its caller: that it was stopped, if it
     /// was, whatever the work made of that.
     pub(crate) fn outcome<T>(&self, result: Result<T>) -> Result<T> {
+        let stopped = self.is_cancelled() && !self.0.settled.load(Ordering::SeqCst);
         match result {
-            Err(_) if self.is_cancelled() => Err(Error::Cancelled),
+            Err(_) if stopped => Err(Error::Cancelled),
             result => result,
         }
     }
@@ -200,6 +212,14 @@ mod tests {
         let failed: Result<()> = Err(Error::Backup("the backup is damaged".into()));
         assert!(matches!(job.outcome(failed), Err(Error::Cancelled)));
         assert!(job.outcome(Ok(())).is_ok(), "too late to stop it");
+
+        // Too late to stop it: what fails then is told as it is.
+        let late = Job::new();
+        late.settle().unwrap();
+        late.cancel();
+        let failed: Result<()> = Err(Error::Backup("the disk is full".into()));
+        assert!(matches!(late.outcome(failed), Err(Error::Backup(_))));
+        assert!(job.settle().is_err(), "stopped before");
 
         let running = Job::new();
         let failed: Result<()> = Err(Error::Backup("the backup is damaged".into()));

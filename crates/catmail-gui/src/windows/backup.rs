@@ -95,8 +95,10 @@ fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
         job.cancel();
     });
     let on_escape = stop.clone();
-    // Empty while there is no measure yet (the database being copied).
-    let bar = form::progress(move || shown.get().map_or(0.0, Progress::fraction));
+    // No measure yet while the database is copied.
+    let bar = form::progress(i18n::text_now(&title), move || {
+        shown.get().map(Progress::fraction)
+    });
     let cancel = form::form_button(
         i18n::key("common.cancel"),
         false,
@@ -353,7 +355,7 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
         // dialog down, if it is still there to.
         let _ = reached.send(());
         let settings = match outcome {
-            Ok(Some(settings)) => settings,
+            Ok(Some(staged)) => write_settings(staged).await,
             Ok(None) => {
                 let _ = tell.send(Ok(()));
                 return;
@@ -421,14 +423,13 @@ fn passphrase_of(
     async move { told.await.ok() }
 }
 
-/// Stages the backup `file` for the app to start again with, and writes its settings
-/// back: `Ok` once it is staged, with what came of the settings, or with `None` if it
-/// was stopped; else why it couldn't be staged. Nothing changed in either.
+/// Stages the backup `file` for the app to start again with: what is staged, or `None`
+/// if it was stopped; else why it couldn't be. Nothing changed in either.
 async fn stage(
     file: PathBuf,
     passphrase: Option<SecretString>,
     job: Job,
-) -> Result<Option<Result<(), String>>, String> {
+) -> Result<Option<StagedRestore>, String> {
     let staged = match engine::open() {
         Some(client) => client.stage_restore(file, passphrase, job).await,
         None => {
@@ -439,7 +440,7 @@ async fn stage(
         }
     };
     match staged {
-        Ok(staged) => Ok(Some(write_settings(staged).await)),
+        Ok(staged) => Ok(Some(staged)),
         Err(Error::Cancelled) => Ok(None),
         Err(e) => Err(e.to_string()),
     }

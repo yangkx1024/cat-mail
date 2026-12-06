@@ -301,7 +301,11 @@ fn read(file: &Path, passphrase: Option<&SecretString>, to: Staging<'_>) -> Resu
     // Migrates it to this catmail's schema. A staged file under the caller's lock on the
     // data directory, not the live database.
     let store = Store::open(&database).map_err(unusable)?;
-    store.check().map_err(unusable)?;
+    let stop = {
+        let job = job.clone();
+        move || job.is_cancelled()
+    };
+    store.check(stop).map_err(unusable)?;
     // Before anything of it reaches the keyring.
     job.check()?;
     let withheld = store.write(|db| db.outbox().withhold(WITHHELD))?;
