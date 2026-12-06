@@ -136,6 +136,18 @@ fn discard(dir: &Path, secrets: Option<&dyn SecretStore>) -> io::Result<()> {
             }
         }
     }
+    remove_staging(dir)
+}
+
+/// Deletes a staging directory whose keyring entries are settled: deleted, or the live
+/// rows'. The list of them goes first, on its own: a directory half deleted, the marker
+/// gone and the list still there, would be taken for a restore given up on, and the
+/// entries deleted by it.
+fn remove_staging(dir: &Path) -> io::Result<()> {
+    if dir.join(MADE).is_file() {
+        remove_file(&dir.join(MADE))?;
+        sync_dir(dir)?;
+    }
     remove_dir(dir)
 }
 
@@ -437,12 +449,7 @@ pub(crate) fn swap_in(config: &Config, secrets: &dyn SecretStore) -> Result<bool
             tracing::warn!(error = %e, "failed to delete a password the restore left unused");
         }
     }
-    // The list of the entries made for it goes first, on its own: they are the live
-    // rows' now, and a directory half deleted, the marker gone and the list still
-    // there, would be taken for a restore given up on, and they deleted with it.
-    remove_file(&dir.join(MADE))?;
-    sync_dir(&dir)?;
-    remove_dir(&dir)?;
+    remove_staging(&dir)?;
     tracing::info!("the data directory was restored from a backup");
     Ok(true)
 }
@@ -698,6 +705,32 @@ mod tests {
             secrets: Some(&dir.secrets),
         };
         stage(&not, None, to).unwrap_err();
+        assert!(dir.secrets.get("account:brought").unwrap().is_some());
+    }
+
+    /// As [`a_swap_cut_short_while_tidying_up_keeps_the_passwords_it_brought`], for the
+    /// staging directory of a half-swapped restore that another one replaces.
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_half_swapped_restore_cut_short_keeps_the_passwords_its_rows_name() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = staged();
+        write(&dir.path("restore/made"), r#"["account:brought"]"#);
+        dir.secrets
+            .set("account:brought", &"from the backup".into())
+            .unwrap();
+        fs::rename(dir.path("restore/catmail.db"), dir.path("catmail.db")).unwrap();
+        let stuck = dir.path("restore/stuck");
+        write(&stuck.join("file"), "");
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+        let discarded = discard(&dir.path("restore"), Some(&dir.secrets));
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).ok();
+        assert!(!dir.path("restore/made").exists(), "{discarded:?}");
+
+        // The worst it could have left: the marker gone, and the next opening.
+        fs::remove_file(dir.path("restore/ready")).ok();
+        assert!(!swap_in(&dir.config, &dir.secrets).unwrap());
         assert!(dir.secrets.get("account:brought").unwrap().is_some());
     }
 }
