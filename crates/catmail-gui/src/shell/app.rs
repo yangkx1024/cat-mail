@@ -203,7 +203,10 @@ pub(super) fn Catmail() -> impl IntoElement {
     });
     if let Some(builder) = builder {
         spawn(async move {
-            engine::opened_with(builder.open_async().await);
+            // Opening takes the builder: what restores a backup, should it fail, is asked
+            // for first.
+            let restorer = builder.restorer();
+            engine::opened_with(builder.open_async().await, Some(restorer));
             match engine::open() {
                 Some(client) => {
                     // Started again to put a backup in place, from a window: one says
@@ -737,6 +740,7 @@ pub(super) fn launch_for_test(parts: Parts) {
     });
     FINISHED.store(false, Ordering::SeqCst);
     MAIN_OPEN.store(false, Ordering::SeqCst);
+    RESTARTED.store(false, Ordering::SeqCst);
 }
 
 /// The app's root, with its translations: for `run`, or a test to run.

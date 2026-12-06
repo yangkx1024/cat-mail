@@ -45,7 +45,7 @@ struct Throttled(Rc<RefCell<Throttle>>);
 enum Opening {
     Waiting,
     Open,
-    Failed(String),
+    Failed(crate::engine::Failure),
 }
 
 /// The main window's view: empty while the engine opens (usually a moment), then the
@@ -69,12 +69,33 @@ pub fn window(w: Window) -> impl IntoElement {
         .child(dynamic(move || match opening.get() {
             Opening::Waiting => chrome::page(view()).into_element(),
             Opening::Open => mailbox(w).into_element(),
-            Opening::Failed(reason) => chrome::page(failed(reason)).into_element(),
+            Opening::Failed(failure) => chrome::page(failed(w, failure)).into_element(),
         }))
         .child(toast::toasts(w))
 }
 
-fn failed(reason: String) -> impl IntoElement {
+/// Why there is no mailbox and, where a backup can take the place of what couldn't be
+/// opened (damaged, or a later catmail's), the way to restore one: the settings, where
+/// restoring otherwise is, need the engine.
+fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
+    let restore = failure.restorable.then(|| {
+        view()
+            .items_center()
+            .gap(px(12.0))
+            .pt(px(8.0))
+            .child(
+                text(|| crate::shell::i18n::t("error.open_mail_data_restore_help"))
+                    .text_sm()
+                    .text_center()
+                    .max_w(px(460.0))
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(crate::buttons::text_button(
+                crate::shell::i18n::key("error.open_mail_data_restore"),
+                true,
+                move || crate::windows::backup::restore(w),
+            ))
+    });
     view()
         .flex_1()
         .items_center()
@@ -87,11 +108,12 @@ fn failed(reason: String) -> impl IntoElement {
                 .text_color(move || theme().foreground),
         )
         .child(
-            text(reason)
+            text(failure.reason)
                 .text_sm()
                 .selectable_text()
                 .text_color(move || theme().muted_foreground),
         )
+        .children(restore)
 }
 
 fn mailbox(w: Window) -> impl IntoElement {

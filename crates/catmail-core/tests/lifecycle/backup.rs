@@ -513,6 +513,43 @@ async fn a_backup_restores_over_a_database_that_cannot_be_opened() {
     assert_eq!(c.rules(None).await.unwrap().len(), 1);
     // The keyring entries couldn't be told apart, so all of them stayed.
     assert_eq!(secrets.values().len(), 2);
+    // Put in place by the restore itself: the engine opened after it did nothing more.
+    assert!(!c.restored());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frontend_whose_engine_cannot_open_stages_a_backup_for_the_next() {
+    let env = env(state()).await;
+    settled(&env).await;
+    let (file, _) = back_up(&env, None).await;
+    let Env {
+        client,
+        secrets,
+        dir,
+        ..
+    } = env;
+    close(client).await;
+    fs::write(dir.path().join("catmail.db"), "no database at all").unwrap();
+    let failing = client_builder(dir.path(), secrets.clone());
+    // Asked for before the opening takes the builder.
+    let restorer = failing.restorer();
+    assert!(failing.open().is_err());
+
+    // A file that can't be restored leaves what is there, to try another.
+    let not = dir.path().join("not.catmailbackup");
+    fs::write(&not, "some text").unwrap();
+    let before = listing(dir.path());
+    let err = restorer.restorer().stage_restore(&not).unwrap_err();
+    assert!(matches!(err, Error::Backup(_)), "{err:?}");
+    assert_eq!(listing(dir.path()), before);
+
+    restorer.restorer().stage_restore(&file).unwrap();
+    // Only staged: the database is still the one that can't be opened.
+    let database = fs::read(dir.path().join("catmail.db")).unwrap();
+    assert_eq!(database, b"no database at all");
+    let c = restorer.open().unwrap();
+    assert!(c.restored());
+    assert_eq!(c.rules(None).await.unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

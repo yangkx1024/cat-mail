@@ -1,18 +1,19 @@
-//! Backing up and restoring from the app: Settings › General, and the sign-in page while
-//! there is no account. The file is the engine's (`catmail_core::backup`), what the
-//! dialogs say `catmail_frontend::settings::backup`'s.
+//! Backing up and restoring from the app: Settings › General, the sign-in page while
+//! there is no account, and the main window when the mail data couldn't be opened. The
+//! file is the engine's (`catmail_core::backup`), what the dialogs say
+//! `catmail_frontend::settings::backup`'s.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use catmail_core::backup::{BackupOptions, inspect};
+use catmail_core::backup::{BackupOptions, StagedRestore, inspect};
 use catmail_frontend::settings::backup;
 use nsh_core::element::{pick_paths, pick_save_path};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 
-use crate::engine::client;
+use crate::engine::{self, client};
 use crate::form;
-use crate::shell::i18n::{self, Text};
+use crate::shell::i18n;
 use crate::shell::tasks::off_thread;
 use crate::shell::{self, Window};
 use crate::toast::{Level, notify, report};
@@ -75,8 +76,8 @@ pub fn back_up(w: Window) {
 }
 
 /// Asks for a backup file and, once the user has seen what is in it and what it
-/// replaces, puts it in place: the engine stages it, the settings are written back, and
-/// the app starts again to open it.
+/// replaces, puts it in place: it is staged, the settings are written back, and the app
+/// starts again to open it. With the engine open, or over mail data it couldn't open.
 pub fn restore(w: Window) {
     if !begin(w) {
         return;
@@ -95,49 +96,84 @@ pub fn restore(w: Window) {
         };
         let staged = match file {
             Some(file) => stage(file).await,
-            None => Ok(false),
+            None => Ok(Staged::No),
         };
         w.local::<Working>().set(Working(false));
         match staged {
-            Ok(true) => shell::restart_restored(),
-            Ok(false) => {}
-            Err((what, e)) => report(w, what, e),
+            Ok(Staged::No) => {}
+            Ok(Staged::Whole) => shell::restart_restored(),
+            // Staged all the same: the app starts again whatever came of the settings,
+            // once the user has read which of the two they have.
+            Ok(Staged::WithoutSettings(e)) => {
+                form::told(backup::settings_not_restored(&e)).await;
+                shell::restart_restored();
+            }
+            Err(e) => report(w, i18n::key("error.restore"), e),
         }
     });
 }
 
-/// Whether the backup `file` is staged for the app to start again with, the user having
-/// agreed; else what failed, and why.
-async fn stage(file: PathBuf) -> Result<bool, (Text, String)> {
-    let failed = |e: String| (i18n::key("error.restore"), e);
+/// What came of a backup file picked to restore.
+enum Staged {
+    /// The user turned it down: nothing changed.
+    No,
+    /// Staged for the app to start again with, its settings written back.
+    Whole,
+    /// Staged, but its settings couldn't be written, for this reason.
+    WithoutSettings(String),
+}
+
+/// Stages the backup `file` for the app to start again with, the user having agreed;
+/// else why it couldn't be, nothing changed.
+async fn stage(file: PathBuf) -> Result<Staged, String> {
+    let gone = || "the app is quitting".to_owned();
     let manifest = {
         let file = file.clone();
-        off_thread(move || inspect(&file))
-            .await
-            .ok_or_else(|| failed("the reader went away".into()))?
-            .map_err(|e| failed(e.to_string()))?
+        let read = off_thread(move || inspect(&file)).await;
+        read.ok_or_else(gone)?.map_err(|e| e.to_string())?
     };
-    let accounts = client().list_accounts().await;
-    let replaces = !accounts.map_err(|e| failed(e.to_string()))?.is_empty();
+    let engine = engine::open();
+    let replaces = match &engine {
+        Some(client) => {
+            let accounts = client.list_accounts().await;
+            !accounts.map_err(|e| e.to_string())?.is_empty()
+        }
+        // What couldn't be opened is still the user's, and gone after this.
+        None => true,
+    };
     if !form::confirmed(backup::restore(&manifest, replaces)).await {
-        return Ok(false);
+        return Ok(Staged::No);
     }
-    let staged = client().stage_restore(file).await;
-    let staged = staged.map_err(|e| failed(e.to_string()))?;
-    let Some(dir) = shell::config_dir().filter(|_| staged.has_config()) else {
-        return Ok(true);
+    let staged = match engine {
+        Some(client) => client.stage_restore(file).await,
+        None => {
+            let builder = engine::restorer().ok_or_else(gone)?;
+            let staged = off_thread(move || builder.stage_restore(&file)).await;
+            staged.ok_or_else(gone)?
+        }
     };
-    // The mail store is staged whatever comes of the settings: the next start has it.
-    let failed = |e: String| (i18n::key("error.restore_settings"), e);
-    off_thread(move || {
-        // The file is the backup's from here on, for the app that starts next.
+    let staged = staged.map_err(|e| e.to_string())?;
+    Ok(match write_settings(staged).await {
+        Ok(()) => Staged::Whole,
+        Err(e) => Staged::WithoutSettings(e),
+    })
+}
+
+/// Puts the settings the backup carried in the config directory, for the app that
+/// starts next.
+async fn write_settings(staged: StagedRestore) -> Result<(), String> {
+    let Some(dir) = shell::config_dir().filter(|_| staged.has_config()) else {
+        return Ok(());
+    };
+    let written = off_thread(move || {
+        // The file is the backup's from here on: this run no longer writes its own over
+        // it.
         shell::stop_saving_settings();
         staged.write_config(&dir)
     })
-    .await
-    .ok_or_else(|| failed("the writer went away".into()))?
-    .map_err(|e| failed(e.to_string()))?;
-    Ok(true)
+    .await;
+    let written = written.ok_or_else(|| "the app is quitting".to_owned())?;
+    written.map_err(|e| e.to_string())
 }
 
 /// Says, once in the window the app came up with, that a backup took the place of what

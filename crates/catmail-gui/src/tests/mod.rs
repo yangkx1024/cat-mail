@@ -222,18 +222,7 @@ impl TestMail {
     }
 
     fn open_window_with_locale(&self, locale: Option<&str>) -> (Desktop, TestWindow) {
-        // The main window and what a notification's press does; nothing outside the windows
-        // follows the engine.
-        let parts = crate::shell::Parts {
-            main_window: |w| {
-                nsh_core::prelude::IntoElement::into_element(crate::mailbox::window(w))
-            },
-            started: || {},
-            engine_opened: || {},
-            engine_opened_in_app: || {},
-            notification_pressed: crate::system::notification_pressed,
-        };
-        let mut desktop = Desktop::start(self.client.clone(), parts, locale, &self.turn);
+        let mut desktop = Desktop::start(self.client.clone(), parts(), locale, &self.turn);
         let main = desktop.window(crate::shell::APP_NAME);
         (desktop, main)
     }
@@ -283,6 +272,30 @@ pub fn servers_runtime() -> tokio::runtime::Runtime {
 /// The subject of the `n`th of [`TestMail::start_with_older`]'s messages.
 pub fn older_subject(n: usize) -> String {
     format!("Older note {n}")
+}
+
+/// The main window and what a notification's press does; nothing outside the windows
+/// follows the engine.
+fn parts() -> crate::shell::Parts {
+    crate::shell::Parts {
+        main_window: |w| nsh_core::prelude::IntoElement::into_element(crate::mailbox::window(w)),
+        started: || {},
+        engine_opened: || {},
+        engine_opened_in_app: || {},
+        notification_pressed: crate::system::notification_pressed,
+    }
+}
+
+/// The app on the data directory `dir`, opening its engine as the app does its own, and
+/// its main window: for mail data that can't be opened. The turn comes first, to be let
+/// go of last.
+pub fn open_app_on(dir: &std::path::Path) -> (Turn, Desktop, TestWindow) {
+    let turn = Turn::take();
+    let builder =
+        MailClient::builder(Config::with_data_dir(dir)).secrets(Arc::new(MemorySecrets::default()));
+    let mut desktop = Desktop::start_opening(builder, parts(), &turn);
+    let main = desktop.window(crate::shell::APP_NAME);
+    (turn, desktop, main)
 }
 
 /// A client on `dir` that syncs and sends in the background on its own runtime, as the

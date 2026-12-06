@@ -33,7 +33,9 @@ the outbox, the settings, and the mail stored here.
   (`--replace` skips the question). `catmail restore --check FILE` reads the whole file and says
   what is in it, changing nothing.
 
-If the app can't open its data any more, `catmail restore` still works: it is the way back.
+If the app can't open its data any more (damaged, or left by a newer catmail), its window says why and offers **Restore from a backup…** right there; `catmail restore` works then too.
+
+If the backup's settings can't be written back, catmail says so before it restarts: the accounts, rules and drafts are restored all the same, and restoring the backup again later brings the settings.
 
 ## After restoring
 

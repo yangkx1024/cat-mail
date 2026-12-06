@@ -31,10 +31,18 @@
 - **发件箱扣下**：恢复出来还在排队的邮件改成 `unknown`，由用户决定重发还是取消：做备份的机器之后可能已经发了。
 - **GUI 的重启**：走正常的退出路径（`QuitReason::Restore`），最后调 nsh 的 `desktop::restart()`；Flatpak 里沙箱随
   进程结束，改用更新已有的 portal `Spawn`。重启后的引擎知道自己刚换入了备份（`MailClient::restored`）：一定开
-  窗口，提示一次。写信窗口关不掉时退出被取消，暂存留着，下次启动生效。设置写回失败时不重启，说明库会在下次
-  启动时恢复。
-- **引擎打不开时 GUI 没有恢复入口**：只有 `catmail restore`。主窗口那时只有一行错误，加入口要另开一条不经引擎的
-  路，先不做，文档里写明。
+  窗口，提示一次。写信窗口关不掉时退出被取消，暂存留着，下次启动生效。
+- **设置写回失败**：最初做成不重启、弹一条会消失的提示，评审时改了。库这时已经暂存好，下次启动一定换入，留在
+  原来的应用里做什么都留不下来，提示还一闪而过。现在用对话框说清楚哪一半恢复了（账户、规则、草稿）、哪一半
+  没有（设置、主题、MCP 令牌，带原因，沿用现有的），只有一个 Restart，关掉也照样重启。
+- **引擎打不开时的 GUI 恢复入口**：最初只有 `catmail restore`，评审时补上：库坏了正是最需要恢复的时候，而用户
+  面前只有 GUI 的一行错误。主窗口在原因下面多一段说明和 Restore from a backup…，走同一个流程。
+  - core 加 `MailClientBuilder::stage_restore`（`restore` 的前一半，只暂存）和 `MailClientBuilder::restorer`
+    （同目录、同密钥环、不带锁的 builder；打开会消耗 builder，所以要先取）。GUI 只暂存不换入：这样重启后的引擎照样
+    报 `restored()`，开窗口、提示一次，和引擎开着时的恢复是一条路。
+  - `engine.rs` 的失败状态带上这个 builder，`engine::opened` 的错误变成 `Failure { reason, restorable }`。
+    `AlreadyRunning` 和 `DataDirNotOwned` 不给入口。
+  - 确认对话框按"会替换本机的一切"问：打不开的库也是用户的。
 - **CLI 的登录提示**：`reauth_hint` 换成 `login_hint`，`auth` 也提示（`account password` / `identity password`），
   OAuth 账户的 `auth` 不提示。`PasswordOf` 从 `catmail_frontend::login` 下移到 `catmail-types`，加 `sending`
   （发信用谁的登录），GUI 和 CLI 共用；`MailClient::set_password(PasswordOf, …)` 按它分派。顶层错误不知道是哪个
@@ -68,7 +76,8 @@
   `JsonBackup` / `JsonRestored`；`confirmed` 从 `rules.rs` 挪到 `cmd/mod.rs` 共用。
 - 测试：store 9 个（表的归类、快照内容、id 不复用、扣下发件箱等）；core 单元 6 个（白名单、条目名、换入与中断）、
   `tests/lifecycle/backup.rs` 10 个（往返、引擎开着暂存、放弃的暂存、配置文件、不覆盖、坏文件什么都不改、条目名带 `../`、
-  盖过打不开的库、`0001` 时期的备份迁移、缺的 blob）；frontend、mcp 的白名单与文案；GUI 两个 headless
-  （设置里备份、登录页恢复并重启）；CLI 的往返和 `login_hint`。
+  盖过打不开的库、`0001` 时期的备份迁移、缺的 blob）；frontend、mcp 的白名单与文案；GUI 四个 headless
+  （设置里备份、登录页恢复并重启且设置写回、库打不开时恢复、设置写不回去时的对话框；测试的配置目录用
+  `shell::TEST_CONFIG_DIR` 给）；CLI 的往返和 `login_hint`。
 - 文档：`docs/architecture/` 的 backup、storage、cli、gui、background 和总览；网站四种语言新的"备份与恢复"指南，
   数据位置、设置、命令行三页；CHANGELOG。

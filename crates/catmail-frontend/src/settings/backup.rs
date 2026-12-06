@@ -53,6 +53,18 @@ pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
     }
 }
 
+/// Told once the backup is staged and its settings couldn't be written (`error`): the
+/// accounts are restored all the same, as the app starts again, which its one button
+/// does. Not a question: what is staged takes the place of what the app has whenever it
+/// next starts, so nothing done in it meanwhile would last.
+pub fn settings_not_restored(error: &str) -> Confirm {
+    Confirm {
+        title: Text::key("backup.settings_failed_title"),
+        description: Text::key("backup.settings_failed").arg("error", error),
+        action: Text::key("backup.restart"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use catmail_core::{BackupAccount, BackupCounts, BackupScope};

@@ -182,6 +182,15 @@ impl MailClientBuilder {
         }
     }
 
+    /// A builder on the same data directory and keyring, without this one's lock: for a
+    /// frontend to restore a backup with ([`stage_restore`](Self::stage_restore)) if this
+    /// one can't open what the directory holds. Opening takes the builder.
+    pub fn restorer(&self) -> MailClientBuilder {
+        let mut builder = MailClient::builder(self.config.clone());
+        builder.secrets = self.secrets.clone();
+        builder
+    }
+
     /// Instead of opening the engine: replaces what the data directory holds with the
     /// backup `file`, for a frontend without an engine (the CLI). Works on a data
     /// directory whose database can't be opened any more (damaged, or a later catmail's),
@@ -196,11 +205,26 @@ impl MailClientBuilder {
     /// [`Error::Backup`]: crate::Error::Backup
     pub fn restore(mut self, file: &Path) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
+        let staged = self.stage(file)?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
-        let old_keys = secret_keys(&self.config);
-        let staged = backup::stage(file, &self.config.restore_dir(), old_keys)?;
         backup::swap_in(&self.config, &*secrets)?;
         Ok(staged)
+    }
+
+    /// The first half of [`restore`](Self::restore), as [`MailClient::stage_restore`]
+    /// does it with an engine: the backup is read, checked and left for the next opening
+    /// to put in place, which then says so ([`MailClient::restored`]). For a frontend
+    /// whose engine couldn't be opened, and that starts again as it does after restoring
+    /// with one. Blocks, and fails as `restore` does.
+    pub fn stage_restore(mut self, file: &Path) -> Result<StagedRestore> {
+        let _lock = self.take_lock()?;
+        self.stage(file)
+    }
+
+    /// Under the data directory's lock.
+    fn stage(&self, file: &Path) -> Result<StagedRestore> {
+        let old_keys = secret_keys(&self.config);
+        backup::stage(file, &self.config.restore_dir(), old_keys)
     }
 
     fn take_lock(&mut self) -> Result<DataDirLock> {

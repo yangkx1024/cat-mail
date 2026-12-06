@@ -160,8 +160,16 @@ pub fn follow_settings() -> (Settings, mpsc::UnboundedReceiver<Settings>) {
 /// The folder the settings are in, where the app keeps what is its own: what a part of
 /// the app must keep there is given this folder, as [`tokens`] and [`themes_dir`] are.
 pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = lock(&TEST_CONFIG_DIR).clone() {
+        return Some(dir);
+    }
     FILE.get()?.as_ref().map(|file| file.dir().to_owned())
 }
+
+/// A test's config directory: its app has no settings file, and so none of its own.
+#[cfg(test)]
+pub static TEST_CONFIG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn themes_dir() -> Option<PathBuf> {
     FILE.get()?.as_ref().map(|file| file.themes_dir())
@@ -429,6 +437,7 @@ async fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> O
 #[cfg(test)]
 fn reset() {
     load_settings(None);
+    *lock(&TEST_CONFIG_DIR) = None;
     *lock(&ASKS) = Asks::new();
     *lock(&JOBS) = None;
     MCP_STATUS.set(mcp::Status::Off);

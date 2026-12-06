@@ -188,7 +188,9 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
 
 **暂存**（`MailClient::stage_restore`，引擎运行中，同时只有一个，`Storage` 里一把锁；
 `MailClientBuilder::restore`，没有引擎时自己拿数据目录的锁，暂存后立即换入，旧库打不开或 schema 比程序新也能做，
-这时读不出旧库的键，密钥环里的旧条目留着不删）。`backup::check` 把文件暂存到一个临时目录再删掉：和恢复走同一条路，
+这时读不出旧库的键，密钥环里的旧条目留着不删；`MailClientBuilder::stage_restore` 是它的前一半，只暂存，给引擎
+打不开的 GUI 用：换入留给重启后的那次打开，和引擎开着时一样会报 `MailClient::restored`。打开会消耗 builder，
+所以 GUI 在打开之前先要一个同目录、同密钥环、不带锁的 `MailClientBuilder::restorer`）。`backup::check` 把文件暂存到一个临时目录再删掉：和恢复走同一条路，
 什么都不改。`backup::inspect` 只读清单，给确认对话框用。
 
 1. 顺序读文件到 `<data>/restore/`：解密和 gzip 的校验贯穿始终，任何一块不对就删掉 `restore/` 返回错误。
@@ -249,8 +251,14 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
   取消，暂存留着，换入在下次启动时完成。
 - 重启后的引擎知道自己刚换入了一份备份（`MailClient::restored`）：这次启动一定开窗口（哪怕原来是登录时在后台
   启动的），并提示一次"已从备份恢复"。
-- 设置写回失败时不重启，提示"备份会在下次启动时生效，但设置没写回"：库已经暂存好了。
-- 引擎打不开（库损坏）时窗口里只有错误，没有恢复入口：这种情况用 `catmail restore`。
+- 设置写回失败时用一个对话框说清楚（不是会消失的提示）：账户、规则、草稿随重启恢复，设置、主题、MCP 令牌没能
+  全部写入（带原因），沿用现有的；只有一个 Restart 按钮，关掉对话框也一样重启。库这时已经暂存好，下次启动一定
+  换入，留在原来的应用里做的任何事都留不下来，所以不给"稍后"。文案在
+  `catmail_frontend::settings::backup::settings_not_restored`。
+- 引擎打不开（库损坏、或是更新的 catmail 留下的）时，主窗口在原因下面多一段说明和 Restore from a backup…：同一个
+  流程，确认对话框按"会替换本机的一切"问（打不开的库也是用户的），暂存走 `MailClientBuilder::stage_restore`
+  （`engine::restorer`），然后重启。设置对话框要引擎才开得了，所以入口放在这一页。另一个 catmail 正开着数据目录
+  （`AlreadyRunning`）或目录属于别的用户（`DataDirNotOwned`）时不给：那不是这个应用该换掉的。
 - 恢复之后不需要专门的界面：缺凭据的账户照现有的登录问题显示，扣下的邮件在发件箱里按 `unknown` 显示。
 - 文案四种语言；Flatpak 下文件经 portal 的对话框选取，不需要新的权限。
 
