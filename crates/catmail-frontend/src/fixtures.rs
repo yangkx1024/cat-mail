@@ -2,8 +2,8 @@
 
 use catmail_core::{
     Account, AccountAuth, AccountId, AccountMode, AccountOverview, AccountStatus, Flags, Folder,
-    FolderId, FolderKind, FolderRole, MessageId, MessageSummary, OutboxEntry, OutboxId,
-    OutboxStatus, Security, ServerConfig,
+    FolderId, FolderKind, FolderRole, Identity, IdentityId, MessageId, MessageSummary, OutboxEntry,
+    OutboxId, OutboxStatus, Security, ServerConfig,
 };
 
 use crate::mailbox::AccountEntry;
@@ -87,6 +87,27 @@ pub fn overview(id: i64, folders: Vec<Folder>) -> AccountOverview {
         identities: Vec::new(),
         drafts: 0,
         outbox: Vec::new(),
+    }
+}
+
+/// Address `email` of account `account`, sending through smtp.example.com. Identity 1 is
+/// the default, made with the account; the others log in on their own.
+pub fn identity(id: i64, account: i64, email: &str) -> Identity {
+    Identity {
+        id: IdentityId(id),
+        account_id: AccountId(account),
+        email: email.into(),
+        display_name: None,
+        username: email.into(),
+        smtp: ServerConfig {
+            host: "smtp.example.com".into(),
+            port: 465,
+            security: Security::Tls,
+        },
+        is_default: id == 1,
+        own_login: id != 1,
+        saves_sent: None,
+        created_at: 0,
     }
 }
 

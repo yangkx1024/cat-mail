@@ -1,5 +1,5 @@
 //! The sign-in page's ways in: a provider in the browser, or a password; and signing an
-//! account in to its provider again.
+//! account in again: to its provider, or with its password given again.
 
 use catmail_core::OAuthProvider;
 use catmail_core::test_support::PERSONAL_TENANT;
@@ -148,4 +148,49 @@ fn signs_in_again_once_the_sign_in_ended() {
     app.wait_for_gone("Sign in again", WAIT).unwrap();
     app.wait_for_gone("Sign in to alice@example.com again", WAIT)
         .unwrap();
+}
+
+#[test]
+fn takes_a_password_again_once_the_server_rejects_it() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    // The password was changed at the provider: logging in again fails.
+    let change_password = |password: &str| {
+        let mut imap = mail.imap.state();
+        imap.password = password.into();
+        imap.drop_open_connections();
+    };
+    change_password("newer");
+    app.press_key("F5").unwrap();
+    app.wait_for_within("Can't sign in to alice@example.com", WAIT)
+        .unwrap();
+
+    app.press("Enter password").unwrap();
+    let field = "label:Password for alice@example.com";
+    app.wait_for_within(field, WAIT).unwrap();
+    // A wrong one, taken as typed (a name of spaces only is none): the dialog says so
+    // and stays, and nothing is stored.
+    app.type_text(field, "  ").unwrap();
+    app.press("Save").unwrap();
+    app.wait_for_within("text:/^Couldn't sign in: /", WAIT)
+        .unwrap();
+    app.clear(field).unwrap();
+    app.type_text(field, "newer").unwrap();
+    app.press("Save").unwrap();
+    app.wait_for_gone(field, WAIT).unwrap();
+    app.wait_for_gone("Enter password", WAIT).unwrap();
+    assert_eq!(app.screen().count("id:sidebar-note"), Ok(0));
+
+    // Before the server finds out, from the settings: changed there again.
+    change_password("newest");
+    app.press_key("mod+,").unwrap();
+    app.press("Accounts").unwrap();
+    app.press("label:Change password").unwrap();
+    app.wait_for_within(field, WAIT).unwrap();
+    app.type_text(field, "newest").unwrap();
+    app.press_key("enter").unwrap();
+    // The server took it: a wrong one keeps the dialog open.
+    app.wait_for_gone(field, WAIT).unwrap();
+    assert!(app.screen().matches("label:Change password").unwrap());
 }

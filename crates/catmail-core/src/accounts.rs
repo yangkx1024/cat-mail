@@ -1,7 +1,8 @@
 //! Accounts and the identities they send as: adding them (logging in to their servers
 //! first, if asked), changing and removing them, with their passwords in the keyring.
 //! Adding writes the keyring entry before the row naming it ([`Storage::insert_with_secret`](crate::engine::storage::Storage::insert_with_secret));
-//! removing deletes the row (`RETURNING secret_key`) before the entry.
+//! removing deletes the row (`RETURNING secret_key`) before the entry. A password given
+//! again is written over the entry its row names, never where a removal has been.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -198,6 +199,120 @@ pub(crate) async fn add_identity(
     Ok(identity)
 }
 
+/// See [`MailClient::set_account_password`](crate::MailClient::set_account_password).
+pub(crate) async fn set_account_password(
+    engine: Arc<Engine>,
+    account: AccountId,
+    password: SecretString,
+    verify: Verify,
+) -> Result<()> {
+    let (found, key) = engine
+        .read(move |db| {
+            let accounts = db.accounts();
+            Ok(accounts.get(account)?.zip(accounts.secret_key(account)?))
+        })
+        .await?
+        .ok_or_else(|| Error::AccountNotFound(account.to_string()))?;
+    if let AccountAuth::OAuth(provider) = found.auth {
+        return Err(Error::InvalidInput(format!(
+            "{} signs in with {}, not with a password",
+            found.email,
+            provider.name()
+        )));
+    }
+    let session = match verify {
+        Verify::Login => {
+            let credentials = Credentials::password(found.username.clone(), password.clone());
+            let login = connection::login(&engine, &found.imap, &credentials).await;
+            Some(login.inspect_err(|e| {
+                tracing::warn!(
+                    %account,
+                    imap = %server(&found.imap),
+                    error = %e,
+                    "couldn't sign in with the password given again"
+                );
+            })?)
+        }
+        Verify::Skip => None,
+    };
+    // No refresh could write it back, as one could a provider's sign-in: nothing to hold
+    // while it is written.
+    let stored = blocking({
+        let storage = engine.storage();
+        move || storage.replace_secret(&key, &password, |db| db.accounts().secret_key(account))
+    });
+    let stored = stored.await.and_then(|kept| {
+        let gone = || Error::AccountNotFound(account.to_string());
+        kept.then_some(()).ok_or_else(gone)
+    });
+    if let Err(e) = stored {
+        if let Some(session) = session {
+            session.logout().await;
+        }
+        return Err(e);
+    }
+    tracing::info!(%account, "the account's password was given again");
+    // For background sync to start on, or the next request.
+    if let Some(session) = session {
+        engine.pool(account).put(session);
+    }
+    engine.signed_in_again(account).await
+}
+
+/// See [`MailClient::set_identity_password`](crate::MailClient::set_identity_password).
+pub(crate) async fn set_identity_password(
+    engine: Arc<Engine>,
+    id: IdentityId,
+    password: SecretString,
+    verify: Verify,
+) -> Result<()> {
+    let sending = engine
+        .read(move |db| {
+            let identities = db.identities();
+            let Some(identity) = identities.get(id)? else {
+                return Ok(None);
+            };
+            identities.sending(identity.account_id, id)
+        })
+        .await?
+        .ok_or(Error::IdentityNotFound(id))?;
+    let identity = sending.identity;
+    let Some(key) = sending.own_key else {
+        return Err(Error::InvalidInput(format!(
+            "{} sends with its account's login; change the account's password",
+            identity.email
+        )));
+    };
+    let account = identity.account_id;
+    if verify == Verify::Login {
+        let credentials = Credentials::password(identity.username.clone(), password.clone());
+        let checked = check_smtp(&engine, &identity.smtp, &credentials).await;
+        checked.inspect_err(|e| {
+            tracing::warn!(
+                %account,
+                smtp = %server(&identity.smtp),
+                error = %e,
+                "couldn't sign in with a sending address's password given again"
+            );
+        })?;
+    }
+    let kept = blocking({
+        let storage = engine.storage();
+        move || {
+            storage.replace_secret(&key, &password, |db| {
+                let sending = db.identities().sending(account, id)?;
+                Ok(sending.and_then(|sending| sending.own_key))
+            })
+        }
+    })
+    .await?;
+    if !kept {
+        return Err(Error::IdentityNotFound(id));
+    }
+    tracing::info!(%account, identity = %id, "a sending address's password was given again");
+    engine.identity_signed_in_again(account, id).await
+}
+
 /// Makes a change to an identity that returns its account and how many drafts it
 /// changed, `None` if there is no such identity. Blocking.
 pub(crate) fn update_identity(
@@ -277,7 +392,7 @@ pub(crate) async fn remove_account(engine: Arc<Engine>, id: AccountId) -> Result
     result
 }
 
-fn check_password(password: &SecretString) -> Result<()> {
+pub(crate) fn check_password(password: &SecretString) -> Result<()> {
     if password.expose_secret().is_empty() {
         return Err(Error::InvalidInput("password must not be empty".into()));
     }
@@ -381,7 +496,7 @@ mod tests {
     use tokio::runtime::Handle;
 
     use super::*;
-    use crate::client::fixtures::{new_account, open_client, secret_key};
+    use crate::client::fixtures::{client_with_account, new_account, open_client, secret_key};
     use crate::test_support::TestSecrets;
     use crate::{Config, MailClient, MemorySecrets, SecretStore};
 
@@ -447,12 +562,7 @@ mod tests {
             .add_account(new_account("a@example.com"), "imap-pw".into(), Verify::Skip)
             .await
             .unwrap();
-        let new = NewIdentity {
-            email: "news@example.com".into(),
-            display_name: None,
-            username: "resend".into(),
-            smtp: new_account("a@example.com").smtp,
-        };
+        let new = identity_at("news@example.com");
         let identity = client
             .add_identity(account.id, new.clone(), "api-key".into(), Verify::Skip)
             .await
@@ -502,6 +612,132 @@ mod tests {
             secrets.values().is_empty(),
             "the identity's went with the account"
         );
+    }
+
+    fn identity_at(email: &str) -> NewIdentity {
+        NewIdentity {
+            email: email.into(),
+            display_name: None,
+            username: "resend".into(),
+            smtp: new_account(email).smtp,
+        }
+    }
+
+    /// news@example.com, added to the account with a login of its own.
+    async fn add_news(client: &MailClient, account: AccountId) -> Identity {
+        client
+            .add_identity(
+                account,
+                identity_at("news@example.com"),
+                "api-key".into(),
+                Verify::Skip,
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_given_again_is_written_over_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(TestSecrets::default());
+        let (client, account) =
+            client_with_account(dir.path(), secrets.clone(), "a@example.com").await;
+        let key = secret_key(&client, account);
+
+        let set =
+            |password: &str| client.set_account_password(account, password.into(), Verify::Skip);
+        set("newer").await.unwrap();
+        assert_eq!(secrets.value(&key).as_deref(), Some("newer"));
+        assert_eq!(secrets.values().len(), 1, "the same entry");
+        assert!(matches!(set("").await, Err(Error::InvalidInput(_))));
+        let missing = client
+            .set_account_password(AccountId(99), "pw".into(), Verify::Skip)
+            .await;
+        assert!(matches!(missing, Err(Error::AccountNotFound(_))));
+
+        // The identity made with the account logs in as the account does.
+        let own = client.list_identities(account).await.unwrap().remove(0);
+        assert!(!own.own_login);
+        let set_identity =
+            |id, password: &str| client.set_identity_password(id, password.into(), Verify::Skip);
+        let err = set_identity(own.id, "x").await.unwrap_err();
+        assert!(err.to_string().contains("account's login"), "{err}");
+        assert!(matches!(err, Error::InvalidInput(_)));
+
+        let identity = add_news(&client, account).await;
+        assert!(identity.own_login);
+        set_identity(identity.id, "newer-key").await.unwrap();
+        let mut stored = secrets.values();
+        stored.sort();
+        assert_eq!(stored, ["newer", "newer-key"]);
+        assert!(matches!(
+            set_identity(identity.id, "").await,
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            set_identity(IdentityId(99), "x").await,
+            Err(Error::IdentityNotFound(_))
+        ));
+
+        // Nothing is written for what is gone.
+        client.remove_account(account).await.unwrap();
+        assert!(matches!(set("pw").await, Err(Error::AccountNotFound(_))));
+        assert!(matches!(
+            set_identity(identity.id, "x").await,
+            Err(Error::IdentityNotFound(_))
+        ));
+        assert!(secrets.values().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_written_after_its_identity_went_goes_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(TestSecrets::default());
+        let (client, account) =
+            client_with_account(dir.path(), secrets.clone(), "a@example.com").await;
+        let identity = add_news(&client, account).await;
+
+        let held = secrets.hold_writes();
+        let set = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .set_identity_password(identity.id, "newer".into(), Verify::Skip)
+                    .await
+            }
+        });
+        // The write is in flight: the removal deletes the row and the entry before it.
+        secrets.write_held().await;
+        client.remove_identity(identity.id).await.unwrap();
+        drop(held);
+        let set = set.await.unwrap();
+        assert!(matches!(set, Err(Error::IdentityNotFound(_))), "{set:?}");
+        assert_eq!(secrets.values(), ["pw"], "only the account's");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_written_after_its_account_went_goes_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(TestSecrets::default());
+        let (client, account) =
+            client_with_account(dir.path(), secrets.clone(), "a@example.com").await;
+
+        let held = secrets.hold_writes();
+        let set = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .set_account_password(account, "newer".into(), Verify::Skip)
+                    .await
+            }
+        });
+        // The write is in flight: the removal deletes the row and the entry before it.
+        secrets.write_held().await;
+        client.remove_account(account).await.unwrap();
+        drop(held);
+        let set = set.await.unwrap();
+        assert!(matches!(set, Err(Error::AccountNotFound(_))), "{set:?}");
+        assert!(secrets.values().is_empty(), "no orphaned credential");
     }
 
     #[test]

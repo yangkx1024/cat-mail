@@ -25,7 +25,8 @@ pub struct SmtpAnnounced {
 }
 
 const COLUMNS: &str = "id, account_id, email, display_name, username,
-    smtp_host, smtp_port, smtp_security, is_default, saves_sent, created_at";
+    smtp_host, smtp_port, smtp_security, is_default, saves_sent, created_at,
+    secret_key IS NOT NULL AS own_login";
 
 pub struct Identities<'c> {
     conn: &'c Connection,
@@ -337,6 +338,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Identity> {
         username: row.get("username")?,
         smtp: server(row, "smtp")?,
         is_default: row.get("is_default")?,
+        own_login: row.get("own_login")?,
         saves_sent: row.get("saves_sent")?,
         created_at: row.get("created_at")?,
     })

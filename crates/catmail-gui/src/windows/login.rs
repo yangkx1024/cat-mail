@@ -1,17 +1,17 @@
 //! The login forms: the sign-in page, which takes the window's place while there is no
 //! account (and from Settings › Accounts' "Add account"), the form for another address
-//! an account sends as, in a dialog over Settings, and the dialog that signs an account in
-//! to its provider again. The page first asks how: with Google or Microsoft in the browser
-//! (docs/architecture/oauth.md), or with a password in the IMAP and SMTP form. All try the
-//! login before anything is stored; their steps, fields and wording are
-//! `catmail_frontend::login`'s.
+//! an account sends as, in a dialog over Settings, and the dialogs that sign an account in
+//! again: to its provider, or with a password given again. The page first asks how: with
+//! Google or Microsoft in the browser (docs/architecture/oauth.md), or with a password in
+//! the IMAP and SMTP form. All try the login before anything is stored; their steps,
+//! fields and wording are `catmail_frontend::login`'s.
 
 use std::rc::Rc;
 
 use catmail_core::{AccountAuth, AccountId, OAuthGrant, OAuthProvider, Security, Verify};
 use catmail_frontend::login::{
-    self, AccountValues, AddressChoice, IdentityValues, LoginValues, SECURITIES, ServerValues,
-    SignInPage, Step, Submission, sign_in_with,
+    self, AccountValues, AddressChoice, IdentityValues, LoginValues, PasswordOf, SECURITIES,
+    ServerValues, SignInPage, Step, Submission, sign_in_with,
 };
 use catmail_frontend::mailbox::AccountEntry;
 use catmail_frontend::settings::accounts;
@@ -837,6 +837,35 @@ fn again_form(
                 ),
             )),
     )
+}
+
+/// Asks for a password again, of an account or of an address with a login of its own:
+/// the server rejects the one stored, none is, or the user changed it at the provider.
+/// The login is tried with what is typed before it is stored: the dialog stays open
+/// until the server took it, and says why if it didn't.
+pub fn enter_password(w: Window, of: PasswordOf) {
+    let email = with_account(w, of.account(), |entry| {
+        let email = of.email(&entry.account, &entry.identities);
+        email.map(str::to_owned)
+    });
+    let Some(email) = email.flatten() else {
+        return;
+    };
+    form::ask_name(
+        w,
+        form::NameRequest {
+            title: login::password_title(&email),
+            name: String::new(),
+            placeholder_key: None,
+            ok_key: "common.save",
+            failure_key: "error.sign_in",
+            may_be_empty: false,
+            masked: true,
+            request: Rc::new(move |password| {
+                Box::pin(async move { of.set(&client(), password.into()).await })
+            }),
+        },
+    );
 }
 
 async fn signed_in_again(account: AccountId) -> Result<(), String> {

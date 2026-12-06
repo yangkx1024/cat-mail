@@ -343,6 +343,8 @@ pub struct NameRequest {
     pub failure_key: &'static str,
     /// Whether no name will do: an address goes alone without one, a folder can't.
     pub may_be_empty: bool,
+    /// Whether what is typed is hidden: the line asked for is a password.
+    pub masked: bool,
     /// The change, given the name as typed.
     pub request: Rc<dyn Fn(String) -> LocalBoxFuture<'static, catmail_core::Result<()>>>,
 }
@@ -376,10 +378,17 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let value = signal(request.name.clone());
     let submission = signal(Submission::new(request.failure_key));
     let busy = move || submission.with(Submission::busy);
-    let (may_be_empty, ask) = (request.may_be_empty, request.request.clone());
+    let (may_be_empty, masked) = (request.may_be_empty, request.masked);
+    let ask = request.request.clone();
     let submit_ = move || {
         let name = value.get_untracked();
-        if !may_be_empty && name.trim().is_empty() {
+        // A password is taken as typed, spaces and all.
+        let none = if masked {
+            name.is_empty()
+        } else {
+            name.trim().is_empty()
+        };
+        if !may_be_empty && none {
             return;
         }
         submit(w, submission, Ok(ask(name)), move |()| close_name_dialog(w));
@@ -408,6 +417,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
                     .default_value(request.name.clone())
                     .placeholder(move || placeholder_key.map(i18n::t).unwrap_or_default())
                     .selected_range((0, length))
+                    .masked(request.masked)
                     .auto_focus(true)
                     .on_change(move |name: &str| value.set(name.to_owned()))
                     .on_submit(move |_: &str| on_enter()),

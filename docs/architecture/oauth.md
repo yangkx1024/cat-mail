@@ -371,7 +371,8 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
   对话框同理，任务属于对话框，关掉就停。
 - 另加一个发件身份的表单（"another sending address"）不变，只有密码。
 - 侧栏底部的连接说明是"Sign in to … again"时，旁边多一个 "Sign in again" 按钮：
-  `catmail_frontend::mailbox::connection_note` 交回说明和它要重新登录的账户，两者出自同一次选择。同步或发信
+  `catmail_frontend::mailbox::connection_note` 交回说明和用户能做的事（`Remedy`：重新登录这个账户，或重新输入
+  谁的密码，见 [GUI / 登录页](gui.md#登录页)），两者出自同一次选择。同步或发信
   （账户自己的地址经它的登录发信）哪一边先发现登录失效（`needs_sign_in()`）都算：IMAP 的连接还开着时，先撞上的
   可能是发信。它打开一个对话框，立即
   `oauth_sign_in_again` 并打开浏览器，等待状态同上，回来后调 `reauthorize`，关掉对话框；失败时说明原因，

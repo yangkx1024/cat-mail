@@ -863,6 +863,32 @@ async fn a_rejected_login_is_reported_and_not_retried_for_each_change_or_a_wake(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_password_given_again_gets_background_sync_going_at_once() {
+    let env = watching(state(), schedule(HOUR, HOUR)).await;
+    env.wait_for_idle(1).await;
+    // The password was changed at the provider: logging in again fails.
+    {
+        let mut st = env.fake.state();
+        st.password = "newer".into();
+        st.drop_open_connections();
+    }
+    env.wait_until_login_rejected().await;
+    let mut events = env.client.subscribe();
+    env.fake.state().inbox().append_simple("three");
+
+    env.client
+        .set_account_password(env.account, "newer".into(), Verify::Login)
+        .await
+        .unwrap();
+    assert_eq!(env.client.account_status(env.account), Default::default());
+    assert_eq!(status_changes(&mut events, env.account), 1);
+    // Not after the hour the rejected login would have waited.
+    env.wait_for_subjects("INBOX", &["one", "three", "two"])
+        .await;
+    env.wait_for_idle(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn idle_the_server_cuts_short_turns_into_polling() {
     let mut state = state();
     state.faults.end_idle_early = true;

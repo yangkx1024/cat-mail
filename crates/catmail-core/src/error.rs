@@ -79,6 +79,14 @@ pub enum Error {
     #[error("credential store error: {0}")]
     Secrets(String),
 
+    /// The keyring has no password for the account or identity with this address (any
+    /// more): its data came from a backup, or the entry was deleted. Nothing is tried
+    /// until the user gives the password again
+    /// ([`MailClient::set_account_password`](crate::MailClient::set_account_password),
+    /// [`MailClient::set_identity_password`](crate::MailClient::set_identity_password)).
+    #[error("no stored password for {0}; enter it again")]
+    NoPassword(String),
+
     #[error("account {0} not found")]
     AccountNotFound(String),
 
@@ -208,7 +216,7 @@ impl Error {
             Self::Http(HttpError(e)) => e.kind(),
             Self::OAuth(OAuthError(e)) => e.kind(),
             Self::OutgoingServer(e) | Self::Attach { error: e, .. } => e.kind(),
-            Self::AuthFailed(_) | Self::SignInRejected(_) => K::Auth,
+            Self::AuthFailed(_) | Self::SignInRejected(_) | Self::NoPassword(_) => K::Auth,
             Self::Reauthorize(_) => K::Reauthorize,
             Self::OverLimit(_) | Self::TooManyRuleDrafts => K::OverLimit,
             Self::Unsupported(_)

@@ -25,6 +25,7 @@ use catmail_core::{
 
 use crate::confirm::Confirm;
 use crate::i18n::{self, Text};
+use crate::login::PasswordOf;
 use folders::{AccountFolders, FolderIcon};
 
 pub use asks::{Ask, Asks};
@@ -367,8 +368,26 @@ pub struct FolderDeletion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionNote {
     text: Text,
-    /// The account it names, when what it asks is to sign in to it again.
-    sign_in_again: Option<AccountId>,
+    remedy: Option<Remedy>,
+}
+
+/// What the user can do about what a [`ConnectionNote`] says, from where it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// Sign in to the account again, in the browser: its sign-in is over.
+    SignInAgain(AccountId),
+    /// Give a password again: the server rejects the one stored, or none is.
+    Password(PasswordOf),
+}
+
+impl Remedy {
+    /// What the action that does it is called.
+    pub fn label(self) -> Text {
+        Text::key(match self {
+            Self::SignInAgain(_) => "sidebar.sign_in_again",
+            Self::Password(_) => "sidebar.enter_password",
+        })
+    }
 }
 
 impl ConnectionNote {
@@ -376,10 +395,16 @@ impl ConnectionNote {
         &self.text
     }
 
-    /// The account to sign in to again, for the action that does it.
-    pub fn sign_in_again(&self) -> Option<AccountId> {
-        self.sign_in_again
+    /// What the note asks for, when the user can do it.
+    pub fn remedy(&self) -> Option<Remedy> {
+        self.remedy
     }
+}
+
+/// The account's password to give again, for a login rejected (or a password missing)
+/// that is the account's own; none for a provider's sign-in the server turned down.
+fn account_password(entry: &AccountEntry) -> Option<Remedy> {
+    PasswordOf::of_account(&entry.account).map(Remedy::Password)
 }
 
 pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
@@ -394,24 +419,36 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
                 ErrorKind::OverLimit => Text::key("connection.over_limit").arg("email", email),
                 _ => Text::key("connection.cant_sync").arg("email", email),
             };
-            return Some(ConnectionNote {
-                text,
-                sign_in_again: problem.needs_sign_in().then_some(entry.account.id),
-            });
+            let remedy = match problem.error.kind {
+                ErrorKind::Reauthorize => Some(Remedy::SignInAgain(entry.account.id)),
+                // An access token turned down is no password to fix.
+                ErrorKind::Auth => account_password(entry),
+                _ => None,
+            };
+            return Some(ConnectionNote { text, remedy });
         }
         // Sending found the sign-in over first (IMAP's connection still open, say).
         if status.send.iter().any(|p| p.problem.needs_sign_in()) {
             return Some(ConnectionNote {
                 text: crate::login::sign_in_again_title(email),
-                sign_in_again: Some(entry.account.id),
+                remedy: Some(Remedy::SignInAgain(entry.account.id)),
             });
         }
         // Every address whose server is out of reach.
         (!status.send.is_empty()).then(|| {
             let addresses = Text::list(status.send.iter().map(|p| p.email.as_str()));
+            // The first whose login was rejected and has a password to give: its own, or
+            // the account's. A provider's sign-in the server turned down has none, and
+            // doesn't hide another address's.
+            let mut rejected = status.send.iter().filter(|p| p.problem.login_rejected());
+            let remedy = rejected.find_map(|p| {
+                let identity = entry.identities.iter().find(|i| i.id == p.identity)?;
+                let own = PasswordOf::of_identity(identity).map(Remedy::Password);
+                own.or_else(|| account_password(entry))
+            });
             ConnectionNote {
                 text: Text::key("connection.cant_send_from").arg("addresses", addresses),
-                sign_in_again: None,
+                remedy,
             }
         })
     })
@@ -422,20 +459,23 @@ mod tests {
     use catmail_core::FolderRole;
 
     use super::*;
-    use crate::fixtures::{account, folder, gmail, gmail_folder, standard};
+    use crate::fixtures::{account, folder, gmail, gmail_folder, identity, standard};
 
-    #[test]
-    fn a_sign_in_over_is_offered_again_whichever_found_it() {
-        use catmail_core::{ErrorKind, IdentityId, ReportedError, SendProblem, ServerProblem};
-        let problem = |kind| ServerProblem {
-            error: ReportedError {
+    fn problem(kind: ErrorKind) -> catmail_core::ServerProblem {
+        catmail_core::ServerProblem {
+            error: catmail_core::ReportedError {
                 kind,
                 message: "no".into(),
                 transient: false,
             },
             since: 0,
             failures: 1,
-        };
+        }
+    }
+
+    #[test]
+    fn a_sign_in_over_is_offered_again_whichever_found_it() {
+        use catmail_core::{IdentityId, SendProblem};
         let mut entry = standard(1);
         let email = entry.account.email.clone();
         let send = |kind| SendProblem {
@@ -450,20 +490,77 @@ mod tests {
             note.text(),
             &Text::key("connection.cant_send_from").arg("addresses", Text::list([&email]))
         );
-        assert_eq!(note.sign_in_again(), None);
+        assert_eq!(note.remedy(), None);
 
+        let again = Some(Remedy::SignInAgain(AccountId(1)));
         entry.status.send = vec![send(ErrorKind::Reauthorize)];
         let note = connection_note(std::slice::from_ref(&entry)).unwrap();
         assert_eq!(note.text(), &crate::login::sign_in_again_title(&email));
-        assert_eq!(note.sign_in_again(), Some(AccountId(1)));
+        assert_eq!(note.remedy(), again);
 
         entry.status.send.clear();
         entry.status.sync = Some(problem(ErrorKind::Reauthorize));
         let note = connection_note(std::slice::from_ref(&entry)).unwrap();
-        assert_eq!(note.sign_in_again(), Some(AccountId(1)));
+        assert_eq!(note.remedy(), again);
+    }
+
+    #[test]
+    fn a_rejected_password_is_asked_for_again_of_whose_login_it_is() {
+        use catmail_core::{AccountAuth, IdentityId, OAuthProvider, SendProblem};
+        let send = |id, kind| SendProblem {
+            identity: IdentityId(id),
+            email: format!("address{id}@example.com"),
+            problem: problem(kind),
+        };
+        let mut entry = standard(1);
+        // The one made with the account, and one with a login of its own.
+        entry.identities = vec![
+            identity(1, 1, "address1@example.com"),
+            identity(2, 1, "address2@example.com"),
+        ];
+        let remedy = |entry: &AccountEntry| {
+            let note = connection_note(std::slice::from_ref(entry)).unwrap();
+            note.remedy()
+        };
+        let of_account = Remedy::Password(PasswordOf::Account(AccountId(1)));
+        let account = Some(of_account);
+
         entry.status.sync = Some(problem(ErrorKind::Auth));
-        let note = connection_note(std::slice::from_ref(&entry)).unwrap();
-        assert_eq!(note.sign_in_again(), None, "a password to fix");
+        assert_eq!(remedy(&entry), account);
+        assert_eq!(of_account.label(), Text::key("sidebar.enter_password"));
+        entry.status.sync = Some(problem(ErrorKind::Network));
+        assert_eq!(remedy(&entry), None);
+
+        // Sending found it: the login of the address that can't send.
+        entry.status.sync = None;
+        entry.status.send = vec![send(1, ErrorKind::Network), send(2, ErrorKind::Auth)];
+        let own = PasswordOf::Identity(AccountId(1), IdentityId(2));
+        let email = |of: PasswordOf| of.email(&entry.account, &entry.identities);
+        assert_eq!(email(own), Some("address2@example.com"));
+        assert_eq!(
+            email(PasswordOf::Account(AccountId(1))),
+            Some("user1@example.com")
+        );
+        let of_account_login = PasswordOf::Identity(AccountId(1), IdentityId(1));
+        assert_eq!(email(of_account_login), None, "it has none of its own");
+        let own = Remedy::Password(own);
+        assert_eq!(remedy(&entry), Some(own));
+        entry.status.send = vec![send(1, ErrorKind::Auth)];
+        assert_eq!(remedy(&entry), account, "it sends with the account's login");
+
+        // A provider's sign-in the server turned down isn't a password to give again.
+        entry.account.auth = AccountAuth::OAuth(OAuthProvider::Google);
+        assert_eq!(remedy(&entry), None);
+        entry.status.sync = Some(problem(ErrorKind::Auth));
+        assert_eq!(remedy(&entry), None);
+        // But its other addresses have passwords of their own.
+        entry.status.sync = None;
+        entry.status.send = vec![send(2, ErrorKind::Auth)];
+        assert_eq!(remedy(&entry), Some(own));
+        // Also when the account's own address can't send either (SMTP turned off for
+        // the mailbox, say), which comes first.
+        entry.status.send = vec![send(1, ErrorKind::Auth), send(2, ErrorKind::Auth)];
+        assert_eq!(remedy(&entry), Some(own));
     }
 
     #[test]

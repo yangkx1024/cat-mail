@@ -17,11 +17,11 @@ catmail account add --oauth google
 catmail account list
 ```
 
-用密码登录时，`account add` 会提示输入密码；加上 `--password-stdin` 则从标准输入的第一行读取。服务器默认用 TLS，端口 993 和 465，可以用 `--imap-security`、`--smtp-security`、`--imap-port`、`--smtp-port` 修改。服务器接受登录后才会保存账户。
+用密码登录时，`account add` 会提示输入密码；加上 `--password-stdin` 则从标准输入的第一行读取。服务器默认用 TLS，端口 993 和 465，可以用 `--imap-security`、`--smtp-security`、`--imap-port`、`--smtp-port` 修改。服务器接受登录后才会保存账户。在服务商那里改了密码之后，用 `catmail account password <账户>` 输入新密码。
 
 `--oauth google` 或 `--oauth microsoft` 在浏览器里登录。机器上没有浏览器时，在任意设备上打开它输出的地址，再把浏览器最后跳转到的地址粘贴回来。登录过期后，用 `catmail account reauth <账户>` 重新登录。
 
-`catmail identity add` 添加另一个发件地址，其他操作见 `catmail identity --help`。
+`catmail identity add` 添加另一个发件地址，`catmail identity password <id>` 给它换密码或 API 密钥，其他操作见 `catmail identity --help`。
 
 ## 同步与阅读
 

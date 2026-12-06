@@ -13,7 +13,7 @@ use catmail_core::{
     OutboxStatus, Verify,
 };
 use catmail_testkit::{FakeMailbox, FakeSmtp, ServerState, SmtpState};
-use common::{Env, drain, env, eventually, sparse, to_bob};
+use common::{Env, drain, env, env_with, eventually, sparse, to_bob};
 use mail_parser::MessageParser;
 
 /// An INBOX, a Sent and a Drafts folder.
@@ -285,6 +285,44 @@ async fn an_identity_that_cant_log_in_holds_back_only_its_own_messages() {
         [(OutboxStatus::Done, 1), (OutboxStatus::Done, 1)]
     );
     assert!(env.client.account_status(env.account).send.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identitys_password_given_again_sends_what_waited_for_it() {
+    let env = env_with(state(), SmtpState::new("alice", "pw"), true).await;
+    let resend = service().await;
+    let identity = add_identity(&env, &resend).await;
+    // The API key was replaced at the service.
+    resend.state().password = "newer-key".into();
+    env.queue_as("held back", Some(&identity)).await;
+    eventually("the login to be rejected", async || {
+        let send = env.client.account_status(env.account).send;
+        send.iter().any(|p| p.problem.login_rejected())
+    })
+    .await;
+    let outbox = env.client.list_outbox(Some(env.account)).await.unwrap();
+    assert_eq!(outbox[0].status, OutboxStatus::Queued);
+
+    // A wrong one is the server's to turn down, and isn't stored.
+    let set = |password: &str| {
+        env.client
+            .set_identity_password(identity.id, password.into(), Verify::Login)
+    };
+    let wrong = set("wrong").await.unwrap_err();
+    assert!(matches!(wrong, Error::OutgoingServer(_)), "{wrong:?}");
+    assert_eq!(wrong.kind(), ErrorKind::Auth);
+    assert!(!env.client.account_status(env.account).send.is_empty());
+
+    set("newer-key").await.unwrap();
+    assert!(env.client.account_status(env.account).send.is_empty());
+    // At once, not when the wait a rejected login set runs out.
+    eventually("the message to go out", async || {
+        resend.state().received.len() == 1
+    })
+    .await;
+    let mut stored = env.secrets.values();
+    stored.sort();
+    assert_eq!(stored, ["newer-key", "pw"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -146,6 +146,7 @@
   "sidebar.collapse": "%{name} を折りたたむ",
   "sidebar.expand": "%{name} を展開",
   "sidebar.sign_in_again": "再サインイン",
+  "sidebar.enter_password": "パスワードを入力",
   "sidebar.rules_to_review": "確認待ちのルール案：%{count}",
   "sidebar.all_mail_hidden": "「すべてのメール」が IMAP で非表示になっているため、ラベルはフォルダとして表示されています。Gmail の設定で「すべてのメール」の「IMAP で表示」をオンにしてください。",
 
@@ -322,6 +323,7 @@
   "login.open_page_again": "ページをもう一度開く",
   "login.signing_in_servers": "メールサーバーにサインインしています…",
   "login.sign_in_again_title": "%{email} に再サインイン",
+  "login.password_title": "%{email} のパスワード",
   "login.email": "メールアドレス",
   "login.password": "パスワード",
   "login.name": "名前",
@@ -396,6 +398,7 @@
   "settings.accounts.add_address": "送信アドレスを追加",
   "settings.accounts.remove_account": "アカウントを削除",
   "settings.accounts.remove_address": "アドレスを削除",
+  "settings.accounts.change_password": "パスワードを変更",
   "settings.accounts.default": "デフォルト",
   "settings.accounts.make_default": "デフォルトにする",
   "settings.accounts.server_saves_sent": "サーバーが「送信済み」に保存する",

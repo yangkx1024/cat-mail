@@ -168,6 +168,16 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
+    /// Brings forward to `now` the sends as the identity due later: what waited on its own
+    /// login, which the user gave another password. Returns how many.
+    pub fn bring_forward_identity(&self, identity: IdentityId, now: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET next_attempt_at = ?2
+             WHERE identity_id = ?1 AND status = 'queued' AND next_attempt_at > ?2",
+            (identity.0, now),
+        )?)
+    }
+
     /// When the next automatic attempt of any entry is due.
     pub fn next_attempt_at(&self) -> Result<Option<i64>> {
         Ok(self.conn.query_row(
@@ -659,7 +669,7 @@ mod tests {
         assert_eq!(bring_forward(account), 0, "due already");
 
         // Sent with a login of its own, which wasn't signed in to again.
-        store
+        let own = store
             .write(|db| {
                 let new = NewIdentity {
                     email: "news@example.com".into(),
@@ -672,13 +682,24 @@ mod tests {
                     },
                 };
                 let own = db.identities().insert(account, &new, "key:news", None)?;
-                let own = own.expect("the account").id.0;
+                let own = own.expect("the account");
+                assert!(own.own_login);
                 db.conn
-                    .execute("UPDATE outbox SET identity_id = ?1", [own])?;
-                db.outbox().postpone(id, 1000, "rejected")
+                    .execute("UPDATE outbox SET identity_id = ?1", [own.id.0])?;
+                db.outbox().postpone(id, 1000, "rejected")?;
+                Ok(own.id)
             })
             .unwrap();
         assert_eq!(bring_forward(account), 0, "an identity's own login");
+        // Until that login is given another password.
+        let bring_forward_identity = |identity| {
+            store
+                .write(|db| db.outbox().bring_forward_identity(identity, 100))
+                .unwrap()
+        };
+        assert_eq!(bring_forward_identity(IdentityId(own.0 + 1)), 0);
+        assert_eq!(bring_forward_identity(own), 1);
+        assert_eq!(bring_forward_identity(own), 0, "due already");
 
         // Sent, then saved to Sent with the account's login all the same.
         store

@@ -1,11 +1,12 @@
-//! `catmail account`: adding, listing and removing accounts, and signing in to one again.
+//! `catmail account`: adding, listing and removing accounts, and signing in to one again
+//! (in the browser, or with its password given again).
 
 use std::io::{self, BufRead, IsTerminal};
 
 use anyhow::{Context, Result, bail};
 use catmail_core::{
-    Account, ExposeSecret, Identity, MailClient, NewAccount, OAuthProvider, SecretString, Security,
-    ServerConfig, Verify,
+    Account, AccountAuth, ExposeSecret, Identity, MailClient, NewAccount, OAuthProvider,
+    SecretString, Security, ServerConfig, Verify,
 };
 use clap::{Args, Subcommand};
 
@@ -26,6 +27,14 @@ pub(crate) enum AccountCommand {
     Reauth {
         /// Account id or email address
         account: String,
+    },
+    /// Give an account that signs in with a password its password again, once its server
+    /// accepts it: changed at the provider, or missing from this machine's keyring
+    Password {
+        /// Account id or email address
+        account: String,
+        #[command(flatten)]
+        login: Login,
     },
     /// Remove an account and all local data for it
     Remove {
@@ -132,13 +141,14 @@ impl SmtpServer {
     }
 }
 
-/// How `account add` and `identity add` get the password, and whether they log in first.
+/// How `account add`, `identity add` and their `password` get the password, and whether
+/// they log in first.
 #[derive(Args)]
 pub(crate) struct Login {
     /// Read the password from the first line of stdin instead of prompting
     #[arg(long)]
     pub(crate) password_stdin: bool,
-    /// Add it without logging in first, e.g. while offline
+    /// Skip logging in first, e.g. while offline
     #[arg(long)]
     pub(crate) no_verify: bool,
 }
@@ -160,6 +170,15 @@ impl Login {
         added.with_context(|| {
             format!("the {what} wasn't added (--no-verify adds it without logging in)")
         })
+    }
+
+    /// The password stored, with a hint about `--no-verify` if it wasn't after logging
+    /// in.
+    pub(crate) fn stored(&self, stored: catmail_core::Result<()>) -> Result<()> {
+        if self.no_verify {
+            return Ok(stored?);
+        }
+        stored.context("the password wasn't changed (--no-verify stores it without logging in)")
     }
 }
 
@@ -196,6 +215,19 @@ pub(crate) async fn account(client: &MailClient, cmd: AccountCommand, json: bool
             if !json {
                 outln!(
                     "Signed in to account {} ({}) again",
+                    account.id,
+                    account.email
+                )?;
+            }
+        }
+        AccountCommand::Password { account, login } => {
+            let account = resolve_account(client, &account).await?;
+            takes_password(&account)?;
+            let password = read_password(&account.email, login.password_stdin)?;
+            set_password(client, &account, password, &login).await?;
+            if !json {
+                outln!(
+                    "Changed the password of account {} ({})",
                     account.id,
                     account.email
                 )?;
@@ -266,6 +298,43 @@ async fn reauth(client: &MailClient, account: &Account, console: &mut Console) -
     let sign_in = client.oauth_sign_in_again(account.id).await?;
     let grant = console.signed_in(sign_in).await?;
     Ok(client.reauthorize(account.id, grant).await?)
+}
+
+/// The command that gives the account's own login again: its password, or signing in to
+/// its provider.
+pub(crate) fn login_again(account: &Account) -> String {
+    let command = match account.auth {
+        AccountAuth::Password => "password",
+        AccountAuth::OAuth(_) => "reauth",
+    };
+    format!("catmail account {command} {}", account.id)
+}
+
+/// Fails, before a password is asked for, for an account that signs in with a provider.
+fn takes_password(account: &Account) -> Result<()> {
+    if let AccountAuth::OAuth(provider) = account.auth {
+        bail!(
+            "{} signs in with {}, not with a password; `{}` signs in to it again",
+            account.email,
+            provider.name(),
+            login_again(account)
+        );
+    }
+    Ok(())
+}
+
+/// Logs in to the IMAP server with it first, unless told not to, so that a mistyped one
+/// doesn't take the place of the one stored.
+async fn set_password(
+    client: &MailClient,
+    account: &Account,
+    password: SecretString,
+    login: &Login,
+) -> Result<()> {
+    let stored = client
+        .set_account_password(account.id, password, login.verify())
+        .await;
+    login.stored(stored)
 }
 
 async fn with_identities(
@@ -394,6 +463,47 @@ mod tests {
         assert_eq!(client.list_accounts().await.unwrap().len(), 1);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_changed_at_the_provider_is_given_again() {
+        let fake = FakeImap::start(ServerState::new("alice", "pw")).await;
+        let smtp = FakeSmtp::start(SmtpState::new("alice", "pw")).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, secrets) = client(dir.path());
+        add_alice(&client, (fake.port(), smtp.port()), "pw", false)
+            .await
+            .unwrap();
+        let account = client.list_accounts().await.unwrap().remove(0);
+        takes_password(&account).unwrap();
+        assert_eq!(login_again(&account), "catmail account password 1");
+        {
+            let mut state = fake.state();
+            state.password = "newer".into();
+            state.drop_open_connections();
+        }
+        assert!(client.sync_account(account.id).await.is_err());
+
+        let err = set_password(&client, &account, "typo".into(), &VERIFY)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("--no-verify"), "{err:#}");
+        assert_eq!(secrets.values(), ["pw"]);
+        set_password(&client, &account, "newer".into(), &VERIFY)
+            .await
+            .unwrap();
+        assert_eq!(secrets.values(), ["newer"]);
+        client.sync_account(account.id).await.unwrap();
+
+        // Without asking the server.
+        let offline = Login {
+            password_stdin: true,
+            no_verify: true,
+        };
+        set_password(&client, &account, "typo".into(), &offline)
+            .await
+            .unwrap();
+        assert_eq!(secrets.values(), ["typo"]);
+    }
+
     #[test]
     fn oauth_takes_the_place_of_the_password_and_the_servers() {
         let add = parse(&["--oauth", "microsoft"]).unwrap();
@@ -511,6 +621,11 @@ mod tests {
             user.in_the_browser(&env.oauth.endpoint),
         );
         again.unwrap();
+        let err = takes_password(&account).unwrap_err().to_string();
+        assert!(
+            err.contains("Google") && err.contains("account reauth 1"),
+            "{err}"
+        );
         let codes = env
             .oauth
             .endpoint

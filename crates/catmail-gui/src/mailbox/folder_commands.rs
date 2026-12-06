@@ -72,6 +72,7 @@ fn new_folder(w: Window, account: AccountId, parent: Option<FolderId>) {
                 ok_key: "common.create",
                 failure_key: "error.create_item",
                 may_be_empty: false,
+                masked: false,
                 request: Rc::new(move |name| {
                     Box::pin(async move {
                         client()
@@ -99,6 +100,7 @@ fn rename_folder(w: Window, id: FolderId) {
                 ok_key: "common.rename",
                 failure_key: "error.rename_item",
                 may_be_empty: false,
+                masked: false,
                 request: Rc::new(move |name| {
                     Box::pin(async move { client().rename_folder(id, &name).await.map(drop) })
                 }),

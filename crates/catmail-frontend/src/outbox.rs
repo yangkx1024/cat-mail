@@ -171,7 +171,7 @@ pub fn choices(entry: &OutboxEntry) -> Vec<Choice> {
 
 #[cfg(test)]
 mod tests {
-    use catmail_core::{IdentityId, Security, ServerConfig};
+    use catmail_core::IdentityId;
 
     use super::*;
     use crate::fixtures;
@@ -185,21 +185,10 @@ mod tests {
     }
 
     fn identity(id: i64, name: Option<&str>, email: &str, host: &str) -> Identity {
-        Identity {
-            id: IdentityId(id),
-            account_id: AccountId(2),
-            email: email.into(),
-            display_name: name.map(Into::into),
-            username: email.into(),
-            smtp: ServerConfig {
-                host: host.into(),
-                port: 465,
-                security: Security::Tls,
-            },
-            is_default: id == 1,
-            saves_sent: None,
-            created_at: 0,
-        }
+        let mut identity = fixtures::identity(id, 2, email);
+        identity.display_name = name.map(Into::into);
+        identity.smtp.host = host.into();
+        identity
     }
 
     #[test]

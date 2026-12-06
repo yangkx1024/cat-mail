@@ -383,16 +383,12 @@ async fn account_credentials(
 }
 
 /// The password in the keyring entry `secret_key`, for the account or identity with
-/// that address.
+/// that address; [`Error::NoPassword`] if the entry is gone.
 async fn password(engine: &Arc<Engine>, secret_key: String, email: &str) -> Result<SecretString> {
     let storage = engine.storage();
     blocking(move || storage.secret(&secret_key))
         .await?
-        .ok_or_else(|| {
-            Error::Secrets(format!(
-                "no stored password for {email}; remove it and add it again"
-            ))
-        })
+        .ok_or_else(|| Error::NoPassword(email.to_owned()))
 }
 
 pub(crate) async fn login(

@@ -1062,6 +1062,51 @@ async fn a_skipped_folder_sync_leaves_the_account_status_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_password_gone_from_the_keyring_is_asked_for_again_not_tried() {
+    use catmail_core::SecretStore as _;
+    let env = env(state_with(&["one"])).await;
+    env.sync().await;
+    // As after restoring the data on another machine: the row names an entry that
+    // isn't there.
+    let key: String = env.query("SELECT secret_key FROM accounts");
+    env.secrets.delete(&key).unwrap();
+    let logins = {
+        let mut st = env.fake.state();
+        st.drop_open_connections();
+        st.received("LOGIN")
+    };
+
+    let err = env.client.sync_account(env.account).await.unwrap_err();
+    assert!(matches!(err, Error::NoPassword(_)), "{err:?}");
+    assert_eq!(err.kind(), ErrorKind::Auth);
+    assert!(err.to_string().contains("alice@example.com"), "{err}");
+    // Waited out as a rejected login is, and nothing for signing in in the browser.
+    let problem = env.client.account_status(env.account).sync.unwrap();
+    assert!(problem.login_rejected() && !problem.needs_sign_in());
+    assert_eq!(env.fake.state().received("LOGIN"), logins, "nothing to try");
+
+    // A wrong one is the server's to turn down, and isn't stored.
+    let wrong = env
+        .client
+        .set_account_password(env.account, "wrong".into(), Verify::Login)
+        .await
+        .unwrap_err();
+    assert!(matches!(wrong, Error::AuthFailed(_)), "{wrong:?}");
+    assert_eq!(env.secrets.value(&key), None);
+    assert!(env.client.account_status(env.account).sync.is_some());
+
+    env.client
+        .set_account_password(env.account, "pw".into(), Verify::Login)
+        .await
+        .unwrap();
+    assert_eq!(env.secrets.value(&key).as_deref(), Some("pw"));
+    assert_eq!(env.client.account_status(env.account), Default::default());
+    env.fake.state().inbox().append_simple("two");
+    env.sync().await;
+    assert_eq!(env.subjects("INBOX").await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_login_over_the_servers_limit_is_not_a_rejected_login() {
     let env = env(state_with(&["one"])).await;
     env.sync().await;

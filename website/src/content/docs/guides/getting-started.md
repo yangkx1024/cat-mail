@@ -12,7 +12,7 @@ The first time you open catmail, pick how to sign in:
 - **Sign in with Google** or **Sign in with Microsoft** opens your browser to log in safely — catmail never sees your password.
 - **Sign in with password** lets you connect any email account with your address, password, and mail servers (IMAP and SMTP). For Gmail, iCloud, QQ Mail and NetEase Mail, use an app password or authorization code (see below).
 
-catmail only saves the account after checking that both receiving and sending work. If a sign-in ever expires later, **Sign in again** appears at the bottom of the sidebar.
+catmail only saves the account after checking that both receiving and sending work. If a sign-in ever expires later, **Sign in again** appears at the bottom of the sidebar; if the server stops accepting a password, **Enter password** does.
 
 :::note
 Google sign-in is limited to test users while Google reviews catmail. Until then, you can connect Gmail right away with an app password below. Some Microsoft 365 work accounts may need an admin's approval until publisher verification finishes.

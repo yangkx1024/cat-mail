@@ -13,7 +13,7 @@ use catmail_frontend::mailbox::sidebar::{
     Folds, Group, Heading, Item, Loaded, Selection, SidebarModel, sidebar_groups,
 };
 use catmail_frontend::mailbox::{
-    self, AccountEntry, ConnectionNote, Destination, Place, SYNC_ON_OPEN_AFTER, Source,
+    self, AccountEntry, ConnectionNote, Destination, Place, Remedy, SYNC_ON_OPEN_AFTER, Source,
 };
 use nsh_base::theme;
 use nsh_core::ContextMenuEvent;
@@ -240,8 +240,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
     });
     let text_of_note =
         move || note.with(|n| n.as_ref().map(|n| i18n::text(n.text())).unwrap_or_default());
-    let sign_in_again =
-        computed(move || note.with(|n| n.as_ref().and_then(ConnectionNote::sign_in_again)));
+    let remedy = computed(move || note.with(|n| n.as_ref().and_then(ConnectionNote::remedy)));
     form::keys_without_dialog(w, move || on_key("F2", move |_| rename_selected(w)));
     // As wide as the pane it is in, which the user drags.
     view()
@@ -315,12 +314,16 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                 )))
                 // What the note asks for, when the user can do it from here.
                 .child(when(
-                    move || sign_in_again.get().is_some(),
+                    move || remedy.get().is_some(),
                     move || {
-                        text_button(i18n::key("sidebar.sign_in_again"), true, move || {
-                            if let Some(account) = sign_in_again.get_untracked() {
-                                login::sign_in_again(w, account);
-                            }
+                        let label = move || {
+                            let label = remedy.get().map(|r| i18n::text(&r.label()));
+                            label.unwrap_or_default()
+                        };
+                        text_button(label, true, move || match remedy.get_untracked() {
+                            Some(Remedy::SignInAgain(account)) => login::sign_in_again(w, account),
+                            Some(Remedy::Password(of)) => login::enter_password(w, of),
+                            None => {}
                         })
                     },
                 ))

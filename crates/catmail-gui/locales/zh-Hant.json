@@ -146,6 +146,7 @@
   "sidebar.collapse": "摺疊 %{name}",
   "sidebar.expand": "展開 %{name}",
   "sidebar.sign_in_again": "重新登入",
+  "sidebar.enter_password": "輸入密碼",
   "sidebar.rules_to_review": "待審核的規則草稿：%{count}",
   "sidebar.all_mail_hidden": "由於「所有郵件」在 IMAP 中已隱藏，標籤會顯示為資料夾。請在 Gmail 設定中為「所有郵件」開啟「在 IMAP 中顯示」。",
 
@@ -322,6 +323,7 @@
   "login.open_page_again": "重新開啟頁面",
   "login.signing_in_servers": "正在登入郵件伺服器…",
   "login.sign_in_again_title": "重新登入 %{email}",
+  "login.password_title": "%{email} 的密碼",
   "login.email": "電子郵件",
   "login.password": "密碼",
   "login.name": "名稱",
@@ -396,6 +398,7 @@
   "settings.accounts.add_address": "新增寄件地址",
   "settings.accounts.remove_account": "移除帳號",
   "settings.accounts.remove_address": "移除地址",
+  "settings.accounts.change_password": "變更密碼",
   "settings.accounts.default": "預設",
   "settings.accounts.make_default": "設為預設",
   "settings.accounts.server_saves_sent": "伺服器自動儲存至「寄件備份」",
