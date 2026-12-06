@@ -1,6 +1,7 @@
 //! Making a backup: a snapshot of the database, the blobs it refers to and the config
 //! directory's files, into one file; with a passphrase the passwords too, and all of it
-//! sealed.
+//! sealed. The snapshot is of what no server has, or of everything: the mail kept here
+//! goes along then, and the file is as large as the data directory.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -14,14 +15,16 @@ use secrecy::{ExposeSecret, SecretString};
 use tempfile::NamedTempFile;
 
 use super::{
-    BLOBS, BackupOptions, CONFIG, CONFIG_FILES, DATABASE, FORMAT, MANIFEST, SECRETS, THEMES, age,
-    carries_config, sync_dir,
+    BLOBS, BackupOptions, CONFIG, CONFIG_FILES, DATABASE, FORMAT, Job, MANIFEST, SECRETS, THEMES,
+    age, carries_config, sync_dir,
 };
 use crate::engine::storage::Storage;
 use crate::task::now;
 use crate::{Error, Result};
 
-/// Writes a backup of what no server has to the new file `dest`. Blocks.
+/// Writes a backup to the new file `dest`: of what no server has, or with the mail kept
+/// here as `options` say. Blocks. Stopped (`job`) it fails with [`Error::Cancelled`],
+/// and no file is left.
 ///
 /// The snapshot is made in the data directory, not beside `dest`, which may be a folder a
 /// sync service watches: SQLite shouldn't write there.
@@ -29,7 +32,18 @@ pub(crate) fn back_up(
     storage: &Storage,
     dest: &Path,
     options: &BackupOptions,
+    job: &Job,
 ) -> Result<BackupManifest> {
+    job.outcome(write(storage, dest, options, job))
+}
+
+fn write(
+    storage: &Storage,
+    dest: &Path,
+    options: &BackupOptions,
+    job: &Job,
+) -> Result<BackupManifest> {
+    job.check()?;
     // One anyone knows is none: the passwords would be in a file anyone opens.
     let empty = |passphrase: &SecretString| passphrase.expose_secret().is_empty();
     if options.passphrase.as_ref().is_some_and(empty) {
@@ -52,8 +66,12 @@ pub(crate) fn back_up(
     // No blob goes while the snapshot's are copied: a collection after the snapshot was
     // made knows nothing of what it refers to.
     storage.pinned(|| {
+        let stop = {
+            let job = job.clone();
+            move || job.is_cancelled()
+        };
         let (accounts, mut counts, referenced, password_keys) =
-            storage.snapshot_settings(&snapshot, |db| {
+            storage.snapshot(options.scope, &snapshot, stop, |db| {
                 Ok((
                     db.accounts().list()?,
                     db.backup_counts()?,
@@ -61,6 +79,7 @@ pub(crate) fn back_up(
                     db.password_keys()?,
                 ))
             })?;
+        job.check()?;
         let passphrase = options.passphrase.as_ref();
         // Only into a file that is sealed.
         let passwords = match passphrase {
@@ -69,6 +88,8 @@ pub(crate) fn back_up(
         };
         let mut blobs: Vec<(BlobHash, PathBuf, u64)> = Vec::new();
         for hash in referenced {
+            // Of a large mailbox there are many, on a disk that may be slow to say.
+            job.check()?;
             let path = storage.blob_path(&hash);
             match fs::metadata(&path) {
                 Ok(file) => blobs.push((hash, path, file.len())),
@@ -87,7 +108,7 @@ pub(crate) fn back_up(
             catmail: env!("CARGO_PKG_VERSION").to_owned(),
             commit: crate::commit().map(str::to_owned),
             schema: catmail_store::SCHEMA_VERSION,
-            scope: BackupScope::Settings,
+            scope: options.scope,
             // Whether any is in it, not whether they were asked for.
             passwords: passwords.as_ref().is_some_and(|(_, any)| *any),
             accounts: accounts
@@ -100,12 +121,21 @@ pub(crate) fn back_up(
             counts,
         };
 
+        let database = fs::metadata(&snapshot)?.len();
+        // What is read from here on, which is nearly all of the time it takes.
+        job.begin(database + blobs.iter().map(|(.., len)| len).sum::<u64>());
         write_file(dest, options.replace, |out| {
             let out = match passphrase {
                 Some(passphrase) => Sink::Sealed(Box::new(age::Writer::new(out, passphrase)?)),
                 None => Sink::Plain(out),
             };
-            let mut tar = tar::Builder::new(GzEncoder::new(out, Compression::default()));
+            // The mail is mostly what doesn't get smaller (pictures, files), and there is
+            // a lot of it: the time goes into trying.
+            let level = match options.scope {
+                BackupScope::Settings => Compression::default(),
+                BackupScope::Full => Compression::fast(),
+            };
+            let mut tar = tar::Builder::new(GzEncoder::new(out, level));
             let entry = Entries {
                 mtime: manifest.created_at.max(0) as u64,
             };
@@ -117,16 +147,21 @@ pub(crate) fn back_up(
             for (name, contents) in &config {
                 entry.bytes(&mut tar, &format!("{CONFIG}{name}"), contents)?;
             }
-            entry.file(&mut tar, DATABASE, &snapshot)?;
+            let file = job.reading(File::open(&snapshot)?.take(database));
+            entry.stream(&mut tar, DATABASE, file, database)?;
             for (hash, path, len) in &blobs {
                 let name = format!("{BLOBS}{hash}");
-                entry.stream(&mut tar, &name, File::open(path)?.take(*len), *len)?;
+                let file = job.reading(File::open(path)?.take(*len));
+                entry.stream(&mut tar, &name, file, *len)?;
             }
             tar.into_inner()?.finish()?.finish()?;
-            Ok(())
+            // The last chance: the file takes its name next.
+            job.check_io()
         })?;
         tracing::info!(
+            scope = ?manifest.scope,
             accounts = manifest.accounts.len(),
+            messages = manifest.counts.messages,
             blobs = manifest.counts.blobs,
             passwords = manifest.passwords,
             "backed up"
@@ -198,12 +233,6 @@ impl Entries {
         data: &[u8],
     ) -> io::Result<()> {
         self.stream(tar, name, data, data.len() as u64)
-    }
-
-    fn file<W: Write>(&self, tar: &mut tar::Builder<W>, name: &str, path: &Path) -> io::Result<()> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        self.stream(tar, name, file.take(len), len)
     }
 
     fn stream<W: Write>(
@@ -291,7 +320,15 @@ fn write_file(
                 .create(true)
                 .truncate(true)
                 .open(dest)?;
-            finish(&mut file, write)?;
+            if let Err(e) = finish(&mut file, write) {
+                // Emptied before the first byte went in: half a backup is none, and
+                // would be taken for one.
+                drop(file);
+                if let Err(e) = fs::remove_file(dest) {
+                    tracing::warn!(error = %e, "couldn't delete the backup that wasn't finished");
+                }
+                return Err(e.into());
+            }
             return Ok(());
         }
         Err(e) => return Err(e.into()),

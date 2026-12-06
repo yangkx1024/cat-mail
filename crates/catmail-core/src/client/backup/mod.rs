@@ -5,11 +5,14 @@
 //! directory a backup carries, the database, and the blobs its rows refer to. A restore
 //! reads it front to back, once. One made with a passphrase is that same file sealed
 //! with it (`age`), and has the passwords too, in `secrets.json`: they are in no other.
+//! One of the settings and one with the mail kept here are the same file, the second
+//! with a database that has the mail in it and the files that mail refers to.
 //!
 //! No entry's name is ever joined to a path: a name is looked up among the ones a backup
 //! may have, and anything else is skipped.
 
 mod age;
+mod job;
 mod restore;
 mod write;
 
@@ -17,11 +20,12 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
-use catmail_types::{BackupManifest, BlobHash};
+use catmail_types::{BackupManifest, BackupScope, BlobHash};
 use flate2::read::GzDecoder;
 use secrecy::SecretString;
 use serde::Deserialize;
 
+pub use job::{Job, Progress};
 pub use restore::{StagedRestore, check};
 pub(crate) use restore::{Staging, stage, swap_in};
 pub(crate) use write::back_up;
@@ -67,6 +71,10 @@ pub struct BackupOptions {
     /// encrypted with it: restoring takes the same passphrase, and nothing gets a
     /// forgotten one back. Without, no password leaves the keyring.
     pub passphrase: Option<SecretString>,
+    /// What of the data directory goes in it: what no server has, or the mail kept here
+    /// too, which makes a file about as large as the data directory and takes as long
+    /// to write.
+    pub scope: BackupScope,
 }
 
 /// Whether a backup carries the config directory's file `name` (relative, with `/`):
@@ -124,7 +132,8 @@ impl Entry {
 /// [`Error::PassphraseNeeded`] without one and [`Error::WrongPassphrase`] if it is
 /// another. Blocks.
 pub fn inspect(file: &Path, passphrase: Option<&SecretString>) -> Result<BackupManifest> {
-    let mut archive = open(file, passphrase)?.archive;
+    // Nobody follows the reading of one entry.
+    let mut archive = open(file, passphrase, &Job::new())?.archive;
     let mut entries = archive.entries().map_err(damaged)?;
     let first = entries.next().ok_or_else(not_a_backup)?.map_err(damaged)?;
     manifest(first)
@@ -145,8 +154,11 @@ struct Opened {
     encrypted: bool,
 }
 
-fn open(path: &Path, passphrase: Option<&SecretString>) -> Result<Opened> {
-    let mut file = BufReader::new(File::open(path)?);
+/// Opens the backup at `path`; what is read of it from here on is `job`'s progress.
+fn open(path: &Path, passphrase: Option<&SecretString>, job: &Job) -> Result<Opened> {
+    let file = File::open(path)?;
+    job.begin(file.metadata()?.len());
+    let mut file = BufReader::new(job.reading(file));
     let start = file.fill_buf()?;
     let encrypted = start.starts_with(age::MAGIC);
     let contents: Box<dyn Read> = if encrypted {

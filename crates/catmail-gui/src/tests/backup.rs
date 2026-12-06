@@ -4,7 +4,8 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use catmail_core::backup::{BackupOptions, inspect, is_encrypted};
+use catmail_core::BackupScope;
+use catmail_core::backup::{BackupOptions, Job, inspect, is_encrypted};
 use nsh_testing::{DialogAnswer, Headless};
 
 use super::{TestMail, WAIT, open_app_on, open_client};
@@ -17,6 +18,15 @@ fn backup_in(dir: &std::path::Path) -> std::path::PathBuf {
 
 /// [`backup_in`], with the account's password in it if it has a passphrase.
 fn backup_with(dir: &std::path::Path, passphrase: Option<&str>) -> std::path::PathBuf {
+    backup_of(dir, BackupScope::Settings, passphrase)
+}
+
+/// [`backup_with`], of that scope: with the mail the account has synced, or without.
+fn backup_of(
+    dir: &std::path::Path,
+    scope: BackupScope,
+    passphrase: Option<&str>,
+) -> std::path::PathBuf {
     let file = dir.join("mail.catmailbackup");
     let config = dir.join("made-with");
     std::fs::create_dir(&config).unwrap();
@@ -26,8 +36,9 @@ fn backup_with(dir: &std::path::Path, passphrase: Option<&str>) -> std::path::Pa
         config_dir: Some(config),
         replace: false,
         passphrase: passphrase.map(Into::into),
+        scope,
     };
-    pollster::block_on(mail.client.back_up(&file, options)).unwrap();
+    pollster::block_on(mail.client.back_up(&file, options, Job::new())).unwrap();
     file
 }
 
@@ -90,6 +101,122 @@ fn backs_up_from_the_settings() {
     .unwrap();
     assert!(!app.screen().shows("Restore"));
     assert_eq!(mail.account_emails(), ["alice@example.com"]);
+}
+
+#[test]
+fn backs_up_with_the_mail_kept_here_when_asked_to() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("full.catmailbackup");
+    app.on_pick_save_path(Some(file.clone())).unwrap();
+
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.wait_for_within("Include downloaded mail", WAIT)
+        .unwrap();
+    app.press("Include downloaded mail").unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Backed up to “full.catmailbackup”", WAIT)
+        .unwrap();
+    let manifest = inspect(&file, None).unwrap();
+    assert_eq!(manifest.scope, BackupScope::Full);
+    assert!(manifest.counts.messages > 0);
+    // What followed it went with it.
+    assert!(!app.screen().shows("Backing up"));
+
+    // Asked anew each time, and without the mail unless told.
+    let other = dir.path().join("other.catmailbackup");
+    app.on_pick_save_path(Some(other.clone())).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Backed up to “other.catmailbackup”", WAIT)
+        .unwrap();
+    assert_eq!(inspect(&other, None).unwrap().scope, BackupScope::Settings);
+}
+
+/// The backup is held where it starts to write, for the test to look at what the window
+/// shows meanwhile: its file is one that takes nothing until someone reads it (a FIFO),
+/// in a directory where no other file can be made.
+#[cfg(unix)]
+#[test]
+fn a_backup_with_the_mail_says_it_is_under_way_and_stops_when_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir.path().join("held");
+    std::fs::create_dir(&held).unwrap();
+    let file = held.join("held.catmailbackup");
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Whoever may write anywhere (root) isn't held by it.
+    if std::fs::write(held.join("probe"), "").is_ok() {
+        return;
+    }
+    app.on_pick_save_path(Some(file.clone())).unwrap();
+
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.press("Include downloaded mail").unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Backing up", WAIT).unwrap();
+    app.press("Cancel").unwrap();
+    // Let it go on: it finds itself stopped at the first thing it reads.
+    let mut written = Vec::new();
+    let mut reader = std::fs::File::open(&file).unwrap();
+    std::io::Read::read_to_end(&mut reader, &mut written).unwrap();
+    app.wait_for_gone("Backing up", WAIT).unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Nothing was backed up, and nothing went wrong.
+    assert!(!app.screen().shows("Backed up to “held.catmailbackup”"));
+    assert!(!app.screen().shows("Couldn't back up"));
+    // The buttons work again.
+    let again = dir.path().join("again.catmailbackup");
+    app.on_pick_save_path(Some(again.clone())).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.press("Continue").unwrap();
+    app.wait_for_within("Backed up to “again.catmailbackup”", WAIT)
+        .unwrap();
+}
+
+#[test]
+fn restores_a_backup_with_the_mail_in_it_and_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_of(dir.path(), BackupScope::Full, None);
+
+    let mail = TestMail::without_account();
+    let (mut desktop, _main) = mail.open_window();
+    *shell::lock(&shell::TEST_CONFIG_DIR) = Some(dir.path().join("config"));
+    let app = &mut desktop.app;
+    app.on_pick_paths(vec![file]).unwrap();
+    app.answer_dialogs_myself();
+
+    app.wait_for_within("Restore from a backup", WAIT).unwrap();
+    app.press("Restore from a backup").unwrap();
+    // The question says the mail needn't come from the servers.
+    let question = asked(app);
+    assert!(question.contains("alice@example.com"), "{question}");
+    assert!(question.contains("comes with it"), "{question}");
+    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
+        .unwrap();
+    desktop.wait_quit();
+    assert!(shell::RESTARTED.load(Ordering::SeqCst));
+    drop(desktop);
+
+    // The app that starts next has the mail before any sync.
+    let client = open_client(mail.dir.path(), |b| b);
+    assert!(client.restored());
+    let account = pollster::block_on(client.list_accounts()).unwrap()[0].id;
+    let inbox = pollster::block_on(client.find_folder(account, "INBOX")).unwrap();
+    assert!(inbox.unwrap().total_count > 0);
 }
 
 #[test]
@@ -223,6 +350,38 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     drop(desktop);
 
     restored_in(mail.dir.path());
+}
+
+#[test]
+fn the_dialog_of_a_restore_is_gone_once_there_is_nothing_left_to_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_of(dir.path(), BackupScope::Full, None);
+
+    let mail = TestMail::without_account();
+    let (mut desktop, _main) = mail.open_window();
+    // No folder can be made under a file: the settings aren't written, and the app
+    // says so before it starts again.
+    let in_the_way = dir.path().join("in-the-way");
+    std::fs::write(&in_the_way, "").unwrap();
+    *shell::lock(&shell::TEST_CONFIG_DIR) = Some(in_the_way.join("config"));
+    let app = &mut desktop.app;
+    app.on_pick_paths(vec![file]).unwrap();
+    app.answer_dialogs_myself();
+
+    app.wait_for_within("Restore from a backup", WAIT).unwrap();
+    app.press("Restore from a backup").unwrap();
+    asked(app);
+    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
+        .unwrap();
+    let told = asked(app);
+    assert!(told.contains("settings couldn't be restored"), "{told}");
+    // The backup is staged: its Cancel would stop nothing.
+    app.wait_for_gone("Restoring the backup", WAIT).unwrap();
+    assert!(!shell::RESTARTED.load(Ordering::SeqCst));
+    app.answer_dialog(DialogAnswer::Press("Restart".into()))
+        .unwrap();
+    desktop.wait_quit();
+    assert!(shell::RESTARTED.load(Ordering::SeqCst));
 }
 
 #[test]

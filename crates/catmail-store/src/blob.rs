@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -31,6 +32,9 @@ pub struct BlobStore {
     /// blob's age and deletes it. Otherwise `put` could refresh a blob right after GC
     /// found it old, and hand out a hash GC is about to delete.
     gc: RwLock<()>,
+    /// How many copy out what a snapshot of the database refers to
+    /// ([`pinned`](Self::pinned)): no blob is deleted meanwhile.
+    pins: AtomicUsize,
 }
 
 impl BlobStore {
@@ -48,6 +52,7 @@ impl BlobStore {
         Ok(Self {
             root,
             gc: RwLock::new(()),
+            pins: AtomicUsize::new(0),
         })
     }
 
@@ -117,12 +122,23 @@ impl BlobStore {
         }
     }
 
-    /// Runs `f` with no blob deleted meanwhile: a collection waits for it. For copying
-    /// out what a snapshot of the database refers to, which the collection knows nothing
-    /// of. `f` only reads blobs: one that stores or refreshes any could wait for a
-    /// collection that waits for it.
+    /// Runs `f` with no blob deleted meanwhile: a collection that comes then deletes
+    /// none. For copying out what a snapshot of the database refers to, which the
+    /// collection knows nothing of. However long `f` takes (a backup of all the mail,
+    /// minutes), blobs are stored and refreshed as ever: the lock isn't held through it.
     pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> T {
-        let _gc = self.gc.read().unwrap_or_else(PoisonError::into_inner);
+        struct Pin<'a>(&'a AtomicUsize);
+        impl Drop for Pin<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let _pin = {
+            // Not while a blob is being deleted: that one was looked at before the pin.
+            let _gc = self.gc.read().unwrap_or_else(PoisonError::into_inner);
+            self.pins.fetch_add(1, Ordering::SeqCst);
+            Pin(&self.pins)
+        };
         f()
     }
 
@@ -153,12 +169,18 @@ impl BlobStore {
     /// `referenced` must be read from the database *before* this is called: a blob
     /// referenced by a row committed later was `put` within the grace period (which
     /// must be far longer than any write transaction), so it is still too young.
+    ///
+    /// Deletes no blob while any is [`pinned`](Self::pinned): the next collection does.
     pub fn collect_garbage(
         &self,
         referenced: &HashSet<BlobHash>,
         grace: Duration,
     ) -> io::Result<GcReport> {
         let mut report = GcReport::default();
+        // Nothing would go: not worth looking at every blob for.
+        if self.pins.load(Ordering::SeqCst) > 0 {
+            return Ok(report);
+        }
         for hash in self.gc_candidates(referenced, grace)? {
             if let Some(len) = self.remove_if_older(&hash, grace)? {
                 report.removed += 1;
@@ -212,6 +234,9 @@ impl BlobStore {
     /// since it became a candidate. Returns its size if removed.
     fn remove_if_older(&self, hash: &BlobHash, grace: Duration) -> io::Result<Option<u64>> {
         let _gc = self.gc.write().unwrap_or_else(PoisonError::into_inner);
+        if self.pins.load(Ordering::SeqCst) > 0 {
+            return Ok(None);
+        }
         let Some(len) = removable(&self.path(hash), grace)? else {
             return Ok(None);
         };
@@ -442,5 +467,30 @@ mod tests {
         blobs.put_bytes(b"x").unwrap();
         assert_eq!(blobs.remove_if_older(&hash, grace).unwrap(), None);
         assert!(blobs.contains(&hash));
+    }
+
+    #[test]
+    fn gc_deletes_nothing_while_a_snapshots_blobs_are_copied_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobStore::open(dir.path()).unwrap();
+        let grace = Duration::from_secs(3600);
+        // What a snapshot refers to, and a row deleted since no longer does.
+        let hash = blobs.put_bytes(b"in the snapshot").unwrap();
+        set_mtime(&blobs.path(&hash), 7200);
+
+        let report = blobs.pinned(|| {
+            // Without waiting for the copy to end, which may take minutes; and blobs
+            // are stored meanwhile as ever.
+            let report = blobs.collect_garbage(&HashSet::new(), grace).unwrap();
+            blobs.put_bytes(b"fetched meanwhile").unwrap();
+            report
+        });
+        assert_eq!(report, GcReport::default());
+        assert!(blobs.contains(&hash));
+
+        // The next collection takes it.
+        let report = blobs.collect_garbage(&HashSet::new(), grace).unwrap();
+        assert_eq!(report.removed, 1);
+        assert!(!blobs.contains(&hash));
     }
 }

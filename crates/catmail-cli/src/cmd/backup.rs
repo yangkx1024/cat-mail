@@ -1,27 +1,33 @@
-//! `catmail backup` and `catmail restore`: what no server has, in one file (see
-//! `docs/architecture/backup.md`). A backup is made by the engine; a restore replaces
-//! what the engine would open, so it runs without one.
+//! `catmail backup` and `catmail restore`: what no server has, in one file, and with
+//! `--full` the mail kept here too (see `docs/architecture/backup.md`). A backup is made
+//! by the engine; a restore replaces what the engine would open, so it runs without one.
+//! Both say how far they are on a terminal, and stop on Ctrl-C with nothing changed.
 
+use std::future::Future;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use catmail_core::backup::{self, BackupOptions, StagedRestore};
+use catmail_core::backup::{self, BackupOptions, Job, Progress, StagedRestore};
 use catmail_core::{
-    BackupManifest, Error, ExposeSecret, MailClient, MailClientBuilder, Restored, SecretString,
-    display,
+    BackupManifest, BackupScope, Error, ExposeSecret, MailClient, MailClientBuilder, Restored,
+    SecretString, display,
 };
 use clap::Args;
 
 use crate::cmd::{confirmed, secret_line};
 use crate::json::{self, JsonBackup, JsonRestored};
-use crate::output::{errln, outln, printable};
+use crate::output::{self, errln, outln, printable};
 
 #[derive(Args)]
 pub(crate) struct Backup {
     /// The file to write, or a directory to write `catmail-<date>.catmailbackup` in;
     /// never over a file that is there
     file: PathBuf,
+    /// Put the mail kept on this computer in it too: nothing to download again after
+    /// restoring it, in a file about as large as the mail store
+    #[arg(long)]
+    full: bool,
     /// Put the passwords in it too, encrypted with a passphrase (asked for twice):
     /// restoring takes the same one, and nothing gets a forgotten one back
     #[arg(long)]
@@ -104,12 +110,21 @@ pub(crate) async fn back_up(
         true => Some(new_passphrase(args.passphrase_stdin)?),
         false => None,
     };
+    let scope = match args.full {
+        true => BackupScope::Full,
+        false => BackupScope::Settings,
+    };
     let options = BackupOptions {
         config_dir,
         replace: false,
         passphrase,
+        scope,
     };
-    let manifest = client.back_up(&file, options).await?;
+    let backing_up = |job| client.back_up(&file, options, job);
+    let manifest = match followed("Backing up", backing_up).await {
+        Err(Error::Cancelled) => bail!("interrupted: no backup was written"),
+        made => made?,
+    };
     if json {
         return json::print(&JsonBackup::new(&file, &manifest));
     }
@@ -120,20 +135,23 @@ pub(crate) async fn back_up(
         display::size(size),
         contents(&manifest)
     )?;
+    let mail = match scope {
+        BackupScope::Settings => "No mail is in it (a sync brings it back), and no",
+        BackupScope::Full => "The mail kept on this computer is in it, but no",
+    };
     match (args.passwords, manifest.passwords) {
         (true, true) => outln!(
-            "No mail is in it (a sync brings it back), and no sign-in with a provider. The \
-             passwords are, encrypted with the passphrase: restoring takes it, and nothing \
-             gets a forgotten one back."
+            "{mail} sign-in with a provider. The passwords are, encrypted with the \
+             passphrase: restoring takes it, and nothing gets a forgotten one back."
         )?,
         (true, false) => outln!(
-            "No mail is in it (a sync brings it back), and no sign-in with a provider. No \
-             password either: the keyring has none for these accounts. It is encrypted \
-             with the passphrase: restoring takes it, and nothing gets a forgotten one back."
+            "{mail} sign-in with a provider. No password either: the keyring has none for \
+             these accounts. It is encrypted with the passphrase: restoring takes it, and \
+             nothing gets a forgotten one back."
         )?,
         (false, _) => outln!(
-            "No mail is in it (a sync brings it back), and no password or sign-in: those \
-             stay in this computer's keyring (`--passwords` takes the passwords along)."
+            "{mail} password or sign-in: those stay in this computer's keyring \
+             (`--passwords` takes the passwords along)."
         )?,
     }
     Ok(())
@@ -172,10 +190,13 @@ pub(crate) async fn restore(
         }
     }
     let builder = open();
-    let staged =
-        tokio::task::spawn_blocking(move || builder.restore(&file, passphrase.as_ref())).await?;
+    let restoring = |job| {
+        tokio::task::spawn_blocking(move || builder.restore(&file, passphrase.as_ref(), &job))
+    };
+    let staged = followed("Restoring", restoring).await?;
     let staged = staged.map_err(|e| match e {
         Error::AlreadyRunning(_) => crate::open_failed(e),
+        Error::Cancelled => anyhow::anyhow!("interrupted: nothing was restored"),
         e => e.into(),
     })?;
     let config = put_config_back(&staged, config_dir.as_deref())?;
@@ -192,7 +213,8 @@ pub(crate) async fn restore(
 pub(crate) async fn check(args: &Restore, json: bool) -> Result<()> {
     let file = args.file.clone();
     let passphrase = passphrase_of(&file, args.passphrase_stdin).await?;
-    let checked = blocking(move || backup::check(&file, passphrase.as_ref())).await?;
+    let checking = |job| blocking(move || backup::check(&file, passphrase.as_ref(), &job));
+    let checked = followed("Checking", checking).await?;
     if json {
         return json::print(&JsonRestored::new(&checked, false));
     }
@@ -256,8 +278,15 @@ fn notes(restored: &Restored, done: bool) -> Result<()> {
             if n == 1 { "it" } else { "them" },
         )?,
     }
+    let full = restored.manifest.scope == BackupScope::Full;
     match restored.missing_blobs {
         0 => {}
+        n if full => outln!(
+            "{} the backup's mail, drafts or outbox refer to {} not in it; what a server \
+             has of them is fetched again.",
+            count(n, "file", "files"),
+            if n == 1 { "is" } else { "are" },
+        )?,
         n => outln!(
             "{} the backup's drafts or outbox refer to {} not in it.",
             count(n, "file", "files"),
@@ -272,9 +301,13 @@ fn notes(restored: &Restored, done: bool) -> Result<()> {
         )?,
     }
     if done {
+        let mail = match full {
+            true => "The mail the backup kept is here, and `catmail sync` brings what came since.",
+            false => "The mail comes back with `catmail sync`.",
+        };
         outln!(
-            "The mail comes back with `catmail sync`. An account whose password this \
-             computer's keyring doesn't have says so then, with the command that takes it."
+            "{mail} An account whose password this computer's keyring doesn't have says so \
+             then, with the command that takes it."
         )?;
     }
     Ok(())
@@ -315,6 +348,8 @@ fn contents(manifest: &BackupManifest) -> String {
             "message in the outbox",
             "messages in the outbox",
         ),
+        // Only a backup with the mail in it has any.
+        (counts.messages, "message", "messages"),
     ];
     let rest = rest.into_iter().filter(|(n, ..)| *n > 0);
     let mut parts = vec![accounts];
@@ -327,6 +362,46 @@ fn contents(manifest: &BackupManifest) -> String {
 
 fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Waits for `work`, a backup or a restore that `job` follows: on a terminal says how
+/// far it is, in a line of its own that goes when it ends, and on Ctrl-C stops it, for
+/// `work` to end as one stopped does.
+async fn followed<T, W: Future<Output = T>>(doing: &str, work: impl FnOnce(Job) -> W) -> T {
+    let job = Job::new();
+    let work = work(job.clone());
+    tokio::pin!(work);
+    let interrupted = crate::interrupted();
+    tokio::pin!(interrupted);
+    let shows = io::stderr().is_terminal();
+    let (mut seen, mut stopping) = (None, false);
+    loop {
+        tokio::select! {
+            done = &mut work => {
+                if seen.is_some() {
+                    // The line, taken back: what the command says comes in its place.
+                    output::prompt("\r\x1b[K");
+                }
+                return done;
+            }
+            now = job.progress_after(seen), if shows => {
+                seen = now;
+                if let Some(progress) = now {
+                    output::prompt(&format!("\r\x1b[K{}", progress_line(doing, progress)));
+                }
+            }
+            () = &mut interrupted, if !stopping => {
+                stopping = true;
+                job.cancel();
+            }
+        }
+    }
+}
+
+/// `Backing up: 43% of 280.4 MB`.
+fn progress_line(doing: &str, progress: Progress) -> String {
+    let percent = (progress.fraction() * 100.0) as u32;
+    format!("{doing}: {percent}% of {}", display::size(progress.total))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -357,6 +432,7 @@ mod tests {
     fn backup_args(file: &Path) -> Backup {
         Backup {
             file: file.to_owned(),
+            full: false,
             passwords: false,
             passphrase_stdin: false,
         }
@@ -438,6 +514,51 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_backup_takes_the_mail_kept_here_along() {
+        let mut state = ServerState::new("alice", "pw");
+        state.inbox().append_simple("hello");
+        let fake = FakeImap::start(state).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, _) = synced(&fake, &dir.path().join("data")).await;
+        let file = dir.path().join("full.catmailbackup");
+        let args = Backup {
+            full: true,
+            ..backup_args(&file)
+        };
+        back_up(&client, args, None, false).await.unwrap();
+        let manifest = backup::inspect(&file, None).unwrap();
+        assert_eq!(manifest.scope, BackupScope::Full);
+        assert_eq!(
+            contents(&manifest),
+            "1 account (alice@example.com), 1 sending address, 1 message"
+        );
+
+        // The mail is there once restored, before any sync.
+        let other = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(TestSecrets::default());
+        let open = || client_builder(&other.path().join("data"), secrets.clone());
+        restore(open, restore_args(&file, false, false), None, false)
+            .await
+            .unwrap();
+        let restored = open().open().unwrap();
+        let account = restored.list_accounts().await.unwrap()[0].id;
+        let inbox = restored.find_folder(account, "INBOX").await.unwrap();
+        assert_eq!(inbox.unwrap().total_count, 1);
+    }
+
+    #[test]
+    fn the_progress_is_a_share_of_what_there_is_to_read() {
+        let progress = Progress {
+            done: 3 << 20,
+            total: 4 << 20,
+        };
+        assert_eq!(
+            progress_line("Backing up", progress),
+            "Backing up: 75% of 4.0 MB"
+        );
+    }
+
     #[test]
     fn a_restore_tells_what_was_held_back() {
         let counts = |outbox| catmail_core::BackupCounts {
@@ -483,7 +604,7 @@ mod tests {
             passphrase: Some("correct horse".into()),
             ..Default::default()
         };
-        client.back_up(&file, options).await.unwrap();
+        client.back_up(&file, options, Job::new()).await.unwrap();
 
         // The tests' stdin is no terminal: nothing to ask, and nothing piped.
         let other = tempfile::tempdir().unwrap();

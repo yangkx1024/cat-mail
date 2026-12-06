@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use catmail_core::backup::{BackupOptions, StagedRestore, inspect, is_encrypted};
-use catmail_core::{BackupManifest, SecretString};
+use catmail_core::backup::{BackupOptions, Job, Progress, StagedRestore, inspect, is_encrypted};
+use catmail_core::{BackupManifest, BackupScope, Error, SecretString};
 use catmail_frontend::settings::backup;
 use futures_channel::oneshot;
 use nsh_core::element::{pick_paths, pick_save_path};
@@ -51,8 +51,73 @@ fn filter() -> FileFilter {
 #[derive(Clone, Default)]
 struct Asking(Option<Rc<dyn Fn()>>);
 
-/// Asks whether the backup takes the passwords along (under a passphrase, typed twice),
-/// then where to save it, and writes it there: what no server has, and the settings.
+/// The backup being written or read that the window follows, while it is: what its
+/// dialog is called, and the way to it. Only one that takes a while.
+#[derive(Clone, Default)]
+struct Following(Option<(i18n::Text, Job)>);
+
+/// Follows `job` in the window if a backup of that scope takes a while, until
+/// [`unfollow`].
+fn follow(w: Window, scope: BackupScope, title: i18n::Text, job: &Job) {
+    if backup::takes_a_while(scope) {
+        w.local::<Following>()
+            .set(Following(Some((title, job.clone()))));
+    }
+}
+
+fn unfollow(w: Window) {
+    w.local::<Following>().set(Following(None));
+}
+
+/// The dialog a backup with the mail in it is written and read under: how far it is,
+/// and Cancel, which leaves nothing of it.
+pub fn progress_dialog(w: Window) -> impl IntoElement {
+    dynamic(move || match w.local::<Following>().get().0 {
+        Some((title, job)) => progress_form(w, title, job).into_element(),
+        None => view().into_element(),
+    })
+}
+
+fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
+    let shown = signal(job.progress());
+    // Stopped, until the work says so by ending: the dialog goes with it.
+    let stopping = signal(false);
+    let following = job.clone();
+    spawn(async move {
+        let mut seen = shown.get_untracked();
+        loop {
+            seen = following.progress_after(seen).await;
+            shown.set(seen);
+        }
+    });
+    let stop = Rc::new(move || {
+        stopping.set(true);
+        job.cancel();
+    });
+    let on_escape = stop.clone();
+    // Empty while there is no measure yet (the database being copied).
+    let bar = form::progress(move || shown.get().map_or(0.0, Progress::fraction));
+    let cancel = form::form_button(
+        i18n::key("common.cancel"),
+        false,
+        move || stopping.get(),
+        move || stop(),
+    );
+    form::modal(
+        w,
+        360.0,
+        move || on_escape(),
+        view()
+            .gap(px(16.0))
+            .child(form::title(title))
+            .child(bar)
+            .child(form::buttons(Some(cancel.into_element()), None)),
+    )
+}
+
+/// Asks whether the backup takes the mail kept here and the passwords along (those
+/// under a passphrase, typed twice), then where to save it, and writes it there: what
+/// no server has, and the settings.
 /// `chosen` runs once a file is picked, before it is written: for what asked to get out
 /// of the way of what the window says next (the settings dialog covers it).
 pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
@@ -70,6 +135,7 @@ pub fn options_dialog(w: Window) -> impl IntoElement {
 }
 
 fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
+    let with_mail = signal(false);
     let with_passwords = signal(false);
     let (first, again) = (signal(String::new()), signal(String::new()));
     let wrong = signal(None::<i18n::Text>);
@@ -90,9 +156,11 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
         } else {
             None
         };
+        // Before the dialog goes, and its signals with it.
+        let scope = backup::scope(with_mail.get_untracked());
         close();
         let chosen = chosen.clone();
-        save(w, passphrase, move || chosen());
+        save(w, scope, passphrase, move || chosen());
     });
     let on_enter = submit.clone();
     let field = move |label: &'static str, help: Option<&'static str>, value: Signal<String>| {
@@ -103,6 +171,11 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
             .on_submit(move |_: &str| submit());
         form::field(i18n::key(label), help.map(i18n::Text::key), input)
     };
+    let mail = form::toggle(
+        i18n::key("backup.include_mail"),
+        move || with_mail.get(),
+        move |with| with_mail.set(with),
+    );
     let include = form::toggle(
         i18n::key("backup.include_passwords"),
         move || with_passwords.get(),
@@ -136,6 +209,7 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
         view()
             .gap(px(12.0))
             .child(form::title(backup::options_title()))
+            .child(mail)
             .child(include)
             .child(fields)
             .child(form::error_text(move || {
@@ -150,9 +224,15 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
     )
 }
 
-/// Asks where to save the backup and writes it, with the passwords if it has a
-/// passphrase to encrypt them with.
-fn save(w: Window, passphrase: Option<SecretString>, chosen: impl FnOnce() + 'static) {
+/// Asks where to save the backup and writes it: of that scope, with the passwords if it
+/// has a passphrase to encrypt them with. One with the mail in it under a dialog that
+/// says how far it is; stopped there, nothing is written and nothing said.
+fn save(
+    w: Window,
+    scope: BackupScope,
+    passphrase: Option<SecretString>,
+    chosen: impl FnOnce() + 'static,
+) {
     let dialog = SaveDialog::new()
         .file_name(backup::file_name())
         .filter(filter());
@@ -168,10 +248,17 @@ fn save(w: Window, passphrase: Option<SecretString>, chosen: impl FnOnce() + 'st
                 // The dialog asked before giving a file that is there.
                 replace: true,
                 passphrase,
+                scope,
             };
-            let made = client().back_up(path.clone(), options).await;
-            made.map_err(|e| e.to_string())?;
-            Ok::<_, String>(Some(path))
+            let job = Job::new();
+            follow(w, scope, backup::backing_up_title(), &job);
+            let made = client().back_up(path.clone(), options, job).await;
+            unfollow(w);
+            match made {
+                Ok(_) => Ok::<_, String>(Some(path)),
+                Err(Error::Cancelled) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
         }
         .await;
         w.local::<Working>().set(Working(false));
@@ -254,10 +341,23 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
     if !form::confirmed(backup::restore(&manifest, replaces)).await {
         return Ok(());
     }
+    // Under a dialog that says how far it is, if the mail is in it. Stopped there,
+    // nothing is restored, and nothing is wrong.
+    let job = Job::new();
+    follow(w, manifest.scope, backup::restoring_title(), &job);
     let (tell, told) = oneshot::channel();
+    let (reached, staged) = oneshot::channel();
     shell::in_root(async move {
-        let settings = match stage(file, passphrase).await {
-            Ok(settings) => settings,
+        let outcome = stage(file, passphrase, job).await;
+        // Nothing left to follow or to stop, whatever came of it: the window takes its
+        // dialog down, if it is still there to.
+        let _ = reached.send(());
+        let settings = match outcome {
+            Ok(Some(settings)) => settings,
+            Ok(None) => {
+                let _ = tell.send(Ok(()));
+                return;
+            }
             Err(e) => {
                 if tell.send(Err(e.clone())).is_err() {
                     tracing::error!(error = e, "couldn't restore the backup");
@@ -276,6 +376,8 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
         shell::restart_restored();
         let _ = tell.send(Ok(()));
     });
+    let _ = staged.await;
+    unfollow(w);
     told.await.unwrap_or(Ok(()))
 }
 
@@ -320,23 +422,27 @@ fn passphrase_of(
 }
 
 /// Stages the backup `file` for the app to start again with, and writes its settings
-/// back: `Ok` once it is staged, with what came of the settings; else why it couldn't
-/// be staged, nothing changed.
+/// back: `Ok` once it is staged, with what came of the settings, or with `None` if it
+/// was stopped; else why it couldn't be staged. Nothing changed in either.
 async fn stage(
     file: PathBuf,
     passphrase: Option<SecretString>,
-) -> Result<Result<(), String>, String> {
+    job: Job,
+) -> Result<Option<Result<(), String>>, String> {
     let staged = match engine::open() {
-        Some(client) => client.stage_restore(file, passphrase).await,
+        Some(client) => client.stage_restore(file, passphrase, job).await,
         None => {
             let builder = engine::restorer().ok_or_else(quitting)?;
             let staged =
-                off_thread(move || builder.stage_restore(&file, passphrase.as_ref())).await;
+                off_thread(move || builder.stage_restore(&file, passphrase.as_ref(), &job)).await;
             staged.ok_or_else(quitting)?
         }
     };
-    let staged = staged.map_err(|e| e.to_string())?;
-    Ok(write_settings(staged).await)
+    match staged {
+        Ok(staged) => Ok(Some(write_settings(staged).await)),
+        Err(Error::Cancelled) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Puts the settings the backup carried in the config directory, for the app that

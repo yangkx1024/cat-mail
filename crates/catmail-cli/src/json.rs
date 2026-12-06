@@ -746,6 +746,8 @@ struct JsonManifest {
     drafts: u64,
     outbox: u64,
     files: u64,
+    /// The messages kept in it: none unless `scope` is `full`.
+    messages: u64,
 }
 
 #[derive(Serialize)]
@@ -782,6 +784,7 @@ impl From<&BackupManifest> for JsonManifest {
             drafts: m.counts.drafts,
             outbox: m.counts.outbox,
             files: m.counts.blobs,
+            messages: m.counts.messages,
         }
     }
 }

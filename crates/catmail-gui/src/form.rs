@@ -188,6 +188,21 @@ pub fn actions(
     )
 }
 
+/// How far something that takes a while is, from 0 to 1: a bar that fills.
+pub fn progress(fraction: impl Fn() -> f32 + 'static) -> View {
+    view()
+        .h(px(6.0))
+        .rounded(px(3.0))
+        .bg(move || theme().muted)
+        .child(
+            view()
+                .h_full()
+                .rounded(px(3.0))
+                .bg(move || theme().primary)
+                .w(move || relative(fraction().clamp(0.0, 1.0))),
+        )
+}
+
 /// A form's buttons, at its end: `other` (going back), then `main`.
 pub fn buttons(other: Option<AnyElement>, main: Option<AnyElement>) -> View {
     view()

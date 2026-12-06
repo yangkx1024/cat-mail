@@ -271,7 +271,7 @@ async fn run() -> Result<()> {
 }
 
 /// Ctrl-C, or (on Unix) SIGTERM, as a service manager stops a service.
-async fn interrupted() {
+pub(crate) async fn interrupted() {
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             tracing::warn!(error = %e, "can't wait for Ctrl-C");

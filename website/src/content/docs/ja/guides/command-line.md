@@ -88,12 +88,13 @@ catmail blocked
 
 ```sh
 catmail backup ~/Backups                 # ここに catmail-<日付>.catmailbackup を書き出す
+catmail backup --full ~/Backups          # ここにダウンロード済みのメールも含める
 catmail backup --passwords ~/Backups     # パスワードも含め、尋ねられたパスフレーズで暗号化する
 catmail restore --check FILE             # ファイル全体を読んで内容を表示する
 catmail restore FILE                     # このコンピュータの内容を置き換える。--replace は確認しない
 ```
 
-バックアップにはアカウント、ルール、下書き、送信トレイ、設定が入り、メールは入りません。パスワードは `--passwords` を付けたときだけ入ります（復元時にパスフレーズを尋ねます。`--passphrase-stdin` で標準入力から渡せます）。[バックアップと復元](/ja/guides/backup/)を参照してください。別のコンピュータで復元したあと、`catmail sync` がどのアカウントに `catmail account password` や `catmail account reauth` が必要かを示します。
+バックアップにはアカウント、ルール、下書き、送信トレイ、設定が入ります。メールは `--full` を付けたときだけ、パスワードは `--passwords` を付けたときだけ入ります（復元時にパスフレーズを尋ねます。`--passphrase-stdin` で標準入力から渡せます）。[バックアップと復元](/ja/guides/backup/)を参照してください。別のコンピュータで復元したあと、`catmail sync` がどのアカウントに `catmail account password` や `catmail account reauth` が必要かを示します。
 
 ## スクリプトで使う
 

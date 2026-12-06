@@ -2,8 +2,8 @@
 
 [← 架构](../architecture.md)
 
-> 状态：第 1 期（重新输入密码）、第 2 期（设置备份与恢复）和第 3 期（口令加密、带密码）已实现；完整备份、自动备份
-> 是设计、尚未实现，见[分期](#分期)。几处取舍和没选的做法记在[决定](#决定)。
+> 状态：第 1 期（重新输入密码）、第 2 期（设置备份与恢复）、第 3 期（口令加密、带密码）和第 4 期（完整备份、
+> 进度与取消）已实现；自动备份是设计、尚未实现，见[分期](#分期)。几处取舍和没选的做法记在[决定](#决定)。
 
 把一个数据目录里服务器上没有的东西（账户、发件身份、规则、屏蔽名单、草稿、没发出的邮件、设置、主题）存成一个文件，
 之后在本机或另一台机器上恢复；可选带上已下载的邮件和密码。
@@ -48,8 +48,9 @@
 备份里缓存的表是空的。恢复只有一条路：把库放回去，打开，同步。
 
 - **设置备份**（默认）：几百 KB 到几 MB（草稿的附件、发件箱的快照）。恢复后邮件从服务器重新同步，正文按预算重新预取。
-- **完整备份**：带上邮件缓存，恢复后不用重新下载，搜索立刻能用。大小约等于 `catmail.db` 加 `blobs/`（实测一个
-  日常使用的数据目录：库 135 MB，blob 229 MB、4466 个文件；另有 96 MB 的远程图片缓存不带）。
+- **完整备份**（`BackupOptions::scope` 为 `BackupScope::Full`）：带上邮件缓存，恢复后不用重新下载，搜索立刻能用。
+  大小约等于 `catmail.db` 加 `blobs/`（实测一个日常使用的数据目录：库 135 MB，blob 229 MB、4466 个文件；另有
+  96 MB 的远程图片缓存不带）。清单的 `counts.messages` 是里面的邮件数（设置备份是 0）。
 
 设置备份留着 `folders` 的行是因为规则的目标、草稿的远端副本都按 id 引用文件夹，删掉文件夹规则就成了失效的
 （`rules_folder_deleted`）。但游标（`uidvalidity`、`uidnext`、`highest_modseq`、`last_synced_at`）必须清空：游标承诺
@@ -92,7 +93,8 @@ Message-ID 查重。查重只在"不是第一次尝试"（`attempts > 1`）时�
 
 `catmail-2026-12-06.catmailbackup`，一个文件：
 
-- 没设口令：gzip 压缩的 tar，用户可以 `tar tzf` 看、手工取出里面的东西。
+- 没设口令：gzip 压缩的 tar，用户可以 `tar tzf` 看、手工取出里面的东西。完整备份用最快的压缩级别：邮件多半
+  压不动，默认级别的时间花在白试上。
 - 设了口令：整个 tar.gz 再加密（见[加密](#加密)），所有内容都在密文里，包括清单。口令和密码是一回事
   （`BackupOptions::passphrase`）：带密码就加密，加密就带密码，没有"加密但不带密码"的选项。空口令在 core 里就
   拒绝（`Error::InvalidInput`），不只靠前端。清单的 `passwords` 说的是文件里真有密码，不是"加了密"：只有
@@ -205,25 +207,49 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
 
 1. **库的快照**，在专门开的一个只读连接上：不占唯一的写连接（否则同步、发信都要等），也不占读池。临时文件在
    `<data>/backup.tmp/`（本地盘；目标可能是网盘同步的文件夹，SQLite 不该在那上面写），打开引擎时清掉遗留的。
-   - 完整备份：`VACUUM INTO`。一个读事务里的一致快照，顺便去掉空闲页；`user_version` 和 `auto_vacuum` 跟着过去
-     （后者必须是 `INCREMENTAL`，见[存储](storage.md#sqlite)，有测试）。WAL 下不挡写入，只是期间 WAL 不能回收，
-     `journal_size_limit` 之后会截回去。
+   - 完整备份（`Store::snapshot_full`）：`VACUUM INTO ?1`，路径是绑定的参数，不拼进 SQL；目标文件先按 `0600`
+     建成空的，SQLite 往空文件里写。一个读事务里的一致快照，顺便去掉空闲页；`user_version` 和 `auto_vacuum`
+     跟着过去（后者必须是 `INCREMENTAL`，见[存储](storage.md#sqlite)，有测试），出来是一个文件、不带 WAL。WAL 下
+     不挡写入，只是期间 WAL 不能回收，`journal_size_limit` 之后会截回去。拷贝要几秒，没有进度可报，但可以停：
+     连接上挂一个 progress handler（rusqlite 的 `hooks` 特性），每一千条虚拟机指令问一次 `stop`。快照原样带走：
+     游标、`pending_ops`、计数都不动，恢复的那一侧照["离线了一阵的设备"](#恢复出来的是一台离线了一阵的设备)处理。
    - 设置备份（`Store::snapshot_settings`）：新建一个最新 schema 的空库，在那个只读连接的一个事务里把要留的表
      逐行读出来写过去，再清游标、把 `drafts.reply_to_message_id` 置空，最后 `foreign_key_check`。没用 `ATTACH`：
      路径要转义进 SQL，而且源库得和目标在同一个可写连接上；逐行拷贝时源连接始终只读。`sqlite_sequence` 整表带上：
      恢复出来的库不会把旧库用过的 id 再发一遍（日志、agent 手里的 id 不会指到别的东西上）。**有测试枚举 schema
      里所有的表**，每张都必须归到"带"或"缓存"里，新迁移加的表不归类就失败（同 `blob_references` 的做法）；指向
      缓存表的列（`EMPTIED`）同样有测试。
-2. **blob**：对快照（不是现在的库）求 `Db::blob_references`，库和 blob 才一致。逐个流进 tar，期间持有 `BlobStore`
-   那把 GC 锁的读锁：GC 等备份写完，不会把快照还引用着的 blob 删掉。
+2. **blob**：对快照（不是现在的库）求 `Db::blob_references`，库和 blob 才一致。逐个流进 tar，期间钉住
+   `BlobStore`（`pinned`）：GC 这一轮什么都不删，不会把快照还引用着的 blob 删掉。钉住是一个计数，不是一直
+   拿着 GC 那把锁的读锁：完整备份要几分钟，而等写锁的 GC 会把之后的读者（`put`、`refresh`，也就是存正文）
+   一起挡住。GC 在写锁下删每个 blob 之前看计数，计数在读锁下加，所以一个 blob 要么在钉住之前删完，要么不删。
 3. **密码**（设了口令时，紧跟在清单后面）、**配置文件**（调用方给出配置目录）。设了口令时整个 tar.gz 流经
    `age::Writer` 再落盘。
 4. 写到目标旁边的临时文件，fsync 后 rename，不覆盖已有文件（[CLI 的约定](cli.md)），`0600`。`BackupOptions.replace`
    只给保存对话框选出来的文件用（对话框已经问过是否替换）：这时覆盖；目标旁边因为没有权限建不了临时文件（Flatpak 的文档 portal
    只给出那一个文件）就原地写。只认权限不足这一种：别的失败（磁盘满）原地写会先把已有的备份截断，再写不进去，
-   唯一的一份就没了，所以直接报错、不动原文件。portal 在这里报的是不是权限不足还没在 Flatpak 里实测。进度（字节数）和取消等完整备份（第 4 期）再做：设置备份一两秒就完。
+   唯一的一份就没了，所以直接报错、不动原文件。Flatpak 里实测文档 portal 允许在文档目录里建临时文件再改名，
+   正常走不到原地写。原地写到一半失败或被取消，把那个文件删掉：它一开始就被截空了，留下半个会被当成备份。
 5. 库引用而磁盘上已经没有的 blob 跳过、记日志，清单里的 `counts.blobs` 是真正写进去的个数；恢复时这类 blob 计入
-   `Restored::missing_blobs`。
+   `Restored::missing_blobs`。完整备份里缺的若是邮件的正文或附件，读到时照常重新下载（见[正文与附件](bodies.md)）。
+
+### 进度与取消
+
+完整备份写要几分钟，读也一样。谁发起谁拿着一个 `backup::Job`（`client/backup/job.rs`），`MailClient::back_up`
+和恢复的各个入口（`MailClient::stage_restore`、`MailClientBuilder::restore` / `stage_restore`、`backup::check`）
+各有一个参数收它（不在 `BackupOptions` 里：选项是可以复制、重用的数据，取消标志不是）：
+
+- **进度**是字节数（`Progress { done, total }`）。备份：快照的大小加各个 blob 的大小，按读进 tar 的字节算
+  （压缩之前，所以和文件大小无关）；快照做完之前没有总数，`Job::progress()` 是 `None`。恢复：备份文件的大小，
+  按从文件读出的字节算（解密、解压之前）。读到头之后的校验（`integrity_check`、迁移）没有进度，条停在满格。
+- 每读一块都计数，但只按总数的 1/200 一步对外公布（`tokio::sync::watch`）：跟着它的界面每公布一次重画一次。
+  `Job::progress_after(seen)` 等到进度和上次看到的不一样，不需要 runtime，GUI 的任务和 CLI 都用它。
+- **取消**是一个标志（`Job::cancel`）：读每一块之前看一次，快照的 progress handler 也看。停下来的备份、恢复以
+  `Error::Cancelled` 失败，什么都不留：临时文件、`backup.tmp/` 里的快照、`restore/`、为恢复建的密钥环条目，都走
+  失败时本来就有的清理。不管工作因为取消报了什么错，交回调用方的都是 `Cancelled`（`Job::outcome`）。
+- **来不及的取消不算数**：备份在临时文件改名之前、恢复在写 `ready` 之前最后看一次标志，之后就是成功。前端只看
+  结果：成功了就照成功处理，哪怕用户刚按过取消。
+- 设置备份也接着同一个 `Job`，只是一两秒就完，前端不为它显示什么。
 
 ## 恢复
 
@@ -286,7 +312,8 @@ catmail restore FILE [--replace]             # 数据目录里已有账户时要
 catmail restore --check FILE                 # 读完整个文件并校验，打印清单，什么都不改（不建数据目录和日志）
 ```
 
-已实现的是不带 `--full` 的部分。`restore` 和 `restore --check` 遇到加密的文件先要口令：终端上问一次，否则
+`--full` 带上本机保存的邮件。三个命令在 stderr 是终端时显示一行进度（`Backing up: 43% of 280.4 MB`，做完擦掉），
+Ctrl-C（或 SIGTERM）取消：等引擎把临时文件收拾掉再退出，说明什么都没写、什么都没恢复。`restore` 和 `restore --check` 遇到加密的文件先要口令：终端上问一次，否则
 `--passphrase-stdin`（读 stdin 的一行）；口令不对直接失败，不重问。`FILE` 是目录时写成其中的 `catmail-<日期>.catmailbackup`；配置目录取
 `--config-dir` 或平台默认的那个，设置跟着备份、恢复。`restore` 在打开引擎之前处理：先 `inspect`（不是备份的文件在
 提问之前就失败），已有账户、或旧库打不开时要 `--replace`（终端上先问），然后 `MailClientBuilder::restore`。
@@ -296,12 +323,19 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 - Settings › General 加一组：Back Up、Restore。
 - 登录页（还没有账户）加 Restore from a Backup：换电脑的人从这里进。
-- 备份：选项只有"包含已下载的邮件"（第 4 期）和"包含密码"，然后是系统的保存对话框；完整备份显示进度、可以取消。
-  点 Back up 先出一个对话框（`backup::options_dialog`）：一个"包含密码"的开关，默认关；打开后才出现口令的两个
-  输入框（`backup::new_passphrase`：空的、两次不一样都留在对话框里说明），说明忘了口令找不回来。Continue 之后
-  是保存对话框。每次都重新问，不记上次的选择：带不带密码是这一次备份的参数，不是窗口或设置的状态。
+- 备份：选项只有"包含已下载的邮件"和"包含密码"，然后是系统的保存对话框；完整备份显示进度、可以取消。
+  点 Back up 先出一个对话框（`backup::options_dialog`）：两个开关，都默认关。"包含已下载的邮件"就是完整备份；
+  "包含密码"打开后才出现口令的两个输入框（`backup::new_passphrase`：空的、两次不一样都留在对话框里说明），
+  说明忘了口令找不回来。Continue 之后是保存对话框。每次都重新问，不记上次的选择：带不带邮件和密码是这一次
+  备份的参数，不是窗口或设置的状态。
+- 进度对话框（`backup::progress_dialog`，窗口的状态 `Following`）：只给要一阵子的备份
+  （`catmail_frontend::settings::backup::takes_a_while`，也就是完整备份），写和读都用它。标题、一条进度条
+  （`form::progress`，快照做完之前是空的）、Cancel；按了 Cancel 按钮变灰，等引擎那边真的停下对话框才关。
+  取消不是错误：不提示，按钮恢复可用。设置备份一两秒就完，不出这个对话框。
+- 恢复带邮件的备份时，确认之后同样出进度对话框。暂存是应用的任务，对话框是窗口的：窗口关了暂存照样做完。
 - 恢复：系统的打开对话框 →（加密的问口令：单行的密码对话框，试一次约一秒，错了留在对话框里再输，取消就什么都
-  不做）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么、密码是随备份来还是之后再问 →
+  不做）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么、邮件是随备份来还是从服务器取回、密码是
+  随备份来还是之后再问 →
   Restore and restart。重启（`shell::restart_restored`，退出原因 `QuitReason::Restore`）：引擎关掉之后由 nsh 的
   `desktop::restart()` 在本进程退出后用原来的参数再启动（macOS 的 `.app` 经 Launch Services）；Flatpak 里沙箱随
   进程结束，改由 portal 启动（和更新共用 `system::update::restart`）。和别的退出一样，有写信窗口关不掉时退出被
@@ -326,7 +360,7 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 - `catmail-types`：`backup.rs`，清单和恢复的结果，纯数据。
 - `catmail-store`：`schema/backup.rs`，设置快照、`check`、`close`，和迁移放在一起（表的归类跟着 schema 走）。
-- `catmail-core`：`client/backup/`（`mod.rs` 文件格式和白名单，`write.rs`，`restore.rs`，`age.rs` 口令加密），公开路径是
+- `catmail-core`：`client/backup/`（`mod.rs` 文件格式和白名单，`write.rs`，`restore.rs`，`age.rs` 口令加密，`job.rs` 进度与取消），公开路径是
   `catmail_core::backup`。放在 `client/` 下：调用它的只有 `MailClient` 和 `MailClientBuilder`，换入发生在引擎打开之前。
   不放进 `engine::storage`：那样 `storage` 成了目录模块，要把它二十来个函数的接口先收窄才不算浅模块，是另一件事。
 - `catmail-frontend`：`settings/backup.rs`，文件名和确认对话框的文案。
@@ -334,8 +368,8 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 ## 测试
 
-- store：完整快照与原库一致（行数、`user_version`、`auto_vacuum`）；设置备份的表归类（枚举 schema）；游标清空；
-  快照的 blob 引用。
+- store：完整快照与原库一致（每张表的行数、游标、`user_version`、`auto_vacuum`，一个文件）、让它停就停；
+  设置备份的表归类（枚举 schema）；游标清空；快照的 blob 引用；钉住期间 GC 不删也不等。
 - core，假服务器上往返：账户、规则、草稿、排队中的邮件 → 备份 → 恢复到空目录（`MemorySecrets`）→ 都在；发件箱那条
   是 `unknown`，假 SMTP 没收到 DATA；完整备份恢复后同步追上（备份之后到的邮件出现，删掉的消失）；没有密码的账户报
   登录问题，`set_account_password` 之后恢复正常。
@@ -349,7 +383,13 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
   `CATMAIL_TEST_AGE`；没有这个变量就跳过，Linux CI 上必须有。
 - 带密码的往返：换机器恢复后不用输密码就能同步；本机恢复用的是备份里的密码，旧键删掉；暂存被替换、被放弃后
   密钥环里不留条目；不加密的文件里的 `secrets.json` 不认。
-- GUI（headless）：登录页恢复的流程。三个系统的 CI 都跑。
+- 完整备份的往返：恢复到另一个目录后，不问服务器就有邮件列表、原文和没回放的改动；同步之后备份之后到的邮件
+  出现、改动回放。进度走到头（备份是库加 blob 的字节数，恢复是文件大小）。
+- 取消：停掉的备份（两种范围）、暂存、`check`、`restore` 都是 `Error::Cancelled`，数据目录、目标旁边、
+  `backup.tmp/` 什么都没多；`job.rs` 的单元测试管计数、分步公布和"停了之后不再读"。
+- GUI（headless）：登录页恢复的流程；带邮件的备份和恢复；备份进行中显示进度对话框、Cancel 之后什么都没写
+  也不报错（Unix：目标是一个 FIFO，放在不能建文件的目录里，备份就停在开始写的地方等测试去读）。三个系统的
+  CI 都跑。
 
 ## 分期
 
@@ -365,7 +405,8 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
      `Error::NoPassword` 给两条命令的通用提示：`AuthFailed` 可能是 `account add` 刚输错的密码，提示会误导。
 3. **口令加密，带密码。** 已实现：`BackupOptions::passphrase`、`catmail backup --passwords`、备份对话框里的"包含密码"；
    恢复的各个入口认加密的文件。
-4. **完整备份**（`--full`、进度与取消）。
+4. **完整备份**（`--full`、进度与取消）。已实现：`BackupOptions::scope`、`backup::Job`，CLI 的 `--full`、进度行和
+   Ctrl-C，GUI 备份对话框里的"包含已下载的邮件"和进度对话框；恢复同样有进度、可以取消。
 5. **自动备份**：每次迁移之前和定期（常驻的引擎里）在 `<data>/backups/` 留最近几份设置备份；恢复之前自动留底；
    可选一个用户指定的目录（Flatpak 要经 portal 持久授权）。
 

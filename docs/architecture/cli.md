@@ -171,11 +171,15 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
 
 ## 备份与恢复
 
-`catmail backup FILE [--passwords]`、`catmail restore FILE [--replace]`、`catmail restore --check FILE`，设计和
+`catmail backup FILE [--full] [--passwords]`、`catmail restore FILE [--replace]`、`catmail restore --check FILE`，设计和
 文件格式见[备份与恢复](backup.md)。
 
 - `backup` 在引擎里做（`MailClient::back_up`），照[写文件](#写文件)的约定不覆盖已有文件；`FILE` 是目录时写成其中的
   `catmail-<日期>.catmailbackup`。配置目录（`--config-dir` 或平台默认）里的设置、主题、MCP 令牌跟着进备份。
+- `backup --full` 带上本机保存的邮件（`BackupScope::Full`），文件和数据目录差不多大；输出照实说里面有没有邮件。
+- 三个命令都可能要几分钟（带邮件的备份），所以 stderr 是终端时显示一行进度（`Backing up: 43% of 280.4 MB`，
+  `\r` 重画，做完擦掉；`--json` 的 stdout 不受影响），Ctrl-C 或 SIGTERM 取消（`backup::Job::cancel`）：等引擎
+  停下、临时文件收拾掉，以"interrupted"失败退出，什么都没写、什么都没恢复（`cmd/backup.rs` 的 `followed`）。
 - `restore` 换掉的是引擎要打开的东西，所以在 `main` 打开引擎之前处理：先读清单，数据目录里已有账户（或库打不开）
   时要 `--replace`，终端上则先列出本机有什么、备份里有什么再问；然后 `MailClientBuilder::restore` 暂存并换入，
   把设置写回配置目录。库损坏、或 schema 比程序新时照样能恢复。
@@ -188,7 +192,8 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
   占了 stdin，所以这时替换已有账户要带 `--replace`。
 - 输出说明扣下了几封待发的邮件、备份里缺几个文件、带来几条密码；`--json` 是 `{file, backup}` 和
   `{backup, withheld, missing_files, passwords, settings_restored}`，`backup` 是清单（账户只有地址和登录方式，
-  `passwords` 说里面有没有密码：加密的备份没有密码可带时是 `false`，`backup` 的输出也照实说）。
+  `passwords` 说里面有没有密码：加密的备份没有密码可带时是 `false`，`backup` 的输出也照实说；`scope` 是
+  `settings` 或 `full`，`messages` 是里面的邮件数）。
 
 ## 写文件
 

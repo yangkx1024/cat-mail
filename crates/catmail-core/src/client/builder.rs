@@ -210,14 +210,20 @@ impl MailClientBuilder {
     /// keyring.
     ///
     /// [`Error::WrongPassphrase`]: crate::Error::WrongPassphrase
+    ///
+    /// `job` follows the reading of the file, and stops it ([`Error::Cancelled`], nothing
+    /// changed) until the file is read and checked.
+    ///
+    /// [`Error::Cancelled`]: crate::Error::Cancelled
     pub fn restore(
         mut self,
         file: &Path,
         passphrase: Option<&SecretString>,
+        job: &backup::Job,
     ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
-        let staged = self.stage(file, passphrase, &*secrets)?;
+        let staged = self.stage(file, passphrase, job, &*secrets)?;
         backup::swap_in(&self.config, &*secrets)?;
         Ok(staged)
     }
@@ -231,10 +237,11 @@ impl MailClientBuilder {
         mut self,
         file: &Path,
         passphrase: Option<&SecretString>,
+        job: &backup::Job,
     ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
-        self.stage(file, passphrase, &*secrets)
+        self.stage(file, passphrase, job, &*secrets)
     }
 
     /// Under the data directory's lock.
@@ -242,12 +249,14 @@ impl MailClientBuilder {
         &self,
         file: &Path,
         passphrase: Option<&SecretString>,
+        job: &backup::Job,
         secrets: &dyn SecretStore,
     ) -> Result<StagedRestore> {
         let to = backup::Staging {
             dir: &self.config.restore_dir(),
             local: secret_uses(&self.config),
             secrets: Some(secrets),
+            job,
         };
         backup::stage(file, passphrase, to)
     }

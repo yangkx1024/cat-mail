@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use catmail_proto::http::RemoteImage;
 use catmail_store::{BlobStore, Db, Store};
-use catmail_types::{BlobHash, GcReport};
+use catmail_types::{BackupScope, BlobHash, GcReport};
 use secrecy::SecretString;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -101,14 +101,21 @@ impl Storage {
         lock(&self.0.staging)
     }
 
-    /// Writes a database with what no server has to the new file `dest` and runs `f` on
-    /// it; see [`Store::snapshot_settings`].
-    pub fn snapshot_settings<T>(
+    /// Writes a copy of the database for a backup of that `scope` to the new file `dest`
+    /// and runs `f` on it: what no server has ([`Store::snapshot_settings`]), or all of it
+    /// ([`Store::snapshot_full`], which takes a while and gives up once `stop` says so).
+    pub fn snapshot<T>(
         &self,
+        scope: BackupScope,
         dest: &Path,
+        stop: impl Fn() -> bool + Send + 'static,
         f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T>,
     ) -> Result<T> {
-        Ok(self.0.store.snapshot_settings(dest, f)?)
+        let store = &self.0.store;
+        Ok(match scope {
+            BackupScope::Settings => store.snapshot_settings(dest, f),
+            BackupScope::Full => store.snapshot_full(dest, stop, f),
+        }?)
     }
 
     /// Runs `f` with no blob deleted meanwhile; see [`BlobStore::pinned`].
