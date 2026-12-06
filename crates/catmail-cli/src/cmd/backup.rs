@@ -454,8 +454,16 @@ mod tests {
         back_up(&client, args, Some(config.path().to_owned()), false)
             .await
             .unwrap();
-        let file = destination(dir.path().to_owned());
-        assert!(file.to_str().unwrap().ends_with(".catmailbackup"));
+        // Not asked for again: the name is after the second it was made in.
+        let made = std::fs::read_dir(dir.path()).unwrap().filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension()? == backup::EXTENSION).then_some(path)
+        });
+        let made: Vec<PathBuf> = made.collect();
+        assert_eq!(made.len(), 1, "one backup in the directory: {made:?}");
+        let file = made[0].clone();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("catmail-20"), "{name}");
         let manifest = backup::inspect(&file, None).unwrap();
         assert_eq!(
             contents(&manifest),
