@@ -1,4 +1,4 @@
-//! The token endpoint (RFC 6749 §3.2): a code or a refresh token in, tokens out.
+//! OAuth 2.0 token endpoint client (RFC 6749 §3.2) for code exchanges and token refreshes.
 
 use std::time::Duration;
 
@@ -16,25 +16,27 @@ use crate::TlsConfig;
 use crate::http::{client_builder, read_capped};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// A token answer is a few KiB; nothing stops a server from sending without end.
+/// Maximum token response size; real payloads are only a few KiB.
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 
-/// What a token endpoint handed out.
+/// Tokens returned by an OAuth 2.0 token endpoint.
 #[derive(Debug)]
 pub struct Tokens {
     pub access_token: SecretString,
-    /// Always on the first exchange, given the parameters each provider wants for one.
-    /// On a refresh, only when the endpoint replaces it (Microsoft does each time,
-    /// Google never): the old one is kept otherwise.
+    /// Refresh token; always issued on initial exchange when requested.
+    ///
+    /// During refresh, only returned when rotated (Microsoft rotates every time; Google never does),
+    /// so callers keep the prior token when `None`.
     pub refresh_token: Option<SecretString>,
-    /// How long the access token lasts from when it arrived.
+    /// Lifetime of `access_token` measured from receipt.
     pub expires_in: Option<Duration>,
     pub id_token: Option<IdToken>,
 }
 
-/// The claims of an OpenID Connect ID token, not checked against its signature: it came
-/// straight from the token endpoint over TLS, which OpenID Connect Core §3.1.3.7 accepts
-/// instead.
+/// OpenID Connect ID token claims.
+///
+/// Signature verification is skipped because the token arrives directly from the token endpoint
+/// over TLS (permitted by OpenID Connect Core §3.1.3.7).
 #[derive(Debug, Clone)]
 pub struct IdToken {
     claims: Map<String, Value>,
@@ -53,13 +55,13 @@ impl IdToken {
         }
     }
 
-    /// A claim whose value is a string: `preferred_username`, `email`, `name`, `tid`.
+    /// Returns a string-valued claim such as `preferred_username`, `email`, `name`, or `tid`.
     pub fn claim(&self, name: &str) -> Option<&str> {
         self.claims.get(name)?.as_str()
     }
 }
 
-/// Talks to token endpoints. Cheap to clone; clones share the connections.
+/// HTTP client for OAuth 2.0 token endpoints. Cheap to clone; clones share connection pools.
 #[derive(Clone)]
 pub struct TokenClient {
     http: reqwest::Client,
@@ -69,7 +71,7 @@ pub struct TokenClient {
 struct Answer {
     access_token: Option<String>,
     refresh_token: Option<String>,
-    /// Seconds; a number, though some servers write it as a string.
+    /// Lifetime in seconds (the RFC specifies a number, though some servers send a string).
     expires_in: Option<Value>,
     id_token: Option<String>,
     error: Option<String>,
@@ -79,17 +81,17 @@ struct Answer {
 impl TokenClient {
     pub fn new(tls: &TlsConfig) -> Result<Self, Error> {
         let http = client_builder(tls, TIMEOUT)
-            // A token endpoint answers where it is asked; a redirect would carry the
-            // grant somewhere else.
+            // Disable redirects so authorization grants cannot be forwarded to another endpoint.
             .redirect(Policy::none())
             .build()
             .map_err(Error::Setup)?;
         Ok(Self { http })
     }
 
-    /// New tokens for `refresh_token`. `scope` as for
-    /// [`Authorization::exchange`](super::Authorization::exchange); with Microsoft it
-    /// also picks which resource the access token is for.
+    /// Exchanges `refresh_token` for new tokens.
+    ///
+    /// `scope` behaves like [`Authorization::exchange`](super::Authorization::exchange) and selects
+    /// the target resource for Microsoft.
     pub async fn refresh(
         &self,
         registration: &Registration,
@@ -110,7 +112,7 @@ impl TokenClient {
         scope: Option<&str>,
     ) -> Result<Tokens, Error> {
         let url = endpoint(&registration.token_url)?;
-        // Let go of before the first await: the serializer isn't `Send`.
+        // Drop the serializer before the first `.await` because it is not `Send`.
         let form = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
             form.extend_pairs(grant)
@@ -123,8 +125,8 @@ impl TokenClient {
             }
             form.finish()
         };
-        // The grant is in it, and goes to reqwest as it is: what reqwest does with it is
-        // out of reach, as with what is written to a mail server's socket.
+        // Pass the form body containing the grant directly to `reqwest`; socket buffers are
+        // outside our control.
         let mut response = self
             .http
             .post(url)
@@ -135,7 +137,7 @@ impl TokenClient {
             .await
             .map_err(Error::Request)?;
         let status = response.status();
-        // Sized up front, so that growing it leaves no copy of the tokens behind.
+        // Preallocate to the full size so growing the buffer does not leave token copies behind.
         let capacity = response.content_length().unwrap_or(4096) as usize;
         let mut bytes = Zeroizing::new(Vec::with_capacity(capacity.min(MAX_ANSWER_BYTES)));
         let read = read_capped(&mut response, &mut bytes, MAX_ANSWER_BYTES).await;

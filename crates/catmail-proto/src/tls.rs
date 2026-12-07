@@ -4,34 +4,32 @@ use rustls::ClientConfig;
 use rustls::pki_types::CertificateDer;
 use rustls_platform_verifier::Verifier;
 
-/// rustls on ring, which the workspace builds it with instead of aws-lc-rs (no cmake or
-/// NASM on Windows). rustls 0.23.48 deprecates it for its lack of post-quantum key
-/// exchange; ring has none to offer, so it is used as it was.
+/// Builds a `rustls` `CryptoProvider` backed by `ring` instead of `aws-lc-rs` (which needs CMake
+/// and NASM on Windows). `rustls` 0.23.48 deprecates `ring` because it lacks post-quantum key
+/// exchange, so suppress the warning.
 #[allow(deprecated)]
 fn ring_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-/// How server certificates are verified. Cheap to clone.
+/// Shared TLS configuration for server certificate verification. Cheap to clone.
 #[derive(Clone)]
 pub struct TlsConfig(Arc<ClientConfig>);
 
 impl TlsConfig {
-    /// The operating system's trust store and verifier, so enterprise CAs installed on the
-    /// machine are honoured the same way as in the user's browser.
+    /// Uses the OS trust store and verifier so enterprise CAs are honored like the browser.
     pub fn platform() -> Result<Self, rustls::Error> {
         let provider = Arc::new(ring_provider());
         let verifier = Verifier::new(provider.clone())?;
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
-            .dangerous() // Not dangerous: installs the platform verifier, not a no-op.
+            .dangerous() // Safe: installs the platform certificate verifier, not a permissive stub.
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
         Ok(Self(Arc::new(config)))
     }
 
-    /// Trusts exactly `roots` (DER-encoded certificates) and nothing from the platform,
-    /// e.g. a self-signed test server.
+    /// Trusts only the given DER-encoded `roots` (for example, a self-signed test server).
     pub fn with_roots_only<'a>(
         roots: impl IntoIterator<Item = &'a [u8]>,
     ) -> Result<Self, rustls::Error> {
@@ -50,7 +48,7 @@ impl TlsConfig {
         tokio_rustls::TlsConnector::from(self.0.clone())
     }
 
-    /// For the HTTP client, which takes the configuration by value.
+    /// Returns a cloned `ClientConfig` by value for `reqwest`.
     pub(crate) fn client_config(&self) -> ClientConfig {
         (*self.0).clone()
     }

@@ -1,27 +1,28 @@
-//! The commands as they come over the wire: a line with its literals inlined
-//! ([`read_command`]), split into tokens ([`tokenize`]), and strings and literals written
-//! back ([`quote`], [`literal`]).
+//! IMAP wire framing: reads command lines with inlined literals ([`read_command`]),
+//! tokenizes commands ([`tokenize`]), and formats quoted strings and literals
+//! ([`quote`], [`literal`]).
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::tls::Stream;
 
 pub(super) struct Read {
-    /// The command line without CRLF, its literals inlined as quoted strings.
+    /// Command line without CRLF, with literals inlined as quoted strings.
     pub line: Vec<u8>,
-    /// The literals, as they came.
+    /// Raw bytes of each literal in the order received.
     pub literals: Vec<Vec<u8>>,
-    /// How many of them the server asked for with `+`.
+    /// Number of literals for which the server sent a `+` continuation prompt.
     pub synchronized: usize,
 }
 
-/// Reads one command line, inlining `{n}` / `{n+}` literals, which are also returned as
-/// they came (APPEND needs the exact bytes). `None` at EOF. With `refuse_append`, an
-/// APPEND is answered with NO instead of being asked for its message, and skipped. With
-/// `qq_mail`, a literal in a UID SEARCH is inlined as its `{n}`. A non-synchronizing
-/// literal (`{n+}`) is taken up to `non_sync_up_to` bytes (none without LITERAL+ or
-/// LITERAL-); a longer one is refused with BAD and the connection closed (RFC 7888), so a
-/// client sending one where it may not fails instead of passing unnoticed.
+/// Reads one IMAP command line and its `{n}` or `{n+}` literals, returning `None` at EOF.
+///
+/// Literals are both returned raw (for `APPEND`) and inlined as quoted strings.
+/// When `refuse_append` is `true`, synchronizing `APPEND` commands receive `NO` immediately
+/// instead of a `+` continuation prompt and are skipped. When `qq_mail` is `true`,
+/// literals in `UID SEARCH` are inlined as `{n}` placeholders. Non-synchronizing literals
+/// (`{n+}`) are accepted up to `non_sync_up_to` bytes; larger or disallowed ones receive
+/// `BAD` and close the connection (RFC 7888) so client violations fail visibly.
 pub(super) async fn read_command(
     io: &mut BufReader<Box<dyn Stream>>,
     refuse_append: bool,
@@ -49,7 +50,7 @@ pub(super) async fn read_command(
                     io.get_mut()
                         .write_all(format!("{tag} NO [SERVERBUG] Internal error\r\n").as_bytes())
                         .await?;
-                    // Answered; read the next command instead.
+                    // Reject this APPEND immediately and wait for the next command.
                     line.clear();
                     literals.clear();
                     continue;
@@ -77,7 +78,7 @@ pub(super) async fn read_command(
                     true => format!("{{{len}}}").into_bytes(),
                     false => data.clone(),
                 };
-                // Inline as a quoted string so the tokenizer sees one token.
+                // Inline as a quoted string so the tokenizer treats the literal as a single token.
                 line.push(b'"');
                 for &b in &inlined {
                     if b == b'"' || b == b'\\' {
@@ -100,7 +101,7 @@ pub(super) async fn read_command(
     }
 }
 
-/// `… {12}` → (12, false, offset of `{`).
+/// Parses a trailing `{n}` or `{n+}` literal suffix into `(len, non_sync, offset_of_brace)`.
 fn parse_literal_suffix(chunk: &[u8]) -> Option<(usize, bool, usize)> {
     if chunk.last() != Some(&b'}') {
         return None;
@@ -162,7 +163,7 @@ pub(super) fn tokenize(input: &str) -> Vec<Tok> {
                     out.push(Tok::Str(s));
                 }
                 _ => {
-                    // Brackets may contain spaces: BODY.PEEK[HEADER.FIELDS (DATE FROM)].
+                    // Section specs inside brackets can contain spaces, such as `BODY.PEEK[HEADER.FIELDS (DATE FROM)]`.
                     let mut s = String::new();
                     let mut depth = 0;
                     while let Some(&c) = chars.peek() {
@@ -178,7 +179,7 @@ pub(super) fn tokenize(input: &str) -> Vec<Tok> {
                         chars.next();
                     }
                     if s.is_empty() {
-                        chars.next(); // A stray `)`.
+                        chars.next(); // Consume stray `)`.
                     } else {
                         out.push(Tok::Atom(s));
                     }

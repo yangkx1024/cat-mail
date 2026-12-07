@@ -1,12 +1,11 @@
-//! The app's text in each of its languages, through nsh's translations.
+//! Application localization backed by nsh's translation system.
 //!
-//! The catalogs under `locales/` are the app root's ([`translations`]); nsh shows the
-//! first of the user's languages it has, or the one chosen in Settings › General
-//! ([`apply`]), and its built-in menus follow. [`t`](fn@t), [`tf`] and [`text`] read the
-//! translation the way nsh's `t!` does: inside a view or `effect` they subscribe, so a
-//! change of language updates every open window, the menus and the tray in place. One-off
-//! reads (press handlers, tasks, dialogs) that must not subscribe use [`t_now`],
-//! [`tf_now`] and [`text_now`]. All of them run on the engine thread.
+//! - Bundles JSON catalogs under `locales/` for the app root ([`translations`]).
+//! - Uses the system's preferred language or the override from Settings › General ([`apply`]),
+//!   updating open windows, menus, and the tray automatically.
+//! - Subscribes inside views and effects via [`t`](fn@t), [`tf`], and [`text`]; performs
+//!   non-subscribing reads in handlers, tasks, and dialogs via [`t_now`], [`tf_now`], and
+//!   [`text_now`]. All helpers run on the engine thread.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -15,10 +14,10 @@ use nsh_core::prelude::*;
 
 pub use catmail_frontend::i18n::{Language, Locale, Text, forward_field};
 
-/// The catalogs, by the language tag nsh files them under.
+/// Bundled locale catalogs keyed by the BCP 47 tag expected by nsh.
 const CATALOGS: [(&str, &str); 4] = [
     ("en", include_str!("../../locales/en.json")),
-    // nsh falls back from `zh-CN`, `zh-Hans-CN` and `zh-SG` to `zh`.
+    // nsh maps `zh-CN`, `zh-Hans-CN`, and `zh-SG` to `zh`.
     ("zh", include_str!("../../locales/zh-Hans.json")),
     ("zh-Hant", include_str!("../../locales/zh-Hant.json")),
     ("ja", include_str!("../../locales/ja.json")),
@@ -32,8 +31,8 @@ fn catalogs() -> HashMap<String, HashMap<String, String>> {
             (tag.to_owned(), texts)
         })
         .collect();
-    // nsh would fall back from `zh-TW` to `zh`, the Simplified catalog: the regions where
-    // Chinese is Traditional get that one under their own tag.
+    // Register Traditional Chinese explicitly for regions that use it so nsh does not fall
+    // back from `zh-TW` to the Simplified `zh` catalog.
     let traditional = catalogs["zh-Hant"].clone();
     for region in Locale::TRADITIONAL_REGIONS {
         catalogs.insert(format!("zh-{region}"), traditional.clone());
@@ -41,8 +40,8 @@ fn catalogs() -> HashMap<String, HashMap<String, String>> {
     catalogs
 }
 
-/// The app's translations, for its root: its text and nsh's built-in platform menus (About,
-/// Hide, Quit, Edit, Window) show in the first of the user's languages the app has.
+/// Builds the nsh [`Translations`](nsh_core::i18n::Translations) bundle for the app root
+/// and nsh's built-in platform menus.
 pub fn translations() -> nsh_core::i18n::Translations {
     nsh_core::i18n::Translations::from_map(catalogs())
 }
@@ -60,18 +59,17 @@ pub fn apply(language: Language) {
     nsh_core::i18n::set_locale(override_locale);
 }
 
-/// The translation of `key`, with `args` in its `%{name}`s: what nsh's `t!` expands to,
-/// for keys and arguments that are values rather than literals.
+/// Translates `key` with runtime `args` substituted into `%{name}` placeholders.
 pub fn tf(key: &str, args: &[(&str, &dyn fmt::Display)]) -> String {
     nsh_core::i18n::translate(key, None, args)
 }
 
-/// The translation of `key`.
+/// Translates `key` without arguments.
 pub fn t(key: &str) -> String {
     tf(key, &[])
 }
 
-/// `text` in the language shown.
+/// Formats `text` in the active UI language.
 pub fn text(text: &Text) -> String {
     match text {
         Text::Plain(plain) => plain.clone(),
@@ -93,7 +91,7 @@ pub fn text(text: &Text) -> String {
     }
 }
 
-/// An argument as [`text`] shows it, written straight into the translation.
+/// Adapter that formats a [`Text`] argument inline during translation lookup.
 struct Shown<'a>(&'a Text);
 
 impl fmt::Display for Shown<'_> {
@@ -105,21 +103,21 @@ impl fmt::Display for Shown<'_> {
     }
 }
 
-/// [`text`] for a view: read again whenever the language changes.
+/// Returns a reactive closure that translates `value` whenever the active language changes.
 pub fn live(value: Text) -> impl Fn() -> String + Clone + 'static {
     move || text(&value)
 }
 
-/// The translation of `key`, as a [`Text`]: for a widget's [`Label`], or with arguments
-/// added by [`Text::arg`].
+/// Creates a [`Text`] from a static translation `key` for use with [`Label`] or
+/// [`Text::arg`].
 pub const fn key(key: &'static str) -> Text {
     Text::key(key)
 }
 
-/// What a widget says (a button's label, a field's name): a [`Text`], or what gives the
-/// text, for text that changes. Either is read again whenever the language changes.
+/// Reactive UI label accepted by widgets (static [`Text`] or dynamic `Fn() -> String`),
+/// re-evaluated whenever the active language changes.
 pub trait Label: 'static {
-    /// The text, as the widget reads it.
+    /// Converts `self` into a reactive string closure for the widget.
     fn into_label(self) -> impl Fn() -> String + Clone + 'static;
 }
 
@@ -129,7 +127,8 @@ impl Label for Text {
     }
 }
 
-/// Text that is shown as it is, in every language: an address, a server's name.
+/// Renders raw `String` values (such as email addresses or server hostnames) verbatim across
+/// all languages.
 impl Label for String {
     fn into_label(self) -> impl Fn() -> String + Clone + 'static {
         move || self.clone()
@@ -142,17 +141,17 @@ impl<F: Fn() -> String + Clone + 'static> Label for F {
     }
 }
 
-/// [`t`](fn@t) without subscribing.
+/// Calls [`t`](fn@t) without subscribing to reactive locale changes.
 pub fn t_now(key: &str) -> String {
     untracked(|| t(key))
 }
 
-/// [`tf`] without subscribing.
+/// Calls [`tf`] without subscribing to reactive locale changes.
 pub fn tf_now(key: &str, args: &[(&str, &dyn fmt::Display)]) -> String {
     untracked(|| tf(key, args))
 }
 
-/// [`text`] without subscribing.
+/// Calls [`text`] without subscribing to reactive locale changes.
 pub fn text_now(value: &Text) -> String {
     untracked(|| text(value))
 }
@@ -163,7 +162,7 @@ mod tests {
 
     use super::*;
 
-    /// The `%{name}`s of `text`.
+    /// Extracts `%{name}` placeholder names from `text`.
     fn placeholders(text: &str) -> BTreeSet<&str> {
         text.split("%{")
             .skip(1)

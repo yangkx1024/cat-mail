@@ -8,9 +8,12 @@
 > 自动存已发送、Message-ID、`proxyAddresses`）、Windows keyring 实存、Flatpak 里的 `open_url`；文中标"待实测"
 > 的地方还可能改。发布前还要做的见[发布](#发布)。
 
-用 OAuth 2.0 登录 Microsoft 和 Google 账户，IMAP 和 SMTP 都走 SASL XOAUTH2。覆盖 Outlook.com（含
-Hotmail、Live）个人账户、Microsoft 365 工作 / 学校账户、Gmail 个人账户和 Google Workspace 账户。登录之后
-同步、发信全部照旧，只换登录方式。
+用 OAuth 2.0 登录 Microsoft 和 Google 账户后，IMAP 和 SMTP 统一改用 SASL XOAUTH2 认证。适用范围包括：
+
+- Outlook.com（含 Hotmail、Live）个人账户与 Microsoft 365 工作 / 学校账户；
+- Gmail 个人账户与 Google Workspace 账户。
+
+登录完成后，邮件同步与发信流程与密码账户完全相同，仅登录认证方式不同。
 
 ## 范围与理由
 
@@ -81,22 +84,11 @@ secret 带上它（见 [打包](packaging.md#发布)）；本地构建要用 Goo
 在 Google Cloud 建项目，OAuth 客户端类型选"桌面应用"（本机回环重定向，任意端口），同意屏幕的用户类型选
 "外部"。
 
-- `https://mail.google.com/` 是**受限权限**，IMAP / SMTP 只能用它，所以必须过受限权限审核：首页和隐私政策
-  放在已验证的域名下、说明用途、提交演示视频。
-- **年度安全评估（CASA）**：按 2026-12 时 Google 的帮助页面（Restricted Scopes、Security Assessment、验证 FAQ），
-  申请受限权限的应用每年都要评估，没有"数据只在本机"或桌面应用的豁免（以前写的"只限能从第三方服务器访问数据
-  的应用"，现在的页面里找不到）。等级按数据的敏感度、用户数和 Google 内部的风险指标定，Tier 2 可以自己扫描。
-  按要评估来准备，以 Google Trust and Safety 联系时的结论为准。
-- **MCP**：Google Workspace User Data and Developer Policy 把 MCP 写进了适用范围，要求用户确认 agent 的工具调用
-  （"granularly require users to confirm the MCP, tool, skill, or other agentic behavior invocation"，没说是每次
-  调用还是一次），并要求防提示注入（Model Armor 或别的防护）。Limited Use 只允许为界面上显著可见、经用户同意的
-  功能向第三方传输数据。
-  - 立场：MCP 对经 Google 登录的账户同样开放，不另设限制。邮件是用户自己的，同步到本机后交给哪个 agent 由用户
-    决定；MCP 默认关闭，令牌由用户创建，按层级和账户限定，发信在 agent 的客户端里逐封确认（`send_unasked`
-    要用户专门创建），正文作为数据而不是指令交给 agent（见 [MCP / 不可信的内容](mcp.md#不可信的内容)）。
-    这对应 Limited Use 里"用户发起、经用户同意"的传输。
-  - 审核时如实说明并在演示视频里展示（创建令牌、选层级和账户、发信确认），网站的隐私政策写的也是这一套。
-    Google 若要求读信等调用也逐次确认，再只对 Google 账户加上，不预先做。
+- `https://mail.google.com/` 是**受限权限**（Restricted Scope），而 IMAP / SMTP 只能使用这一权限。因此必须通过 Google 的受限权限审核：将首页和隐私政策放在已验证域名下，说明用途并提交演示视频。
+- **年度安全评估（CASA）**：根据 2026-12 时的 Google 帮助文档（Restricted Scopes、Security Assessment、验证 FAQ），申请受限权限的应用每年都要接受安全评估，并没有针对"数据仅存本机"或桌面应用的豁免条款（早期文档中"仅限从第三方服务器访问数据的应用"这一例外已不在现有文档中）。评估等级由数据敏感度、用户规模与 Google 内部风险指标决定，其中 Tier 2 允许自行扫描。目前按需要接受评估来做准备，最终以 Google Trust and Safety 联系时的结论为准。
+- **MCP**：Google Workspace User Data and Developer Policy 已将 MCP 纳入适用范围，要求应用提供细粒度的用户确认机制（"granularly require users to confirm the MCP, tool, skill, or other agentic behavior invocation"，未明确要求每次调用都确认还是授权一次即可），并防范提示注入。同时，Limited Use 政策只允许在界面可见且经用户同意的功能中向第三方传输数据。
+  - **项目立场**：MCP 对经 Google 登录的账户同样开放，不另设限制。邮件属于用户本人，同步到本机后交给哪个 agent 使用由用户决定。catmail 默认关闭 MCP，令牌由用户自行创建并按权限层级与账户范围限定；发信必须在 agent 客户端内逐封确认（`send_unasked` 需用户专门创建）；邮件正文作为不可信数据而非指令交给 agent（见 [MCP / 不可信的内容](mcp.md#不可信的内容)）。这符合 Limited Use 中"由用户发起、经用户同意"的数据传输要求。
+  - **审核呈现**：审核时将如实说明这一设计，并在演示视频中完整展示创建令牌、限定层级与账户以及发信确认流程（网站隐私政策也作同样说明）。如果 Google 后续要求读信等工具调用也必须逐次确认，届时再单独为 Google 账户加上，不预先过度设计。
 - **审核通过之前**：发布状态只能是"测试"，最多 100 个测试用户，refresh token 7 天就失效。发布的包照样
   带着 Google 的登录按钮，测试用户以外的人点了会被 Google 的页面拦下。代码不等审核，和 Microsoft 一起做完、
   一起测。
@@ -136,59 +128,35 @@ POST `grant_type=refresh_token`，同样的 scope（Google 带 `client_secret`�
 
 ### 发件地址（Microsoft）
 
-XOAUTH2 用登录名，From 用地址，模型里本来就分开；Microsoft 账户的两者可能不同。Microsoft 365 的登录名
-（UPN）可能不是邮箱的主地址；个人账户的登录名可以是别家的地址（如 Gmail 地址），这时 `preferred_username`
-就是它。实测（个人账户，登录名是 Gmail 地址）：From 写登录名 Exchange 照发，但签名的域名（outlook.com）
-和 From 的域名对不上，Gmail 显示"通过 outlook.com"并放进了垃圾邮件。改用账户自己的 outlook.com 别名发，
-SPF、DKIM、DMARC 都是 PASS（实测）；这个从没发过信的地址在 Gmail 那里照样先进了垃圾邮件，理由是内容像
-垃圾邮件，那是收件方对新发件人的判断，和发法无关。所以 From 不能总等于登录名。
+XOAUTH2 认证使用登录名，而邮件 `From` 头使用发件地址，数据模型中两者本就分开。在 Microsoft 账户上，这两者常常不一致：
+- Microsoft 365 账户的登录名（UPN）未必是邮箱的主地址；
+- Microsoft 个人账户的登录名可以是第三方邮箱（如 Gmail 地址），此时 id token 中的 `preferred_username` 返回的就是该第三方地址。
 
-做法：登录时从两处收集账户能用的地址，合成候选，**不止一个就让用户选**，只有一个就直接用。两处都是尽力
-而为，任何一处失败都只是少一些候选，登录本身不因此失败。
+实测用第三方登录名发信存在投递问题：用登录名为 Gmail 地址的个人账户发信时，若 `From` 填该 Gmail 地址，Exchange 虽然允许发出，但邮件签名域名（`outlook.com`）与 `From` 域名不匹配，Gmail 会将其标为"通过 outlook.com"并归入垃圾邮件。改用账户自身的 `outlook.com` 别名后，SPF、DKIM 与 DMARC 全部为 `PASS`（新启用的地址首次发信仍可能因内容特征被 Gmail 判为垃圾邮件，这是收件方对新发件人的风控判断，与发信方式无关）。因此，不能简单把登录名直接当作 `From` 地址。
 
-- **Graph**：授权时多要 `https://graph.microsoft.com/User.Read`，和收发信的权限一次同意。换 token 时一次只能
-  要一个服务的权限（两家混在一起是 `AADSTS70011`，实测），所以授权码换的仍是收发信的 token，再用 refresh
-  token 换一个 Graph 的 token，读完就丢。之后的刷新不碰 Graph。这次换来的 refresh token 若被换掉，留下的是
-  新的。个人账户还是工作账户看 id token 的 `tid`：个人账户的租户是固定的
-  `9188040d-6c67-4c5b-b112-36a304b66dad`。
-  - 个人账户：v1.0 的 `/me` 只给登录名，`$select` 别的字段也不返回（实测）；只有 beta 的
-    `/me/profile/emails` 列出账户的全部别名（别家地址、自定义域名、用户起的 outlook.com 地址、系统生成的
-    `outlook_<id>@outlook.com`），不标哪个是主地址（实测）。beta 随时可能变，所以只当补充。
-  - 工作 / 学校账户：v1.0 `/me` 的 `mail` 和 `proxyAddresses` 里的 `smtp:` 项，`SMTP:` 大写的是主地址（待
-    实测）。
-- **已发送**：拿到 token 后用 IMAP 登录一次，读带 `\Sent` 标记的文件夹里最近 50 封信的 `From`
-  （`BODY.PEEK[HEADER.FIELDS (FROM)]`，不改已读状态）。用户在 Outlook 网页版或 App 里发过信，这里就是他
-  实际在用的地址。不要额外权限、接口稳定；新账户这里是空的。
-- **过滤**：个人账户只留微软自家域名（outlook.com、hotmail.*、live.*、msn.com 等，按域名的第一段认）的地址，别的经 Exchange
-  发出会像上面那样进垃圾邮件，也顺带滤掉了以前用错的地址从"已发送"里带来的候选。工作账户读到了
-  `proxyAddresses` 就只留其中的，读不到就不滤。
-- **预选**：已发送里最近用过的；没有就登录名（在候选里的话）；再没有就主地址（知道的话）或第一个。另有一项
-  "其他"让用户自己填。
-- **一个都没有**：登录名是微软自家域名就用它，否则让用户填，并说明用登录名发信会进垃圾邮件。
-- 选定的地址是第一个身份的地址，以后在身份设置里照样能改。
-- 实现：`catmail_proto::graph`（`Graph::me`、`Graph::profile_emails`），`catmail-core/src/oauth/addresses.rs`
-  （两处并行读，各给 20 秒；换 Graph 的 token 不计时，免得换掉的 refresh token 半路丢了，换 token 是
-  `OAuthGrant` 自己的事，换掉的 refresh token 当场换上；合成候选的纯函数）。只在添加账户的登录
-  （`oauth_sign_in`）里、换完 token 之后做；重新登录（`oauth_sign_in_again`）不找。已发送和发信存副本的找法
-  一样（`send::find_sent`），只取最近 50 封的 From（先按序号取 UID，再只取 From）。服务商找不找由
-  `OAuthSetup::graph` 一处决定。测试：它指到 testkit 的 `FakeGraph`。
+为了给出正确的发件地址，登录时从两个来源并行收集账户可用地址、汇总成候选列表：如果候选不止一个就让用户选择，只有一个则直接使用。两个来源都是尽力而为，任一来源失败只会导致候选减少，不会使登录失败。
+
+- **Microsoft Graph**：授权时额外申请 `https://graph.microsoft.com/User.Read` 权限，与收发信权限一起同意。
+  - 由于 Microsoft 换取 token 时一次只能指定单一服务的权限（混用会在换 token 时返回 `AADSTS70011`，已实测），因此流程分两步：先用授权码换取收发信的 access token 和 refresh token，再用这个 refresh token 单独换一个 Graph access token，读完地址后立即丢弃（之后的常规刷新不再请求 Graph）。若此次换取带来了新的 refresh token，则立即更新保存。
+  - 区分个人账户与工作/学校账户的依据是 id token 中的 `tid`：个人账户的租户 ID 固定为 `9188040d-6c67-4c5b-b112-36a304b66dad`。
+  - **个人账户**：v1.0 的 `/me` 接口只返回登录名，即使加 `$select` 也不返回其他地址（已实测）；只有 beta 接口 `/me/profile/emails` 会列出全部别名（包含第三方地址、自定义域名、用户创建的 `outlook.com` 地址及系统生成的 `outlook_<id>@outlook.com`），但不标记主地址（已实测）。由于 beta 接口可能变动，只作为补充来源。
+  - **工作 / 学校账户**：读取 v1.0 `/me` 的 `mail` 字段和 `proxyAddresses` 中的 `smtp:` 项，其中大写的 `SMTP:` 为主地址（待实测）。
+- **已发送文件夹**：拿到 token 后用 IMAP 登录一次，读取带 `\Sent` 标记的文件夹中最近 50 封信的 `From` 头（使用 `BODY.PEEK[HEADER.FIELDS (FROM)]`，不改变已读状态）。如果用户在 Outlook 网页版或客户端发过信，这里通常就是他实际使用的发件地址。这种方式无需额外权限且接口稳定；新账户此处为空。
+- **过滤**：个人账户只保留微软自家域名（`outlook.com`、`hotmail.*`、`live.*`、`msn.com` 等，按域名第一段识别）的地址，既防止用第三方地址经 Exchange 发信进垃圾邮件，也顺带滤除以前误用第三方地址发信而在"已发送"中留下的记录。工作账户若读到了 `proxyAddresses`，则只保留其中的地址；读不到时不作过滤。
+- **预选与兜底**：
+  - **多个候选时的预选顺序**：已发送里最近用过的地址 → 在候选列表中的登录名 → 主地址（若已知） → 第一个候选。界面同时提供"其他"选项供手动输入。
+  - **两个来源都找不到可用地址时**：如果登录名本身属于微软自家域名，就直接采用；否则让用户手动填写，并提示直接用非微软域名的登录名发信容易被收件方判为垃圾邮件。
+- **后续修改**：选定的地址只作为账户首个身份的初始地址，之后在身份设置中仍可随时修改。
+- **实现**：Graph 请求在 `catmail_proto::graph`（`Graph::me`、`Graph::profile_emails`）；候选收集在 `catmail-core/src/oauth/addresses.rs`。两个来源并行读取，各自限时 20 秒；其中换取 Graph token 本身不设独立超时，避免在 refresh token 已轮换的瞬间中断导致新 token 丢失（由 `OAuthGrant` 当场完成轮换更新）。地址收集仅在首次添加账户（`oauth_sign_in`）换完 token 后执行，重新登录（`oauth_sign_in_again`）不执行。已发送文件夹的查找复用发信存副本的逻辑（`send::find_sent`），先按序号取 UID 再只取 `From`。是否查询 Graph 由 `OAuthSetup::graph` 统一控制，测试时指向 testkit 的 `FakeGraph`。
 
 ## 凭据与存储
 
-- **`accounts.auth`**：新列 `TEXT NOT NULL DEFAULT 'password'`，取值 `password` | `microsoft` | `google`。
-  还没发布，直接改 `0001_init.sql`。Rust 侧 `catmail_types::AccountAuth { Password, OAuth(OAuthProvider) }`，
-  `Account` 加 `auth` 字段。
-- **keyring 里只存 refresh token**，在账户现有的 `secret_key` 下（`SecretStore` 是字符串 KV，不用改）。
-  access token 只在内存里，引擎每次启动多一次刷新。理由：
-  - 不用每小时写一次 keyring；
-  - Windows 凭据管理器单条上限 2560 字节，`keyring` 按 UTF-16 存，只剩约 1280 个字符，Microsoft 的 access
-    token 常常超过（个人账户实测 1420 个字符）。refresh token 短得多：Microsoft 个人账户实测 481 个字符，
-    Google 127 个字符（access token 253），一条放得下。工作 / 学校账户的还没量；真超了再分几条存（`<key>`、`<key>.1`……）。
-- **发件身份**：账户自带的那个身份 `secret_key` 为 NULL，本来就表示"用账户的登录"，对 OAuth 账户就是用账户
-  的 token，不用改。账户之后加的别的身份（如 Resend）照旧用自己的密码。
-- **`catmail_proto::Credentials`** 改成 `{ username, secret: Secret }`，
-  `enum Secret { Password(SecretString), Bearer(SecretString) }`。这是协议层"用什么登录"，与服务商无关。
-  `connection.rs` 里按（服务器、用户名、密码）合并身份登录的逻辑，换成按 `secret` 比较，语义不变。
+- **`accounts.auth`**：存储登录方式列 `TEXT NOT NULL DEFAULT 'password'`，取值为 `password` | `microsoft` | `google`。该列在 `0.1.0` 发布前已写入 `0001_init.sql`（`0.1.0` 发布后迁移文件只增不改）。Rust 侧对应 `catmail_types::AccountAuth { Password, OAuth(OAuthProvider) }`，`Account` 结构体新增 `auth` 字段。
+- **keyring 只存 refresh token**：继续存放在账户现有的 `secret_key` 下（`SecretStore` 为字符串 KV，无需修改）。access token 仅保存在内存中，引擎每次启动后做一次刷新。这样设计有两个原因：
+  - 避免每小时向系统密钥环写入一次；
+  - Windows 凭据管理器单条记录上限为 2560 字节，`keyring` 按 UTF-16 编码存储后最多只能存约 1280 个字符，而 Microsoft 的 access token 经常超出这一限制（个人账户实测 1420 个字符）。refresh token 短得多（Microsoft 个人账户实测 481 个字符，Google 127 个字符、access token 253 个字符），单条即可容纳。工作 / 学校账户的 token 长度尚待实测；如确实超限，再按 `<key>`、`<key>.1` 分段存储。
+- **发件身份**：账户自动创建的首个发件身份 `secret_key` 为 NULL，本就语义为"使用账户的登录凭据"，对 OAuth 账户即复用账户 token，无需改动。后续额外添加的发件身份（如 Resend）仍使用各自独立的密码。
+- **`catmail_proto::Credentials`**：改为 `{ username, secret: Secret }`，其中 `enum Secret { Password(SecretString), Bearer(SecretString) }`。这是协议层对登录凭据的抽象，不区分具体 OAuth 服务商。`connection.rs` 中合并共享同一 SMTP 登录的发件身份逻辑，从比较密码改为比较 `secret`，语义不变。
 
 ## 协议
 
@@ -224,60 +192,31 @@ XOAUTH2 的初始应答：`base64("user=" 用户名 "\x01auth=Bearer " token "\x
 - keyring 读写照旧放在 `blocking()` 里，HTTP 请求是 async 的；取凭据整个是 async 的（它现在已经是）。
 - 缓存在内存里，按账户；删除账户、重新授权时清掉。
 - 一个数据目录只有一个引擎（锁文件），不会有两个进程同时轮换同一个 refresh token。
-- token 端点的 HTTP 请求放在 `catmail-proto` 的模块 `oauth`，端点和参数由调用方传入（`Registration`），
-  各服务商的常量放在 core。现有的 `catmail_proto::http` 刻意只做 GET 远程图片，不混用。
-  - `Authorization`：一次登录。生成 `state` 和 PKCE 的 verifier（32 个随机字节），拼授权 URL（调用方的额外
-    参数排在标准参数后面）；`code_from` 从回调或粘回的地址里取 code，`state` 不对或没有 code 都是
-    `NotTheAnswer`，带 `error` 的是 `Declined`；`exchange` 换 token，`scope` 可选（Microsoft 要说明这个
-    token 给哪个服务）。
-  - `Loopback`：`127.0.0.1` 随机端口上的监听。同时读多个连接，浏览器预先开着却不发请求的连接 10 秒后
-    丢掉，不挡别的；不是答复的请求（favicon、旧标签页）回 400 接着等。不设总时限，调用方自己加，丢掉
-    future 就是取消。
-  - `TokenClient`：POST 表单，不跟随重定向，答复限 256 KiB。答复里有 OAuth `error` 的是 `Refused`，原样
-    带上；`needs_sign_in()` 认 `invalid_grant`、`interaction_required`、`login_required`、
-    `consent_required`。id token 只解载荷（`IdToken::claim`）。
+- **token 端点客户端**：HTTP 请求放在 `catmail-proto` 的 `oauth` 模块，端点与注册参数由调用方通过 `Registration` 传入，各服务商常量留在 `catmail-core`。现有的 `catmail_proto::http` 仅用于下载远程图片，不复用。模块包含三个部分：
+  - `Authorization`：管理一次登录。生成 `state` 与 32 字节随机 PKCE verifier，拼接授权 URL（调用方额外参数排在标准参数之后）；`code_from` 从本机回调或用户粘贴的地址中解析授权码，若 `state` 不匹配或缺少 `code` 则返回 `NotTheAnswer`，若带 `error` 则返回 `Declined`；`exchange` 用授权码换取 token，支持可选的 `scope` 参数（供 Microsoft 指定目标服务）。
+  - `Loopback`：监听 `127.0.0.1` 的随机端口，并发接收连接。如果浏览器预连接后超过 10 秒未发送请求，则主动关闭该连接以免阻塞其他连接；对无关请求（如 `favicon.ico` 或旧标签页请求）返回 HTTP 400 并继续等待。监听本身不设总超时，由调用方控制并在取消时直接丢弃 future。
+  - `TokenClient`：以表单 POST 请求 token 端点，不跟随重定向，响应限制在 256 KiB 以内。响应若包含 OAuth `error` 则返回 `Refused` 并保留原文，其中 `needs_sign_in()` 识别 `invalid_grant`、`interaction_required`、`login_required` 与 `consent_required`。id token 仅解码载荷读取声明（`IdToken::claim`）。
 
 ### 登录被拒与重新授权
 
-- **新错误 `Error::Reauthorize`，对应新的 `ErrorKind::Reauthorize`（`"reauthorize"`）**：用户必须重新登录
-  才能恢复。token 端点回 `invalid_grant` 或 `interaction_required` 时产生，keyring 里没有 token 时也是。
-  `invalid_grant` 的原因两家都很多：用户撤销了授权、改了密码（Google 对 Gmail 权限会吊销）、太久没用、
-  Google 测试状态下的 7 天期限、Microsoft 要 MFA 或条件访问，处理都一样。
-- 出现过一次之后，引擎在内存里记下这个账户要重新登录，之后直接返回 `Reauthorize`，不再请求 token 端点，
-  直到重新授权或引擎重启。
-- **IMAP / SMTP 拒绝了 Bearer 登录**：access token 来自缓存，就丢掉它、强制刷新、再登录一次；刚刷新过的
-  还被拒，才报 `SignInRejected`（`kind` 仍是 `auth`），带服务器原文（邮箱关了 IMAP、租户关了 SMTP AUTH、
-  Workspace 管理员禁了这个应用之类）。这样 token 提前失效不会被当成登录被拒、停 15 分钟（#29 的第 1 点）。
-  添加账户时用的是刚换来的 token，被拒直接是 `SignInRejected`。
-- `AuthFailed` 的文字写死了"检查用户名和密码"，只给密码账户；OAuth 账户的是 `SignInRejected`，说 IMAP 或
-  SMTP 可能被关了。
-- **重试节奏**：`watch.rs` 对 `Reauthorize` 和 `AuthFailed` 一样等到下一次完整同步，反正它在本地就失败、
-  不发请求；`search_slot.rs`、`body/prefetch.rs` 里对 `AuthFailed` 的特殊处理都加上 `Reauthorize`。
-- token 端点连不上、5xx（不论 body 里带不带 OAuth 错误码，如 `server_error`）、`temporarily_unavailable`：
-  `Network`，照常重试。`invalid_client`、`unauthorized_client`（注册出了问题）：`Internal`，带原文。
-- `ServerProblem` 加 `needs_sign_in()`，前端据此给出"重新登录"的动作；`login_rejected()` 对 `Reauthorize`
-  也成立，后台同步、搜索、预取都按登录被拒等着。CLI 的退出码仍是 1（Failed）。
-- `reauthorize` 之后（`Engine::signed_in_again`）清掉账户状态里登录被拒的记录，把发件箱里用账户登录的条目
-  提前到现在，再叫醒后台同步和发件箱：所有待存进已发送的（存走账户的 IMAP 登录），和没有自己密码的身份的
-  待发信；结果不明的照旧等用户。有自己 SMTP 密码的身份没有重新登录，它们的发送记录和推迟都不动。
-- 删除账户时拿着 token 缓存的锁删 keyring。写 refresh token（刷新时轮换的、重新登录换来的）时，锁交给写入
-  本身（`store_refresh` 把锁移进阻塞的写入，写完才还）：调用方不管被怎样丢掉，锁都等写完才放，删除不会
-  先删、再被写回来。
-- 刷新在自己的任务里跑，调用方在 token 端点答复前被丢掉，也不丢服务商换出来的 refresh token；新的 token
-  先放进缓存再写 keyring。删除不等 token 端点：还在请求时账户被删，请求就停。
+- **新错误 `Error::Reauthorize`（`ErrorKind::Reauthorize`，字符串 `"reauthorize"`）**：表示用户必须重新登录才能恢复。当 token 端点返回 `invalid_grant` / `interaction_required`，或 keyring 中找不到对应 token 时产生。导致 `invalid_grant` 的原因很多（用户撤销授权、修改密码导致 Google 吊销 Gmail 权限、长期未使用、Google 测试状态 7 天有效期、Microsoft 触发 MFA 或条件访问等），客户端统一按需重新登录处理。
+- **本地记忆与短路**：一旦触发过一次 `Reauthorize`，引擎就在内存中标记该账户需要重新登录。此后直接返回 `Reauthorize`，不再请求 token 端点，直到用户完成重新授权或引擎重启。
+- **IMAP / SMTP 拒绝 Bearer 登录**：若被拒的 access token 来自缓存，引擎会先丢弃缓存、强制刷新并重试一次登录；若刚刷新的 token 仍被拒，才返回 `SignInRejected`（`kind` 仍为 `auth`）并附带服务器原文（如邮箱关闭 IMAP、租户禁用 SMTP AUTH 或 Workspace 管理员禁用本应用）。这样即使 token 提前失效或被提前吊销，也能靠静默刷新恢复，不会直接误判为登录被拒而触发 15 分钟的后台同步退避。首次添加账户时使用的是刚换来的 token，被拒则直接报 `SignInRejected`。
+- **错误提示区分**：`AuthFailed` 文案固定提示检查用户名和密码，只用于密码账户；OAuth 账户使用 `SignInRejected`，提示 IMAP 或 SMTP 服务可能已被关闭。
+- **重试节奏**：`watch.rs` 对 `Reauthorize` 的退避与 `AuthFailed` 相同，等到下一次完整同步再尝试（该错误在本地即短路返回，不会发出网络请求）；`search_slot.rs` 和 `body/prefetch.rs` 对 `AuthFailed` 的暂停逻辑同样覆盖 `Reauthorize`。
+- **其他 token 端点错误**：无法连接、5xx（无论响应体是否含 `server_error` 等 OAuth 错误码）或 `temporarily_unavailable` 映射为 `Network` 并照常重试；`invalid_client` 或 `unauthorized_client`（应用注册配置有误）映射为 `Internal` 并附带原文。
+- **状态查询与 CLI 退出码**：`ServerProblem` 新增 `needs_sign_in()`，供前端展示"重新登录"操作；`login_rejected()` 对 `Reauthorize` 同样返回 `true`，后台同步、搜索与预取均据此暂停。CLI 下退出码仍为 1（Failed）。
+- **重新授权后的恢复**：`reauthorize` 成功后调用 `Engine::signed_in_again`，清除账户状态中的登录被拒标记，把发件箱中依赖账户登录的待发邮件提前到立即可发送（包括所有待存入已发送的条目，以及未设置独立 SMTP 密码的身份的待发信；`unknown` 状态仍等待用户处理），并唤醒后台同步与发件箱。拥有独立 SMTP 密码的发件身份未参与本次重新登录，其发送记录和退避时间保持不变。
+- **并发刷新与删除竞态**：
+  - 删除账户时，必须持有该账户 token 缓存的锁再删除 keyring 条目。
+  - 写入新 refresh token（刷新轮换或重新授权获得）时，锁的所有权直接移交给阻塞写线程内的存储操作（`store_refresh`），写完才释放锁。这样即使调用方被取消，删除操作也必须等写入彻底完成后才能拿到锁，不会出现刚删除又被写回的竞态。
+  - 刷新请求在独立的后台任务中执行，即使调用方在收到 token 端点答复前取消，新换得的 refresh token 也不会丢失，而是先写入内存缓存再写回 keyring。若在请求期间账户被删除，请求直接中止。
 
 ### 保存到已发送
 
-Exchange Online 会把经 SMTP AUTH 发出的信自己存进"已发送邮件"（个人账户实测会，存进带 `\Sent` 标记的
-`Sent`；365 待实测），Gmail 也会。这是服务商的事实，记在常量表里（`Provider::saves_sent`），添加 OAuth 账户时
-写进 `accounts.server_saves_sent`。`Identity::server_saves_sent` 的猜测是"`gmail_server` 或
-`server_saves_sent`，且身份经账户自己的登录、同一个域的 SMTP 发出"，不认具体服务商；Gmail 账户在连上之前
-就已知会存。用户的设置照旧优先。
+Exchange Online 和 Gmail 都会自动将经由自家 SMTP AUTH 发出的邮件存入"已发送邮件"（Outlook.com 个人账户实测会存入带 `\Sent` 标记的 `Sent`；Microsoft 365 待实测）。客户端将这一服务商特性记录在常量表（`Provider::saves_sent`）中，并在添加 OAuth 账户时写入 `accounts.server_saves_sent`。`Identity::server_saves_sent` 的自动判断条件为：账户是 `gmail_server` 或 `server_saves_sent` 为真，且该发件身份使用账户自身的登录凭据、经同域 SMTP 发信（无需枚举具体服务商；Gmail 账户在首次连上服务器前即可知晓）。用户手动设置仍然优先。
 
-Outlook.com 会换掉经 SMTP 发出的信的 Message-ID（换成 `<…@….prod.exchangelabs.com>`），收件人看到的和
-它存进已发送的是同一个新的（个人账户实测；365 待实测）。会话照样接得上：同步下来的副本和对方回信引用的
-是同一个。按 Message-ID 在 Sent 里找副本（见 sending.md）只在 cat-mail 自己 APPEND 时才做，这里跳过了；
-用户把它改成"不会存"时，cat-mail 存的那份带原来的 Message-ID，和服务器的那份是两份。
+Outlook.com 会替换经其 SMTP 发出的邮件的 Message-ID（改为 `<…@….prod.exchangelabs.com>`），收件人收到的邮件与服务器自动存入已发送的副本使用同一个新 Message-ID（个人账户实测；365 待实测），因此回复引用和会话关联不会断开。按 Message-ID 在 Sent 中查重（见 [sending.md](sending.md#保存到-sent)）仅在 catmail 自己执行 APPEND 时触发，此处自动跳过；如果用户手动将该设置改写为"不会自动存"，catmail 额外 APPEND 的副本将保留原 Message-ID，服务器上会出现两份。
 
 ## 门面 API
 
@@ -336,8 +275,7 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 
 ### GUI
 
-登录页（`crates/catmail-gui/src/windows/login.rs`，没有账户时代替主窗口，也从 Settings › Accounts 的
-"Add account" 打开）分两步：先选登录方式，再登录。
+登录页整体布局、居中规则、返回按钮、密码表单及常规错误处理见 [GUI / 登录页](gui.md#登录页)；OAuth 特有的交互如下：
 
 ```
  (←)                                  ← 只在能返回时有
@@ -347,63 +285,25 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
      (   ⚿  Sign in with password    )
 ```
 
-- **居中，没有 Cancel / Back 按钮**：内容在窗口里水平、垂直居中（太高时滚动），没有标题，说明、错误和主按钮居中，
-  表单的字段仍左对齐；密码表单的 Sign in 和字段一样宽。按钮是胶囊形，和表单按钮一样，图标和文字一起居中；密码按钮是钥匙图标。两家的标志保持
-  彩色：Google 的规范明确不许用单色的 "G"，Microsoft 的规范不许改动标志。退出方式是左上角的返回图标（macOS 上
-  在红绿灯后面）：后面几步回到上一步；第一步从设置打开时回到邮箱，没有账户时不显示（窗口有系统的关闭按钮）。
-
-- **第一步是三个一样宽的按钮，竖排**：Google、Microsoft、密码。不配置 client id 的服务商不显示
-  （`oauth_providers`）；两家都没有时跳过这一步，直接是密码表单，和现在一样。
-- 用词跟现有的提交按钮 "Sign in" 一致，也是两家品牌规范里的写法。Google 和 Microsoft 的按钮带各自的标志，
-  按它们的品牌规范画（Google 的受限权限审核也会看）。
-- **点 Google / Microsoft**：`oauth_sign_in` 后用 nsh 的 `open_url` 打开浏览器，按钮换成等待状态：转圈、一句
-  "在浏览器里登录"和 "Open the page again"（标签页关错了时再打开同一个地址）。左上角的返回回到三个按钮，
-  同时取消等待的任务，丢掉 `SignIn`，监听随之停掉；离开登录页也一样。回来后带 `Verify::Login` 添加账户（转圈，
-  "Signing in to the mail servers…"），显示名取 id token 的 `name`。失败（浏览器打不开、服务商拒绝、登录检查
-  不过）都回到三个按钮，原因显示在按钮上方，按钮照旧可点。添加账户这一步不能取消，和密码表单一样。
-- **发件地址**：`addresses()` 不止一个时，回来后先多一步，单选列出它们（预选第一个）加"Another address"和输入框
-  （在输入框里打字就选中它），Continue 后再添加账户；只有一个就跳过这步；一个都没有就只有输入框，并说明原因。
-  另填的地址要带 `@`，否则提示。返回回到三个按钮，丢掉换来的 grant。
-- **点 "Sign in with password"**：换成现有的 IMAP / SMTP 表单，不改它的字段；返回回到第一步，提交时不可按。
-- 页面状态在 `catmail_frontend::login::SignInPage`（`Step`：选择、浏览器、选地址、添加中、密码表单），GUI 只画
-  当前一步，并跑它要的请求；grant 和正在跑的任务留在 GUI（grant 不出 core、不能克隆）。任务跑在登录页的 owner
-  下：离开登录页就停（core 不再等浏览器），而一步里的按钮会随它切换的那一步一起消失，不能当 owner。重新登录的
-  对话框同理，任务属于对话框，关掉就停。
-- 另加一个发件身份的表单（"another sending address"）不变，只有密码。
-- 侧栏底部的连接说明是"Sign in to … again"时，旁边多一个 "Sign in again" 按钮：
-  `catmail_frontend::mailbox::connection_note` 交回说明和用户能做的事（`Remedy`：重新登录这个账户，或重新输入
-  谁的密码，见 [GUI / 登录页](gui.md#登录页)），两者出自同一次选择。同步或发信
-  （账户自己的地址经它的登录发信）哪一边先发现登录失效（`needs_sign_in()`）都算：IMAP 的连接还开着时，先撞上的
-  可能是发信。它打开一个对话框，立即
-  `oauth_sign_in_again` 并打开浏览器，等待状态同上，回来后调 `reauthorize`，关掉对话框；失败时说明原因，
-  "Sign in" 再试一次，Cancel 停止等待。没有选地址那一步。
-- 设置里账户地址下面一行，密码账户是 IMAP 服务器，OAuth 账户是 "Signed in with Google / Microsoft"；删除
-  账户的确认说删掉的是"sign-in"而不是"password"。本来就没有密码和服务器的编辑项。
-- 按钮上的两家标志在 `crates/catmail-gui/assets/brands/`，按两家的品牌规范原样画（自带颜色，不随主题）。
-- 打开浏览器用 nsh 的 `open_url`（读信区打开链接已经在用）；Flatpak 下它走 portal（待确认），回调监听只要
-  已有的 `--share=network`。
+- **方式选择与品牌规范**：第一步竖排三个等宽胶囊按钮（Google、Microsoft、密码）。未配置 client id 的服务商不显示（由 `oauth_providers` 控制）；两家都未配置时直接显示密码表单。两家标志资源在 `crates/catmail-gui/assets/brands/`，保持原色、不随应用主题变色：Google 规范禁止单色 "G"，Microsoft 规范禁止改动标志，提交按钮文案统一为 "Sign in"（也是 Google 受限权限审核项）。
+- **浏览器授权等待**：点击 Google 或 Microsoft 后调用 `oauth_sign_in`，再通过 nsh 的 `open_url` 打开系统浏览器（Flatpak 下走 portal，待真机确认；本机回调监听复用已有的 `--share=network` 权限）。按钮区域切换为等待态（转圈、提示及 "Open the page again" 重开按钮）。点击返回或离开登录页会取消等待任务并丢弃 `SignIn`，从而停止本机监听。拿到 `OAuthGrant` 后直接以 `Verify::Login` 添加账户（此步不可取消），显示名取自 id token 的 `name`；若失败则退回三按钮页并在上方显示原因。
+- **Microsoft 发件地址选择**：`addresses()` 返回多个候选时插入选地址一步（单选列表默认预选第一项，附带 "Another address" 输入框）；只有一个候选时跳过此步；无可用候选时仅展示输入框并说明原因。输入地址须包含 `@`。点击返回会丢弃已换得的 `OAuthGrant`。
+- **状态与任务归属**：步骤状态保存在 `catmail_frontend::login::SignInPage`（`Step`：选择、浏览器、选地址、添加中、密码表单），GUI 负责渲染和发请求。由于 `OAuthGrant` 不出 core 且不可克隆，grant 与异步任务都留在页面或对话框的 owner 作用域下：离开页面或关闭重登对话框即终止等待任务（不能挂在会随步骤切换销毁的按钮上）。
+- **重新登录（Sign in again）**：同步或发信任一侧先遇到 `needs_sign_in()` 时，侧栏底部的 `catmail_frontend::mailbox::connection_note` 返回 `Remedy` 并显示 "Sign in again" 按钮。点击后弹出对话框并立即调用 `oauth_sign_in_again` 打开浏览器，成功后调用 `reauthorize` 并关窗，不经选地址步骤；失败则留在对话框内报错供重试或 Cancel。
+- **设置与身份**：Settings › Accounts 中，OAuth 账户副标题显示 "Signed in with Google / Microsoft"（不提供服务器与密码编辑），删除确认文案提示删除的是 "sign-in" 而非 "password"。额外添加的发件身份（"another sending address"）仍只支持密码。
 
 ### CLI
 
-- `catmail account add --oauth microsoft|google [--email <地址>] [--no-verify]`：在 stderr 打印授权 URL，试着用
-  系统命令打开浏览器（macOS `open`、Windows `explorer`、其他 `xdg-open`，不加依赖；不用 `cmd /c start`，它会把
-  URL 里的 `&` 当成自己的），然后等回调或粘回的地址。和 `--password-stdin`、服务器参数、`--name` 互斥（clap
-  当场报错）。`--email` 同时当 `login_hint`（别名也能登录）。
-- 标准输入一行行地由单独的线程读进通道：等 `finish` 的同时，读到的行交给 `paste`，空行跳过，`paste` 不收的
-  （不是回调地址）提示后接着读；回调先到就不再读，后面选地址时接着从同一个通道读。标准输入读完（如
-  `</dev/null`）就只等回调。
-- 没给 `--email` 且候选地址不止一个时，标准输入是终端就在 stderr 列出来，输入序号、直接回车（第一个）或另一个
-  地址；不是终端时取预选的，并在 stderr 提示可以用 `--email` 指定。一个候选都没有：终端里要用户输入，否则报错
-  让用 `--email`。
-- `catmail account reauth <账户>`，同样的流程（`oauth_sign_in_again`，不选地址），成功后 `--json` 下不输出。
-  错误的 `kind` 是 `reauthorize` 时提示这条命令：`sync` 的账户错误、`watch` 的同步状态、发信卡在发件箱、
-  其他命令的错误（不知道账户时写 `<account>`），都用 `output::reauth_hint`。
-- `--json` 的账户输出加回 `auth` 字段（`"password"` | `"microsoft"` | `"google"`），现在它有信息量了；只加字段，
-  结构版本不变。`account list` 的表格多一列 AUTH。错误的 `kind` 多一个 `"reauthorize"`。
+基础选项与登录错误提示约定见 [CLI / 添加账户与发件身份](cli.md#添加账户与发件身份) 及[登录出错时的提示](cli.md#登录出错时的提示)；OAuth 特有行为如下：
+
+- **添加账户**：`catmail account add --oauth microsoft|google [--email <地址>] [--no-verify]` 与 `--password-stdin`、服务器参数及 `--name` 互斥（由 clap 拦截）。`--email` 同时用作 `login_hint`（支持别名登录）。命令向 stderr 打印授权 URL 并尝试调用系统命令打开浏览器（macOS 用 `open`、Windows 用 `explorer`、其他平台用 `xdg-open`，不用会把 `&` 截断的 `cmd /c start`）。
+- **无浏览器与地址粘贴**：独立线程从 stdin 逐行读取并送入通道，与 `finish` 并发：空行跳过，收到合法回调地址则交给 `paste`，格式不对则提示继续等待；浏览器回调先到则停止读取回调，后续若需选地址继续复用该通道；stdin 提前结束（如 `</dev/null`）则只等回调。
+- **选地址交互**：未传 `--email` 且候选地址不止一个时，若 stdin 是终端就在 stderr 列出选项（支持输入序号、回车选第一项或手动输入地址）；非终端直接取预选地址并提示可用 `--email` 指定。一个候选都没有时，终端下要求用户输入，否则报错并要求传 `--email`。
+- **重新登录与输出格式**：`catmail account reauth <账户>` 复用同样流程（`oauth_sign_in_again`，不选地址），`--json` 下成功时不输出内容；当错误 `kind` 为 `reauthorize` 时，`output::reauth_hint` 在各命令错误中提示运行此命令。`--json` 账户对象补充 `auth` 字段（`"password"` | `"microsoft"` | `"google"`，只增字段、不改结构版本），`account list` 新增 `AUTH` 列，错误 `kind` 新增 `"reauthorize"`。
 
 ### MCP
 
-工具不变。错误的 `kind` 多一个 `"reauthorize"`，文字说明要在应用或 CLI 里重新登录，agent 自己解决不了。
+工具集不变。错误 `kind` 新增 `"reauthorize"`，并提示必须在应用或 CLI 中完成重新登录，agent 无法自行处理。
 
 ## 测试
 
@@ -429,10 +329,12 @@ impl MailClient { pub fn oauth_providers(&self) -> Vec<OAuthProvider>; }
 
 ## 发布
 
-- **Microsoft**：Entra 的发布者验证，不然很多 Microsoft 365 租户要管理员同意（见[应用注册 / Microsoft](#microsoft)）。
-- **Google**：受限权限审核（首页和隐私政策、用途说明、演示视频，含 MCP；年度安全评估按要做准备，见
-  [应用注册 / Google](#google)）。通过前发布的包里 Google 登录只对测试用户有效，refresh token 7 天失效。
-- 发布前用真实的 Outlook.com、Microsoft 365、Gmail、Workspace 账户各走一遍：添加、同步、发信、重新登录。
+项目已发布 `0.1.0` 并在持续迭代。目前已验证项与仍待完成的发布审核项如下：
+
+- **已实测**：Outlook.com 个人账户和 Gmail 个人账户的授权、IMAP / SMTP XOAUTH2、token 刷新、发信与拒收处理均已实测通过；CLI 添加、同步与重新登录也在 Outlook.com 上验证过。
+- **待实测账户与环境**：Microsoft 365 工作 / 学校账户、Google Workspace 账户的完整流程（添加、同步、发信、重新登录），以及 Windows 凭据管理器实存与 Flatpak 下 `open_url` 行为。
+- **Microsoft**：完成 Entra 发布者验证，避免多数 Microsoft 365 租户要求管理员同意（见[应用注册 / Microsoft](#microsoft)）。
+- **Google**：完成受限权限审核（含首页与隐私政策、用途说明、含 MCP 的演示视频，并按年度安全评估要求准备；见[应用注册 / Google](#google)）。审核通过前，已发布安装包里的 Google 登录仅对测试用户有效，且 refresh token 7 天后失效。
 
 ## 待定
 

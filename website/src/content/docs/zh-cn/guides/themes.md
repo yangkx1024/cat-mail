@@ -16,10 +16,10 @@ catmail 可以直接用终端的配色方案。每个主题都由背景色、前
 1. 在 **设置 › 外观** 里点 **导入主题**，选择文件。
 2. catmail 会显示这个主题；文件里有多个主题时逐个列出。点 **导入**。
 
-只导入一个主题时，它会立即用在相应的浅色或深色外观上。导入的主题在列表里标着 **已导入**。
+导入单个主题时，catmail 会立即将它应用到对应的浅色或深色模式。导入的主题在列表里标为 **已导入**。
 
 catmail 能读取 Alacritty（`.toml`）、kitty（`.conf`）、Ghostty、WezTerm（`.toml`）、Windows Terminal（`.json`）、iTerm2（`.itermcolors`）、foot（`.ini`）、Xresources、base16 和 base24（`.yaml`）的配色方案，以及 GPUI Kit 的主题（`.json`）。它按文件内容识别格式，与文件名无关。
 
 ## 主题文件夹
 
-导入的主题以文件形式保存在 catmail [配置目录](/zh-cn/guides/data-locations/)下的 `themes` 文件夹里，**打开主题文件夹** 可以直接打开它。你可以在里面手动修改或删除主题，catmail 启动时会读取这个文件夹。
+导入的主题以文件形式保存在 catmail [配置目录](/zh-cn/guides/data-locations/)下的 `themes` 文件夹里，点击 **打开主题文件夹** 可以直接打开它。你可以在里面手动修改或删除主题，catmail 启动时会读取这个文件夹。

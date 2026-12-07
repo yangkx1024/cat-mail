@@ -1,9 +1,11 @@
-//! How message metadata reads, the same in every frontend: sizes, dates, names, subjects.
-//! Frontends escape or style the text themselves.
+//! Shared formatting for message metadata (sizes, dates, names, and subjects) across
+//! frontends.
+//!
+//! Callers escape or style the returned text.
 
 use catmail_types::Address;
 
-/// `512 B`, `1.5 KB`, `12.3 MB` (powers of 1024).
+/// Formats a byte count using powers of 1024 (for example, `512 B`, `1.5 KB`, `12.3 MB`).
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
@@ -18,12 +20,14 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// The full date in the local time zone, `2026-10-19 14:05`; empty for none.
+/// Formats a Unix timestamp as a local date (`2026-10-19 14:05`), or returns an empty
+/// string if `timestamp` is `None` or invalid.
 pub fn date(timestamp: Option<i64>) -> String {
     local_date(timestamp).unwrap_or_default()
 }
 
-/// [`date`], `None` for none.
+/// Formats a Unix timestamp as a local date (`2026-10-19 14:05`), returning `None` when
+/// `timestamp` is `None` or invalid.
 pub(crate) fn local_date(timestamp: Option<i64>) -> Option<String> {
     let timestamp = jiff::Timestamp::from_second(timestamp?).ok()?;
     Some(
@@ -34,17 +38,17 @@ pub(crate) fn local_date(timestamp: Option<i64>) -> Option<String> {
     )
 }
 
-/// The address's name, or the address where there is none.
+/// Returns the address's display name, or its email address when no display name is set.
 pub fn name(address: &Address) -> &str {
     address.name.as_deref().unwrap_or(&address.email)
 }
 
-/// The names alone (addresses where there is no name), comma separated: `Bob, Carol`.
+/// Joins the display names (falling back to email addresses) with `, `, such as `Bob, Carol`.
 pub fn names<'a>(list: impl IntoIterator<Item = &'a Address>) -> String {
     list.into_iter().map(name).collect::<Vec<_>>().join(", ")
 }
 
-/// `Name <a@example.com>` for each address, comma separated.
+/// Formats each address as `Name <a@example.com>` and joins them with `, `.
 pub fn addresses(list: &[Address]) -> String {
     list.iter()
         .map(Address::to_string)
@@ -52,12 +56,12 @@ pub fn addresses(list: &[Address]) -> String {
         .join(", ")
 }
 
-/// The sender as a list shows it: the first name, or its address.
+/// Returns the first sender's display name (or email address) for message list rows.
 pub fn sender(from: &[Address]) -> &str {
     from.first().map(name).unwrap_or_default()
 }
 
-/// The subject, or a placeholder for none (or only spaces).
+/// Returns the trimmed subject, or `(no subject)` when missing or blank.
 pub fn subject(subject: Option<&str>) -> &str {
     match subject.map(str::trim) {
         Some(subject) if !subject.is_empty() => subject,

@@ -1,6 +1,5 @@
-//! What the unit tests of the client and the engine behind it share: clients on a
-//! temporary data directory, and accounts and drafts to work on. A keyring that holds up
-//! writes on cue is `test_support`'s `TestSecrets`.
+//! Shared fixtures for client and engine unit tests: temporary clients, accounts, and
+//! drafts. For a secret store that pauses writes on demand, use `test_support::TestSecrets`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use catmail_types::{
 use crate::test_support::client_builder;
 use crate::{MailClient, SecretStore, Verify};
 
-/// A client on `dir`, on the test's runtime.
+/// Opens a [`MailClient`] on `dir` using the current Tokio runtime.
 pub(crate) fn open_client(dir: &Path, secrets: Arc<dyn SecretStore>) -> MailClient {
     client_builder(dir, secrets).open().unwrap()
 }

@@ -1,10 +1,8 @@
-//! New mail's notifications on Linux: GLib's (`GNotification`), sent through the
-//! application on GTK's thread. Without a sandbox GLib speaks
-//! `org.freedesktop.Notifications`, and a press comes back as the app's `open-mail`
-//! action, with the host's activation token for the window. In a Flatpak GLib uses the
-//! notification portal, and on GNOME GNOME Shell's own interface: there the press
-//! activates the action through the app id's D-Bus name, which the shell owns for that
-//! (`own_app_id`).
+//! Linux new-mail notifications via `GNotification` on GTK's main thread.
+//!
+//! Unsandboxed sessions talk to `org.freedesktop.Notifications`; Flatpak uses the
+//! notification portal; GNOME uses `org.gtk.Notifications` via the session bus app ID
+//! claimed by `own_app_id`. Clicking a notification triggers the app's `open-mail` action.
 
 use std::cell::RefCell;
 
@@ -12,31 +10,30 @@ use catmail_frontend::new_mail::Notice;
 use nsh_core::prelude::run_on_main_thread;
 use nsh_platform_linux::gtk4::{gio, glib, prelude::*};
 
-/// The action a notification's press runs, with its tag.
+/// `GAction` name invoked with a notification's tag when clicked.
 const OPEN: &str = "open-mail";
 
-/// How long the bus and the notification server get to answer.
+/// D-Bus call timeout in milliseconds when probing notification server capabilities.
 const TIMEOUT_MS: i32 = 5000;
 
-/// Whether a notification's body reaches a server that reads it as markup, once known.
+/// Cached markup support for the active Linux notification backend.
 enum Markup {
     Unknown,
-    /// Being found out; the notices shown meanwhile, in order.
+    /// Probe in flight; queues notices submitted while waiting so order is preserved.
     Asking(Vec<Notice<String>>),
     Known(bool),
 }
 
 thread_local! {
-    /// GTK's thread.
     static MARKUP: RefCell<Markup> = const { RefCell::new(Markup::Unknown) };
 }
 
-/// Hears the notifications' presses: whether there are notifications. From the app's root.
+/// Registers the `open-mail` action on GTK's thread and reports whether notifications are
+/// available. Called from the app root.
 pub async fn listen() -> bool {
     run_on_main_thread(hear_presses).await.unwrap_or(false)
 }
 
-/// On GTK's thread.
 fn hear_presses() -> bool {
     let Some(app) = gio::Application::default() else {
         return false;
@@ -51,13 +48,12 @@ fn hear_presses() -> bool {
     true
 }
 
-/// Notifies, in place of the notification with the notice's tag if it still shows. From
-/// the app's root.
+/// Posts `notice` on GTK's thread, replacing any visible notification with the same tag.
+/// Called from the app root.
 pub fn show(notice: Notice<String>) {
     drop(run_on_main_thread(move || send(&notice)));
 }
 
-/// On GTK's thread.
 fn send(notice: &Notice<String>) {
     let known = MARKUP.with_borrow_mut(|state| match state {
         Markup::Known(markup) => Some(*markup),
@@ -67,8 +63,7 @@ fn send(notice: &Notice<String>) {
         }
         Markup::Unknown => {
             *state = Markup::Asking(vec![notice.clone()]);
-            // Queued: runs on GLib's loop, which D-Bus answers on, after this borrow
-            // ends.
+            // Spawn on GLib's loop rather than polling inside the `MARKUP` borrow.
             glib::spawn_future_local(post_waiting());
             None
         }
@@ -78,7 +73,7 @@ fn send(notice: &Notice<String>) {
     }
 }
 
-/// Finds out whether the body is read as markup, then posts the notices shown meanwhile.
+/// Probes whether the notification server parses markup, then flushes queued notices.
 async fn post_waiting() {
     let markup = reads_markup().await;
     let Markup::Asking(waiting) = MARKUP.replace(Markup::Known(markup)) else {
@@ -94,8 +89,7 @@ fn post(notice: &Notice<String>, markup: bool) {
         return;
     };
     let notification = gio::Notification::new(&notice.title);
-    // A server that reads markup would make a subject's `<b>` bold and its `<a href>` a
-    // link, and choke on a bare `&`.
+    // Escape markup-capable servers so raw HTML tags or `&` in subjects do not corrupt rendering.
     if markup {
         notification.set_body(Some(&glib::markup_escape_text(&notice.body)));
     } else {
@@ -106,21 +100,16 @@ fn post(notice: &Notice<String>, markup: bool) {
         &format!("app.{OPEN}"),
         Some(&notice.tag.to_variant()),
     );
-    // By its tag: one for several messages replaces the one before.
+    // Reusing `notice.tag` replaces any existing summary notification for the same scope.
     app.send_notification(Some(&notice.tag), &notification);
 }
 
-/// Whether the body GLib sends goes to a server that reads it as markup. GLib picks its
-/// way once, at the first notification, in this order: the portal in a sandbox, whose
-/// `body` is plain text; GNOME Shell's `org.gtk.Notifications` when someone owns it, which
-/// shows the body as it is; else `org.freedesktop.Notifications`, which gets the body
-/// unchanged and reads markup when it has the `body-markup` capability. Asked just before
-/// the first notification, as GLib does.
+/// Probes whether GLib's selected notification backend interprets body markup.
 ///
-/// `GNOTIFICATION_BACKEND` names the way GLib tries first, kept when it works
-/// (`_g_io_module_get_default_type`). `freedesktop` always does, so it skips the other two.
-/// `portal` and `gtk` change nothing here: both show the body as it is, and when theirs
-/// doesn't work GLib goes on in its usual order.
+/// Mirrors GLib's backend selection order (`_g_io_module_get_default_type`):
+/// 1. Sandbox portal (plain text), unless `GNOTIFICATION_BACKEND=freedesktop` overrides it.
+/// 2. GNOME Shell's `org.gtk.Notifications` if owned on D-Bus (plain text).
+/// 3. `org.freedesktop.Notifications` (markup when `body-markup` capability is present).
 async fn reads_markup() -> bool {
     let freedesktop =
         std::env::var_os("GNOTIFICATION_BACKEND").is_some_and(|name| name == "freedesktop");
@@ -131,7 +120,7 @@ async fn reads_markup() -> bool {
         return false;
     };
     if !freedesktop {
-        // GLib takes a failed question for no owner too.
+        // Treat D-Bus query errors as "unowned", matching GLib's fallback.
         let gtk_server = call::<(bool,)>(
             &bus,
             "org.freedesktop.DBus",
@@ -152,12 +141,11 @@ async fn reads_markup() -> bool {
         None,
     )
     .await;
-    // Most servers read markup: escaped is the safe guess.
+    // Default to escaping if capabilities cannot be queried, because most servers parse markup.
     capabilities.is_none_or(|(capabilities,)| capabilities.iter().any(|c| c == "body-markup"))
 }
 
-/// `method` of the interface `name` at `path`, on the bus `name`; its reply, if it came
-/// in time and as `T`.
+/// Calls D-Bus `method` on `name` at `path`, returning `None` on timeout or type mismatch.
 async fn call<T: glib::variant::FromVariant>(
     bus: &gio::DBusConnection,
     name: &str,
@@ -180,8 +168,7 @@ async fn call<T: glib::variant::FromVariant>(
     .get()
 }
 
-/// GLib's test for the portal (`glib_should_use_portal`), without its Snap branch, as
-/// catmail ships no Snap: the Flatpak sandbox, or `GIO_USE_PORTALS=1`.
+/// Mirrors GLib's `glib_should_use_portal` check (excluding Snap, which catmail does not ship).
 fn uses_portal() -> bool {
     catmail_frontend::in_flatpak()
         || std::env::var("GIO_USE_PORTALS").is_ok_and(|v| v.starts_with('1'))
@@ -204,14 +191,14 @@ mod tests {
     const BODY: &str = "Q&A <draft> & <b>hi</b>";
     const ESCAPED: &str = "Q&amp;A &lt;draft&gt; &amp; &lt;b&gt;hi&lt;/b&gt;";
 
-    /// The test each scenario runs, as libtest names it: its path without the crate's name.
+    /// Returns the libtest filter path (module path minus crate prefix) for subprocess runs.
     fn child() -> String {
         let (_, tests) = module_path!().split_once("::").unwrap();
         format!("{tests}::sends_escaped_or_plain_body")
     }
 
-    /// Each GLib notification backend is chosen once per process on the session bus, so
-    /// each scenario runs on a bus of its own.
+    /// Spawns each scenario on a dedicated `dbus-run-session` bus because GLib caches its
+    /// notification backend selection once per process.
     #[test]
     fn body_escaping_follows_glib_backend() {
         let cases: &[(&str, &[(&str, &str)])] = &[

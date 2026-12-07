@@ -1,12 +1,14 @@
-//! Opening the app when the user logs in ("Open at login"), and telling whether this
-//! launch was that one. On macOS it is a login item (`SMAppService.mainApp`, macOS 13);
-//! on Linux an XDG autostart entry, which the Background portal writes for the Flatpak;
-//! on Windows a `Run` value in the registry. The system owns it: the user can also turn
-//! it off in System Settings › General › Login Items, the desktop's autostart settings,
-//! or Settings › Apps › Startup, so it is read from there each time rather than kept in
-//! the settings file (where it can't be read, in the Flatpak, the portal's last answer is
-//! kept in the app's configuration folder, which the caller passes). See
-//! docs/architecture/background.md.
+//! Launch-at-login ("Open at login") integration and startup detection.
+//!
+//! Each platform stores and manages the login item in its native system location:
+//! - macOS: `SMAppService.mainApp` login item (macOS 13+).
+//! - Linux: XDG autostart desktop entry, or the Background portal inside Flatpak.
+//! - Windows: `Run` registry value under `HKCU`.
+//!
+//! Because users can disable launch at login in system settings, state is queried from the
+//! system instead of the settings file. Flatpak stores the last portal result in the app's
+//! configuration folder because the sandbox cannot read the host autostart directory. See
+//! `docs/architecture/background.md`.
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -66,61 +68,57 @@ mod platform {
 pub enum State {
     On,
     Off,
-    /// Asked for, but turned off in System Settings (Settings or Task Manager on Windows): it
-    /// opens at login once allowed there.
+    /// The user disabled the login item in system settings (Settings or Task Manager on Windows);
+    /// it resumes at login once re-enabled there.
     NeedsApproval,
 }
 
-/// Why the system wouldn't change it, in its own words.
+/// Error message returned by the operating system when changing the login item fails.
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub struct Error(String);
 
-// Each takes `config`, the app's configuration folder (the settings file's): what opening
-// at login must remember itself goes there. Only the Flatpak needs one.
+// Callers pass `config`, the application configuration directory; only the Flatpak portal
+// backend uses it to persist its last response.
 
-/// Whether the app can open at login here: on macOS 13 and later, from its bundle (a
-/// binary run on its own, as by `cargo run`, has no login item); on Linux with a
-/// configuration folder (in the Flatpak, `config`); on Windows always.
+/// Reports whether launch at login is supported on this platform: macOS 13+ app bundles,
+/// Linux with a configuration directory under Flatpak, and Windows.
 pub fn available(config: Option<&Path>) -> bool {
     platform::available(config)
 }
 
-/// Whether the app opens at login now; `Off` where it can't. Waits for a change under
-/// way.
+/// Returns the current launch-at-login state, or `Off` when unsupported. Waits for any
+/// in-flight update to finish.
 pub fn state(config: Option<&Path>) -> State {
     one_at_a_time(|| platform::state(config))
 }
 
-/// Turns opening at login on or off: what it is afterwards, and whether the system
-/// did as asked. One that [`State::NeedsApproval`] opens the system's list of login
-/// items (startup apps on Windows), where it is allowed. A blocking call to the system, which may also tell the
-/// user it added a login item.
+/// Enables or disables launch at login, returning the resulting state and any system error.
+/// When [`State::NeedsApproval`] is returned, this opens system login-item settings (Startup Apps
+/// on Windows). This call blocks and may trigger a system notification.
 pub fn set(config: Option<&Path>, on: bool) -> (State, Result<(), Error>) {
     one_at_a_time(|| platform::set(config, on))
 }
 
-/// Takes the login item away with what the system keeps of it, as the Windows app is
-/// uninstalled: the `Run` value and the mark Settings or Task Manager left beside it.
-/// Turning it off ([`set`]) keeps that mark, so that the user's "off" there stays theirs.
+/// Removes both the Windows `Run` entry and its `StartupApproved` marker during uninstallation.
+/// Disabling via [`set`] keeps the approval marker so user preferences in Settings persist.
 #[cfg(windows)]
 pub(crate) fn forget() -> Result<(), Error> {
     one_at_a_time(platform::forget)
 }
 
-/// Runs `f` while no other change or reading of the login item runs. A change runs on a
-/// thread of its own, which outlives the page that asked for it: one asked for from the
-/// page opened again could otherwise run at the same time and finish first, an
-/// unregister before the register it should follow.
+/// Serializes login-item reads and writes across calls.
+/// Updates run on detached threads that may outlive the settings page, so serializing prevents
+/// a newer disable call from finishing before an older enable call.
 fn one_at_a_time<R>(f: impl FnOnce() -> R) -> R {
     static SYSTEM: Mutex<()> = Mutex::new(());
     let _turn = SYSTEM.lock().unwrap_or_else(PoisonError::into_inner);
     f()
 }
 
-/// Whether this launch was the login's. On macOS, asked once the app has finished
-/// launching (`applicationDidFinishLaunching:`), while its launch's Apple Event is the
-/// current one. Never on Linux and Windows, where the login's launch says `--background`.
+/// Reports whether the system started this process at login.
+/// On macOS, call this after `applicationDidFinishLaunching:` while the launch Apple Event is
+/// current. Linux and Windows pass `--background` instead, so this returns `false` there.
 pub fn launched_at_login() -> bool {
     platform::launched_at_login()
 }

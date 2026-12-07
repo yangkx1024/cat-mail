@@ -8,7 +8,7 @@
 	"cm.nav.guides": "使用指南",
 	"cm.nav.privacy": "隐私政策",
 	"cm.hero.highlights": "核心特性",
-	"cm.footer.tagline": "轻快、顺手的跨平台邮箱，邮件只留在你的设备上。",
+	"cm.footer.tagline": "轻快、顺手的跨平台邮件客户端，邮件只留在你的设备上。",
 	"cm.footer.license": "以 Apache 2.0 或 MIT 许可开源。",
 	"cm.footer.get": "获取",
 	"cm.footer.guides": "文档",
@@ -19,6 +19,6 @@
 	"cm.footer.dataLocations": "数据存放位置",
 	"cm.footer.privacy": "隐私政策",
 	"cm.footer.terms": "使用条款",
-	"cm.footer.releases": "Releases",
+	"cm.footer.releases": "GitHub Releases",
 	"cm.preview.alt": "catmail 桌面端主窗口截图：左侧账户与标签栏、中间邮件列表、右侧邮件正文与附件"
 }

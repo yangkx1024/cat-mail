@@ -3,7 +3,7 @@
 [← 架构](../architecture.md)
 
 协议行为先对进程内的假服务器测试（三个平台都跑），再对真实的 Dovecot 与 mailpit 测试（Linux CI 的
-测试 job 里与其余测试一起跑）。运行方式见 [README / 构建](../../README.md#构建)。
+测试 job 里与其余测试一起跑）。运行方式见 [README / 构建](../../README.zh-CN.md#构建)。
 
 ## 假服务器（`catmail-testkit`）
 
@@ -67,17 +67,14 @@
 （`CATMAIL_TEST_AGE`）：加密的备份和它互相解一遍（`tests/lifecycle/backup.rs`，见[备份与恢复](backup.md#测试)），
 同样是没有就跳过、`CATMAIL_TESTENV_REQUIRED=1` 时失败。
 
-- **IMAP**（`crates/catmail-core/tests/dovecot/imap.rs`）：预置 `testenv/fixtures/` 里的邮件，包括中文
-  文件夹、层级文件夹、各种编码、HTML 加内嵌图片与 RFC 2231 文件名；另投递一封超过 2 MiB 的邮件走按
-  部分下载。保存到 Sent 时先把 Sent 的 `tmp/` 设为只读让第一次 APPEND 失败，第二次就会先按 Message-ID
-  搜索，所以 APPEND 和 `SEARCH HEADER` 都在真实服务器上验证过（因此不能以 root 运行）。操作队列也走
-  一遍：改 flags、MOVE（同步后不重复拉取）、永久删除，结果直接看 maildir 的文件名和内容。后台同步
-  以单独的 `push` 用户登录，在它 IDLE 时直接往 maildir 投递，新邮件不经同步出现在本地（Dovecot 用
-  inotify 发现，通常不到一秒）。草稿同步用单独的 `drafts` 用户（不影响对预置邮件的同步断言）：上传、
-  修改后替换、删除，看 Drafts 的 maildir 里只有一份且带 `DS` 标记。后台预取正文用单独的 `prefetch` 用户：
-  投递一封小邮件和一封大邮件，同步后等它们的正文出现，小的能按中文正文搜到，大的只取了正文、附件留在
-  服务器上，两封都仍是未读。问服务器的搜索在预置用户的一个新文件夹里投递 UTF-8 和 GBK（base64）正文的
-  中文邮件，确认没有全文搜索插件的 Dovecot 能按子串搜到两封，并搜过包括 UTF-7 名字在内的全部文件夹。
+- **IMAP**（`crates/catmail-core/tests/dovecot/imap.rs`）：
+  - **预置邮件与大邮件**：导入 `testenv/fixtures/` 中的邮件（含中文文件夹、层级文件夹、多种字符编码、HTML 与内嵌图片、RFC 2231 文件名），另投递一封超过 2 MiB 的邮件以验证按部分下载。
+  - **保存到 Sent 与查重重试**：测试先将 Sent 的 `tmp/` 目录设为只读，使第一次 APPEND 失败；第二次重试时会先按 Message-ID 搜索，从而在真实服务器上同时验证了 APPEND 与 `SEARCH HEADER`（因此该测试不能以 root 身份运行）。
+  - **操作队列**：覆盖修改 flags、MOVE（同步后不重复拉取）与永久删除，并直接核对 maildir 中的文件名和内容。
+  - **后台同步（IDLE 推送）**：使用独立的 `push` 用户登录；在其 IDLE 期间直接向 maildir 投递新邮件，验证不经轮询即可在本地出现（Dovecot 通过 inotify 感知变化，通常不到一秒）。
+  - **草稿同步**：使用独立的 `drafts` 用户（避免干扰对预置邮件的同步断言），覆盖上传、修改替换与删除，检查 Drafts 的 maildir 中始终只保留一份且带有 `DS` 标记。
+  - **后台预取**：使用独立的 `prefetch` 用户，投递一封小邮件和一封大邮件并等待后台预取完成；验证小邮件可按中文正文搜索、大邮件只取正文而附件仍留在服务器上，且两封邮件都保持未读状态。
+  - **问服务器搜索**：在预置用户的新建文件夹中投递 UTF-8 与 GBK（base64 编码）正文的中文邮件，验证未安装全文搜索插件的 Dovecot 能够按子串搜到两封邮件，并确认搜索遍历了包含修改版 UTF-7 名称在内的所有文件夹。
 - **SMTP**（`tests/dovecot/submission.rs`）：Dovecot 的 submission 服务（STARTTLS 与隐式 TLS 各一个端口，
   `run.sh` 用 openssl 生成 127.0.0.1 的自签名证书，测试只信任它；`submission_max_mail_size` 为 1 MiB）
   转发给 mailpit，测试从 mailpit 的 HTTP API 读回：信封收件人（密送只在信封里）、原文与 Sent 里的副本
@@ -88,12 +85,12 @@
 
 ## GUI
 
-窗口里的决策逻辑都在 `catmail-frontend`，抽成纯函数做表驱动测试，不经过窗口，也不用编译 GTK、WebKit 和 nsh：
-列表刷新后选中去哪、移走后等它离开（`list`）、哪个事件重读什么及节流（`refresh`）、写信窗口何时保存 / 发送 /
-关闭（`composer::Lifecycle`）、对邮件的命令作用于哪些邮件（`commands`）、发件箱的选择（`outbox`）、主题的推导与
-导入（`theme`）、读信区的正文页面（`html`：CSP 在正文之前、图片改写成读信区的 URL、纯文本转义、和注入脚本
-之间的消息协议、页面的图片请求什么时候应答）、设置文件、单实例、托盘的角标等。`catmail-gui` 自己只测不经窗口的几处：页面
-高度和深浅、主题到 nsh token 的映射、图标。
+窗口内的纯决策逻辑全部抽到 `catmail-frontend` 中做表驱动单元测试，不依赖窗口实例，也无需编译 GTK、WebKit 或 nsh：
+- 列表与刷新：`list`（刷新后选中保持、移走后等待离开）、`refresh`（按事件重读对应模块及节流）。
+- 写信与操作：`composer::Lifecycle`（何时保存、发送、关闭）、`commands`（命令作用于哪些邮件）、`outbox`（发件箱可用操作）。
+- 界面与系统：`theme`（主题推导与导入）、`html`（读信区正文页面：CSP 置于正文前、图片改写成读信区 URL、纯文本转义、与注入脚本的消息协议、何时应答图片请求）、设置文件、单实例、托盘角标等。
+
+`catmail-gui` 自身只对不经过窗口的部分做单元测试：页面高度与深浅主题判断、主题到 nsh token 的映射以及图标资源。
 
 窗口本身由 `catmail-gui` 的 `src/tests/` 无头驱动（nsh-testing 的 `Headless`，真实的 nsh 引擎和布局，不画图），
 连 testkit 的假 IMAP / SMTP 服务器，像用户那样按、打字、右键选菜单、回答对话框，再看窗口里显示什么、服务器
@@ -108,14 +105,12 @@
   登录页登录后同步出邮件。
 - **文件夹**：从侧栏菜单新建、重命名、删除（确认），服务器上跟着变。
 
-外壳照常运行：测试构建里 nsh-testing 的一个 `Headless` 跑应用的根（`shell/headless.rs` 的 `Desktop`），根开的主窗口和
-每个写信窗口都在这一个引擎里（nsh-testing 无头的多窗口），测试按窗口内容的 `test_id`（主窗口 `main`、写信窗口
-`composer-<草稿>`）限定选择器（`TestWindow::at`），用 `press_window_close`、`quit_request` 关窗、退出。工具包的主线程
-是测试起的一个线程，自己跑一个循环（`async-task` 跑 future，`invoke` 的任务和定时器排队）。所以开写信窗口、关窗询问、
-写信窗口存完再关、退出流程、常驻，都走真实的外壳代码。引擎、设置这些是进程级的（和应用里一样），这些测试一个
-接一个跑（搭假服务器之前就拿到一把锁，`Turn`），每个开始时把外壳的状态复原。客户端和应用一样在后台同步、发信，
-窗口里的改动自己到达服务器。nsh 接住任务和事件处理里的 panic，引擎照常运行，测试会看不出来：`Desktop` 记下
-引擎线程（`nsh-engine`）在测试期间的 panic，结束时有就让测试失败（不算拆的时候窗口还在画、引擎已经关了的）。⚠️ nsh-testing 把窗口里的对话框排在宿主的视口里，所以测试的视口设成主窗口的大小。
+外壳逻辑在测试中照常运行，机制如下：
+
+- **多窗口无头宿主**：测试构建中由 nsh-testing 的 `Headless` 运行应用根（`shell/headless.rs` 的 `Desktop`），主窗口与每个写信窗口都在同一引擎下启动（nsh-testing 支持无头多窗口）。测试通过窗口内容的 `test_id`（主窗口 `main`、写信窗口 `composer-<草稿>`）配合 `TestWindow::at` 限定选择器，并用 `press_window_close` 与 `quit_request` 触发关窗与退出。
+- **主线程模拟与串行执行**：测试单独启动一个线程运行主循环（用 `async-task` 调度 future，`invoke` 投递的任务和定时器按序排队），因此打开写信窗口、关窗确认、存完再关、退出流程和常驻行为都走真实外壳代码。由于引擎和设置与真实应用一样都是进程级全局状态，无头测试通过一把测试锁（`Turn`）在搭建假服务器前排队串行执行，并在每个测试开始时重置外壳状态。
+- **后台工作与 panic 捕获**：客户端像正式运行时一样在后台同步和发信，界面操作引发的改动会自动回放到假服务器。由于 nsh 会捕获任务与事件回调中的 panic 而让引擎继续运行，测试可能察觉不到错误；为此 `Desktop` 会记录测试期间引擎线程（`nsh-engine`）发生的所有 panic，在测试结束时断言失败（忽略拆解阶段窗口仍在绘制而引擎已关闭的 panic）。
+- **视口限制（⚠️）**：nsh-testing 会把窗口内对话框排在宿主的视口范围内，因此测试将宿主视口设为主窗口大小。
 
 选择器尽量用用户看得见的文字和无障碍标签：输入框都有名字（写信的 To / Cc / Bcc / Subject 和正文、登录表单的
 字段、命名对话框用它的标题），这对读屏也是需要的；只有读信区（区分标题和列表行）用 `test_id`。

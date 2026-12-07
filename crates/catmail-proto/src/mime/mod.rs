@@ -1,7 +1,6 @@
-//! MIME helpers on top of `mail-parser`: summary headers, and the readable content of
-//! a message (text, sanitized HTML, attachments), from the raw message or from its
-//! BODYSTRUCTURE plus selected parts. Outgoing messages are built with `mail-builder`.
-//! HTML bodies are sanitized with `catmail-html`.
+//! MIME helpers built on `mail-parser`: summary headers, message content extraction (plain
+//! text, sanitized HTML, attachments) from raw messages or `BODYSTRUCTURE` plus fetched parts,
+//! outgoing message building via `mail-builder`, and HTML sanitization via `catmail-html`.
 
 mod build;
 mod content;
@@ -20,7 +19,7 @@ pub use content::{
 };
 pub use structure::{Leaf, MimeNode, Params};
 
-/// The header fields the sync engine fetches for message lists (`HEADER.FIELDS`).
+/// Header fields requested by the sync engine for message lists (`HEADER.FIELDS`).
 pub const SUMMARY_HEADER_FIELDS: &[&str] = &[
     "DATE",
     "FROM",
@@ -33,9 +32,10 @@ pub const SUMMARY_HEADER_FIELDS: &[&str] = &[
     "REPLY-TO",
 ];
 
-/// Decoded summary headers. RFC 2047 encoded words and legacy charsets (GBK, Big5,
-/// ISO-2022-JP, …) are already converted to UTF-8, and so are fields in raw 8-bit bytes
-/// for which there was a hint of the charset.
+/// Decoded summary headers.
+///
+/// RFC 2047 encoded words and legacy charsets (`GBK`, `Big5`, `ISO-2022-JP`, etc.) are decoded to
+/// UTF-8, along with raw 8-bit fields whose charset matches `hints`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Headers {
     pub subject: Option<String>,
@@ -43,7 +43,7 @@ pub struct Headers {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub reply_to: Vec<Address>,
-    /// The Date header as unix seconds.
+    /// `Date` header as Unix seconds.
     pub date: Option<i64>,
     /// Without angle brackets.
     pub message_id: Option<String>,
@@ -51,9 +51,10 @@ pub struct Headers {
     pub references: Vec<String>,
 }
 
-/// Parses a header block (or a whole message, whose body is ignored). Never fails:
-/// unparsable fields are left empty. A field in raw 8-bit bytes is read in the first of
-/// the charsets `hints` that makes sense of it: those of the message's text parts.
+/// Parses a header block (or full message, ignoring the body) into [`Headers`].
+///
+/// Never fails: unparseable fields remain empty. Raw 8-bit fields are decoded using the first
+/// matching charset in `hints` (typically the message's text-part charsets).
 pub fn parse_headers(raw: &[u8], hints: &[&str]) -> Headers {
     summary_headers(&transcode_fields(raw, hints))
 }
@@ -78,8 +79,8 @@ fn summary_headers(raw: &[u8]) -> Headers {
             .collect()
     };
     Headers {
-        // 1.0 gives an empty field as `Some("")`; kept as no subject, like the rows stored
-        // before it.
+        // `mail-parser` 1.0 returns empty `Subject` headers as `Some("")`; normalize to `None` to
+        // match prior rows.
         subject: msg.subject().filter(|s| !s.is_empty()).map(String::from),
         from: addresses(msg.from()),
         to: addresses(msg.to()),
@@ -95,12 +96,11 @@ fn summary_headers(raw: &[u8]) -> Headers {
     }
 }
 
-/// The header fields of `raw` (a header block) as UTF-8, with each field in raw 8-bit
-/// bytes that aren't UTF-8 read in the first of the charsets `hints` that decodes all of
-/// it. Some mail programs write the sender's local charset (GBK, …) instead of RFC 2047 /
-/// 2231 encoding, and mail-parser reads such bytes as UTF-8, each one a U+FFFD. A field
-/// is converted before it is parsed: a byte of a GBK character can be `\` or `"`.
-/// Borrows `raw` if no field was converted.
+/// Decodes raw 8-bit non-UTF-8 header fields in `raw` using the first matching charset in `hints`.
+///
+/// Some clients write local encodings (such as GBK) instead of RFC 2047 or RFC 2231, which
+/// `mail-parser` turns into U+FFFD. Converting each field before header parsing avoids
+/// misinterpreting GBK bytes that match `\` or `"`. Borrows `raw` if no field changed.
 pub(crate) fn transcode_fields<'a>(raw: &'a [u8], hints: &[&str]) -> Cow<'a, [u8]> {
     if std::str::from_utf8(raw).is_ok() {
         return Cow::Borrowed(raw);
@@ -139,11 +139,12 @@ pub(crate) fn transcode_fields<'a>(raw: &'a [u8], hints: &[&str]) -> Cow<'a, [u8
     }
 }
 
-/// The encodings named by the charset `labels` that hint at the charset of fields in raw
-/// 8-bit bytes, in order and once each. Only those that keep ASCII as it is: others
-/// (UTF-16, ISO-2022-JP) would turn the field's name, colon and line end into something
-/// else. Not UTF-8 (those fields aren't), nor ASCII, which says nothing about the
-/// sender's charset (and its labels name windows-1252, which takes any byte).
+/// Resolves `labels` into unique ASCII-compatible non-UTF-8 encodings for decoding raw 8-bit
+/// headers.
+///
+/// Excludes UTF-8 (already valid), encodings that alter ASCII bytes such as UTF-16 or ISO-2022-JP
+/// (which corrupt header names, colons, and line endings), and US-ASCII labels (which WHATWG maps
+/// to windows-1252).
 fn legacy_encodings(labels: &[&str]) -> Vec<&'static Encoding> {
     let mut encodings: Vec<&'static Encoding> = Vec::new();
     for label in labels {
@@ -171,10 +172,10 @@ fn id_list(value: Option<TextList<'_>>) -> Vec<String> {
         .collect()
 }
 
-/// What may stand between `<` and `>` in a header or an SMTP command: visible ASCII
-/// other than the brackets. mail-parser keeps control characters in Message-IDs, and a
-/// bare CR would become a line break on the way out (SMTP and IMAP want CRLF), starting
-/// a header or command of the sender's choosing.
+/// Returns `true` if `s` contains only visible ASCII characters other than `<` and `>`.
+///
+/// `mail-parser` preserves control characters in `Message-ID`s, and a bare CR would become a line
+/// break that injects headers or SMTP/IMAP commands.
 pub(crate) fn fits_in_angle_brackets(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -229,7 +230,7 @@ mod tests {
 
     #[test]
     fn decodes_legacy_charsets() {
-        // "测试" in GBK, both as an encoded word and as raw 8-bit bytes.
+        // "测试" in GBK, both RFC 2047 encoded and as raw 8-bit bytes.
         let mut raw = b"Subject: =?GBK?B?suLK1A==?=\r\nFrom: ".to_vec();
         raw.extend_from_slice(&[0xb2, 0xe2, 0xca, 0xd4]);
         raw.extend_from_slice(b" <t@example.com>\r\n\r\n");
@@ -238,7 +239,7 @@ mod tests {
         assert_eq!(h.from[0].name.as_deref(), Some("测试"));
         assert_eq!(h.from[0].email, "t@example.com");
 
-        // Without a hint of the charset, the raw bytes are lost.
+        // Without a charset hint, raw 8-bit bytes become U+FFFD.
         let h = parse_headers(&raw, &[]);
         assert_eq!(h.subject.as_deref(), Some("测试"));
         assert!(h.from[0].name.as_deref().unwrap().contains('\u{FFFD}'));
@@ -246,15 +247,14 @@ mod tests {
 
     #[test]
     fn reads_each_raw_field_in_the_first_charset_that_fits() {
-        // 张三 in GBK; its last byte is invalid in Shift_JIS. The UTF-8 field is left
-        // alone.
+        // "张三" in GBK; its last byte is invalid Shift_JIS. The UTF-8 field stays untouched.
         let mut raw = b"From: \"\xd5\xc5\xc8\xfd\" <z@example.com>\r\n".to_vec();
         raw.extend_from_slice("To: 李四 <l@example.com>\r\n\r\n".as_bytes());
         let h = parse_headers(&raw, &["shift_jis", "gbk"]);
         assert_eq!(h.from[0].name.as_deref(), Some("张三"));
         assert_eq!(h.to[0].name.as_deref(), Some("李四"));
 
-        // 乗 in GBK ends in a backslash, which mustn't escape the closing quote.
+        // "乗" in GBK ends with a backslash, which must not escape the closing quote.
         let h = parse_headers(b"Cc: \"\x81\x5c\" <c@example.com>\r\n\r\n", &["gbk"]);
         assert_eq!(h.cc[0].name.as_deref(), Some("乗"));
         assert_eq!(h.cc[0].email, "c@example.com");
@@ -263,8 +263,7 @@ mod tests {
     #[test]
     fn hints_that_would_change_ascii_are_not_used() {
         let raw = b"Subject: caf\xe9s\r\nTo: a@example.com\r\n\r\n";
-        // UTF-16 would take the whole field (an even number of bytes), name and line end
-        // included, for text.
+        // UTF-16 would misinterpret the entire even-length field, including its name and CRLF.
         let h = parse_headers(raw, &["utf-16le", "iso-8859-1"]);
         assert_eq!(h.subject.as_deref(), Some("cafés"));
         assert_eq!(h.to[0].email, "a@example.com");

@@ -1,9 +1,10 @@
-//! The tokens agents present (`Authorization: Bearer …`), one per agent, in a file of
-//! the config directory rather than the database: managing them doesn't need the
-//! engine, so `catmail mcp token add` works while `catmail serve` holds the data
-//! directory, and the hosts (the app, `catmail serve`) share them. Only a token's
-//! SHA-256 is stored; the token itself is shown once, when made. Each says what the
-//! agent may do ([`Access`]).
+//! Bearer tokens (`Authorization: Bearer …`) presented by agents, stored in the config
+//! directory rather than SQLite.
+//!
+//! Keeping tokens out of the database lets `catmail mcp token add` manage them while
+//! `catmail serve` holds the data-directory lock, and lets the app and CLI share them.
+//! Only the SHA-256 hash is persisted; the raw secret is shown once at creation. Each
+//! token carries its [`Access`] policy.
 
 use std::fmt;
 use std::fs;
@@ -15,15 +16,15 @@ use catmail_core::{create_private_dir, private_file_options};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// The file's name in the config directory.
+/// Filename of the token store in the config directory.
 pub const FILE_NAME: &str = "mcp-tokens.json";
-/// Held while the file is read and written again, so two changes at once don't lose one.
+/// Advisory lock file held across read-modify-write cycles to prevent lost updates.
 const LOCK_NAME: &str = "mcp-tokens.lock";
 const VERSION: u32 = 1;
-/// Tells a catmail token apart from others, for people and for secret scanners.
+/// Prefix identifying catmail tokens for users and secret scanners.
 const PREFIX: &str = "catmail_";
 const MAX_NAME_CHARS: usize = 64;
-/// More than anyone has; a list that long is a mistake.
+/// Sanity cap on per-token account allowlists.
 const MAX_ACCOUNTS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
@@ -49,25 +50,27 @@ pub enum TokenError {
     Random(getrandom::Error),
 }
 
-/// What a token lets an agent do. Each tier can do what those before it can; an agent
-/// doesn't see the tools of a tier above its token's.
+/// Capability tier granted to a token. Each tier includes all permissions of earlier
+/// tiers; tools above a token's tier are hidden from `tools/list` and rejected on call.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
-    /// List, search and read mail, and sync.
+    /// List, search, and read mail, and trigger syncs.
     #[default]
     Read,
-    /// Also mark messages, move, archive, label them and move them to Trash.
+    /// Read permissions plus marking, moving, archiving, labeling, trashing, and drafting
+    /// rules.
     Organize,
-    /// Also write drafts (new ones, replies, forwards) and change them and their
-    /// attachments, for the user to send.
+    /// Organize permissions plus creating and editing drafts, replies, forwards, and
+    /// attachments.
     Draft,
-    /// Also send drafts, each once the user confirms it in the agent's client.
+    /// Draft permissions plus sending drafts after explicit user confirmation via
+    /// elicitation.
     Send,
-    /// Also send drafts without asking the user: for an agent whose client can't ask, or
-    /// that works on its own.
+    /// Send permissions without requiring per-send confirmation (for autonomous or
+    /// non-eliciting clients).
     SendUnasked,
 }
 
@@ -111,15 +114,15 @@ impl FromStr for Tier {
     }
 }
 
-/// What an agent with the token may do, and with which accounts. A token from before
-/// tiers reads as reading only, with every account.
+/// Permission policy for a token: capability tier and optional account allowlist.
+/// Legacy tokens without a `tier` field default to read-only access across all accounts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
     #[serde(default)]
     pub tier: Tier,
-    /// The accounts, by email address; every account with `None`, those added later too.
-    /// By address rather than id: what the user named, and the same again if the
-    /// account is removed and added back.
+    /// Allowed accounts by email address, or `None` for all accounts (including ones
+    /// added later). Keyed by address rather than numeric ID so access matches user
+    /// intent and survives removing and re-adding an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<String>>,
 }
@@ -131,7 +134,7 @@ impl Access {
             .is_none_or(|list| list.iter().any(|a| a.eq_ignore_ascii_case(email)))
     }
 
-    /// Trimmed, checked, and each address once.
+    /// Normalizes, validates, and deduplicates the account allowlist.
     fn checked(mut self) -> Result<Self, TokenError> {
         if let Some(list) = &mut self.accounts {
             let mut seen: Vec<String> = Vec::new();
@@ -153,32 +156,33 @@ impl Access {
     }
 }
 
-/// Enough to catch a name given where an address was meant; the accounts themselves
-/// aren't known here (making a token doesn't open the engine).
+/// Basic email syntax check (`local@domain`, no whitespace or control characters).
+/// Token management does not open the engine, so account existence is not checked here.
 fn plausible_email(email: &str) -> bool {
     email.split_once('@').is_some_and(|(local, domain)| {
         !local.is_empty() && !domain.is_empty() && !domain.contains('@')
     }) && !email.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// A token as stored: what it is for, never what it is.
+/// Stored token metadata; the raw secret is never persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
-    /// Which agent it is for, as the user named it.
+    /// User-assigned token label (e.g., `"laptop"`).
     pub name: String,
-    /// Unix timestamp, seconds.
+    /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,
     pub access: Access,
 }
 
-/// A token just made: `secret` is what the agent sends, and is not kept.
+/// Newly created token; `secret` is the bearer value given to the agent once and not
+/// stored.
 #[derive(Debug)]
 pub struct NewToken {
     pub token: Token,
     pub secret: String,
 }
 
-/// The token file of a config directory.
+/// Persistent token store backed by a JSON file in the config directory.
 #[derive(Debug, Clone)]
 pub struct Tokens {
     dir: PathBuf,
@@ -193,7 +197,7 @@ struct File {
 #[derive(Serialize, Deserialize)]
 struct Entry {
     name: String,
-    /// Hex.
+    /// Lowercase hex-encoded SHA-256 digest of the token secret.
     sha256: String,
     created_at: i64,
     #[serde(flatten)]
@@ -211,13 +215,13 @@ impl Tokens {
         self.dir.join(FILE_NAME)
     }
 
-    /// Oldest first.
+    /// Lists all tokens, ordered oldest first.
     pub fn list(&self) -> Result<Vec<Token>, TokenError> {
         Ok(self.read()?.tokens.iter().map(Entry::token).collect())
     }
 
-    /// The token `secret` is, if it is one of the file's. Reads the file every time:
-    /// it is small, and a token taken out stops working at once.
+    /// Returns the matching [`Token`] if `secret` is valid. Reads from disk on each call
+    /// so revocations take effect immediately.
     pub fn verify(&self, secret: &str) -> Result<Option<Token>, TokenError> {
         let hash = digest(secret);
         Ok(self
@@ -260,7 +264,7 @@ impl Tokens {
         Ok(NewToken { token, secret })
     }
 
-    /// Takes the token named `name` out; false if there was none.
+    /// Removes the token named `name`, returning `false` if no such token existed.
     pub fn remove(&self, name: &str) -> Result<bool, TokenError> {
         let mut removed = false;
         self.change(|file| {
@@ -297,8 +301,8 @@ impl Tokens {
         Ok(file)
     }
 
-    /// Reads the file, changes it and writes it whole to a new file put in its place:
-    /// a reader sees the old file or the new one, never half of one.
+    /// Performs a locked read-modify-write and atomically replaces the token file via a
+    /// temporary file, so concurrent readers never observe a partial write.
     fn change(
         &self,
         edit: impl FnOnce(&mut File) -> Result<(), TokenError>,
@@ -307,8 +311,8 @@ impl Tokens {
             let path = path.to_owned();
             move |source| TokenError::Io { path, source }
         };
-        // Only this user may enter a config directory made here; one that exists is left
-        // as it is. Its parent may not exist yet either (`~/.config` on a new system).
+        // Ensure parent dirs (e.g., `~/.config`) exist, and restrict newly created config
+        // dirs to the current user while leaving existing permissions intact.
         if let Some(parent) = self.dir.parent() {
             fs::create_dir_all(parent).map_err(io(parent))?;
         }
@@ -358,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_backup_carries_the_tokens_file_and_not_its_lock() {
-        // The list is the engine's, since the CLI makes backups too.
+        // Backup file list lives in the engine so the CLI and app stay consistent.
         assert!(catmail_core::backup::carries_config(FILE_NAME));
         assert!(!catmail_core::backup::carries_config(LOCK_NAME));
     }
@@ -497,7 +501,7 @@ mod tests {
         assert_eq!("send_unasked".parse::<Tier>(), Ok(Tier::SendUnasked));
         assert!("everything".parse::<Tier>().is_err());
         assert!(Tier::ALL.is_sorted_by(|a, b| a < b));
-        // The file says what the CLI does.
+        // JSON serialization matches CLI tier strings.
         for tier in Tier::ALL {
             assert_eq!(serde_json::to_value(tier).unwrap(), tier.as_str());
         }
@@ -512,7 +516,7 @@ mod tests {
             tokens.list(),
             Err(TokenError::Version { version: 2, .. })
         ));
-        // Nor written over.
+        // Nor overwritten by mutations.
         assert!(tokens.add("laptop", Access::default()).is_err());
     }
 }

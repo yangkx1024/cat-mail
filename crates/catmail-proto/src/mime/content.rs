@@ -7,48 +7,50 @@ use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind, PartR
 
 use super::transcode_fields;
 
-/// Longest snippet, in characters.
+/// Maximum snippet length in Unicode scalar values.
 const SNIPPET_CHARS: usize = 200;
 
-/// The version of what [`parse_message`] and [`MimeNode::content`] make of a message
-/// (the parsing, and the sanitizing in `catmail-html`). Stored with each body: one made
-/// by an older version is made again, from the raw message where it was kept. Raise it
-/// when a change should reach bodies already stored, such as any that sanitizes more
-/// strictly; `fingerprint_follows_content_version` fails whenever the output changes,
-/// so that the change is a decision.
+/// Schema version for parsed message output produced by [`parse_message`] and
+/// [`MimeNode::content`].
+///
+/// Stored alongside cached bodies so entries created by older versions are recomputed from the
+/// raw message when available. Bump this version whenever a change should update stored bodies
+/// (especially stricter HTML sanitization). `fingerprint_follows_content_version` fails on any
+/// output change so bumping is always deliberate.
 ///
 /// [`MimeNode::content`]: super::MimeNode::content
 pub const CONTENT_VERSION: u32 = 6;
 
-/// What a reader shows of a message.
+/// Extracted message content for display.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Content {
     /// Plain text; converted from HTML if the message has no text part.
     pub text: Option<String>,
     /// Sanitized HTML, if the message has an HTML part.
     pub html: Option<String>,
-    /// The start of the text, on one line, for message lists.
+    /// Single-line opening summary for message lists.
     pub snippet: Option<String>,
     /// Attachments and inline parts, in MIME order.
     pub parts: Vec<Part>,
 }
 
-/// An attachment or inline part.
+/// Attachment or inline media part.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Part {
     /// IMAP body section, e.g. `2` or `1.2`.
     pub section: String,
-    /// Content-Transfer-Encoding, lower-case.
+    /// `Content-Transfer-Encoding`, lower-case.
     pub transfer_encoding: Option<String>,
-    /// As the sender wrote it, for display only: it may hold path separators, control
-    /// characters or a reserved name. Clean it before using it as a file name
-    /// (`catmail_core::safe_filename`).
+    /// Raw filename from the sender, for display only.
+    ///
+    /// May contain path separators, control characters, or reserved names; sanitize with
+    /// `catmail_core::safe_filename` before using on disk.
     pub filename: Option<String>,
     /// Lower-case `type/subtype`.
     pub mime_type: String,
     /// Without angle brackets.
     pub content_id: Option<String>,
-    /// Shown within the body rather than offered as a file ([`is_inline`]).
+    /// `true` if embedded in the HTML body rather than offered as a downloadable file ([`is_inline`]).
     pub inline: bool,
     /// Decoded size; estimated from the encoded size when `data` is `None`.
     pub size: Option<u32>,
@@ -56,8 +58,7 @@ pub struct Part {
     pub data: Option<Vec<u8>>,
 }
 
-/// Extracts the content of a whole raw message. Never fails: a message mail-parser can't
-/// make sense of has no content.
+/// Extracts [`Content`] from a raw message; returns an empty [`Content`] if parsing fails.
 pub fn parse_message(raw: &[u8]) -> Content {
     match MessageParser::new().parse(raw) {
         Some(message) => extract(&message, &sections(&message), &[], &HashMap::new()),
@@ -65,10 +66,10 @@ pub fn parse_message(raw: &[u8]) -> Content {
     }
 }
 
-/// Undoes a Content-Transfer-Encoding (`base64`, `quoted-printable`; anything else is
-/// returned as is), as mail-parser does for whole messages: malformed input is decoded
-/// as far as it goes, as RFC 2045 asks and other mail clients do (bytes outside the
-/// base64 alphabet skipped, a malformed quoted-printable escape kept as written).
+/// Decodes `base64` or `quoted-printable` transfer encodings, returning other encodings verbatim.
+///
+/// Matches `mail-parser` whole-message behavior by decoding malformed input leniently per RFC 2045:
+/// bytes outside the base64 alphabet are skipped, and invalid quoted-printable escapes remain literal.
 pub fn decode_transfer(encoding: Option<&str>, data: &[u8]) -> Vec<u8> {
     let encoding = match encoding.map(str::trim) {
         Some(e) if e.eq_ignore_ascii_case("base64") => Encoding::Base64,
@@ -78,11 +79,12 @@ pub fn decode_transfer(encoding: Option<&str>, data: &[u8]) -> Vec<u8> {
     encoding.decode(data).into_owned()
 }
 
-/// `sections` are those of `message` ([`sections`]). Every part's data is its body with
-/// the transfer encoding undone: text keeps its original bytes and charset. The parts with ids in `also_listed` are listed with the
-/// attachments even if they belong to the body. A part's header as the sender wrote it
-/// is in `headers` by section (as `BODY[<section>.MIME]` returns it), else in the
-/// message.
+/// Extracts display content from a parsed `message` using its IMAP `sections` map ([`sections`]).
+///
+/// Decodes each part's transfer encoding while leaving text bytes in their original charset. Parts
+/// whose IDs appear in `also_listed` are included in `parts` even if they belong to the body. Uses
+/// raw MIME headers from `headers` by section (from `BODY[<section>.MIME]`) when available,
+/// falling back to the headers inside `message`.
 pub(super) fn extract(
     message: &Message<'_>,
     sections: &HashMap<u32, String>,
@@ -100,8 +102,7 @@ pub(super) fn extract(
     let (text, preheader) = text(message, html.as_deref());
     let snippet = snippet(text.as_deref().unwrap_or_default(), preheader.as_deref());
     let text_charsets = text_charsets(message);
-    // Part ids follow MIME order. A set, not `contains` on each part: a message may
-    // have thousands of parts.
+    // Part IDs follow MIME order; use a set instead of `contains` because messages can have thousands of parts.
     let listed: BTreeSet<u32> = root
         .parts()
         .filter(is_listed)
@@ -132,7 +133,7 @@ pub(super) fn extract(
                     .content_transfer_encoding()
                     .map(|e| e.trim().to_ascii_lowercase()),
                 filename: filename(&part, header, &text_charsets),
-                // Below.
+                // Updated below once HTML CIDs are known.
                 inline: false,
                 mime_type,
                 content_id: content_id.map(String::from),
@@ -141,8 +142,7 @@ pub(super) fn extract(
             })
         })
         .collect();
-    // Most messages have no part that could be inline: their HTML isn't parsed again for
-    // the images.
+    // Most messages have no candidate inline parts, so skip reparsing HTML for CIDs.
     if let Some(html) = &html
         && parts
             .iter()
@@ -162,19 +162,20 @@ pub(super) fn extract(
     }
 }
 
-/// Whether a part is listed with the attachments: an attachment, or an image, audio or
-/// video part that the body shows. mail-parser no longer counts media shown in both
-/// bodies (a `multipart/mixed` of text and images) as an attachment (RFC 8621); listed,
-/// such a part is shown inline when the HTML refers to it ([`is_inline`]) and offered as
-/// a file otherwise, as it was before.
+/// Returns whether `part` belongs in [`Content::parts`].
+///
+/// Includes explicit attachments and media parts (`MediaBody`) shown within the body.
+/// `mail-parser` excludes media embedded in `multipart/mixed` bodies per RFC 8621, so listing
+/// them here lets [`is_inline`] mark them inline when referenced by HTML or expose them as files
+/// otherwise.
 fn is_listed(part: &MessagePart<'_>) -> bool {
     part.is_attachment() || part.role() == PartRole::MediaBody
 }
 
-/// The part's file name. A name in raw 8-bit bytes comes out of the parser with U+FFFD
-/// for each byte that isn't UTF-8; then the part's `header` is read again in the charset
-/// of the part or of the message's text, as other mail clients do (see
-/// [`transcode_fields`]).
+/// Extracts the part's filename, recovering raw 8-bit names using charset hints.
+///
+/// `mail-parser` replaces non-UTF-8 raw bytes with U+FFFD, so when that occurs we reparse
+/// `header` using the part's charset or the message's `text_charsets` (see [`transcode_fields`]).
 fn filename(part: &MessagePart<'_>, header: &[u8], text_charsets: &[&str]) -> Option<String> {
     fn name_of<'a>(part: &'a MessagePart<'_>) -> Option<&'a str> {
         part.attachment_name()
@@ -198,8 +199,7 @@ fn filename(part: &MessagePart<'_>, header: &[u8], text_charsets: &[&str]) -> Op
     Some(name.to_owned())
 }
 
-/// The charsets of the text parts, in MIME order, as [`MimeNode::text_charsets`] reads
-/// them from the structure.
+/// Collects `text/*` part charsets in MIME order, matching [`MimeNode::text_charsets`].
 ///
 /// [`MimeNode::text_charsets`]: super::MimeNode::text_charsets
 fn text_charsets<'a>(message: &'a Message<'_>) -> Vec<&'a str> {
@@ -216,21 +216,19 @@ fn text_charsets<'a>(message: &'a Message<'_>) -> Vec<&'a str> {
         .collect()
 }
 
-/// The text of the message's body parts, and the preheader of the HTML it was converted
-/// from, if it was. An HTML part's text is converted from it sanitized
-/// ([`catmail_html::text`]), so that it is the text the reader shows: sanitizing takes
-/// out the `<title>`, and what the style sheets hide stays out. A text part is
-/// taken as the sender wrote it, unless it is markup that the HTML doesn't show
-/// ([`is_markup`]); then the text is the HTML's (`html`, the sanitized HTML of the
-/// message). The HTML is the same message in another form, so converting it when the
-/// text part was fine loses no more than the text's layout.
+/// Extracts the message's plain text and, when converted from HTML, its HTML preheader.
+///
+/// HTML parts are converted after sanitization ([`catmail_html::text`]) so `<title>` and hidden
+/// elements do not leak into the reader text. Plain-text parts are kept verbatim unless they
+/// consist mainly of markup hidden from the rendered HTML ([`is_markup`]), in which case we fall
+/// back to text derived from sanitized `html` (losing only plain-text layout).
 fn text(message: &Message<'_>, html: Option<&str>) -> (Option<String>, Option<String>) {
     let of_html = |html: &str| {
         let (text, preheader) = text_and_preheader(html);
         (Some(text).filter(|text| !text.trim().is_empty()), preheader)
     };
     let root = message.root();
-    // Most often the HTML parts are the whole body, and sanitized already.
+    // Common case: HTML parts make up the entire body and are already sanitized.
     if root
         .text_body()
         .map(|part| part.id())
@@ -255,14 +253,13 @@ fn text(message: &Message<'_>, html: Option<&str>) -> (Option<String>, Option<St
         (Some(text), Some(html)) => (text, html),
         (text, _) => return (text, None),
     };
-    // Converted once, and only if the text part is markup enough to ask.
+    // Convert HTML lazily only if the plain-text part starts with enough markup to check.
     let shown = OnceCell::new();
     if is_markup(&text, || {
         let (shown, _) = shown.get_or_init(|| of_html(html));
         shown.as_deref().unwrap_or_default()
     })
-        // An HTML of images alone shows no text: the text part, markup and all, still
-        // has more to find than nothing.
+        // If HTML contains only images and no text, keep the plain-text part even if it has markup.
         && let Some((Some(shown), preheader)) = shown.into_inner()
     {
         return (Some(shown), preheader);
@@ -270,15 +267,15 @@ fn text(message: &Message<'_>, html: Option<&str>) -> (Option<String>, Option<St
     (Some(text), None)
 }
 
-/// Characters, whitespace aside, at the start of a text part that [`is_markup`] reads.
+/// Number of leading non-whitespace characters in a text part inspected by [`is_markup`].
 const MARKUP_LEAD: usize = 1000;
 
-/// Whether `text`, from a text part, is markup rather than text: at least half of its
-/// first [`MARKUP_LEAD`] characters, whitespace aside, are words of tags, CSS comments
-/// or blocks in braces that the text the HTML shows (`shown`) doesn't have. Some
-/// senders' text part is their HTML source or style sheet, whole or at the start.
-/// Markup is judged at the start, which lists and readers show; a message about code or
-/// markup shows it in its HTML too, so its words don't count.
+/// Returns whether a plain-text part is actually raw HTML or CSS markup rather than prose.
+///
+/// Checks if at least half of the first [`MARKUP_LEAD`] non-whitespace characters belong to tags,
+/// CSS comments, or brace blocks absent from the rendered HTML text (`shown`). Inspects only the
+/// start of the text (which message lists and readers show first). Messages that genuinely discuss
+/// code or markup also display those tokens in `shown`, so they are not flagged.
 fn is_markup<'s>(text: &str, shown: impl FnOnce() -> &'s str) -> bool {
     let mut lead = Vec::new();
     let mut total = 0;
@@ -300,8 +297,7 @@ fn is_markup<'s>(text: &str, shown: impl FnOnce() -> &'s str) -> bool {
         .map(|(_, word)| word)
         .collect();
     let in_markup: usize = marked.iter().map(|word| word.chars().count()).sum();
-    // Too little markup to matter whatever the HTML shows: most text parts with any
-    // stop here, before the HTML is converted.
+    // Too little markup to exceed the threshold; fast-path out before converting HTML.
     if marked.is_empty() || in_markup * 2 < total {
         return false;
     }
@@ -314,26 +310,25 @@ fn is_markup<'s>(text: &str, shown: impl FnOnce() -> &'s str) -> bool {
     hidden * 2 >= total
 }
 
-/// Byte ranges of `text` that look like markup, in order, from those that start before
-/// `limit`: tags (`<p>`, `</td>`, `<!doctype …>`, not `<https://…>`), `/* … */`
-/// comments, and blocks in braces with what they hold. Linear in the text's length,
-/// which the sender chooses.
+/// Returns sorted byte ranges in `text` (starting before `limit`) that look like markup: HTML tags
+/// (`<p>`, `</td>`, `<!doctype …>`, excluding `<https://…>`), `/* … */` comments, and braced
+/// blocks. Runs in linear time on untrusted input.
 fn markup_spans(text: &str, limit: usize) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let (mut i, mut depth, mut block) = (0, 0, 0);
-    // Once a comment has no end, no later one has.
+    // Stop scanning for `*/` once an unclosed `/*` reaches the end.
     let mut comments_end = true;
     while i < bytes.len() && (i < limit || depth > 0) {
         if depth == 0 {
             let rest = &bytes[i..];
-            // Both start after an ASCII byte, at a character boundary.
+            // Both branches start at an ASCII byte, which is guaranteed to be a char boundary.
             let end = if comments_end && rest.starts_with(b"/*") {
                 let end = text[i + 2..].find("*/").map(|end| i + 2 + end + 2);
                 comments_end = end.is_some();
                 end
             } else if is_tag_start(rest) {
-                // Up to the next `<` at most, so that each byte is read once.
+                // Stop at the next `<` so each byte is scanned at most once.
                 rest[1..]
                     .iter()
                     .position(|&b| matches!(b, b'<' | b'>'))
@@ -368,8 +363,8 @@ fn markup_spans(text: &str, limit: usize) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Whether `rest` starts with what starts a tag: `<!`, or `<` or `</` and a name ending
-/// at a space, `/` or `>`.
+/// Returns whether `rest` begins with an HTML tag opener (`<!`, `<name`, or `</name` followed
+/// by whitespace, `/`, or `>`).
 fn is_tag_start(rest: &[u8]) -> bool {
     let Some(rest) = rest.strip_prefix(b"<") else {
         return false;
@@ -394,35 +389,38 @@ fn joined<S: AsRef<str>>(pieces: impl Iterator<Item = S>, separator: &str) -> Op
     (!pieces.is_empty()).then(|| pieces.join(separator))
 }
 
-/// HTML stored by an older [`CONTENT_VERSION`] without its raw message, made again as
-/// parsing makes it (sanitizing is idempotent), with the Content-IDs that its images
-/// refer to by `cid:` ([`is_inline`]).
+/// Re-sanitizes HTML stored under an older [`CONTENT_VERSION`] when the raw message is unavailable
+/// (sanitization is idempotent) and returns its referenced `cid:` image IDs ([`is_inline`]).
 pub fn sanitized_html(html: &str) -> (String, HashSet<String>) {
     let html = sanitize_html(html);
     let images = cid_image_ids(&html);
     (html, images)
 }
 
-/// Whether a part is shown within the body rather than offered as a file: an image in
-/// the HTML refers to it by its Content-ID (in `images`, from
-/// [`catmail_html::cid_image_ids`]), and it can be shown as one. Every other part is an attachment, wherever it sits and whatever
-/// else refers to it (a `cid:` link, the text `cid:…`), so that none is out of reach.
+/// Returns whether a part should be rendered inline inside the HTML body rather than listed as a
+/// file attachment.
+///
+/// Returns `true` only when an `<img>` in the HTML references the part's Content-ID (`images`,
+/// from [`catmail_html::cid_image_ids`]) and the part has an image-compatible MIME type. Every
+/// other part remains a downloadable attachment—even if referenced by a `cid:` link or plain
+/// text—so no file becomes unreachable.
 pub fn is_inline(content_id: Option<&str>, mime_type: &str, images: &HashSet<String>) -> bool {
     content_id.is_some_and(|id| images.contains(id)) && may_be_image(mime_type)
 }
 
-/// Whether a part of `mime_type` can be shown as an image: an image type, or the generic
-/// `application/octet-stream` some senders label images with (a reader then takes the
-/// type from its bytes, `catmail_html::sniff_image`).
+/// Returns whether `mime_type` can be displayed as an image, including `application/octet-stream`
+/// (which some senders use for images; readers sniff the actual image format via
+/// `catmail_html::sniff_image`).
 fn may_be_image(mime_type: &str) -> bool {
     mime_type.starts_with("image/") || mime_type == "application/octet-stream"
 }
 
-/// IMAP section numbers of the parts of `message` (RFC 3501 §6.4.5): the children of a
-/// multipart are numbered from 1 below its own number, and a message that isn't
-/// multipart has the single part `1`. Attached messages count as one part.
+/// Assigns IMAP section numbers (RFC 3501 §6.4.5) to all parts of `message`.
+///
+/// Children of a multipart container are numbered `1..=n` beneath the container's section;
+/// single-part messages use section `1`. Embedded `message/rfc822` parts count as a single leaf.
 pub(super) fn sections(message: &Message<'_>) -> HashMap<u32, String> {
-    // The children of an attached message's part are none: its parts aren't numbered.
+    // Embedded message parts have no numbered children in our map.
     fn number(part: MessagePart<'_>, section: String, out: &mut HashMap<u32, String>) {
         for (i, child) in part.children().enumerate() {
             number(child, format!("{section}.{}", i + 1), out);
@@ -441,12 +439,12 @@ pub(super) fn sections(message: &Message<'_>) -> HashMap<u32, String> {
     out
 }
 
-/// The start of the message for lists, on one line: the preheader of the HTML the text
-/// was converted from, if it has one that the text doesn't start with (as other mail
-/// clients' lists show it), then the text. Quoted lines (`> …`), link addresses
-/// (`<https://…>`) and characters that take no room ([`visible`]) are left out,
-/// whitespace is collapsed, and it is cut at a character boundary, between words where
-/// the next doesn't fit.
+/// Builds a single-line snippet for message lists from `text` and an optional HTML `preheader`.
+///
+/// Prepends `preheader` when present and not already duplicated at the start of `text`, matching
+/// other mail clients. Strips quoted lines (`> …`), angle-bracketed link URLs (`<https://…>`),
+/// and zero-width invisible characters ([`visible`]), collapses whitespace, and truncates on a
+/// character boundary (preferring word boundaries when the next word does not fit).
 fn snippet(text: &str, preheader: Option<&str>) -> Option<String> {
     let lead = preheader
         .map(|p| snippet_words(p).collect::<Vec<_>>())
@@ -460,7 +458,7 @@ fn snippet(text: &str, preheader: Option<&str>) -> Option<String> {
     let mut chars = 0;
     for word in lead.into_iter().chain(snippet_words(text)) {
         if chars > 0 {
-            // Only if a character of the next word still fits after it.
+            // Add a space only if at least one character of the next word fits.
             if chars + 1 >= SNIPPET_CHARS {
                 break;
             }
@@ -478,15 +476,16 @@ fn snippet(text: &str, preheader: Option<&str>) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The snippet of a server's preview of the message (RFC 8970 PREVIEW), left out and cut
-/// as one made here: Dovecot's, say, keeps the characters that take no room after a
-/// preheader, plain text's link addresses, and quoted text (as `>text`) when there is
-/// nothing else, all of which ours leaves out.
+/// Normalizes a server-generated `PREVIEW` string (RFC 8970) using the same rules as local
+/// snippets.
+///
+/// Strips zero-width characters left after preheaders, plain-text link URLs, and quoted-only
+/// fallback previews (such as `>text` returned by Dovecot).
 pub fn preview_snippet(preview: &str) -> Option<String> {
     snippet(preview, None)
 }
 
-/// The words of `text` that [`snippet`] shows, a line at a time.
+/// Yields displayable words from `text` line by line for [`snippet`].
 fn snippet_words(text: &str) -> impl Iterator<Item = String> {
     text.lines()
         .filter(|line| !line.trim_start().starts_with('>'))
@@ -498,8 +497,8 @@ fn snippet_words(text: &str) -> impl Iterator<Item = String> {
         })
 }
 
-/// `line` without the addresses in angle brackets that follow links' text
-/// (`text <https://…>`), as the HTML's text and many senders' plain text write them.
+/// Strips angle-bracketed URLs that follow link text (`text <https://…>`), as produced by HTML
+/// conversion and many plain-text senders.
 fn without_addresses(line: &str) -> Cow<'_, str> {
     if !line.contains('<') {
         return Cow::Borrowed(line);
@@ -508,7 +507,7 @@ fn without_addresses(line: &str) -> Cow<'_, str> {
     let mut rest = line;
     while let Some(at) = rest.find('<') {
         let inside = &rest[at + 1..];
-        // Up to the next `<` at most, so that each byte is read once: an address has none.
+        // Stop at the next `<` so each byte is scanned at most once (addresses cannot contain `<`).
         match inside.find(|c: char| c == '>' || c == '<' || c.is_whitespace()) {
             Some(end)
                 if inside[end..].starts_with('>') && split_address(&inside[..end]).is_some() =>
@@ -532,7 +531,7 @@ mod tests {
 
     #[test]
     fn a_line_of_angle_brackets_is_read_once() {
-        // Quadratic, this is 10^12 steps: the test would not end.
+        // Quadratic behavior would execute ~10^12 steps and hang the test.
         let line = format!("{}>", "<".repeat(1 << 20));
         assert_eq!(without_addresses(&line), line);
         assert_eq!(
@@ -576,7 +575,7 @@ mod tests {
     #[test]
     fn extracts_text_html_and_attachments() {
         let content = parse_message(MIXED);
-        // "请查收" in GBK, base64 encoded.
+        // "请查收" encoded in GBK and base64.
         assert_eq!(content.text.as_deref(), Some("请查收"));
         assert_eq!(content.snippet.as_deref(), Some("请查收"));
         let html = content.html.unwrap();
@@ -609,7 +608,7 @@ mod tests {
                     false,
                     Some(&b"%PDF-1.4\n"[..])
                 ),
-                // Original bytes, not converted from GBK.
+                // Raw part bytes remain in GBK rather than being transcoded.
                 (
                     "3",
                     Some("笔记.txt"),
@@ -626,8 +625,8 @@ mod tests {
         assert_eq!(content.parts[0].size, Some(9));
     }
 
-    /// A message whose text is in `charset` and whose attachments are named in raw GBK
-    /// bytes, once in each header that can carry the name.
+    /// Builds a message whose text uses `charset` and whose attachments have raw GBK filenames
+    /// in both `Content-Type` and `Content-Disposition`.
     fn raw_gbk_names(charset: &str) -> Vec<u8> {
         let mut raw = format!(
             "Content-Type: multipart/mixed; boundary=m\r\n\r\n\
@@ -637,7 +636,7 @@ mod tests {
             --m\r\n"
         )
         .into_bytes();
-        // 报告 and 淺记 in GBK; the second byte of 淺 is a backslash.
+        // "报告" and "淺记" in GBK; the second byte of "淺" is a backslash.
         raw.extend_from_slice(
             b"Content-Type: application/pdf; name=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\
             Content-Transfer-Encoding: base64\r\n\r\n\
@@ -664,7 +663,7 @@ mod tests {
         let content = parse_message(&raw_gbk_names("gb2312"));
         assert_eq!(filenames(&content), [Some("报告.pdf"), Some("淺记.txt")]);
 
-        // Without a hint of the charset, the lost bytes stay lost.
+        // Without a matching charset hint, invalid UTF-8 bytes remain U+FFFD.
         let content = parse_message(&raw_gbk_names("utf-8"));
         let names = filenames(&content);
         assert_eq!(names.len(), 2);
@@ -692,8 +691,7 @@ mod tests {
 
     #[test]
     fn a_part_in_ascii_defers_to_the_text() {
-        // ANSI_X3.4-1968 is ASCII, but the label names windows-1252, which would take
-        // the GBK bytes.
+        // ANSI_X3.4-1968 is ASCII, though WHATWG labels it as windows-1252, which would misread the GBK bytes.
         let raw = b"Content-Type: multipart/mixed; boundary=m\r\n\r\n\
             --m\r\n\
             Content-Type: text/plain; charset=gbk\r\n\r\n\
@@ -708,8 +706,7 @@ mod tests {
 
     #[test]
     fn a_name_valid_in_utf8_is_left_alone() {
-        // The sender's own U+FFFD, beside bytes that would mean something else in the
-        // text's charset.
+        // Preserve an intentional U+FFFD from the sender alongside bytes valid in UTF-8.
         let raw = "Content-Type: multipart/mixed; boundary=m\r\n\r\n\
             --m\r\n\
             Content-Type: text/plain; charset=iso-8859-1\r\n\r\n\
@@ -748,8 +745,8 @@ mod tests {
         assert_eq!(png.data.as_deref(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
     }
 
-    /// Images in a `multipart/mixed` between the texts are in both bodies, which RFC 8621
-    /// doesn't count as attachments: still listed, inline when the HTML shows them.
+    /// Media placed between body parts in `multipart/mixed` is still listed and marked inline
+    /// when referenced by HTML, even though RFC 8621 excludes it from attachments.
     #[test]
     fn media_shown_in_both_bodies_are_listed() {
         let raw = b"Content-Type: multipart/mixed; boundary=m\r\n\r\n\
@@ -778,7 +775,7 @@ mod tests {
             Some(&b"\x89PNG\r\n\x1a\n"[..])
         );
 
-        // No HTML to show it in: a file to open.
+        // Without HTML, an inline image is exposed as a file attachment.
         let raw = b"Content-Type: multipart/mixed; boundary=m\r\n\r\n\
             --m\r\n\
             Content-Type: text/plain\r\n\r\n\
@@ -840,8 +837,7 @@ mod tests {
         assert!(inner.ends_with(b"--n--"));
     }
 
-    /// A text part that is the HTML's style sheet, then its text, as some senders make it
-    /// (a Shopify order confirmation).
+    /// Text part containing the HTML stylesheet before the prose (observed in Shopify order confirmations).
     const STYLE_AS_TEXT: &[u8] = b"Subject: Order confirmed\r\n\
         Content-Type: multipart/alternative; boundary=a\r\n\r\n\
         --a\r\n\
@@ -871,7 +867,7 @@ mod tests {
         );
         assert_eq!(content.snippet.as_deref(), Some(expected));
 
-        // The HTML source itself.
+        // Plain-text part containing raw HTML source.
         let raw = alternative(
             "<!doctype html>\r\n<html>\r\n<head>\r\n<meta charset=\"utf-8\">\r\n\
             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\r\n</head>\r\n\
@@ -885,7 +881,7 @@ mod tests {
             Some("Happy birthday!")
         );
 
-        // But not to an HTML with no text.
+        // Keep the text part when the HTML contains only an image and no text.
         let text = "/* What it does: Remove spaces around the email design. */\r\n\
             html, body { Margin: 0 auto !important; padding: 0 !important; }\r\n\
             table, td { mso-table-lspace: 0pt !important; mso-table-rspace: 0pt !important; }\r\n\
@@ -906,7 +902,7 @@ mod tests {
 
     #[test]
     fn a_text_part_about_markup_is_kept() {
-        // Mostly style rules, which the HTML shows too; and links in angle brackets.
+        // Plain-text part discussing CSS rules that also appear in the HTML, plus angle-bracketed links.
         let text = "Try these rules:\r\n\r\n\
             .button { color: red !important; background: white; }\r\n\
             .link { text-decoration: none !important; }\r\n\r\n\
@@ -917,7 +913,7 @@ mod tests {
         let content = parse_message(&alternative(text, html));
         assert_eq!(content.text.as_deref(), Some(text));
 
-        // Markup that the HTML doesn't show, but little of it.
+        // Keep the text part when unshown markup is below the threshold.
         let raw = alternative(
             "Your code is 4721. It expires in ten minutes; if you didn't ask for it,\r\n\
             you can ignore this message. <b>Don't share it.</b>",
@@ -929,7 +925,7 @@ mod tests {
 
     #[test]
     fn html_text_leaves_out_style_sheets_and_the_title() {
-        // mail-parser's own conversion skips only a `<style>` without attributes.
+        // `mail-parser`'s built-in HTML-to-text converter only skips `<style>` tags without attributes.
         let raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n\
             <html><head><title>Newsletter</title></head><body>\
             <style type=\"text/css\">div.preheader { display: none !important; }</style>\
@@ -941,7 +937,7 @@ mod tests {
         );
         assert_eq!(content.snippet.as_deref(), Some("Your parcel has arrived."));
 
-        // With a text part beside it, each converted on its own.
+        // When a plain-text part sits alongside HTML, convert each part independently.
         let raw = b"Content-Type: multipart/mixed; boundary=m\r\n\r\n\
             --m\r\n\
             Content-Type: text/plain\r\n\r\n\
@@ -957,7 +953,7 @@ mod tests {
         );
     }
 
-    /// Mail for lists: a preheader hidden in front, then characters that take no room.
+    /// Marketing email with a hidden preheader followed by zero-width spacer characters.
     const PREHEADER: &[u8] = b"Subject: Sale\r\n\
         Content-Type: text/html; charset=utf-8\r\n\r\n\
         <html><head><style>.pre { display: none; max-height: 0 }</style></head><body>\
@@ -978,12 +974,12 @@ mod tests {
             Some("Up to 50% off this week Dear reader, Our sale starts.")
         );
 
-        // An unfilled preheader is left out.
+        // Unsubstituted template placeholders are omitted.
         let raw = b"Content-Type: text/html\r\n\r\n\
             <span style=\"display:none\">*|MC_PREVIEW_TEXT|*</span><p>Hello</p>\r\n";
         assert_eq!(parse_message(raw).snippet.as_deref(), Some("Hello"));
 
-        // A text part is the sender's own: its snippet has no preheader.
+        // A dedicated plain-text part uses no HTML preheader.
         let raw = b"Content-Type: multipart/alternative; boundary=a\r\n\r\n\
             --a\r\n\
             Content-Type: text/plain\r\n\r\n\
@@ -1006,12 +1002,12 @@ mod tests {
             .as_deref(),
             Some("Read. 1 <2> <a@b.example> <https:// x>")
         );
-        // Words of filler alone are left out.
+        // Words consisting solely of zero-width fillers are omitted.
         assert_eq!(
             snippet("Hi \u{200d} \u{200d} there", None).as_deref(),
             Some("Hi there")
         );
-        // A preheader that the text starts with is said once.
+        // Deduplicate a preheader that already appears at the start of `text`.
         assert_eq!(
             snippet("Hello there\nmore", Some("Hello  there")).as_deref(),
             Some("Hello there more")
@@ -1021,7 +1017,7 @@ mod tests {
 
     #[test]
     fn preview_snippet_says_what_the_local_one_does() {
-        // Dovecot 2.4's PREVIEW of the same message: the filler kept, the rest the same.
+        // Matches Dovecot 2.4 PREVIEW output for the same message once zero-width fillers are removed.
         let preview = "Up to 50% off this week\u{200c}\u{34f}\u{200c}\u{34f} \
                        Dear reader, Our sale starts.";
         assert_eq!(preview_snippet(preview), parse_message(PREHEADER).snippet);
@@ -1029,7 +1025,7 @@ mod tests {
             preview_snippet("Hello Bob, the meeting moved. <https://example.com/x>").as_deref(),
             Some("Hello Bob, the meeting moved.")
         );
-        // Quoted text, which Dovecot gives when there is nothing else, and none at all.
+        // Drop quoted-only fallback text (returned by Dovecot when no body text exists) and empty previews.
         assert_eq!(preview_snippet(">only quoted text"), None);
         assert_eq!(preview_snippet(""), None);
     }
@@ -1044,7 +1040,7 @@ mod tests {
             spans("a <p class=\"x\">b</p> <https://x.y> 1 < 2 > 0 /* c */ s { t { u } } v"),
             ["<p class=\"x\">", "</p>", "/* c */", "{ t { u } }"]
         );
-        // What doesn't end is no span, and leaves the rest to be read.
+        // Unclosed comments produce no span, allowing subsequent markup to be scanned.
         assert_eq!(spans("/* open <a <b> é { x"), ["<b>"]);
     }
 
@@ -1067,8 +1063,8 @@ mod tests {
         Content-Transfer-Encoding: quoted-printable\r\n\r\n\
         1+1==2 caf=C3=A9\r\n";
 
-    /// Malformed input is decoded as far as it goes, as RFC 2045 asks: one bad escape or
-    /// stray byte doesn't leave a whole part encoded.
+    /// Lenient decoding per RFC 2045 prevents a single bad escape or stray byte from leaving a
+    /// whole part undecoded.
     #[test]
     fn decodes_malformed_transfer_encodings_as_far_as_they_go() {
         assert_eq!(decode_transfer(Some("base64"), b"aGVs!bG8=\r\n"), b"hello");
@@ -1149,10 +1145,10 @@ mod tests {
         assert_eq!(
             inline,
             [
-                ("report@x".to_owned(), false), // a link: listed, so it can be opened
-                ("note@x".to_owned(), false),   // text, not a URL
-                ("photo@x".to_owned(), true),   // an image labelled as bytes
-                ("clip@x".to_owned(), false),   // can't be shown as an image
+                ("report@x".to_owned(), false), // Link target: offered as an attachment so users can open it.
+                ("note@x".to_owned(), false),   // Plain text, not a URL.
+                ("photo@x".to_owned(), true),   // Image labeled as octet-stream.
+                ("clip@x".to_owned(), false),   // Video cannot be displayed inline as an image.
             ]
         );
         assert!(may_be_image("image/svg+xml"));
@@ -1180,7 +1176,7 @@ mod tests {
         assert_eq!(snippet("  \n> only quoted\n", None), None);
     }
 
-    /// What a sender may write in HTML, for the sanitizer.
+    /// Sample HTML newsletter exercising the sanitizer.
     const HTML_ONLY: &[u8] = b"From: news@example.com\r\n\
         Subject: Offers\r\n\
         MIME-Version: 1.0\r\n\
@@ -1217,8 +1213,9 @@ mod tests {
         Gr=FC=DFe aus Z=FCrich,\r\n\
         bis bald.\r\n";
 
-    /// FNV-1a: stable across Rust versions, unlike `DefaultHasher`. `None` hashes apart
-    /// from any value.
+    /// FNV-1a hash (stable across Rust versions, unlike `DefaultHasher`).
+    ///
+    /// Distinguishes `None` from any byte slice.
     fn fnv(hash: &mut u64, bytes: Option<&[u8]>) {
         for &b in bytes.unwrap_or(b"\0none").iter().chain(&[0xff]) {
             *hash ^= u64::from(b);
@@ -1226,8 +1223,8 @@ mod tests {
         }
     }
 
-    /// Pins what parsing and sanitizing make of a corpus, so that a change to either is
-    /// a decision on [`CONTENT_VERSION`].
+    /// Pins parsed output over a test corpus so changes force an explicit [`CONTENT_VERSION`]
+    /// decision.
     #[test]
     fn fingerprint_follows_content_version() {
         let mut hash = 0xcbf2_9ce4_8422_2325;
@@ -1256,9 +1253,8 @@ mod tests {
                 fnv(h, part.data.as_deref());
             }
         }
-        // What parsing or sanitizing makes of messages changed. If bodies already stored
-        // should change too (always for stricter sanitizing), raise CONTENT_VERSION;
-        // either way, record the new fingerprint here.
+        // Output changed. Bump CONTENT_VERSION if stored bodies should update (always required
+        // for stricter sanitization), and record the new fingerprint here.
         assert_eq!(
             (CONTENT_VERSION, format!("{hash:016x}")),
             (6, "82f9c788d385ac37".to_owned()),

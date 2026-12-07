@@ -1,10 +1,11 @@
-//! The pages the reader's one web view shows, one after another, and their images: the
-//! open message's inline parts as they load, and its remote images, cached or asked for.
-//! A page refers to them by URLs of the reader's own scheme ([`IMAGE_SCHEME`](super::IMAGE_SCHEME)), and the
-//! web view asks the reader for each, answered once the image is here (where the web
-//! view needs it, a few at a time: [`pacer`](super::pacer)). A page shown never loads
-//! again for them (it would lose its place), and its images are never copied into a
-//! script or a `data:` URL: the web view reads the bytes as they are.
+//! Manages sequential message pages and image requests for the reader web view.
+//!
+//! - Each page gets a unique sequence number so late events from replaced pages are
+//!   ignored.
+//! - Image URLs use [`IMAGE_SCHEME`](super::IMAGE_SCHEME) so the web view requests bytes
+//!   directly without reloading the page or copying data into scripts or `data:` URLs.
+//! - Responses are held until cached or requested, and throttled through `pacer` where
+//!   needed.
 
 use std::collections::HashMap;
 
@@ -13,8 +14,8 @@ use catmail_core::html::{Image, RemoteImage, Served, ServedImage};
 use super::pacer::Pacer;
 use super::page::{Appearance, IMAGE_ORIGIN, blank_page, body_page};
 
-/// The page that asks for `url`, and what it asks for; `None` for a URL the reader didn't
-/// write: `catmail-image://app/<page>/<path>` ([`IMAGE_SCHEME`](super::IMAGE_SCHEME)).
+/// Extracts `(page_number, image)` from a [`IMAGE_SCHEME`](super::IMAGE_SCHEME) URL
+/// (`catmail-image://app/<page>/<path>`), or `None` for other URLs.
 fn image_of(url: &str) -> Option<(u64, ServedImage)> {
     let (page, path) = url.strip_prefix(IMAGE_ORIGIN)?.split_once('/')?;
     if !page.bytes().all(|b| b.is_ascii_digit()) {
@@ -23,31 +24,31 @@ fn image_of(url: &str) -> Option<(u64, ServedImage)> {
     Some((page.parse().ok()?, ServedImage::from_path(path)?))
 }
 
-/// The pages made for the web view, numbered (what a page says and its images' URLs carry
-/// the number, so what an earlier one says late is told apart), the open message's
-/// images, and the requests of the page shown. A request (`R`, the web view's) is
-/// answered by returning it with its image; one dropped is never answered.
+/// Tracks numbered HTML pages and pending web-view image requests (`R`) for the active
+/// message.
+///
+/// Page numbers let the reader discard late requests and messages from previous pages.
+/// Requests are answered by returning `(R, Image)` pairs; discarded requests are dropped.
 pub struct BodyPages<R> {
-    /// Its inline parts loaded so far, by Content-ID: in its page, and in the browser's.
+    /// Loaded inline parts keyed by Content-ID, shared between the reader page and browser
+    /// export.
     inline: HashMap<String, Image>,
-    /// The remote images shown (fetched, or from the cache), by URL.
+    /// Available remote images (fetched or cached) keyed by URL.
     remote: HashMap<String, Image>,
-    /// The number of the page shown, made last.
+    /// Sequence number of the currently active page.
     shown: u64,
-    /// The requests of the page shown waiting for an image that hasn't come yet: one for a
-    /// remote image waits until the user asks for those of the message.
+    /// Requests from the active page waiting for image data (e.g. blocked remote images).
     waiting: Vec<(ServedImage, R)>,
-    /// Those whose image is here, sent as the page takes them.
+    /// Ready images awaiting dispatch to the web view.
     pacer: Pacer<ServedImage, R>,
-    /// Those of the page the shown one replaced, unanswered: it stays on screen until the
-    /// new one paints, and a request failed would show a broken image there. They go once
-    /// the new page asks for an image (the old one has gone by then).
+    /// Unanswered requests from the previous page, kept alive until the new page issues
+    /// its first image request so the old page does not show broken images before painting.
     replaced: Vec<R>,
 }
 
 impl<R> BodyPages<R> {
-    /// With at most `in_flight` bytes of images on their way to the page at once, or no
-    /// limit (`pacer`).
+    /// Creates a page manager with an optional `in_flight` byte cap for pacing image
+    /// responses.
     pub fn new(in_flight: Option<usize>) -> Self {
         Self {
             inline: HashMap::new(),
@@ -63,17 +64,15 @@ impl<R> BodyPages<R> {
         self.shown == number
     }
 
-    /// Another message is opened: the images of the one before go. Its page stays shown
-    /// until the next one's paints, so what it waits for keeps waiting, unanswered.
+    /// Clears cached inline and remote images when switching messages. Pending requests
+    /// from the old page stay unanswered until the next page replaces it on screen.
     pub fn forget_message(&mut self) {
         self.inline.clear();
         self.remote.clear();
     }
 
-    /// The page of the open message's body (its sanitized HTML, or the plain text when it
-    /// has none), shown from now on, with the remote images it refers to that aren't shown
-    /// yet (the cached ones show at once, the others when the user asks) and whether it is
-    /// dark (on a dark reader, unless the message's colors can't be moved).
+    /// Generates a numbered body page, returning [`Served`] with any remaining uncached
+    /// remote image URLs.
     pub fn page(
         &mut self,
         html: Option<&str>,
@@ -88,14 +87,14 @@ impl<R> BodyPages<R> {
         served
     }
 
-    /// A page with nothing in it, shown from now on while no message is: the web view's
-    /// web process is running when one opens.
+    /// Generates an empty numbered page to keep the web process warm while no message is
+    /// open.
     pub fn blank(&mut self, appearance: &Appearance) -> String {
         let number = self.next();
         blank_page(number, appearance)
     }
 
-    /// The number of a page about to be made, which is the one shown from now on.
+    /// Advances the active page number and moves pending requests into `replaced`.
     fn next(&mut self) -> u64 {
         self.shown += 1;
         let waiting = std::mem::take(&mut self.waiting)
@@ -105,16 +104,16 @@ impl<R> BodyPages<R> {
         self.shown
     }
 
-    /// The image `url` of the page shown, or `None` for one of another page or a URL the
-    /// reader didn't write.
+    /// Resolves `url` if it belongs to the active page, returning `None` for stale or
+    /// external URLs.
     fn shown_image(&self, url: &str) -> Option<ServedImage> {
         image_of(url)
             .filter(|(page, _)| *page == self.shown)
             .map(|(_, image)| image)
     }
 
-    /// The page asks for its image `url`: answered once the image is here, in its turn. A
-    /// request of another page, or for a URL the reader didn't write, is dropped.
+    /// Registers a web view image request for `url` and returns any ready responses.
+    /// Requests for stale or unrecognized URLs are dropped.
     #[must_use]
     pub fn request(&mut self, url: &str, request: R) -> Vec<(R, Image)> {
         let Some(image) = self.shown_image(url) else {
@@ -125,7 +124,8 @@ impl<R> BodyPages<R> {
         self.arrived()
     }
 
-    /// The page says its image `url` has come (or failed): what is next goes.
+    /// Marks `url` as loaded (or failed) on the active page and returns any newly
+    /// unblocked responses.
     #[must_use]
     pub fn loaded(&mut self, url: &str) -> Vec<(R, Image)> {
         match self.shown_image(url) {
@@ -134,18 +134,17 @@ impl<R> BodyPages<R> {
         }
     }
 
-    /// How far the images have come ([`unstick`](Self::unstick)).
+    /// Returns the pacer progress counter for [`unstick`](Self::unstick).
     pub fn progress(&self) -> u64 {
         self.pacer.progress()
     }
 
-    /// Whether images that are here wait for those on their way: never with no limit.
+    /// Returns `true` when ready images are waiting behind in-flight ones.
     pub fn holds_back(&self) -> bool {
         self.pacer.holds_back()
     }
 
-    /// If no image has come since `progress` while some are held back, sends the rest
-    /// anyway: a page that never says one came would get no more.
+    /// Unsticks the pacer if `progress` has not changed while images wait.
     #[must_use]
     pub fn unstick(&mut self, progress: u64) -> Vec<(R, Image)> {
         self.pacer.unstick(progress)
@@ -162,12 +161,12 @@ impl<R> BodyPages<R> {
         self.inline.contains_key(content_id)
     }
 
-    /// The inline parts loaded, by Content-ID.
+    /// Returns loaded inline parts keyed by Content-ID.
     pub fn inline(&self) -> &HashMap<String, Image> {
         &self.inline
     }
 
-    /// An inline part of the open message has loaded: the requests to answer now.
+    /// Stores a loaded inline part and returns any unblocked requests.
     #[must_use]
     pub fn add_inline(&mut self, content_id: String, image: Image) -> Vec<(R, Image)> {
         self.inline.insert(content_id, image);
@@ -179,8 +178,7 @@ impl<R> BodyPages<R> {
         self.remote.contains_key(url)
     }
 
-    /// Remote images of the open message came (fetched, or from the cache), by URL: the
-    /// requests to answer now.
+    /// Stores fetched or cached remote images and returns any unblocked requests.
     #[must_use]
     pub fn add_remote(&mut self, images: Vec<(String, RemoteImage)>) -> Vec<(R, Image)> {
         for (url, image) in images {
@@ -190,8 +188,8 @@ impl<R> BodyPages<R> {
         self.arrived()
     }
 
-    /// The requests waiting for images that are here now go to the pacer, in the order
-    /// they were made: those to answer now.
+    /// Moves newly satisfied waiting requests to the pacer in request order and
+    /// dispatches within budget.
     fn arrived(&mut self) -> Vec<(R, Image)> {
         for (image, request) in std::mem::take(&mut self.waiting) {
             match self.image(&image).cloned() {
@@ -203,17 +201,16 @@ impl<R> BodyPages<R> {
     }
 }
 
-/// The remote images of the page shown that aren't shown yet, and whether they are being
-/// fetched: what "Show remote images" offers.
+/// Tracks blocked remote images and fetch state for the "Show remote images" button.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteImages {
     blocked: Vec<String>,
-    /// Being fetched: whether one has come since, and why the first that failed did.
+    /// Active fetch state: `(any_succeeded, first_error)` while loading.
     fetch: Option<(bool, Option<String>)>,
 }
 
 impl RemoteImages {
-    /// Those of a page just made (`Served::remote_urls`).
+    /// Initializes blocked URLs from a newly built page (`Served::remote_urls`).
     pub fn new(blocked: Vec<String>) -> Self {
         RemoteImages {
             blocked,
@@ -221,19 +218,19 @@ impl RemoteImages {
         }
     }
 
-    /// The same message's page made again (in another appearance), `blocked` those of its
-    /// remote images not shown: a fetch on its way goes on, and says how it went.
+    /// Updates `blocked` when the same message is re-rendered (e.g. theme change) while
+    /// preserving any in-flight fetch.
     pub fn again(&mut self, blocked: Vec<String>) {
         self.blocked = blocked;
     }
 
-    /// Whether some are blocked, and if so whether they are coming: the button, dimmed
-    /// while they come.
+    /// Returns `Some(in_flight)` if blocked images remain (to disable the button while
+    /// fetching), or `None` if all are shown.
     pub fn offered(&self) -> Option<bool> {
         (!self.blocked.is_empty()).then_some(self.fetch.is_some())
     }
 
-    /// The user asked for them: those to fetch, unless they are on their way already.
+    /// Starts a remote-image fetch if none is running and blocked URLs remain.
     pub fn start(&mut self) -> Option<Vec<String>> {
         if self.fetch.is_some() || self.blocked.is_empty() {
             return None;
@@ -242,8 +239,8 @@ impl RemoteImages {
         Some(self.blocked.clone())
     }
 
-    /// What came (fetched, or from the cache), each image or why it couldn't be had: those
-    /// to show.
+    /// Processes a batch of fetched or cached image results and returns successfully
+    /// loaded images.
     pub fn came<I>(&mut self, batch: Vec<(String, Result<I, String>)>) -> Vec<(String, I)> {
         let mut shown = Vec::new();
         for (url, image) in batch {
@@ -265,8 +262,8 @@ impl RemoteImages {
         shown
     }
 
-    /// The fetch is over. Those that failed while others came stay blank; if none came
-    /// and one failed, they stay blocked, to try again, and this says why.
+    /// Finishes the fetch. If some images loaded, failed ones stay blank; if all failed,
+    /// keeps them blocked and returns the first error to retry.
     pub fn ended(&mut self) -> Result<(), String> {
         match self.fetch.take() {
             Some((false, Some(error))) => Err(error),
@@ -296,7 +293,7 @@ mod tests {
         (url.to_owned(), image)
     }
 
-    /// The URLs of the images a page refers to, as written.
+    /// Extracts every `img src` attribute value from a [`Served`] HTML page.
     fn image_urls(page: &Served) -> Vec<String> {
         page.html
             .split(" src=\"")
@@ -305,7 +302,7 @@ mod tests {
             .collect()
     }
 
-    /// The requests answered (named by the test) and the bytes they got.
+    /// Extracts `(request, bytes)` pairs from answered requests.
     fn answered(answers: Vec<(&'static str, Image)>) -> Vec<(&'static str, Vec<u8>)> {
         answers
             .into_iter()
@@ -347,21 +344,20 @@ mod tests {
             answered(images.add_inline("logo@x".into(), png(b"hi"))),
             [("logo", b"hi".to_vec())]
         );
-        // Here already.
+        // Already loaded.
         assert_eq!(
             answered(images.request(&logo_again, "logo again")),
             [("logo again", b"hi".to_vec())]
         );
 
-        // A part the page doesn't show answers nothing; the remote image waits until it is
-        // fetched (the user asked) or found cached.
+        // Unused inline parts answer nothing; remote images wait until fetched or cached.
         assert!(images.add_inline("other@x".into(), png(b"no")).is_empty());
         assert_eq!(
             answered(images.add_remote(vec![remote("https://x/a.gif", b"gif")])),
             [("gif", b"gif".to_vec())]
         );
         assert!(images.shows_remote("https://x/a.gif"));
-        // Made again, it has none to fetch.
+        // Re-rendering the same message reports no uncached remote URLs.
         assert!(
             images
                 .page(Some(HTML), None, &light())
@@ -381,16 +377,16 @@ mod tests {
 
         let mut remote = RemoteImages::new(urls(&["a", "b", "c"]));
         assert_eq!(remote.offered(), Some(false));
-        // From the cache, before anyone asked.
+        // Loaded from cache before any user request.
         assert_eq!(remote.came(vec![ok("a")]).len(), 1);
         assert_eq!(remote.start(), Some(urls(&["b", "c"])));
         assert_eq!(remote.offered(), Some(true));
         assert_eq!(remote.start(), None, "on their way");
-        // None could be had: offered again, saying why.
+        // All failed: keep offering the button and report the error.
         assert!(remote.came(vec![failed("b"), failed("c")]).is_empty());
         assert_eq!(remote.ended(), Err("b failed".into()));
         assert_eq!(remote.offered(), Some(false));
-        // One came, one failed: that one stays blank.
+        // Partial success: failed images remain blank.
         assert!(remote.start().is_some());
         assert!(remote.came(vec![failed("c")]).is_empty());
         assert_eq!(remote.came(vec![ok("b")]), [("b".to_owned(), ())]);
@@ -402,7 +398,7 @@ mod tests {
     fn a_page_made_again_keeps_the_fetch_on_its_way() {
         let mut remote = RemoteImages::new(vec!["a".into(), "b".into()]);
         assert!(remote.start().is_some());
-        // The appearance changed meanwhile: the same two, still blocked.
+        // Appearance changed while fetching: same blocked URLs remain.
         remote.again(vec!["a".into(), "b".into()]);
         assert_eq!(remote.offered(), Some(true));
         assert!(
@@ -430,7 +426,7 @@ mod tests {
                 .is_empty()
         );
 
-        // In another appearance.
+        // Re-render in a different appearance.
         let page = images.page(Some(HTML), None, &light());
         for url in image_urls(&page) {
             assert_eq!(images.request(&url, ()).len(), 1, "{url}");
@@ -445,13 +441,13 @@ mod tests {
         assert!(images.request(&old[0], "old").is_empty());
 
         images.forget_message();
-        // Kept, unanswered, while the old page is still on screen.
+        // Hold unanswered requests while the old page remains visible.
         images.blank(&light());
         assert_eq!(images.replaced, ["old"]);
         let new = images.page(Some(HTML), None, &light());
         let new = image_urls(&new);
         assert!(images.request(&new[0], "new").is_empty());
-        // The old page has gone; late, from it.
+        // Old page is gone; ignore late requests from it.
         assert!(images.replaced.is_empty());
         assert!(images.request(&old[2], "late").is_empty());
         assert_eq!(
@@ -505,8 +501,8 @@ mod tests {
         assert!(images.waiting.is_empty());
     }
 
-    /// A page of `n` remote images, each `size` bytes and here, with a limit of `size` on
-    /// their way: one at a time.
+    /// Builds a page with `n` cached remote images of `size` bytes and a `size`-byte
+    /// pacing limit.
     fn photos(n: usize, size: usize) -> (BodyPages<usize>, Vec<String>) {
         let mut images = BodyPages::new(Some(size));
         let html: String = (0..n)
@@ -531,7 +527,7 @@ mod tests {
         assert_eq!(sent, [0]);
         assert!(images.holds_back());
 
-        // Of another page, or not the reader's: nothing goes.
+        // Ignore load events for other pages or non-reader URLs.
         assert!(
             images
                 .loaded(&urls[0].replace("/app/1/", "/app/0/"))
@@ -551,8 +547,8 @@ mod tests {
         assert_eq!(requests(images.request(&urls[0], 0)), [0]);
         assert!(images.request(&urls[1], 1).is_empty());
 
-        // The same message in another appearance: the old page keeps its request, and the
-        // new one starts with nothing on its way.
+        // Re-render in another appearance: the old page keeps its request while the new
+        // page starts clean.
         let page = images.page(Some(r#"<img src="https://x/1.jpg">"#), None, &light());
         assert_eq!(images.replaced, [1]);
         assert!(!images.holds_back());

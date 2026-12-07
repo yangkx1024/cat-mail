@@ -1,12 +1,11 @@
-//! Rules and blocked senders: Settings › Rules, a rule's dialog, the review of a draft an
-//! AI agent proposed, and the commands that start from a message.
+//! Headless tests for mail rules, AI-proposed rule draft review, and sender blocking.
 
 use catmail_core::{Rule, RuleActions, RuleCriteria, RuleSpec, RuleState};
 use nsh_testing::DialogAnswer;
 
 use super::{TestMail, WAIT, open_message, wait_until};
 
-/// A rule for Bob's mail that does `actions`.
+/// Builds an unnamed [`RuleSpec`] matching `bob` with `actions`.
 fn from_bob(actions: RuleActions) -> RuleSpec {
     RuleSpec {
         name: String::new(),
@@ -46,10 +45,10 @@ fn a_rule_made_in_settings_is_applied_to_the_inbox() {
     app.press("label:New rule").unwrap();
     app.wait_for_within("label:From", WAIT).unwrap();
     app.type_text("label:From", "bob").unwrap();
-    // Counted once the conditions rest.
+    // Wait for the debounced match preview count.
     app.wait_for_within("3 messages in the Inbox match", WAIT)
         .unwrap();
-    // Nothing to do yet: said, and nothing saved.
+    // Saving without any action shows a validation message and creates no rule.
     app.press("Save").unwrap();
     app.wait_for_within("Choose what the rule does.", WAIT)
         .unwrap();
@@ -61,7 +60,7 @@ fn a_rule_made_in_settings_is_applied_to_the_inbox() {
     app.press("Save").unwrap();
     app.wait_for_within("Applied the rule to 3 messages", WAIT)
         .unwrap();
-    // Listed by its conditions, having no name.
+    // Unnamed rules appear in Settings by their summarized criteria.
     app.wait_for_within("From bob", WAIT).unwrap();
     wait_until("the server archived Bob's mail", || {
         mail.on_server("Archive").len() == 3 && mail.on_server("INBOX").is_empty()
@@ -85,7 +84,7 @@ fn a_rule_is_turned_off_and_deleted_in_settings() {
     app.press("label:Run “From bob”").unwrap();
     wait_until("the rule is off", || !mail.rules()[0].enabled);
 
-    // Its button opens it: the row itself takes no press.
+    // Clicking the rule row text does nothing; only the Edit button opens the editor.
     assert!(app.press("From bob").is_err());
     app.press("label:Edit “From bob”").unwrap();
     app.wait_for_within("Edit rule", WAIT).unwrap();
@@ -117,14 +116,14 @@ fn a_draft_changed_under_review_is_shown_again_before_it_applies() {
     )
     .unwrap();
 
-    // Told about, and counted by the settings' button.
+    // Verify both the toast notification and the sidebar review badge appear.
     app.wait_for_within("claude proposed a rule", WAIT).unwrap();
     app.wait_for_within("label:Proposed rules to review: 1", WAIT)
         .unwrap();
     app.press("Review").unwrap();
     app.wait_for_within("Proposed by claude", WAIT).unwrap();
 
-    // Its agent changes what it does meanwhile.
+    // Simulate the AI agent updating the draft while the review dialog is open.
     let to_trash = from_bob(RuleActions {
         trash: true,
         ..RuleActions::default()
@@ -142,7 +141,7 @@ fn a_draft_changed_under_review_is_shown_again_before_it_applies() {
     .unwrap();
     assert_eq!(mail.rules()[0].state, RuleState::Draft);
 
-    // Seen as it is now, it applies.
+    // Pressing Apply again after seeing the refreshed draft activates the updated rule.
     app.press("Apply").unwrap();
     app.wait_for_gone("Proposed by claude", WAIT).unwrap();
     wait_until("the draft is a rule", || {
@@ -165,11 +164,11 @@ fn a_draft_is_discarded_from_its_review_in_settings() {
     .unwrap();
     let (mut desktop, _main) = mail.open();
     let app = &mut desktop.app;
-    // The button shows once the window has read the rules, after it opens.
+    // Wait for the initial rule load to surface the sidebar badge.
     app.wait_for_within("label:Proposed rules to review: 1", WAIT)
         .unwrap();
     app.press("label:Proposed rules to review: 1").unwrap();
-    // By what it takes and does, and who proposed it.
+    // Verify the draft summary shows action, proposer, and account.
     app.wait_for_within("Mark as read · claude · alice@example.com", WAIT)
         .unwrap();
     app.press("Review").unwrap();
@@ -194,7 +193,7 @@ fn a_rule_for_mail_like_the_open_message_starts_from_its_sender() {
     let rule = &mail.rules()[0];
     assert_eq!(rule.spec.criteria.from, "bob@example.com");
     assert!(rule.spec.actions.trash);
-    // Only mail arriving from now on: what is in the INBOX wasn't asked for.
+    // Verify existing INBOX messages are untouched when "Also apply" is not checked.
     assert_eq!(mail.on_server("INBOX").len(), 3);
 }
 
@@ -211,7 +210,7 @@ fn a_sender_is_blocked_from_the_reader_and_unblocked_there() {
         DialogAnswer::Press(button)
     });
     app.press("label:Block sender").unwrap();
-    // The account has no Junk folder: the message stays, and says so.
+    // Without a Junk folder, the message stays open and displays the blocked-sender banner.
     app.wait_for_within("id:reader >> text:You blocked this sender", WAIT)
         .unwrap();
     assert_eq!(mail.blocked(), ["bob@example.com"]);
@@ -237,7 +236,7 @@ fn a_sender_is_blocked_and_unblocked_in_settings() {
     app.press("label:Unblock @ads.example").unwrap();
     wait_until("it is unblocked", || mail.blocked().is_empty());
 
-    // Neither an address nor a domain: said, and nothing blocked.
+    // Reject bare hostnames that are neither an email address nor an `@domain`.
     app.type_text(field, "example.com").unwrap();
     app.press("label:Block").unwrap();
     app.wait_for_within(
@@ -262,8 +261,7 @@ fn applying_to_the_inbox_is_asked_again_once_the_conditions_change() {
     app.press("Skip the Inbox").unwrap();
     app.press("Also apply to mail already in the Inbox")
         .unwrap();
-    // Other conditions take other mail, which wasn't shown: saved before it is, the
-    // rule isn't applied to it.
+    // Changing criteria clears the prior match preview so saving does not apply the rule retroactively.
     app.type_text("label:Subject", "Lunch").unwrap();
     app.press("Save").unwrap();
     wait_until("the rule is saved", || mail.rules().len() == 1);
@@ -295,7 +293,7 @@ fn a_draft_that_lost_its_folder_under_review_is_shown_again() {
     app.wait_for_within("Proposed by claude", WAIT).unwrap();
     let shown = mail.rules()[0].revision;
 
-    // The folder goes, and the draft's destination with it.
+    // Deleting the target folder strips the draft's folder action and bumps its revision.
     pollster::block_on(mail.client.delete_folder(folder.id)).unwrap();
     wait_until("the draft changed", || mail.rules()[0].revision > shown);
     wait_until("the window read the folders again", || {
@@ -306,7 +304,7 @@ fn a_draft_that_lost_its_folder_under_review_is_shown_again() {
         )
         .is_ok()
     });
-    // What it is now does nothing, and says so rather than apply.
+    // Applying a draft left with no actions shows a validation error.
     app.press("Apply").unwrap();
     app.wait_for_within("Choose what the rule does.", WAIT)
         .unwrap();
@@ -367,7 +365,7 @@ fn a_rules_menu_outlives_the_row_that_opened_it() {
         DialogAnswer::Press(button)
     });
     app.press("label:More for “From bob”").unwrap();
-    // The rule changes while its menu is open.
+    // Update the rule externally while its context menu remains open.
     let mut spec = from_bob(mark_read());
     spec.actions.flag = true;
     pollster::block_on(mail.client.update_rule(rule.id, spec)).unwrap();

@@ -1,38 +1,34 @@
-//! The images a web view is sent, a few at a time where it needs it.
+//! Paces image responses sent to a web view.
 //!
-//! WebKitGTK reads a URL scheme's answer 8 KiB at a time, each piece a message to the web
-//! process, and an image the page shows is drawn again for each piece. Dozens of photos
-//! of several MB each answered at once keep the web process busy for a second or more,
-//! and the next message's page waits behind them; over HTTP (larger pieces) it doesn't.
-//! With a limit, at most that many bytes are on their way, in the order the page asked,
-//! and the next go once the page says one has come: the first image shows after its own
-//! bytes, and what another page waits behind is about one image. A web view that takes
-//! an answer whole (WebKit's `WKURLSchemeHandler`) needs no limit.
+//! - WebKitGTK reads custom URL scheme responses in 8 KiB chunks, forcing the web process
+//!   to re-decode and redraw an image on every chunk. Answering dozens of large photos at
+//!   once stalls the web process and delays subsequent message loads.
+//! - With a byte limit, the pacer keeps at most that many bytes in flight in request
+//!   order and sends the next image when the page reports one finished loading.
+//! - Web views that consume responses in one piece (such as macOS `WKURLSchemeHandler`)
+//!   pass `None` to answer immediately.
 //!
-//! A stopgap: once WebKitGTK reads larger pieces
-//! (<https://bugs.webkit.org/show_bug.cgi?id=330624>), this goes, and every image is
-//! answered as it comes. It stays in the app rather than the toolkit: what matters as
-//! much as the limit is to stop sending a page's images the moment another replaces it
-//! (one more photo sent then is decoded in full before the navigation goes on), and only
-//! the reader knows which page that is ([`BodyPages`](super::BodyPages) clears this as it
-//! makes the next).
+//! This stopgap remains until WebKitGTK increases its chunk size
+//! (<https://bugs.webkit.org/show_bug.cgi?id=330624>). It lives in this crate so
+//! [`BodyPages`](super::BodyPages) can cancel queued images as soon as the reader switches
+//! pages.
 
 use std::collections::VecDeque;
 
 use catmail_core::html::Image;
 
-/// Images ready for their requests (`R`), sent as the page takes them. Images are told
-/// apart by a key (`K`), the one the page says has come by.
+/// Queues resolved image responses (`R`) and dispatches them within an optional byte limit.
+/// Images are identified by `K`, which the page echoes back on load.
 pub(super) struct Pacer<K, R> {
-    /// The bytes on their way past which no other image is sent until one has come; one
-    /// larger goes alone. `None`: every image goes as it comes.
+    /// Maximum in-flight bytes before holding back further images (one oversized image
+    /// goes alone). `None` sends every image immediately.
     limit: Option<usize>,
-    /// Ready, in the order they are to go.
+    /// Ready images waiting in FIFO order.
     ready: VecDeque<(K, R, Image)>,
-    /// Sent, and not said to have come, with their sizes.
+    /// Images currently in flight with their byte sizes.
     sending: Vec<(K, usize)>,
-    /// Bumped as images come: one that stays still long while some are held back means the
-    /// page has stopped saying so ([`unstick`](Self::unstick)).
+    /// Incremented as images finish loading; stalls while images are queued trigger
+    /// [`unstick`](Self::unstick).
     progress: u64,
 }
 
@@ -46,12 +42,13 @@ impl<K: PartialEq, R> Pacer<K, R> {
         }
     }
 
-    /// `request`'s image is here; it goes in its turn ([`send`](Self::send)).
+    /// Enqueues a resolved `image` for `request` under key `key` (dispatched by
+    /// [`send`](Self::send)).
     pub fn queue(&mut self, key: K, request: R, image: Image) {
         self.ready.push_back((key, request, image));
     }
 
-    /// The requests to answer now: while less than the limit is on its way.
+    /// Drains and returns ready images while total in-flight bytes stay below the limit.
     pub fn send(&mut self) -> Vec<(R, Image)> {
         let Some(limit) = self.limit else {
             return self.ready.drain(..).map(|(_, r, i)| (r, i)).collect();
@@ -70,8 +67,8 @@ impl<K: PartialEq, R> Pacer<K, R> {
         answers
     }
 
-    /// The page says the image `key` has come (or failed): what is next goes. An image the
-    /// page shows twice comes once, and says so twice.
+    /// Marks `key` as loaded (or failed) and dispatches any queued images now within
+    /// budget. An image displayed twice is sent once and triggers two notifications.
     pub fn loaded(&mut self, key: &K) -> Vec<(R, Image)> {
         if let Some(at) = self.sending.iter().position(|(sent, _)| sent == key) {
             self.sending.remove(at);
@@ -84,13 +81,14 @@ impl<K: PartialEq, R> Pacer<K, R> {
         self.progress
     }
 
-    /// Whether images that are here wait for those on their way: never with no limit.
+    /// Returns `true` when ready images are waiting behind in-flight ones (always
+    /// `false` if unlimited).
     pub fn holds_back(&self) -> bool {
         !self.ready.is_empty()
     }
 
-    /// If nothing has come since `progress` while images are held back, takes those on
-    /// their way as come (a page that never says so would get no more): what is next goes.
+    /// Clears in-flight tracking and sends queued images if `progress` has not changed
+    /// while images wait, preventing a missing load event from stalling the queue.
     pub fn unstick(&mut self, progress: u64) -> Vec<(R, Image)> {
         if self.progress != progress || !self.holds_back() {
             return Vec::new();
@@ -100,7 +98,7 @@ impl<K: PartialEq, R> Pacer<K, R> {
         self.send()
     }
 
-    /// Another page: nothing is on its way to it; the requests not sent yet are given back.
+    /// Clears tracking for a page change and returns any unsent requests.
     pub fn clear(&mut self) -> Vec<R> {
         self.sending.clear();
         self.ready
@@ -137,10 +135,10 @@ mod tests {
         let mut pacer = queued(Some(LIMIT), &[LIMIT, LIMIT, LIMIT]);
         assert_eq!(sent(pacer.send()), [0]);
         assert!(pacer.holds_back());
-        // Not on its way: nothing goes.
+        // Not in flight: sends nothing.
         assert!(pacer.loaded(&1).is_empty());
         assert_eq!(sent(pacer.loaded(&0)), [1]);
-        // Said twice.
+        // Duplicate notification for the same key.
         assert!(pacer.loaded(&0).is_empty());
         assert_eq!(sent(pacer.loaded(&1)), [2]);
         assert!(!pacer.holds_back());
@@ -166,7 +164,7 @@ mod tests {
         assert_eq!(sent(pacer.send()), [0]);
         let progress = pacer.progress();
         assert_eq!(sent(pacer.unstick(progress)), [1]);
-        // Something came since: not stuck.
+        // Progress advanced since last check: queue is not stuck.
         let progress = pacer.progress();
         assert!(pacer.loaded(&1).len() == 1);
         assert!(pacer.unstick(progress).is_empty());

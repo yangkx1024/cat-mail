@@ -1,14 +1,15 @@
-//! The composer's model, without its window: what a window starts from, who the draft can
-//! be from, the fields as they are saved, and when a window saves, sends and closes.
+//! Window-independent composer model.
 //!
-//! A new message, a reply or a forward is a draft from the start: the engine creates it,
-//! and the window saves every change to it (a moment after typing stops), so closing the
-//! window or the app loses nothing. A draft nobody touched is deleted again when its
-//! window closes.
+//! This module manages initial draft setup, available sender identities, saved draft fields,
+//! and the save, send, and close lifecycle.
 //!
-//! Engine calls for one draft never overlap ([`Lifecycle`]): the save in flight finishes
-//! before the next starts, and sending or closing waits for it, so an older save can't
-//! land after the content that was sent.
+//! Every new message, reply, or forward starts as a draft in the engine. The composer
+//! automatically saves changes shortly after typing stops, so closing the window or app
+//! loses no work. Closing an untouched new draft deletes it.
+//!
+//! Engine calls for a single draft never overlap ([`Lifecycle`]). Any in-flight save finishes
+//! before the next save starts, and sending or closing waits for active saves to complete so
+//! older content cannot overwrite sent content.
 
 pub mod rich_text;
 
@@ -38,7 +39,7 @@ pub enum ComposeFrom {
         message: MessageId,
         all: bool,
     },
-    /// With `as_attachment`, the message attached whole ([`Forwarding::as_attachment`]).
+    /// Forwards a message, either inline or as a full attachment ([`Forwarding::as_attachment`]).
     Forward {
         message: MessageId,
         as_attachment: bool,
@@ -48,23 +49,22 @@ pub enum ComposeFrom {
 
 #[derive(Debug, Clone)]
 pub struct Opening {
-    /// The identities the draft can be sent as, to choose From among.
+    /// Lists the sender identities available for the From field.
     pub identities: Vec<Identity>,
     pub draft: Draft,
-    /// What the window changes the draft through. Nothing else may while the
-    /// [`EditMark`] that [`ComposeFrom::start`] returns with it is held: the window's
-    /// owner keeps it for as long as the window is there.
+    /// Editor handle that updates the draft. The window owner must hold the accompanying
+    /// [`EditMark`] from [`ComposeFrom::start`] for the window's lifetime to block concurrent edits.
     pub editor: DraftEditor,
-    /// Made for this window, see [`Lifecycle::new`].
+    /// Indicates whether this composer created the draft (see [`Lifecycle::new`]).
     pub created_here: bool,
-    /// The text has the focus, not To.
+    /// Places initial focus in the message body instead of the To field.
     pub focus_body: bool,
-    /// The files of the images the draft's HTML shows.
+    /// Maps inline image Content-IDs to their local file paths.
     pub images: Images,
 }
 
 impl ComposeFrom {
-    /// Makes the draft (or reads it), opens it for editing, and who it can be sent as.
+    /// Creates or loads the draft, opens it for editing, and fetches valid sender identities.
     pub async fn start(self, client: &MailClient) -> catmail_core::Result<(Opening, EditMark)> {
         let id = match self {
             ComposeFrom::New(account) => {
@@ -94,14 +94,14 @@ impl ComposeFrom {
             }
             ComposeFrom::Draft(id) => id,
         };
-        // Read again as it is opened: as it is from then on, until the window goes.
+        // Re-read the draft as it opens; this snapshot holds until the window closes.
         let (editor, mark, draft) = client.edit_draft(id).await?;
         let identities = client.draft_senders(draft.id).await?;
         let mut images = Images::default();
         for (id, path) in editor.images().await? {
             images.insert(id, path);
         }
-        // Where the writing starts: the text once there is someone to send to.
+        // Focus the body when recipients are already filled in.
         let focus_body = match self {
             ComposeFrom::Reply { .. } => true,
             ComposeFrom::Draft(_) => !draft.content.to.is_empty(),
@@ -119,7 +119,7 @@ impl ComposeFrom {
     }
 }
 
-/// Who a new message is from: the account of the place shown, or else the first.
+/// Selects the sender account for a new message from the active view, or falls back to the first account.
 pub fn new_message_account(place: Option<Place>, accounts: &[AccountEntry]) -> Option<AccountId> {
     place
         .and_then(|place| place.account_in(accounts))
@@ -134,15 +134,15 @@ pub fn window_title(subject: &str) -> Text {
     }
 }
 
-/// A choice of From: one of the identities the draft can be sent as.
+/// Represents an available sender identity for the From selector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sender {
     pub identity: IdentityId,
     pub title: String,
 }
 
-/// The identities, as the engine lists them (by account, each one's default first). An
-/// address there twice (through two servers) is told apart by its server.
+/// Builds sender options in engine order (grouped by account, default first). Duplicate email
+/// addresses include their SMTP host so the user can tell them apart.
 pub fn senders(identities: &[Identity]) -> Vec<Sender> {
     identities
         .iter()
@@ -179,20 +179,18 @@ pub fn error_text(e: &catmail_core::Error) -> String {
     sentence
 }
 
-/// What a save hands to the engine: who the draft is from, what it says, and whether it
-/// keeps its quote.
+/// Draft fields submitted to the engine on save, including sender identity and quote retention.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Written {
     pub from: IdentityId,
-    /// Without the quote, which the window doesn't write: it only takes it out.
+    /// Draft fields excluding the quote, which the composer only keeps or removes.
     pub content: DraftContent,
-    /// The quote stays. Taken out, it is gone for good: the window can't put it back.
+    /// Retains the original quote; once removed, the composer cannot restore it.
     pub quoted: bool,
 }
 
 impl Written {
-    /// What the stored draft is. Its quote isn't copied: the window keeps only the
-    /// message quoted, which can be large, once.
+    /// Extracts a [`Written`] snapshot from a stored [`Draft`] without copying the potentially large quote body.
     pub fn of(draft: &Draft) -> Self {
         let content = &draft.content;
         Written {
@@ -209,9 +207,9 @@ impl Written {
         }
     }
 
-    /// The changes that make the draft this: everything the user writes, and the quote
-    /// out if it is. One change: answering in the quote moves it into the text, and the
-    /// draft never has it in neither, or twice.
+    /// Converts this snapshot into [`DraftChanges`]. Answering inline moves the quote into the
+    /// body and clears the separate quote field in the same update, so the quote is never lost
+    /// or duplicated.
     pub fn changes(self) -> DraftChanges {
         let mut changes = DraftChanges::all(self.from, self.content);
         if !self.quoted {
@@ -221,8 +219,7 @@ impl Written {
     }
 }
 
-/// What the quote's bar says of it: who wrote the message answered, or that one is
-/// forwarded.
+/// Returns the heading text for a quote banner, showing either the reply attribution or a forward label.
 pub fn quote_heading(quote: &Quote) -> Text {
     match &quote.head {
         QuoteHead::Reply(attribution) => attribution.to_string().into(),
@@ -230,7 +227,7 @@ pub fn quote_heading(quote: &Quote) -> Text {
     }
 }
 
-/// An address field, which an error is shown under.
+/// Identifies an address input field that can display a validation error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     To,
@@ -238,10 +235,10 @@ pub enum Field {
     Bcc,
 }
 
-/// What a field needs changed, and which.
+/// Pairs an address field with its validation error message.
 pub type FieldError = (Field, Text);
 
-/// The text of the fields, as typed.
+/// Borrowed draft field values read directly from the composer UI.
 #[derive(Debug, Clone)]
 pub struct Fields<'a> {
     pub to: &'a str,
@@ -249,7 +246,7 @@ pub struct Fields<'a> {
     pub bcc: &'a str,
     pub subject: &'a str,
     pub body: DraftBody,
-    /// The quote hasn't been taken out.
+    /// Indicates that the user has not removed the quote.
     pub quoted: bool,
 }
 
@@ -269,7 +266,7 @@ pub fn draft_deletion(subject: Option<&str>) -> Confirm {
     }
 }
 
-/// Why a draft written so can't be sent, if it can't.
+/// Validates whether the draft can be sent and returns the first blocking field error.
 pub fn unsendable(written: &Written, problem: Option<FieldError>) -> Option<FieldError> {
     problem.or_else(|| {
         written
@@ -281,7 +278,7 @@ pub fn unsendable(written: &Written, problem: Option<FieldError>) -> Option<Fiel
     })
 }
 
-/// What the composer's footer says of saving.
+/// Save indicator state shown in the composer footer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveStatus {
     Saving,
@@ -315,44 +312,39 @@ enum SaveState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterSave {
-    /// End the window ([`Lifecycle::begin_finish`]): it was waiting for the save.
+    /// Proceed with closing the window via [`Lifecycle::begin_finish`].
     Finish,
-    /// It failed, or the fields changed meanwhile: save again after a pause.
+    /// Schedule another save because this save failed or the user edited fields while it ran.
     SaveLater,
     Nothing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterAttachment {
-    /// End the window ([`Lifecycle::begin_finish`]): it was waiting for the attachment.
+    /// Proceed with closing the window via [`Lifecycle::begin_finish`].
     Finish,
-    /// The window doesn't end after all, for this reason: the message isn't what the
-    /// user meant to send.
+    /// Cancel closing and display this error because the attachment change failed.
     Stop(Text),
     Nothing,
 }
 
-/// The saving, sending and closing of one draft's window. The window tells it what the
-/// user does, and runs the engine calls it answers with.
+/// Coordinates save, attachment, send, and close operations for one composer window.
 #[derive(Debug, Clone)]
 pub struct Lifecycle {
-    /// Made for this window (not opened from the drafts): deleted again if nothing was
-    /// changed before it closes.
+    /// Tracks drafts created by this window so closing without edits deletes them.
     created_here: bool,
-    /// Changed since the window opened.
+    /// Tracks whether the user edited the draft since opening the window.
     edited: bool,
-    /// Changed since the last save started.
+    /// Tracks whether fields changed since the last save started.
     dirty: bool,
-    /// A save, or the send or close that ends the window, is with the engine.
+    /// Indicates that an engine save, send, or close call is in flight.
     saving: bool,
-    /// Attachments being added or removed. The window ends after them: sending first
-    /// would leave one out, and it couldn't be added to a draft being sent.
+    /// Counts in-flight attachment updates; closing or sending waits until all finish.
     attaching: usize,
     save_state: SaveState,
-    /// What the window is ending with; it waits for the save in flight.
+    /// Pending close action waiting on any in-flight save or attachment update.
     finishing: Option<Finish>,
-    /// What was last handed to the engine. An address field that doesn't parse keeps
-    /// this value until it does.
+    /// Last draft state submitted to the engine; unparseable address fields keep their saved values.
     saved: Written,
 }
 
@@ -370,19 +362,17 @@ impl Lifecycle {
         }
     }
 
-    /// What was last handed to the engine.
+    /// Returns the last draft state submitted to the engine.
     pub fn saved(&self) -> &Written {
         &self.saved
     }
 
-    /// How the window is ending, once it is: the fields are read-only then, what it
-    /// saves or sends was taken when that began.
+    /// Returns the active finish action once the window starts closing and fields become read-only.
     pub fn ending(&self) -> Option<Finish> {
         self.finishing
     }
 
-    /// The draft as typed, from `from`. An address field that doesn't parse keeps its
-    /// last saved value, and is reported.
+    /// Parses the current fields for `from`; invalid address fields retain their last saved values and return an error.
     pub fn written(&self, fields: Fields, from: IdentityId) -> (Written, Option<FieldError>) {
         let mut problem = None;
         let mut field = |field: Field, text: &str, saved: &[Address]| match parse_addresses(text) {
@@ -402,7 +392,7 @@ impl Lifecycle {
             cc,
             bcc,
             body: fields.body,
-            // Not the window's to write: `DraftChanges::all` leaves it as it is.
+            // Preserve the existing quote; `DraftChanges::all` leaves it unchanged.
             quote: None,
         };
         let written = Written {
@@ -413,9 +403,8 @@ impl Lifecycle {
         (written, problem)
     }
 
-    /// The user changed a field. False while the window is ending: what it sends was
-    /// taken already, and the change is ignored. True: save after [`SAVE_DELAY`] without
-    /// changes ([`Self::begin_save`]).
+    /// Records a user edit and returns whether to schedule a save after [`SAVE_DELAY`] via [`Self::begin_save`].
+    /// Returns `false` if the window is already closing and ignores further edits.
     pub fn changed(&mut self) -> bool {
         if self.finishing.is_some() {
             return false;
@@ -425,15 +414,12 @@ impl Lifecycle {
         true
     }
 
-    /// Whether a save may start: not while the last one is still with the engine, if
-    /// nothing changed, or once the window is ending and saves what is left itself. The
-    /// fields need reading only if so.
+    /// Returns whether a background save can start now, avoiding reads when idle, busy, or closing.
     pub fn save_due(&self) -> bool {
         !self.saving && self.dirty && self.finishing.is_none()
     }
 
-    /// Starts saving `written`, the fields now: what to hand to `update_draft`, if
-    /// anything ([`Self::save_due`], and they changed since the last save).
+    /// Starts saving `written` if a save is due ([`Self::save_due`]) and the fields differ from the last save.
     pub fn begin_save(&mut self, written: Written) -> Option<Written> {
         if !self.save_due() {
             return None;
@@ -471,8 +457,7 @@ impl Lifecycle {
         }
     }
 
-    /// Starts adding or removing attachments; false while the window is ending (the
-    /// change isn't made).
+    /// Starts an attachment update, returning `false` if the window is already closing.
     pub fn begin_attachment(&mut self) -> bool {
         if self.finishing.is_some() {
             return false;
@@ -482,8 +467,7 @@ impl Lifecycle {
         true
     }
 
-    /// An attachment change is done; a window waiting to end can go on. If it failed, a
-    /// send or close waiting for it stops instead, and the window stays to show why.
+    /// Completes an attachment update and resumes a pending close, or cancels it if the update failed.
     pub fn attachment_ended(&mut self, failed: bool) -> AfterAttachment {
         self.attaching -= 1;
         let Some(how) = self.finishing else {
@@ -506,29 +490,27 @@ impl Lifecycle {
         self.saving || self.attaching > 0
     }
 
-    /// Made for this window and never changed: closing it leaves nothing behind.
+    /// Returns whether the draft was created here and never edited.
     fn untouched(&self) -> bool {
         self.created_here && !self.edited
     }
 
-    /// What asking the window to close does (`unparsed`: an address field doesn't parse).
-    /// Even with everything saved it ends through [`Self::finish`]: the images taken out
-    /// of the text go then ([`Steps::drop_images`]).
+    /// Determines how to handle a close request given whether any address field is invalid (`unparsed`).
+    /// Clean closes still run through [`Self::finish`] so [`Steps::drop_images`] removes unused images.
     pub fn close(&self, unparsed: bool) -> Closing {
         if self.finishing.is_some() {
             Closing::Wait
         } else if unparsed {
-            // A field that doesn't parse was never saved (what is saved always parses
-            // back, see `format_addresses`): closing would lose what was typed there.
+            // Unparseable fields are never saved (saved addresses always re-parse via `format_addresses`),
+            // so closing would silently discard what the user typed.
             Closing::Fix
         } else {
             Closing::Finish
         }
     }
 
-    /// The window ends `how`. True: go on now ([`Self::begin_finish`]); false: it is
-    /// ending already, or waits for the save or attachments in flight, and the answer
-    /// they get says when to go on.
+    /// Begins finishing the window with `how`, returning `true` if [`Self::begin_finish`] can run immediately
+    /// or `false` if it must wait for in-flight saves or attachments.
     pub fn finish(&mut self, how: Finish) -> bool {
         if self.finishing.is_some() {
             return false;
@@ -537,16 +519,14 @@ impl Lifecycle {
         !self.busy()
     }
 
-    /// The engine calls that end the window, with the fields `written`; run them in the
-    /// order of [`Steps`], then [`Self::finish_ended`].
+    /// Computes the final [`Steps`] for `written`; run them in order, then call [`Self::finish_ended`].
     pub fn begin_finish(&mut self, written: &Written) -> Option<Steps> {
         let how = self.finishing?;
         self.saving = true;
         Some(steps(how, self.untouched(), *written != self.saved))
     }
 
-    /// The window's end is back: on `Ok` it goes; on an error it stays, showing what this
-    /// gives.
+    /// Records the result of running the final steps; returns an error message if the window must stay open.
     pub fn finish_ended(&mut self, result: Result<(), String>) -> Result<(), Text> {
         self.saving = false;
         let Err(e) = result else {
@@ -561,7 +541,7 @@ impl Lifecycle {
         Err(Text::key(key).arg("error", e))
     }
 
-    /// What the window says of the saving, if anything.
+    /// Returns the save status to display in the composer footer, if any.
     pub fn status(&self) -> Option<SaveStatus> {
         let ending = self.finishing.is_some();
         match (&self.save_state, self.saving && !ending) {
@@ -575,31 +555,30 @@ impl Lifecycle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closing {
-    /// It is ending already, and closes itself when that is done.
+    /// Wait for the active finish operation to complete and close the window.
     Wait,
-    /// It stays, showing the field to fix.
+    /// Keep the window open so the user can fix an invalid address field.
     Fix,
-    /// It closes once what is left is saved, or the untouched draft deleted
-    /// ([`Lifecycle::finish`] with [`Finish::Close`]).
+    /// Run [`Lifecycle::finish`] with [`Finish::Close`] to save pending edits or delete an untouched draft.
     Finish,
 }
 
-/// The engine calls that end the window, in this order.
+/// Engine operations to run in sequence when finishing a composer window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Steps {
-    /// `delete_draft`, instead of the others.
+    /// Delete the draft instead of saving or sending.
     pub delete: bool,
-    /// `update_draft` with what the fields hold.
+    /// Save the current fields to the draft.
     pub save: bool,
     pub send: bool,
-    /// `drop_unshown_images`: the window's undo, which could bring them back, goes with
-    /// it. Not when sending: what is sent has only the images its HTML shows, and the
-    /// draft goes once sent; a send that fails leaves the window, and its undo, open.
+    /// Remove unreferenced images when closing, because closing discards the undo stack that could
+    /// restore them. Skipped when sending, because sending deletes the draft on success and must
+    /// preserve undo history if sending fails.
     pub drop_images: bool,
 }
 
 impl Steps {
-    /// Runs the calls on `editor`'s draft, saving `written`.
+    /// Executes the enabled finish steps on `editor`'s draft.
     pub async fn run(
         self,
         client: &MailClient,
@@ -616,7 +595,7 @@ impl Steps {
         if self.drop_images
             && let Err(e) = editor.drop_unshown_images().await
         {
-            // Left for the next time the window closes; nothing is lost meanwhile.
+            // Keep orphaned images until the next close so nothing is lost.
             tracing::warn!(draft = %draft, "couldn't remove the images taken out of the text: {e}");
         }
         if self.send {
@@ -627,7 +606,7 @@ impl Steps {
 }
 
 fn steps(how: Finish, untouched: bool, unsaved: bool) -> Steps {
-    // Sending an untouched draft (a reply that needs no words) still sends.
+    // An untouched reply still sends without requiring edits.
     let delete = how == Finish::Discard || (how == Finish::Close && untouched);
     Steps {
         delete,
@@ -637,16 +616,14 @@ fn steps(how: Finish, untouched: bool, unsaved: bool) -> Steps {
     }
 }
 
-/// The composer windows open, by draft: opening a draft again brings its window forward
-/// instead of a second editor of the same draft. `W` is what the frontend reaches a
-/// window by.
+/// Tracks open composer windows by draft ID so reopening a draft focuses its existing window
+/// instead of opening a duplicate. `W` is the frontend's window handle.
 #[derive(Debug)]
 pub struct OpenComposers<W> {
     windows: HashMap<DraftId, W>,
-    /// Drafts being read for a window: opening one again meanwhile does nothing, the
-    /// window is on its way.
+    /// Tracks drafts currently loading so repeated open requests are ignored.
     opening: HashSet<DraftId>,
-    /// Told whether they all closed, while [`Self::close_all`] waits for them.
+    /// Notifies [`Self::close_all`] once every open composer closes or one blocks shutdown.
     closing_all: Option<oneshot::Sender<bool>>,
 }
 
@@ -665,13 +642,12 @@ impl<W: Clone> OpenComposers<W> {
         self.windows.get(&draft).cloned()
     }
 
-    /// The draft's window starts opening (it is read first); false when it is on its way
-    /// already.
+    /// Marks `draft` as loading, returning `false` if a window for it is already opening.
     pub fn begin_opening(&mut self, draft: DraftId) -> bool {
         self.opening.insert(draft)
     }
 
-    /// The draft was read (or couldn't be): opening it again opens a window again.
+    /// Clears the loading mark after the draft finishes opening or fails to load.
     pub fn end_opening(&mut self, draft: DraftId) {
         self.opening.remove(&draft);
     }
@@ -680,12 +656,12 @@ impl<W: Clone> OpenComposers<W> {
         self.windows.insert(draft, window);
     }
 
-    /// Whether no window is open (some may be on their way).
+    /// Returns `true` when no composer windows are open (some may still be loading).
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty()
     }
 
-    /// The draft's window closed; the last one tells [`Self::close_all`] they all did.
+    /// Removes `draft`'s closed window and completes [`Self::close_all`] if none remain.
     pub fn remove(&mut self, draft: DraftId) {
         self.windows.remove(&draft);
         if self.windows.is_empty()
@@ -695,17 +671,15 @@ impl<W: Clone> OpenComposers<W> {
         }
     }
 
-    /// A window stays open to be dealt with: closing them all failed.
+    /// Cancels [`Self::close_all`] and reports failure because a window stayed open.
     pub fn stop_closing_all(&mut self) {
         if let Some(closed) = self.closing_all.take() {
             closed.send(false).ok();
         }
     }
 
-    /// Starts closing every window once it has saved what it holds (closing straight
-    /// away would lose what was typed since the last save): the windows to ask to close,
-    /// and the answer, true once the last has closed and false as soon as one can't (an
-    /// address to correct, a save that failed), which stays open.
+    /// Requests every open window to save and close cleanly, returning the window handles and a
+    /// receiver that resolves to `true` when all close or `false` if any window stays open.
     pub fn close_all(&mut self) -> (Vec<W>, oneshot::Receiver<bool>) {
         let (closed, answer) = oneshot::channel();
         if self.windows.is_empty() {
@@ -727,7 +701,7 @@ mod tests {
     fn closing_waits_fixes_or_finishes() {
         let mut life = lifecycle();
         assert_eq!(life.close(true), Closing::Fix);
-        // Everything saved, it still ends through the steps: they drop the images.
+        // Clean closes still run through the finish steps to drop unused images.
         assert_eq!(life.close(false), Closing::Finish);
         assert!(life.finish(Finish::Close));
         assert_eq!(life.close(true), Closing::Wait);
@@ -748,7 +722,7 @@ mod tests {
             (Finish::Close, false, true, steps_are(false, true, false, true)),
             (Finish::Close, true, false, steps_are(true, false, false, false)),
             (Finish::Send, false, true, steps_are(false, true, true, false)),
-            // A reply that needs no words still goes.
+            // An untouched reply still sends.
             (Finish::Send, true, false, steps_are(false, false, true, false)),
             (Finish::Discard, false, true, steps_are(true, false, false, false)),
         ];
@@ -794,10 +768,10 @@ mod tests {
         let mut life = lifecycle();
         assert!(life.changed());
         let saving = life.begin_save(with_subject("a")).unwrap();
-        // Typing goes on, and the user sends before the save is back.
+        // The user edits and sends before the in-flight save finishes.
         assert!(life.changed());
         assert!(!life.finish(Finish::Send));
-        // The fields are taken: further changes are ignored.
+        // Further edits are ignored once closing starts.
         assert!(!life.changed());
         assert_eq!(life.save_ended(saving, Ok(())), AfterSave::Finish);
         let steps = life.begin_finish(&with_subject("ab")).unwrap();
@@ -838,7 +812,7 @@ mod tests {
             life.status().map(|s| s.text()),
             Some(Text::key("composer.status.saved"))
         );
-        // What was saved needs no save.
+        // Matching saved content triggers no new save.
         life.changed();
         assert_eq!(life.begin_save(with_subject("ab")), None);
     }
@@ -853,7 +827,7 @@ mod tests {
             AfterAttachment::Stop(Text::key("composer.error.not_sent_attachments"))
         );
         assert_eq!(life.ending(), None);
-        // A discard goes on regardless.
+        // Discarding proceeds even when an attachment fails.
         assert!(life.begin_attachment());
         assert!(!life.finish(Finish::Discard));
         assert_eq!(life.attachment_ended(true), AfterAttachment::Finish);

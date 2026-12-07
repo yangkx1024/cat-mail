@@ -1,7 +1,9 @@
-//! An account's access tokens. The keyring holds only the refresh token; the access
-//! token lives in memory ([`TokenSlot`]), and is refreshed when it has less than
-//! [`MARGIN`] left, or when a server turns it down. One account refreshes one at a time:
-//! its connections, syncs and sends asking at once wait for the same request.
+//! Manages OAuth access and refresh tokens per account.
+//!
+//! Only the refresh token is persisted in the keyring; the short-lived access token stays
+//! in memory ([`TokenSlot`]) and is refreshed when it has less than [`MARGIN`] remaining
+//! or when a server rejects it. A per-account async lock serializes refreshes so
+//! concurrent syncs, connections, and sends share a single refresh request.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,21 +17,22 @@ use crate::engine::Engine;
 use crate::task::{blocking, join_error};
 use crate::{Error, Result};
 
-/// An access token this close to running out is refreshed rather than used: a
-/// connection may log in with it a while after it was handed out.
+/// Safety window before token expiry so a connection does not try to authenticate with an
+/// access token that expires mid-handshake.
 const MARGIN: Duration = Duration::from_secs(5 * 60);
-/// How long an access token is taken to last when the provider doesn't say.
+/// Assumed token lifetime when the provider omits `expires_in`.
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
-/// What the engine keeps of an account's sign-in, behind the account's async lock.
+/// In-memory OAuth token state for an account, protected by its async mutex.
 #[derive(Default)]
 pub(crate) struct TokenSlot {
     access: Option<Access>,
-    /// The refresh token once read from the keyring, or handed out since: kept, so that
-    /// a replaced one is used even if writing it to the keyring failed.
+    /// Cached refresh token loaded from the keyring or rotated during a refresh. Keeping
+    /// it in memory ensures a rotated token still works even if saving it back to the
+    /// keyring fails.
     refresh: Option<SecretString>,
-    /// Why the sign-in is over, once that is known: the provider isn't asked again
-    /// until the user signs in again ([`signed_in`](Self::signed_in)).
+    /// Reason the grant is no longer valid, stopping further refresh requests until the
+    /// user signs in again ([`signed_in`](Self::signed_in)).
     over: Option<String>,
 }
 
@@ -39,7 +42,7 @@ struct Access {
 }
 
 impl TokenSlot {
-    /// What a sign-in handed out: the account signs in with these from now on.
+    /// Replaces the slot with fresh tokens after a successful interactive sign-in.
     pub fn signed_in(&mut self, refresh: SecretString, access: SecretString, expires: Instant) {
         *self = Self {
             access: Some(Access {
@@ -52,34 +55,32 @@ impl TokenSlot {
     }
 }
 
-/// When a token lasting `expires_in` from now runs out.
+/// Computes the expiry timestamp for a token lasting `expires_in` from now.
 pub(crate) fn expiry(expires_in: Option<Duration>) -> Instant {
     Instant::now() + expires_in.unwrap_or(DEFAULT_LIFETIME)
 }
 
-/// An account that signs in with OAuth, as getting it an access token takes.
+/// OAuth account metadata needed to fetch or refresh an access token.
 #[derive(Debug, Clone)]
 pub(crate) struct OAuthLogin {
     pub account: AccountId,
     pub provider: OAuthProvider,
-    /// The keyring entry with its refresh token.
+    /// Keyring entry holding the refresh token.
     pub key: String,
 }
 
-/// An access token for `login`: the one kept, unless it runs out within [`MARGIN`] or is
-/// `stale` (one a server turned down), else a new one. Also whether it is new: one a
-/// server turns down then isn't to blame.
+/// Returns a valid access token for `login` and whether it was just refreshed.
 ///
-/// [`Error::Reauthorize`] if the provider said the sign-in is over, and from then on
-/// without asking it; a refresh token the provider replaced is written to the keyring
-/// before the access token is used.
+/// Reuses the cached token unless it expires within [`MARGIN`] or matches `stale` (rejected
+/// by a server). Returns [`Error::Reauthorize`] if the provider revoked the grant, and
+/// persists any rotated refresh token to the keyring before returning the access token.
 pub(crate) async fn access_token(
     engine: &Arc<Engine>,
     login: &OAuthLogin,
     stale: Option<&SecretString>,
 ) -> Result<(SecretString, bool)> {
     let mut slot = engine.tokens(login.account).await;
-    // Its keyring entry goes, or went, while no one else has the slot.
+    // Account removal deletes the keyring entry only after taking this slot.
     if engine.removed(login.account) {
         return Err(Error::Cancelled);
     }
@@ -107,14 +108,13 @@ pub(crate) async fn access_token(
             }
         }
     };
-    // A task of its own: a caller dropped while the token endpoint answers (given up on
-    // after a while) mustn't lose a refresh token the provider replaced. A removal
-    // doesn't wait for the token endpoint, though: that stops.
+    // Run the refresh in a dedicated task so dropping the caller mid-request cannot
+    // discard a rotated refresh token, while account removal can still cancel it.
     let task = tokio::spawn(trade(engine.clone(), login.clone(), slot, refresh));
     task.await.map_err(join_error)?
 }
 
-/// Trades `refresh` for tokens, and keeps them in `slot`: see [`access_token`].
+/// Exchanges `refresh` for new tokens and updates `slot` (see [`access_token`]).
 async fn trade(
     engine: Arc<Engine>,
     login: OAuthLogin,
@@ -141,11 +141,12 @@ async fn trade(
         }
         Err(e) => return Err(e.into()),
     };
-    // Microsoft hands out a new one with each refresh, and may stop taking the old.
+    // Microsoft rotates the refresh token on every refresh and may invalidate the old one.
     let replaced = tokens
         .refresh_token
         .filter(|replaced| replaced.expose_secret() != refresh.expose_secret());
-    // Kept before it is written: what the slot signs in with from now on, written or not.
+    // Update the in-memory token before persisting so future requests use it even if disk
+    // persistence fails.
     slot.refresh = Some(replaced.clone().unwrap_or(refresh));
     slot.access = Some(Access {
         token: tokens.access_token.clone(),
@@ -161,9 +162,9 @@ async fn trade(
     Ok((tokens.access_token, true))
 }
 
-/// Writes `refresh` to the keyring entry `key`, holding `slot` until it is written,
-/// whatever becomes of the caller: a removal, which deletes the entry holding the slot,
-/// deletes it after, never before. The slot back once written.
+/// Writes `refresh` to keyring entry `key` while holding `slot` until the write finishes,
+/// regardless of whether the caller cancels. Account removal also acquires `slot`, so it
+/// always deletes the keyring entry after this write finishes. Returns `slot` on success.
 pub(crate) async fn store_refresh(
     engine: &Engine,
     slot: OwnedMutexGuard<TokenSlot>,

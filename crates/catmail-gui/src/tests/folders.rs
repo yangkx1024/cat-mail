@@ -1,4 +1,4 @@
-//! The folders: made, renamed and deleted from the sidebar's menus.
+//! Headless tests for creating, renaming, deleting, and folding folders in the sidebar.
 
 use nsh_testing::DialogAnswer;
 
@@ -63,8 +63,7 @@ fn accounts_and_folders_fold_and_unfold() {
     app.press("label:Expand Projects").unwrap();
     app.wait_for_within("2026", WAIT).unwrap();
 
-    // The account folds its places away, subfolders and all, and brings them back as
-    // they were.
+    // Collapsing an account hides its folders and subfolders, and expanding restores their prior state.
     app.press("text:alice@example.com >> nth=0").unwrap();
     app.wait_for_gone("Projects", WAIT).unwrap();
     app.wait_for_gone("2026", WAIT).unwrap();
@@ -72,15 +71,14 @@ fn accounts_and_folders_fold_and_unfold() {
     app.wait_for_within("Projects", WAIT).unwrap();
     app.wait_for_within("2026", WAIT).unwrap();
 
-    // A double press on the folder's row folds it as well as selecting it.
+    // Double-clicking a folder row toggles its expansion in addition to selecting it.
     app.press("Projects").unwrap();
     app.press("Projects").unwrap();
     app.wait_for_gone("2026", WAIT).unwrap();
     app.press("label:Expand Projects").unwrap();
     app.wait_for_within("2026", WAIT).unwrap();
 
-    // The account's chevron folds it as its row does (the selected folder's name stays,
-    // over the list).
+    // Clicking the account chevron toggles folding while keeping the selected folder open in the list.
     app.press("label:Collapse alice@example.com").unwrap();
     app.wait_for_within("label:Expand alice@example.com", WAIT)
         .unwrap();
@@ -89,8 +87,7 @@ fn accounts_and_folders_fold_and_unfold() {
     app.wait_for_within("2026", WAIT).unwrap();
 }
 
-/// The line beside the settings button is there only while it says something: an empty
-/// one showed an empty tooltip under the pointer.
+/// Verifies that the sidebar status note element is omitted when there is no connection note.
 #[test]
 fn the_sidebar_has_no_empty_note() {
     let mail = TestMail::start();

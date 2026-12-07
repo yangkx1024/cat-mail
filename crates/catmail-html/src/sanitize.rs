@@ -1,4 +1,4 @@
-//! The sanitizer: what of a message's HTML is kept, and its colors for a dark page.
+//! HTML sanitizer and dark-mode recoloring pass for email bodies.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -12,7 +12,7 @@ use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult};
 use crate::dark::{DarkPalette, Role};
 use crate::{css, tokens};
 
-/// Presentation attributes that table-based email layouts depend on.
+/// Presentational attributes needed by table-based email layouts.
 const LAYOUT_ATTRIBUTES: &[&str] = &[
     "align",
     "bgcolor",
@@ -30,49 +30,47 @@ const LAYOUT_ATTRIBUTES: &[&str] = &[
     "width",
 ];
 
-/// Rewrites an `img src` value, or keeps it (`None`).
+/// Callback that optionally rewrites an `<img>` `src` attribute.
 pub(crate) type ImageHook = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 static SANITIZER: LazyLock<Builder<'static>> = LazyLock::new(|| sanitizer(None, None));
 
 pub(crate) struct Recolor {
     palette: DarkPalette,
-    /// Set when a `style` attribute sets colors with custom properties (`var()`), which
-    /// can't be moved.
+    /// Set when a `style` attribute uses a CSS variable (`var()`) in a color property.
     colors_from_variables: Arc<AtomicBool>,
 }
 
-/// The one sanitizer configuration; `on_image` lets a renderer see or replace image
-/// sources during the same parse, instead of scanning the HTML text afterwards. With
-/// `recolor`, colors in attributes are moved for a dark page.
+/// Builds the shared ammonia sanitizer. `on_image` rewrites image sources during the same
+/// pass, and `recolor` shifts attribute colors for dark mode.
 pub(crate) fn sanitizer(on_image: Option<ImageHook>, recolor: Option<Recolor>) -> Builder<'static> {
     let palette = recolor.as_ref().map(|r| r.palette);
     let mut builder = Builder::default();
     builder
         .add_tags(["font"])
-        // The document's title, which no mail client shows as part of the message; ammonia
-        // would keep its text, as the body's first words.
+        // Strip `<title>` content completely so ammonia does not render it as leading body
+        // text.
         .add_clean_content_tags(["title"])
         .add_generic_attributes(LAYOUT_ATTRIBUTES)
-        // A quote's source URL, which ammonia keeps without checking its scheme
-        // (`javascript:` included). Browsers neither show nor follow it. (The
-        // `type="cite"` that marks quotes in the mail catmail writes is another attribute.)
+        // Strip `cite` attributes from quote/edit tags because ammonia does not check
+        // their URL schemes (such as `javascript:`), while keeping `type="cite"`.
         .rm_tag_attributes("blockquote", &["cite"])
         .rm_tag_attributes("q", &["cite"])
         .rm_tag_attributes("del", &["cite"])
         .rm_tag_attributes("ins", &["cite"])
         .url_schemes(HashSet::from(["http", "https", "mailto", "cid", "data"]))
-        // Relative URLs have no base in an email.
+        // Relative URLs have no base URL in email.
         .url_relative(UrlRelative::Deny)
         .attribute_filter(move |element, attribute, value| {
             let url_attribute = matches!(attribute, "href" | "src");
             let image = element == "img" && attribute == "src";
             if url_attribute && is_data_url(value) && !image {
-                // Inline images may be data: URLs; a data: link could carry a whole page.
+                // Allow `data:` URLs on `<img>` only; links with `data:` could embed
+                // entire HTML documents.
                 None
             } else if attribute == "style" {
-                // Written again from its tokens, as style sheets are: remote images must
-                // stay blockable, also as CSS backgrounds.
+                // Re-serialize inline `style` attributes so remote CSS backgrounds remain
+                // blockable.
                 let style = css::sanitize_style(value, palette);
                 if style.colors_from_variables
                     && let Some(recolor) = &recolor
@@ -97,10 +95,8 @@ pub(crate) fn sanitizer(on_image: Option<ImageHook>, recolor: Option<Recolor>) -
     builder
 }
 
-/// A table cell's `colspan` or `rowspan` above the largest a browser uses (1000 and
-/// 65534 in HTML), cut to that, so the reader lays it out the same; `None` for any other
-/// attribute or value. html2text ([`text`](crate::text())) overflows on spans near
-/// `usize::MAX` and panics.
+/// Clamps `colspan` (1000) and `rowspan` (65534) to HTML browser limits so `html2text`
+/// ([`text`](crate::text())) does not overflow or panic on huge values.
 fn bounded_span(attribute: &str, value: &str) -> Option<String> {
     let limit: u64 = match attribute {
         "colspan" => 1000,
@@ -111,8 +107,8 @@ fn bounded_span(attribute: &str, value: &str) -> Option<String> {
     (span > limit).then(|| limit.to_string())
 }
 
-/// An attribute's value with its colors moved for a dark page, or `None` for one that
-/// has no colors. `style` is recolored where the sanitizer rewrites it.
+/// Recolors `bgcolor` and `color` attributes for dark mode; `style` attributes are
+/// handled separately.
 fn recolor_attribute(palette: DarkPalette, attribute: &str, value: &str) -> Option<String> {
     match attribute {
         "bgcolor" => palette.recolor_attribute(value, Role::Surface),
@@ -121,69 +117,61 @@ fn recolor_attribute(palette: DarkPalette, attribute: &str, value: &str) -> Opti
     }
 }
 
-/// Whether `value` is a `data:` URL, as judged by the parser ammonia checks schemes with
-/// (which ignores tabs and line breaks anywhere and leading control characters, as in
-/// `&#1;da&#9;ta:`), so the two can't disagree.
+/// Checks for `data:` using the same URL parser as ammonia (which strips tabs, newlines,
+/// and leading control characters) so both agree on scheme checks.
 fn is_data_url(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|u| u.scheme() == "data")
 }
 
-/// Makes HTML from a message safe to render: no scripts, forms, frames or event
-/// handlers, links only to web, mail and `cid:` targets. Inline `style` attributes and
-/// table layout attributes stay, since most email is laid out with them.
-/// Style sheets are rewritten rule by rule (`css.rs`) and put back as one `<style>` at the
-/// start: what could fetch is dropped, and the sheet can't end its element. That
-/// `<style>` is the output's only one and has no attributes, which the readers' passes
-/// rely on: they take the sheet from there. `style` attributes are rewritten as a rule's
-/// declarations.
-/// Image sources (remote URLs, `cid:`, `data:`) are kept: whether remote images load
-/// is the renderer's decision, and it should block them by default.
+/// Sanitizes email HTML for safe display.
+///
+/// Strips scripts, forms, frames, and event handlers while keeping table layout
+/// attributes, sanitized inline `style` attributes, and safe links (`http`, `https`,
+/// `mailto`, `cid`). All stylesheets are sanitized rule by rule (`css.rs`) and emitted
+/// inside a single attribute-free leading `<style>` element, which downstream passes
+/// expect. Image URLs (`http`, `https`, `cid:`, `data:`) remain intact so the renderer
+/// can decide whether to load or block them.
 pub fn sanitize_html(html: &str) -> String {
     let sheet = css::sanitize(&style_sheets(html), None);
     with_sheet(&sheet.css, &SANITIZER, html)
 }
 
-/// HTML that [`sanitize_html`] produced, to be put inside an element of class `class` of
-/// another document (a reply quoting the message): its style sheet with every rule
-/// scoped to that element (`html`, `body` and `:root` are the element), and the rest of
-/// it. Left in front of the rest, the sheet would apply to the whole document. The sheet
-/// has no `<`, so it can't end the `<style>` it is put in; `class` must be an identifier.
+/// Prepares HTML from [`sanitize_html`] for embedding inside `.class` in another
+/// document (such as a reply quote). Returns the stylesheet scoped to `.class` and the
+/// remaining HTML body without the leading `<style>` element. `class` must be a valid CSS
+/// identifier.
 pub fn nested<'a>(html: &'a str, class: &str) -> (String, &'a str) {
     let (sheet, rest) = sanitized_sheet(html);
     let scoped = sheet.map(|sheet| css::sanitize_scoped(&[sheet], class).css);
     (scoped.unwrap_or_default(), rest)
 }
 
-/// HTML that [`sanitize_html`] produced, without its style sheet: for a document with no
-/// place for one (the composer's editor).
+/// Strips the leading `<style>` element from [`sanitize_html`] output for environments
+/// without stylesheet support (such as the composer editor).
 pub fn without_sheet(html: &str) -> &str {
     sanitized_sheet(html).1
 }
 
-/// HTML that [`sanitize_html`] produced, cleaned again through the sanitizer with the
-/// image hook `on_image` makes, and with whether it is for a dark page. With `dark`, its
-/// own colors are moved for a dark page with that palette's colors, as Gmail and Outlook
-/// show mail written for white (`dark.rs`): in its style sheets, `style` attributes, and
-/// `bgcolor` and `color` attributes. A message with dark styles of its own is recolored
-/// all the same: where they don't reach (often all but a rule or two, or nothing beyond
-/// `color-scheme`) its colors written for white would otherwise be left on a dark page.
-/// Those styles' backgrounds and text are moved as any, which leaves the ones written for
-/// a dark page as they are, but their lines aren't inverted (`css.rs`).
+/// Re-runs the sanitizer on [`sanitize_html`] output with `on_image` and optional dark
+/// recoloring, returning `(html, is_dark)`.
 ///
-/// Not for a message that sets colors with custom properties (`var()`): what a variable
-/// holds where it is used is up to the cascade, which only the engine knows, so no move
-/// where it is set keeps every pair it ends up in readable. Such a message is cleaned
-/// with its colors as written, to be shown on a light page. Mail clients rarely support
-/// them, so mail rarely uses them.
+/// When `dark` is `Some`, shifts colors in stylesheets, `style` attributes, and legacy
+/// `bgcolor`/`color` attributes (`dark.rs`). Messages with their own dark-mode styles
+/// are still recolored so unstyled light regions do not stay dark-on-dark; within dark
+/// blocks, lines stay uninverted while backgrounds and text still adjust (`css.rs`).
 ///
-/// `on_image` is called for each pass, and a hook it makes must start afresh: a pass is
-/// made over when a `style` attribute turns out to use `var()`.
+/// Recoloring is skipped if any color property uses CSS custom properties (`var()`),
+/// because variable resolution depends on the cascade and cannot be recolored safely.
+/// Such messages are returned unchanged for light-mode rendering.
+///
+/// `on_image` may be invoked twice when an inline `style` attribute triggers a fallback
+/// pass without recoloring.
 pub(crate) fn clean_for(
     html: &str,
     on_image: &dyn Fn() -> Option<ImageHook>,
     dark: Option<DarkPalette>,
 ) -> (String, bool) {
-    // The sheet alone first, which is cheap: whether the whole is to be recolored.
+    // Recolor the stylesheet first because it is cheap and detects CSS variables early.
     let sheet = dark.map(|palette| {
         let sheet = css::sanitize(sanitized_sheet(html).0.as_slice(), Some(palette));
         (palette, sheet)
@@ -191,8 +179,8 @@ pub(crate) fn clean_for(
     if let Some((palette, sheet)) = &sheet
         && !sheet.colors_from_variables
     {
-        // Known only once the attributes are rewritten; the rare message that uses them
-        // is then cleaned again, as written.
+        // Inline `style` attributes may still use `var()`; if so, re-run without
+        // recoloring.
         let colors_from_variables = Arc::new(AtomicBool::new(false));
         let recolor = Recolor {
             palette: *palette,
@@ -207,15 +195,14 @@ pub(crate) fn clean_for(
     (clean(&sanitizer(on_image(), None), html), adapts_to_dark)
 }
 
-/// HTML that [`sanitize_html`] produced, cleaned again through `builder` (the sanitizer
-/// with a filter of its own).
+/// Re-cleans [`sanitize_html`] output using a custom `builder` while preserving its
+/// sanitized stylesheet.
 pub(crate) fn clean(builder: &Builder<'_>, html: &str) -> String {
     let sheet = css::sanitize(sanitized_sheet(html).0.as_slice(), None);
     with_sheet(&sheet.css, builder, html)
 }
 
-/// The sanitizer's output with the style sheet in front. ammonia drops every `<style>`
-/// with its content: it doesn't look inside, and writes raw text back as it is.
+/// Prepends `sheet` before `builder.clean(html)`, since ammonia strips `<style>` elements.
 fn with_sheet(sheet: &str, builder: &Builder<'_>, html: &str) -> String {
     let mut out = Vec::new();
     if !sheet.is_empty() {
@@ -223,8 +210,8 @@ fn with_sheet(sheet: &str, builder: &Builder<'_>, html: &str) -> String {
         out.extend_from_slice(sheet.as_bytes());
         out.extend_from_slice(b"</style>");
     }
-    // Serialized after the sheet: the document's `Display` would build a string of its own
-    // that is then copied here.
+    // Write directly into `out` after `<style>` to avoid allocating an intermediate
+    // string.
     builder
         .clean(html)
         .write_to(&mut out)
@@ -232,12 +219,9 @@ fn with_sheet(sheet: &str, builder: &Builder<'_>, html: &str) -> String {
     String::from_utf8(out).expect("html5ever writes UTF-8")
 }
 
-/// The style sheet of HTML that [`sanitize_html`] produced, without tokenizing it again: the
-/// one `<style>` it writes in front, with no attributes. Its text has no `<` (`css.rs`), so
-/// the first `</style>` ends it; ammonia drops every other `<style>`. Bodies stored before
-/// sheets were kept have none, and their HTML doesn't start with one either. Other HTML
-/// loses its style sheets, which the sanitizer drops anyway. Returns the rest of the HTML
-/// too.
+/// Splits the leading attribute-free `<style>` element produced by [`sanitize_html`] from
+/// the rest of the HTML without re-tokenizing. Safe because sanitized CSS contains no `<`
+/// characters and ammonia strips all other `<style>` tags.
 fn sanitized_sheet(html: &str) -> (Option<css::Element>, &str) {
     let Some((css, rest)) = html
         .strip_prefix("<style>")
@@ -252,16 +236,14 @@ fn sanitized_sheet(html: &str) -> (Option<css::Element>, &str) {
     (Some(sheet), rest)
 }
 
-/// Finds the style sheets of HTML by tokenizing it as the tree builder would switch to raw
-/// text (so `<style>` inside `<script>` or `<textarea>` is no style sheet). Style sheets
-/// in SVG or MathML are skipped: the sanitizer drops that content whole, and so are those
-/// of a `type` other than CSS (templates), which a browser doesn't apply either.
+/// Extracts HTML `<style>` elements using raw-text tokenizer rules (ignoring `<style>`
+/// inside `<script>`, `<textarea>`, `<svg>`, `<math>`, or non-CSS `type` attributes).
 fn style_sheets(html: &str) -> Vec<css::Element> {
     struct Sink {
         sheets: RefCell<Vec<css::Element>>,
-        /// The text taken so far.
+        /// Accumulated CSS bytes.
         len: Cell<usize>,
-        /// `<svg>` and `<math>` elements open.
+        /// Depth of open `<svg>` and `<math>` elements.
         foreign: Cell<usize>,
         in_style: Cell<bool>,
     }
@@ -302,7 +284,7 @@ fn style_sheets(html: &str) -> Vec<css::Element> {
                     self.in_style.set(false);
                 }
                 Token::CharacterTokens(text) if self.in_style.get() => {
-                    // The sanitizer would keep no more than this anyway.
+                    // Cap extracted CSS before handing off to `css::sanitize`.
                     if self.len.get() < 4 * css::MAX_LEN
                         && let Some(sheet) = self.sheets.borrow_mut().last_mut()
                     {
@@ -331,8 +313,7 @@ mod tests {
 
     use crate::dark::TEST_PALETTE as PALETTE;
 
-    /// `html` with its colors moved for a dark page, or `None` for one it is to be shown
-    /// light.
+    /// Recolors `html` for dark mode, returning `None` if CSS variables forced light mode.
     fn recolor_html(html: &str) -> Option<String> {
         let (html, dark) = clean_for(html, &|| None, Some(PALETTE));
         dark.then_some(html)
@@ -364,7 +345,7 @@ mod tests {
         );
         assert_eq!(clean.matches("<style").count(), 1, "{clean}");
         assert!(!clean.contains("t.example"), "{clean}");
-        // Sanitizing again gives the same: the reader's passes run it on stored HTML.
+        // Idempotent because downstream passes re-run the sanitizer on stored HTML.
         assert_eq!(sanitize_html(&clean), clean);
     }
 
@@ -403,7 +384,7 @@ mod tests {
             "{clean}"
         );
         assert_eq!(sanitize_html(&clean), clean);
-        // A template is no style sheet; `text/css` in any case is one.
+        // Non-CSS types (such as templates) are ignored; `text/css` is case-insensitive.
         let clean = sanitize_html(
             r#"<style type="text/x-template">p{display:none}</style><style type="TEXT/CSS">.a{color:red}</style>"#,
         );
@@ -411,8 +392,8 @@ mod tests {
             clean.starts_with("<style>.a{color:red;}</style>"),
             "{clean}"
         );
-        // A sheet's media decide whether it is a message's own dark styles, whose colors
-        // aren't moved.
+        // `media` attributes determine whether a sheet targets dark mode, leaving its
+        // colors unchanged.
         let adaptive = sanitize_html(
             r#"<style media="(prefers-color-scheme: dark)">.a{color:#eee}</style><p class=a style="color:#333">x</p>"#,
         );
@@ -446,7 +427,7 @@ mod tests {
         ] {
             assert!(dark.contains(moved), "{moved}: {dark}");
         }
-        // Colors set with custom properties, in a sheet or an attribute, can't be moved.
+        // CSS variables in stylesheets or attributes disable dark-mode recoloring.
         for custom in [
             r#"<style>.a{--fg:#000}</style><p class=a style="color:var(--fg)">x</p>"#,
             r#"<style>.a{color:var(--fg)}</style><p class=a style="--fg:#000">x</p>"#,
@@ -454,16 +435,18 @@ mod tests {
         ] {
             assert_eq!(recolor_html(&sanitize_html(custom)), None, "{custom}");
         }
-        // A message without colors is left as it was.
+        // Messages with no color properties remain unchanged.
         let plain = sanitize_html("<style>p{margin:0;}</style><p align=\"center\">x</p>");
         assert_eq!(recolor_html(&plain).as_deref(), Some(&*plain));
     }
 
     #[test]
     fn recolors_what_a_messages_own_dark_styles_leave() {
-        // As box by Simular sent it (through Resend): a single dark rule, for list
-        // markers, and the text's colors in `style` attributes, written for white. Its
-        // dark styles once kept every color as written: near-black text on a dark page.
+        // Real-world transactional emails (for example, sent through Resend) sometimes
+        // include only a narrow dark rule (such as `li::marker`) while setting near-black
+        // text colors for a light background in inline `style` attributes. Skipping
+        // recoloring whenever a dark rule exists would leave that text unreadable on a
+        // dark background.
         let clean = sanitize_html(
             r##"<style>@media (prefers-color-scheme: dark){li::marker{color:#c4c4c4}}</style>
             <div style="font-size:15px;line-height:1.6;color:#141414"><p>Hi,</p>
@@ -472,7 +455,7 @@ mod tests {
             <p style="font-size:12px;color:#6b6b6b">Footer</p></div>"##,
         );
         let dark = recolor_html(&clean).unwrap();
-        // Its dark styles kept as they are, everything else moved.
+        // Keep dark-mode rules intact while moving light-mode colors.
         assert!(
             dark.starts_with(
                 "<style>@media (prefers-color-scheme: dark){li::marker{color:#c4c4c4;}}</style>"
@@ -485,15 +468,15 @@ mod tests {
                 "{written_for_white}: {dark}"
             );
         }
-        // The same with only `color-scheme`, which leaves styled text as it is.
+        // Same when `:root { color-scheme: light dark }` leaves inline text unstyled.
         let scheme = sanitize_html(
             r#"<style>:root{color-scheme:light dark}</style><p style="color:#141414">x</p>"#,
         );
         let dark = recolor_html(&scheme).unwrap();
         assert!(dark.contains("color-scheme:light dark"), "{dark}");
         assert!(!dark.contains("#141414"), "{dark}");
-        // A light background in its dark styles is made dark too, the text on it moved
-        // wherever it is set.
+        // Light backgrounds inside dark rules darken so recolored text on them stays
+        // legible.
         let card = sanitize_html(
             r#"<style>@media (prefers-color-scheme: dark){.card{background:white}}</style><p class=card style="color:black">x</p>"#,
         );
@@ -505,8 +488,8 @@ mod tests {
             "{dark}"
         );
         assert!(dark.contains(r#"style="color:#e0e0e0;""#), "{dark}");
-        // Its dark styles taking colors from variables, it is shown as written: moving
-        // the text around them could leave it light on the white they keep.
+        // When dark rules use CSS variables, fall back to original colors so text is not
+        // lightened over a preserved white background.
         let custom = sanitize_html(
             r#"<style>:root{--bg:white}@media (prefers-color-scheme: dark){.a{background:var(--bg)}}</style><p class=a style="color:black">x</p>"#,
         );
@@ -517,8 +500,8 @@ mod tests {
 
     #[test]
     fn the_sanitized_sheet_is_the_one_tokenizing_finds() {
-        // The reader's passes take the sheet from the front rather than tokenizing the
-        // message again, which is right only for what `sanitize_html` writes (see also
+        // Downstream passes slice the leading `<style>` directly without re-tokenizing,
+        // which must match `style_sheets` on `sanitize_html` output (see also
         // `a_style_sheet_cannot_end_its_element`).
         for dirty in [
             "<p>no sheet</p>",
@@ -537,7 +520,8 @@ mod tests {
 
     #[test]
     fn only_real_style_sheets_are_read() {
-        // In SVG the sanitizer drops it all; in a textarea or a script it is text.
+        // `<style>` inside `<svg>` is dropped, and inside `<textarea>` or `<script>` is
+        // text.
         for not_a_sheet in [
             "<svg><style>.a{color:red}</style></svg>",
             "<textarea><style>.a{color:red}</style></textarea>",
@@ -552,7 +536,7 @@ mod tests {
 
     #[test]
     fn drops_background_images_of_table_cells() {
-        // Only `<img>` gets its images: the reader's page fills in nothing else.
+        // Only `<img>` elements load images; table background attributes are stripped.
         let clean = sanitize_html(
             r##"<table background="https://x.example/a.png"><tr>
             <td background="cid:bg@x" bgcolor="#fff">hi</td></tr></table>"##,
@@ -583,7 +567,7 @@ mod tests {
             "<form",
             "<input",
             "data:text",
-            // Not shown, unlike the text the sanitizer keeps of the tags it drops.
+            // `<title>` text is stripped, unlike text inside other removed tags.
             "Template",
         ] {
             assert!(!clean.contains(gone), "{gone} survived: {clean}");
@@ -652,14 +636,14 @@ mod tests {
             assert_eq!(sanitize_html(&clean), clean, "{style}");
             clean
         };
-        // What mail uses stays: `!important`, vendor prefixes, Outlook's own properties.
+        // Preserve `!important`, vendor prefixes, and Outlook `mso-*` properties.
         assert_eq!(
             style(
                 " padding : 4px 8px ; color:red !important;-webkit-text-size-adjust:100%;mso-line-height-rule:exactly "
             ),
             "<p style=\"padding:4px 8px;color:red !important;-webkit-text-size-adjust:100%;mso-line-height-rule:exactly;\">x</p>"
         );
-        // A declaration that fetches, runs script or doesn't parse goes alone.
+        // Drop individual declarations that fetch, execute script, or fail to parse.
         assert_eq!(
             style("color:red;background:url(https://t.example/p.gif);margin:0"),
             "<p style=\"color:red;margin:0;\">x</p>"
@@ -668,12 +652,12 @@ mod tests {
             style("width:expression(alert(1));}color:blue;height:1px"),
             "<p style=\"height:1px;\">x</p>"
         );
-        // `url (…)` is no function: nothing loads.
+        // `url (...)` with whitespace is not a CSS function, so nothing loads.
         assert_eq!(
             style("background:url (p.gif)"),
             "<p style=\"background:url (p.gif);\">x</p>"
         );
-        // The rewritten value is still only an attribute, also for a dark page.
+        // Re-serialized style attributes remain properly escaped, including in dark mode.
         let dirty = r#"<p style="color:#000;font-family:'&quot;><script>alert(1)</script>'">x</p>"#;
         let clean = sanitize_html(dirty);
         for html in [recolor_html(&clean).unwrap(), clean] {

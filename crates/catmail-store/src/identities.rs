@@ -5,22 +5,22 @@ use crate::columns::{server, size_limit, size_limit_column};
 use crate::error::is_unique_violation;
 use crate::{Error, Result};
 
-/// An identity with what sending as it takes.
+/// An identity together with the configuration needed to send mail as it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sending {
     pub identity: Identity,
-    /// What its SMTP server announced when last connected to; `None` if not yet.
+    /// Capabilities its SMTP server announced during the last connection, or `None` if not yet connected.
     pub smtp: Option<SmtpAnnounced>,
-    /// Keyring entry name of its own password; `None` if it logs in as its account
-    /// does (the identity made with the account), with whatever that takes.
+    /// Keyring entry name for this identity's own password, or `None` if it authenticates
+    /// using its account's credentials (the default identity created with the account).
     pub own_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SmtpAnnounced {
-    /// SIZE (RFC 1870), the largest message it accepts; `None` for none.
+    /// `SIZE` limit (RFC 1870) for the largest accepted message, or `None` if unlimited.
     pub max_size: Option<u64>,
-    /// 8BITMIME (RFC 6152): it takes bodies that aren't 7-bit clean.
+    /// `8BITMIME` (RFC 6152): `true` if the server accepts non-7-bit bodies.
     pub eight_bit_mime: bool,
 }
 
@@ -37,9 +37,8 @@ impl<'c> Identities<'c> {
         Self { conn }
     }
 
-    /// `secret_key` names the keyring entry that already holds the identity's password;
-    /// `smtp` is what its server announced, if known. `None` if there is no such
-    /// account.
+    /// Inserts a new identity for `account` using an existing keyring entry `secret_key` and
+    /// optional SMTP capabilities `smtp`. Returns `None` if `account` does not exist.
     pub fn insert(
         &self,
         account: AccountId,
@@ -50,7 +49,7 @@ impl<'c> Identities<'c> {
         self.insert_row(account, new, Some(secret_key), false, smtp)
     }
 
-    /// The account's first identity, its default: it logs in with the account's password.
+    /// Inserts the account's default identity, which authenticates with the account's credentials.
     pub(crate) fn insert_default(&self, account: AccountId, new: &NewIdentity) -> Result<()> {
         self.insert_row(account, new, None, true, None)?;
         Ok(())
@@ -114,7 +113,7 @@ impl<'c> Identities<'c> {
             .optional()?)
     }
 
-    /// The default first, then the others oldest first.
+    /// Lists the account's identities, default first and then oldest first.
     pub fn list(&self, account: AccountId) -> Result<Vec<Identity>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM identities WHERE account_id = ?1
@@ -125,7 +124,7 @@ impl<'c> Identities<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Every account's, by account, each one's default first.
+    /// Lists every account's identities, grouped by account with each account's default first.
     pub fn all(&self) -> Result<Vec<Identity>> {
         let sql =
             format!("SELECT {COLUMNS} FROM identities ORDER BY account_id, is_default DESC, id");
@@ -134,10 +133,10 @@ impl<'c> Identities<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The account's identity that sends as `email`, in any case: the default if it is
-    /// one of those (the same address through two servers), else the oldest.
+    /// Finds the account's identity matching `email` (case-insensitively), preferring the
+    /// default identity when the same address uses multiple servers and otherwise the oldest.
     pub fn by_email(&self, account: AccountId, email: &str) -> Result<Option<IdentityId>> {
-        // `email` compares without case (`COLLATE NOCASE`).
+        // `email` uses `COLLATE NOCASE`.
         Ok(self
             .conn
             .prepare_cached(
@@ -148,7 +147,7 @@ impl<'c> Identities<'c> {
             .optional()?)
     }
 
-    /// The account's default identity; `None` if there is no such account.
+    /// Returns the account's default identity, or `None` if the account does not exist.
     pub fn default_of(&self, account: AccountId) -> Result<Option<IdentityId>> {
         Ok(self
             .conn
@@ -157,13 +156,13 @@ impl<'c> Identities<'c> {
             .optional()?)
     }
 
-    /// Makes it its account's default, in place of the one that was. Returns the
-    /// account, or `None` if there is no such identity.
+    /// Sets `id` as its account's default identity, replacing the previous default. Returns
+    /// the account ID, or `None` if `id` does not exist.
     pub fn set_default(&self, id: IdentityId) -> Result<Option<AccountId>> {
         let Some(account) = self.account_of(id)? else {
             return Ok(None);
         };
-        // In two steps: the unique index would see two defaults halfway through one.
+        // Clear the old default first so the unique index never sees two defaults.
         self.conn.execute(
             "UPDATE identities SET is_default = 0 WHERE account_id = ?1 AND is_default",
             [account.0],
@@ -181,7 +180,7 @@ impl<'c> Identities<'c> {
             .optional()?)
     }
 
-    /// The account's identity `id`; `None` if there is no such identity of the account.
+    /// Returns sending details for `account`'s identity `id`, or `None` if missing.
     pub fn sending(&self, account: AccountId, id: IdentityId) -> Result<Option<Sending>> {
         let sql = format!(
             "SELECT {COLUMNS}, smtp_max_size, smtp_8bitmime,
@@ -197,7 +196,7 @@ impl<'c> Identities<'c> {
                 let eight_bit: Option<bool> = r.get("smtp_8bitmime")?;
                 Ok(Sending {
                     identity: from_row(r)?,
-                    // Recorded together: not connected to yet without it.
+                    // Both SMTP columns are recorded together before any connection uses them.
                     smtp: eight_bit.map(|eight_bit_mime| SmtpAnnounced {
                         max_size,
                         eight_bit_mime,
@@ -216,8 +215,8 @@ impl<'c> Identities<'c> {
         Ok(())
     }
 
-    /// Records whether its server saves what it sends to Sent itself, as the user said;
-    /// `None` to guess again. Returns the account, or `None` if there is no such identity.
+    /// Records whether this identity's SMTP server saves sent messages automatically (`None`
+    /// resets to auto-detection). Returns the account ID, or `None` if `id` does not exist.
     pub fn set_saves_sent(&self, id: IdentityId, saves: Option<bool>) -> Result<Option<AccountId>> {
         Ok(self
             .conn
@@ -229,8 +228,8 @@ impl<'c> Identities<'c> {
             .optional()?)
     }
 
-    /// Changes the name it sends as; `None` for the address alone. Returns its account
-    /// and whether the name changed, or `None` if there is no such identity.
+    /// Updates the identity's display name (`None` clears it). Returns the account ID and
+    /// whether the name changed, or `None` if `id` does not exist.
     pub(crate) fn set_display_name(
         &self,
         id: IdentityId,
@@ -250,8 +249,8 @@ impl<'c> Identities<'c> {
         Ok(Some((account, true)))
     }
 
-    /// The account's identities that log in to send with a password of their own, not
-    /// with the account's login.
+    /// Returns the IDs of `account`'s identities that send with their own password instead of
+    /// the account's credentials.
     pub fn own_logins(&self, account: AccountId) -> Result<Vec<IdentityId>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id FROM identities WHERE account_id = ?1 AND secret_key IS NOT NULL",
@@ -260,8 +259,8 @@ impl<'c> Identities<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keyring entries of the account's identities that have their own, which go with
-    /// it.
+    /// Returns the keyring entry names for `account`'s identities that have their own
+    /// credentials, for cleanup when deleting the account.
     pub fn secret_keys(&self, account: AccountId) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT secret_key FROM identities
@@ -271,9 +270,9 @@ impl<'c> Identities<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The identity's account, and its default, which takes over from the identity as it
-    /// is deleted. Refused for the default, and while the outbox has messages to send
-    /// through it: they would have no server. `None` if there is no such identity.
+    /// Validates deletion of `id` and returns `(account, default_identity)`. Fails if `id` is
+    /// the default identity or still has outbox entries (which would lose their SMTP server).
+    /// Returns `None` if `id` does not exist.
     pub(crate) fn successor(&self, id: IdentityId) -> Result<Option<(AccountId, IdentityId)>> {
         let Some(identity) = self.get(id)? else {
             return Ok(None);
@@ -301,8 +300,8 @@ impl<'c> Identities<'c> {
         Ok(Some((account, default)))
     }
 
-    /// Deletes the identity, once nothing is written as it (see
-    /// [`successor`](Self::successor)). Returns its keyring entry, if it has its own.
+    /// Deletes identity `id` after [`successor`](Self::successor) confirms no drafts or outbox
+    /// entries depend on it. Returns its own keyring key if it had one.
     pub(crate) fn delete(&self, id: IdentityId) -> Result<Option<String>> {
         Ok(self.conn.query_row(
             "DELETE FROM identities WHERE id = ?1 RETURNING secret_key",
@@ -311,8 +310,8 @@ impl<'c> Identities<'c> {
         )?)
     }
 
-    /// The account's identity `id` or, with `None`, its default. Fails unless the
-    /// identity is one of the account's.
+    /// Resolves `id` (or the account's default when `None`), failing if `id` belongs to a
+    /// different account.
     pub(crate) fn resolve(&self, account: AccountId, id: Option<IdentityId>) -> Result<IdentityId> {
         let Some(id) = id else {
             return self
@@ -412,7 +411,7 @@ mod tests {
         let first = add(&store, a, "news@example.com");
         assert_eq!(first.account_id, a);
         assert!(!first.is_default);
-        // The account's own address, through another server, is an identity like any.
+        // The account's own address through another SMTP server behaves like any other identity.
         let again = add(&store, a, "a@example.com");
         let list: Vec<_> = store
             .read(|db| db.identities().list(a))
@@ -444,13 +443,13 @@ mod tests {
             .unwrap();
         assert_eq!(sending(first.id).smtp, Some(announced));
 
-        // The same address, server and login.
+        // Duplicate address, SMTP server, and login.
         let twice = store.write(|db| {
             db.identities()
                 .insert(a, &new_identity("NEWS@example.com"), "key:other", None)
         });
         assert!(matches!(twice, Err(Error::AlreadyExists(_))), "{twice:?}");
-        // Another account may have it.
+        // Another account may still use the same address.
         let b = test_util::account(&store, "b@example.com");
         add(&store, b, "news@example.com");
         let missing = store.write(|db| {
@@ -469,7 +468,7 @@ mod tests {
         let id = draft(&store, a, None);
         assert_eq!(identity_of(&store, id), default_of(&store, a));
 
-        // Made in an account, as one of its identities.
+        // Drafts must use an identity belonging to the same account.
         let content = DraftContent::default();
         let insert = store.write(|db| db.drafts().insert(a, Some(theirs.id), &content, None, 1));
         assert!(matches!(insert, Err(Error::Invalid(_))), "{insert:?}");
@@ -532,7 +531,7 @@ mod tests {
         let list = store.read(|db| db.identities().list(a)).unwrap();
         assert_eq!((list[0].id, list[0].is_default), (news.id, true));
         assert_eq!((list[1].id, list[1].is_default), (own, false));
-        // New drafts are from it, and the first one can go now.
+        // New drafts now use the new default, so the old default can be deleted.
         let id = draft(&store, a, None);
         assert_eq!(identity_of(&store, id), news.id);
         let deleted = store.write(|db| db.delete_identity(own, 5)).unwrap();
@@ -606,7 +605,7 @@ mod tests {
         assert_eq!(revision(mine), before + 1);
         assert_eq!(revision(other), other_before, "written as another");
         assert_eq!(snapshot(mine).draft.updated_at, 1, "not edited by the user");
-        // The same name again changes nothing.
+        // Re-setting the same display name makes no change.
         assert_eq!(rename(news.id, Some("Weekly")), Some((a, 0)));
         assert_eq!(revision(mine), before + 1);
 
@@ -642,7 +641,7 @@ mod tests {
             .write(|db| db.identities().set_default(second.id))
             .unwrap();
         assert_eq!(by_email(a, "news@example.com"), Some(second.id));
-        // The account's own address through another server: the first identity is older.
+        // For the account's own address on another server, the default identity is older.
         add(&store, a, "a@example.com");
         assert_eq!(by_email(a, "a@example.com"), Some(own));
         assert_eq!(by_email(a, "b@example.com"), None, "another account's");
@@ -693,7 +692,7 @@ mod tests {
             Some(DeletedIdentity {
                 account: a,
                 secret_key: Some(format!("key:{a}:news@example.com")),
-                // The one cancelled is a draft again.
+                // The cancelled outbox entry returns its draft to editable state.
                 drafts: 2,
             })
         );
@@ -701,7 +700,7 @@ mod tests {
         assert_eq!(written.identity, default_of(&store, a));
         assert_eq!(revision(written.id), before + 1, "uploaded again");
         assert_eq!(written.updated_at, 5);
-        // Saved by someone who still had the one removed: it stays from the default.
+        // A caller using the stale identity ID still saves the draft under the default identity.
         let saved = DraftContent {
             subject: "later".into(),
             ..written.content.clone()

@@ -45,11 +45,7 @@ SMTP 客户端见[草稿与发信](sending.md#smtp-客户端)。
   `Incomplete`：LIST、SEARCH、EXAMINE、flags 这类结果缺一行就会被误当成删除或"没变化"。新命令
   默认就是安全的；只有明确能处理缺行的调用（拉邮件头和预览、NOOP、ID，以及 STORE / COPY / MOVE / EXPUNGE 这些改动）用 `execute_lossy`，见
   [同步 / 容错](sync.md#容错)。
-- **请求过的 FETCH 项必须都在。** imap-proto 把格式坏掉的已知项（`FLAGS NIL`、只有类型的
-  BODYSTRUCTURE）也读成 `AttributeValue::Unknown`，整行照样解析成功。所以 `Session` 检查每封有答复的
-  邮件是否带着请求过的每一项，缺了就是 `Incomplete`（flags、大小、整封原文、BODYSTRUCTURE、各 section；
-  NIL 的 section 算在）；拉邮件头时缺了 BODYSTRUCTURE 的邮件不带它再取一次。服务器主动多给的、不认识的
-  扩展项照样忽略。
+- **请求过的 FETCH 项必须都在。** `imap-proto` 会把格式损坏的已知项（如 `FLAGS NIL` 或只有类型的 `BODYSTRUCTURE`）读成 `AttributeValue::Unknown`，整行依然解析成功。因此 `Session` 会检查每封有答复的邮件是否包含本次请求的所有数据项（flags、大小、整封原文、`BODYSTRUCTURE` 及各 section）：如果服务器对某个 section 明确回 `NIL`，算作已返回该项；但如果彻底漏掉某一项，就返回 `Incomplete`。拉邮件头时若某封缺了 `BODYSTRUCTURE`，会立即去掉 `BODYSTRUCTURE` 再重取一次。服务器主动多返回、但不认识的扩展项照常忽略。
 - **只有 IMAP4rev2 的服务器。** imap-proto 的 CAPABILITY 解析要求列表里有 IMAP4rev1，只声明 IMAP4rev2
   （RFC 9051）的服务器整条 CAPABILITY 都解析不了。`* CAPABILITY …` 和响应码 `[CAPABILITY …]` 解析失败时
   由连接层自己按空格读出能力列表。
@@ -132,13 +128,12 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
 
 ## 连接池
 
-按需操作（下载正文、附件、APPEND、`replay_pending`、打开文件夹时的同步）用每账户最多 2 条空闲连接的
-小连接池；同步全部文件夹和后台同步用自己的连接，打开邮件不必等同步结束。代码在
-`catmail-core/src/engine/pool.rs` 是池子本身（每账户一个 `Pool`，挂在引擎的账户状态上）和 keepalive，不依赖引擎；
-复用一条连接的规则（`with_session`、`on_session`，后台同步自己的连接也走 `on_session`）在 `connection.rs`。"睡前建立的不用"
-（`usable`）只写一处，`on_session` 和两种 keepalive 共用；"只有致命错误才不放回池里"（`survives`）也只写一处，
-`with_session` 和 keepalive 的 NOOP（`ping`，池里的连接和后台同步等待中的连接共用）共用。后台同步不放回池里，
-一步出任何错它的连接都换掉，是它自己的规则；等待中 NOOP 被拒绝则照常留着，和池里一样。
+按需操作（下载正文、附件、APPEND、`replay_pending`、打开文件夹时的同步）共用一个每账户最多 2 条空闲连接的小连接池；全量同步和后台同步则各自使用独立连接，确保打开邮件时不必排在同步任务后面。
+
+职责分工与复用规则如下：
+
+- **池本身与 keepalive**（`catmail-core/src/engine/pool.rs`）：实现每个账户的 `Pool`（挂在引擎的账户状态上）以及空闲连接保活任务，不依赖 `Engine` 本身。
+- **连接借出与复用规则**（`catmail-core/src/engine/connection.rs`）：借出与校验逻辑写在 `with_session` 和 `on_session` 中（后台同步自己的连接也走 `on_session`）。"睡前建立的连接不再使用"（`usable`）只写一处，由 `on_session` 与两类 keepalive 共用；"只有致命错误才不放回池里"（`survives`）也只写一处，由 `with_session` 与保活用的 `NOOP`（`ping`，池连接与后台同步等待连接共用）共用。后台同步因为不把连接放回池里，只要某一步出任何错就会换掉连接，这是它自己的规则；而在等待期间发送 `NOOP` 被服务器拒绝时，连接仍按上述规则照常保留。
 
 - 池里的连接一直保持可用，不设存活时间：每条放回池里的连接有自己的 keepalive 任务，闲置
   `EngineTuning::keepalive`（4 分钟）后取出来发一次 NOOP，成功（或只是被拒绝）就放回去，重新计时；
@@ -156,23 +151,14 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
   定时器按不计睡眠的时钟算，看不出睡过。
 - 复用的连接已断开时（`Error::is_disconnected`，服务器或 NAT 关掉了空闲连接），换一条**新建**的
   连接重试一次（池里其余的多半也已断开）；新连接上的失败直接返回，被拒绝的命令不会再发一遍。
-- 按需下载（`body::on_server`）在连接已经用 EXAMINE 打开着同一个文件夹、且 UIDVALIDITY 与本地存的
-  一致时，不再 EXAMINE（`Session::examined`）：Gmail 上几乎所有邮件都在 All Mail，每封省一个往返
-  （约 0.5 s）。依据是 RFC 3501 §2.3.1.1：一个文件夹打开期间 UIDVALIDITY 不会变，服务器重建了选中的
-  文件夹就断开连接（Dovecot 回 BYE），复用的连接因此换成新连接、重新 EXAMINE 并报 `OutOfSync`。
-  用 SELECT 打开的不算：读取只在 EXAMINE 打开的文件夹上做，即使 `BODY.PEEK` 本身也不会改动什么。
-  打开之后才到的邮件也不算：服务器报告它（EXISTS）之前，这条连接看到的文件夹里没有它，Gmail 对它的
-  `UID FETCH` 什么也不回（2026-10-30 打开刚收到的邮件时遇到）。所以只有 UID 小于打开时 UIDNEXT 的邮件
-  才复用，否则重新 EXAMINE，UIDNEXT 随之更新；服务器没给 UIDNEXT 就每次都 EXAMINE。新邮件因此多一次
-  EXAMINE（约 0.4 s），之后同一批新邮件照常复用。复用的文件夹 FETCH 落空时还会重新 EXAMINE 再取一次
-  （见[正文与附件 / 正确性](bodies.md#正确性)）。
-  问服务器的搜索也复用（`Session::examined_mailbox`，不看 UIDNEXT：搜的是整个文件夹，不是某个 UID），
-  但有两种情况照样 EXAMINE：服务器上次说它是空的（空文件夹上 `Session` 不发 SEARCH，不发命令就永远收不到
-  新邮件的 EXISTS）；本地记的 UIDVALIDITY 已经和打开时不同（同步先发现了重建：只有发一条命令，服务器才能
-  按规矩断开，或者让 EXAMINE 报出新的 UIDVALIDITY；否则每次都判为重建、一条命令不发，这个文件夹一直搜不到）。
-  服务器还没报告的新邮件这次搜不到，下一次搜得到（服务器在任何命令的回复里都可能报告 EXISTS）；
-  漏掉的只会是这段时间里别的连接已经同步进本地的，接受。
-  同步、草稿上传等仍然每次 EXAMINE：它们要的是最新的 EXISTS、UIDNEXT 和 HIGHESTMODSEQ。
+- **跳过重复 `EXAMINE` 的复用条件**：
+  - **按需下载正文（`body::on_server`）**：当连接已经以只读方式（`EXAMINE`）打开了目标文件夹、本地 `UIDVALIDITY` 未变、且目标邮件的 `UID` 小于该连接打开时拿到的 `UIDNEXT` 时，复用当前状态，不再重复发 `EXAMINE`（`Session::examined`）。在 Gmail 上几乎所有邮件都在 All Mail，每封邮件可省下约 0.5 秒的一个往返。依据是 RFC 3501 §2.3.1.1：文件夹打开期间 `UIDVALIDITY` 不会改变；一旦服务器重建了该文件夹，就会直接断开连接（如 Dovecot 回 BYE），使池子重建连接并重新 `EXAMINE` 报出 `OutOfSync`。
+    - **不复用的例外**：此前用可写方式（`SELECT`）打开过的连接不复用（只读操作始终限定在 `EXAMINE` 下进行）；如果目标 UID 不小于打开时的 `UIDNEXT`（或服务器未提供 `UIDNEXT`），也不复用，必须重新 `EXAMINE` 并刷新 `UIDNEXT`——实测 Gmail 在连接打开之后新到达的邮件，在服务器报告 `EXISTS` 之前直接发 `UID FETCH` 会什么也不回（2026-10-30 实测）。这样仅最新到达的邮件多花一次 `EXAMINE`（约 0.4 秒），同一批后续新邮件仍可复用；若复用时 `FETCH` 落空，也会重新 `EXAMINE` 再取一次（见[正文与附件 / 正确性](bodies.md#正确性)）。
+  - **问服务器的搜索（`Session::examined_mailbox`）**：同样复用已 `EXAMINE` 的文件夹（搜索针对整个文件夹，不比较 `UIDNEXT`），但有两种情况例外，必须重新 `EXAMINE`：
+    1. 服务器上次报告该文件夹为空（`Session` 对空文件夹不发 `SEARCH`，不发命令就永远收不到新邮件的 `EXISTS`）；
+    2. 本地记录的 `UIDVALIDITY` 已经与连接打开时不同（说明同步线程先发现了文件夹重建；必须发一次 `EXAMINE` 让服务器按规范断开或返回新 `UIDVALIDITY`，否则每次都会被本地直接判为重建、一条命令都不发，导致一直搜不到）。
+    - 在复用期间到达但服务器尚未报告的新邮件本次搜不到，下次即可搜到（服务器可能在任何命令回复里附带 `EXISTS`），这短暂窗口内的新邮件多半已被其他同步连接拉入本地，可以接受。
+  - **同步与草稿上传**：仍然每次执行 `EXAMINE`，因为它们必须取得最新的 `EXISTS`、`UIDNEXT` 和 `HIGHESTMODSEQ`。
 - 删除账户时关闭连接池（`Pool::close`）：在池子的锁内清空、并记下"已关闭"，之后放回的连接一律
   丢掉。放回也在这把锁内检查，所以不会有连接在账户删除后留在池里。
 

@@ -1,7 +1,8 @@
-//! A value of the app's that views follow, each on its own thread: the settings, where
-//! the MCP server is. Reading it and starting to follow it happen under one lock, and so
-//! do changing it and telling the followers: a follower misses no change, and hears the
-//! changes in the order they were made, however many threads make them.
+//! Thread-safe observable state shared across UI views (settings, MCP server status).
+//!
+//! Reading the initial value and subscribing happen under one mutex, as do updating the
+//! value and notifying subscribers. Followers never miss a change and always receive
+//! updates in order.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -38,7 +39,7 @@ impl<T: Clone + PartialEq> Watched<T> {
         f(&self.lock().value)
     }
 
-    /// The value now, and each time it changes from then on.
+    /// Returns the current value and a channel that receives every subsequent change.
     pub fn follow(&self) -> (T, mpsc::UnboundedReceiver<T>) {
         let mut inner = self.lock();
         let (follower, changes) = mpsc::unbounded();
@@ -50,9 +51,8 @@ impl<T: Clone + PartialEq> Watched<T> {
         self.update(|v| *v = value, |_| {});
     }
 
-    /// Changes the value with `change`; if that changed it, `changed` runs with the new
-    /// one, still in order with other changes (to queue it for writing, say), and the
-    /// followers hear of it. The new value, or `None` if it stayed the same.
+    /// Applies `change` to the value; if it changed, runs `changed` under the lock (e.g.
+    /// to queue a file write), notifies subscribers, and returns the new value.
     pub fn update(&self, change: impl FnOnce(&mut T), changed: impl FnOnce(&T)) -> Option<T> {
         let mut inner = self.lock();
         let before = inner.value.clone();
@@ -62,7 +62,7 @@ impl<T: Clone + PartialEq> Watched<T> {
         }
         let Inner { value, followers } = &mut *inner;
         changed(value);
-        // Those no longer following go.
+        // Drop closed subscribers.
         followers.retain(|follower| follower.unbounded_send(value.clone()).is_ok());
         Some(value.clone())
     }
@@ -85,7 +85,7 @@ mod tests {
         let (now, mut changes) = watched.follow();
         assert_eq!(now, 1);
         watched.set(2);
-        // No change, nothing to hear.
+        // Unchanged values produce no notification.
         assert_eq!(watched.update(|v| *v = 2, |_| unreachable!()), None);
         assert_eq!(watched.update(|v| *v += 1, |_| {}), Some(3));
         assert_eq!(heard(&mut changes), [2, 3]);
@@ -119,7 +119,7 @@ mod tests {
             thread.join().unwrap();
         }
         let in_order: Vec<u32> = (1..=4000).collect();
-        // The follower ends on the last value, and so would a file written in order.
+        // Follower and callback both observe all updates in exact order.
         assert_eq!(heard(&mut changes), in_order);
         assert_eq!(*written.lock().unwrap(), in_order);
     }

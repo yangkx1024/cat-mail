@@ -1,8 +1,9 @@
-//! The app's icon as a file on Windows, where the app isn't packaged and nothing else gives
-//! it one: nsh's `AppOptions::icon`, an `.ico` file, which its windows show (the title bar,
-//! the taskbar, Alt+Tab) and its toasts (the registration's `IconUri`). The light version
-//! of the app's icon drawn into PNGs (resvg), packed into an `.ico` (Windows reads PNG
-//! images in an icon since Vista), and kept next to the settings.
+//! Windows `.ico` icon file generation for unpackaged builds (`nsh`'s `AppOptions::icon`).
+//!
+//! Renders the light SVG icon into PNG frames via `resvg`, packs them into an `.ico`
+//! container (Windows Vista+ supports PNG-compressed icon frames) for window title bars,
+//! taskbar buttons, Alt+Tab, and toast notifications (`IconUri`), and caches the file
+//! next to settings.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -13,16 +14,16 @@ use resvg::{tiny_skia, usvg};
 
 use super::APP_ICON;
 
-/// The sizes to draw it at, in pixels: the windows' at 100–200 % scaling (16–64) and the
-/// toasts' largest (96, at 300 %). Nothing shows a larger one: the file isn't the
-/// executable's icon, which Explorer would show.
+/// Target icon frame sizes in pixels: 16–64 px for 100–200% window scaling and 96 px for
+/// 300% toast notifications. Explorer uses the executable's embedded icon, so larger
+/// sizes are unnecessary.
 const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 96];
 
-/// The file it is kept in, in the folder [`file`] is given.
+/// Output filename created inside the directory passed to [`file`].
 const FILE: &str = "app-icon.ico";
 
-/// The app's icon file in `dir`, drawn again (it may have changed since the last launch)
-/// and written if it did: `None` if it can't be drawn or written.
+/// Renders the icon and writes it to `dir` if missing or changed.
+/// Returns `None` if rendering or writing fails.
 pub fn file(dir: &Path) -> Option<PathBuf> {
     let ico = drawn()
         .inspect_err(|e| tracing::warn!(error = %e, "couldn't draw the app's icon"))
@@ -30,7 +31,7 @@ pub fn file(dir: &Path) -> Option<PathBuf> {
     keep(dir, &ico)
 }
 
-/// The app's icon at each of [`SIZES`], as an `.ico` file.
+/// Renders [`APP_ICON`] at all [`SIZES`] and encodes an `.ico` payload.
 fn drawn() -> Result<Vec<u8>, Box<dyn Error>> {
     let tree = usvg::Tree::from_str(APP_ICON, &usvg::Options::default())?;
     let pngs = SIZES
@@ -57,7 +58,7 @@ fn drawn() -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(ico)
 }
 
-/// `ico` in its file in `dir`, written unless it is there already: `None` if it can't be.
+/// Writes `ico` inside `dir` only when the existing file differs or does not exist.
 fn keep(dir: &Path, ico: &[u8]) -> Option<PathBuf> {
     let path = dir.join(FILE);
     if std::fs::read(&path).is_ok_and(|there| there == ico) {
@@ -81,7 +82,7 @@ mod tests {
 
     use super::*;
 
-    /// As nsh loads it for a window: its PNG images are icons to Windows.
+    /// Verifies that Windows loads the generated `.ico` at all standard icon dimensions.
     #[test]
     #[allow(unsafe_code, reason = "Win32's calls")]
     fn windows_loads_the_icon_at_the_sizes_it_shows() {
@@ -89,7 +90,7 @@ mod tests {
         let path = file(dir.path()).unwrap();
         let path = HSTRING::from(path.as_os_str());
         for side in [16, 32, 48, 96] {
-            // SAFETY: a valid path; the icon is destroyed once loaded.
+            // SAFETY: `path` is a valid file path and the returned handle is destroyed.
             unsafe {
                 let icon = LoadImageW(None, &path, IMAGE_ICON, side, side, LR_LOADFROMFILE)
                     .unwrap_or_else(|e| panic!("at {side} pixels: {e}"));

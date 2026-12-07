@@ -1,28 +1,26 @@
-//! What a change did, for change events: beneath the repositories, since any of them
-//! may change messages or queued changes, and the cascades between them add theirs up.
+//! Summary of what a write transaction changed, used to emit change events. Lives below
+//! the repositories so any repository can report affected messages or queued operations and
+//! callers can merge them across cascades.
 
 use std::collections::BTreeSet;
 
 use catmail_types::{AccountId, FolderId, PendingOpId};
 
-/// What a change did, for change events; for a change to messages, also the ops it
-/// queued, for its caller to follow.
+/// Records what a write transaction affected so callers can emit change events. For
+/// message mutations, also tracks the pending operations queued by the change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Touched {
-    /// Folders it changed messages in: where they are, where they went, and the labels
-    /// it added to them or took off.
+    /// Folders whose stored messages changed (source, destination, or added/removed labels).
     pub folders: BTreeSet<(AccountId, FolderId)>,
-    /// The other folders that list those messages (their labels, Starred): their lists
-    /// change with them, though nothing was done in them.
+    /// Other folders that display those messages (such as Gmail labels or Starred) and must
+    /// refresh their lists even though nothing inside them was modified directly.
     pub shown: BTreeSet<(AccountId, FolderId)>,
-    /// Accounts some of whose queued changes it made fail or turned into conflicts.
+    /// Accounts in which this change caused queued operations to fail or conflict.
     pub refused: BTreeSet<AccountId>,
-    /// Accounts whose rules it changed: a folder they move mail to deleted, or hits
-    /// counted.
+    /// Accounts whose rules changed (for example, hit counts updated or a target folder deleted).
     pub rules: BTreeSet<AccountId>,
-    /// The ops a change to messages queued or redirected (a move still on its way):
-    /// what became of them is in the queue, even once their message's row is gone.
-    /// No event's: their folders are in `folders`.
+    /// Pending operations queued or redirected by this change (for example, an in-flight move).
+    /// Not included in events; their folders are already listed in `folders`.
     pub ops: BTreeSet<PendingOpId>,
 }
 
@@ -31,7 +29,7 @@ impl Touched {
         Self::default()
     }
 
-    /// Nothing to announce.
+    /// Returns `true` if no change needs to be announced.
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty()
             && self.shown.is_empty()
@@ -47,7 +45,7 @@ impl Touched {
         self.ops.extend(other.ops);
     }
 
-    /// Every folder whose list of messages it changed, once.
+    /// Iterates over every unique folder whose message list changed.
     pub fn lists(&self) -> impl Iterator<Item = (AccountId, FolderId)> + '_ {
         self.folders.union(&self.shown).copied()
     }
@@ -55,7 +53,7 @@ impl Touched {
 
 #[cfg(test)]
 impl Touched {
-    /// The rest, for comparing with what a test expects of the events.
+    /// Clears `ops` so tests can compare only the event-relevant fields.
     pub(crate) fn without_ops(self) -> Self {
         Self {
             ops: BTreeSet::new(),

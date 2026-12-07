@@ -103,7 +103,7 @@ white = "#ebdbb2"
     let p = theme.palette.unwrap();
     assert_eq!(hex(p.background), "#282828");
     assert_eq!(hex(p.ansi[9]), "#fb4934");
-    // Keywords are not colors, and not an error either.
+    // Non-color keywords are ignored rather than treated as errors.
     assert_eq!(p.cursor, None);
 }
 
@@ -303,7 +303,7 @@ fn base24_flat() {
     assert_eq!(theme.format, ThemeFormat::Base24);
     assert_eq!(theme.name(), "Flat Test");
     let p = theme.palette.unwrap();
-    // Bright blue from base16 (0x16), not base0D.
+    // Bright blue uses base16 (0x16) instead of base0D.
     assert_eq!(hex(p.ansi[12]), "#161616");
     assert_eq!(hex(p.ansi[4]), "#0d0d0d");
 }
@@ -383,7 +383,7 @@ fn errors() {
         import("a.json", "{\"hello\": 1}").unwrap_err(),
         ImportError::Unrecognized
     );
-    // Every message is a sentence.
+    // Ensure user-facing error messages end with a period.
     for error in [
         ImportError::Unrecognized,
         ImportError::NoColors,
@@ -409,7 +409,7 @@ fn json_trailing_commas_go_also_before_a_comment() {
     let stripped = strip_json_comments("{\"b\": [1, /* c */], /* c */\n// c\n}");
     let value: Value = serde_json::from_str(&stripped).unwrap();
     assert_eq!(value["b"], serde_json::json!([1]));
-    // Not in a string.
+    // Keep `,}` sequences inside string literals.
     let stripped = strip_json_comments("{\"a\": \",}\"}");
     let value: Value = serde_json::from_str(&stripped).unwrap();
     assert_eq!(value["a"], ",}");

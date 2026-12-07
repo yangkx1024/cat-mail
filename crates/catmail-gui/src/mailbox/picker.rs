@@ -1,6 +1,4 @@
-//! "Move to" and "Labels": a dialog that lists an account's folders, filtered as you
-//! type, to move messages to one or to check a message's labels, and what picking one
-//! does: the move, or the label put on or taken off.
+//! Searchable modal picker for moving messages to a folder or toggling message labels.
 
 use std::collections::HashSet;
 
@@ -22,9 +20,9 @@ use crate::shell::i18n;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picking {
-    /// Picks a folder to move these to, and closes.
+    /// Selects a destination folder, moves the messages, and closes the dialog.
     Move(Vec<MessageSummary>),
-    /// Checks the message's labels and toggles one as it is picked, staying open.
+    /// Displays current labels and toggles selections without closing the dialog.
     Labels(MessageId),
 }
 
@@ -45,7 +43,7 @@ fn close_picker(w: Window) {
     w.local::<OpenPicker>().set(OpenPicker(None));
 }
 
-/// The picker, while one is open: filtered as you type, Enter or a click picks.
+/// Renders the active picker dialog when open.
 pub fn picker(w: Window) -> impl IntoElement {
     dynamic(
         move || match w.local::<OpenPicker>().with(|p| p.0.clone()) {
@@ -62,16 +60,14 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
         Picking::Move(_) => None,
     };
     if let Some(id) = labels {
-        // Closes once the message isn't the one selected (in a label, taking it off the
-        // label opens the next): it would change another.
+        // Close if the target message is no longer selected (e.g., removing the active label advances selection).
         effect(move || {
             if listing::selected_id(w) != Some(id) {
                 untracked(move || close_picker(w));
             }
         });
     }
-    // The message's labels as the list has them now: a change refused and undone, or made
-    // elsewhere, shows too.
+    // Derive checked labels reactively from the list so external or rolled-back changes stay in sync.
     let checked = computed(move || -> HashSet<FolderId> {
         match labels {
             Some(id) => listing::message(w, id)
@@ -114,7 +110,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
             }
         }
     };
-    // From the filter too, which has the focus: one line, it has no use for them.
+    // Handle arrow keys globally while open since the single-line search input stays focused.
     let arrows = KeyOptions {
         when: nsh_core::keymap::When::Always,
         ..KeyOptions::default()
@@ -211,8 +207,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().popover_foreground),
                                 )
-                                // Closes it with the pointer, as Escape does. Taller than
-                                // the title: it overhangs the row.
+                                // Close button matching Escape; negative vertical margin centers the taller button on the title row.
                                 .child(
                                     icon_button(
                                         || Icon::XMark,
@@ -265,7 +260,7 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
         )
 }
 
-/// Moves those of the messages, all of one account, that moving to `to` changes.
+/// Moves eligible `messages` in the account to folder `to`.
 fn move_to(w: Window, messages: &[MessageSummary], to: FolderId) {
     let source = listing::source(w);
     listing::run_change(
@@ -274,8 +269,7 @@ fn move_to(w: Window, messages: &[MessageSummary], to: FolderId) {
     );
 }
 
-/// Adds `label` to the message, the selected one, or takes it off, as it has it now.
-/// Off the label it is listed in, it leaves the list: on to the next one.
+/// Toggles `label` on the selected message; removes it from the current view if viewing that label.
 fn toggle_label(w: Window, id: MessageId, label: FolderId) {
     let Some(message) = listing::selected_message(w).filter(|m| m.id == id) else {
         return;

@@ -1,24 +1,22 @@
-//! What the engine is set to do, as the builder was told: the sizes and intervals it
-//! works in, and how it syncs and fetches bodies in the background. Plain data, read by
-//! the modules that do the work.
+//! Engine configuration and tuning parameters set on the client builder, including
+//! sizes, intervals, background sync, and body prefetch settings.
 
 use std::time::Duration;
 
-/// What the builder set for the engine, besides its storage: what it does in the
-/// background, and how.
+/// Background behavior and tuning settings configured on the engine builder.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EngineSettings {
-    /// Set if every account is kept in sync in the background (see `watch`).
+    /// Schedule for background sync, if enabled (see `watch`).
     pub sync_in_background: Option<SyncSchedule>,
-    /// Set if bodies are fetched in the background (see `prefetch`).
+    /// Settings for background body prefetch, if enabled (see `prefetch`).
     pub prefetch: Option<BodyPrefetch>,
-    /// How long background sync leaves a draft alone after it changed before uploading
-    /// it (see [`Engine::held_drafts`](crate::engine::Engine::held_drafts)).
+    /// Delay after a draft changes before background sync uploads it (see
+    /// [`Engine::held_drafts`](crate::engine::Engine::held_drafts)).
     pub draft_upload_delay: Duration,
     pub tuning: EngineTuning,
 }
 
-/// [`EngineSettings::draft_upload_delay`] unless the builder sets it.
+/// Default value for [`EngineSettings::draft_upload_delay`].
 const DEFAULT_DRAFT_UPLOAD_DELAY: Duration = Duration::from_secs(15);
 
 impl Default for EngineSettings {
@@ -32,29 +30,28 @@ impl Default for EngineSettings {
     }
 }
 
-/// Sizes and intervals the engine works in, which tests and users on metered connections
-/// may want other than the defaults. Set with
-/// [`MailClientBuilder::tuning`](crate::MailClientBuilder::tuning).
+/// Batch sizes, size thresholds, and intervals used by the engine, configurable via
+/// [`MailClientBuilder::tuning`](crate::MailClientBuilder::tuning) for tests or metered
+/// connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineTuning {
-    /// New messages fetched per UID FETCH, and stored per transaction \[200\].
+    /// Number of new messages fetched per `UID FETCH` and committed per transaction
+    /// \[200\].
     pub fetch_batch: usize,
-    /// Queued changes made on the server per command: UID sets of scattered messages
-    /// get long \[500\].
+    /// Maximum number of queued local changes sent per IMAP command, keeping UID sets
+    /// for scattered messages bounded \[500\].
     pub replay_batch: usize,
-    /// Messages up to this size (RFC822.SIZE) are fetched whole when opened; above it,
-    /// attachments are left on the server until opened, and text parts above it are not
-    /// fetched at all [2 MiB].
+    /// Size limit (`RFC822.SIZE`) up to which opened messages are downloaded whole. Larger
+    /// messages defer attachments until opened and skip text parts above this limit
+    /// [2 MiB].
     pub whole_message_limit: u32,
-    /// A connection kept for on-demand fetches is sent a NOOP after this long unused, so
-    /// that servers and NAT boxes don't close it as idle, and one that died is closed
-    /// before it is needed [4 minutes].
+    /// Idle duration after which a pooled on-demand connection sends a `NOOP` so servers
+    /// and NAT gateways do not drop it, and dead connections are caught before use
+    /// [4 minutes].
     pub keepalive: Duration,
-    /// How long after the client opens the bodies stored by an older version of the
-    /// parsing and sanitizing are made again, so that search finds them by their text as
-    /// parsed now [2 minutes: after the first sync has started, which it then holds up
-    /// for only a moment at a time]. A client closed before then leaves them for the
-    /// next one; opening a message rebuilds its body anyway.
+    /// Delay after client startup before rebuilding bodies stored by an older content
+    /// version so search indexes match current parsing [2 minutes, leaving time for the
+    /// initial sync]. Opening a message rebuilds its body immediately.
     pub rebuild_delay: Duration,
 }
 
@@ -64,10 +61,10 @@ impl Default for EngineTuning {
             fetch_batch: 200,
             replay_batch: 500,
             whole_message_limit: 2 * 1024 * 1024,
-            // Under five minutes: quiet connections lasted that long when the pool still
-            // dropped them at that age. Most servers wait far longer (Gmail some 30
-            // minutes); NetEase closes one quiet for a minute, which the pool leaves be
-            // (#227).
+            // Under 5 minutes so quiet connections stay alive as long as the old pool
+            // idle cap. Most servers allow much longer (Gmail allows ~30 minutes), while
+            // NetEase closes idle connections after 1 minute; keeping pooled connections
+            // alive every 45 seconds would add constant NOOP traffic across all accounts.
             keepalive: Duration::from_secs(4 * 60),
             rebuild_delay: Duration::from_secs(2 * 60),
         }
@@ -75,7 +72,7 @@ impl Default for EngineTuning {
 }
 
 impl EngineTuning {
-    /// With the batch sizes at least 1, which chunking needs.
+    /// Clamps batch sizes to at least 1 so `chunks` / `rchunks` never panic.
     pub(crate) fn checked(self) -> Self {
         Self {
             fetch_batch: self.fetch_batch.max(1),
@@ -85,37 +82,35 @@ impl EngineTuning {
     }
 }
 
-/// When background sync does what.
+/// Timing parameters for background sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncSchedule {
-    /// Every folder is synced this often; in between only INBOX is watched
-    /// [15 minutes].
+    /// Interval between full syncs of all folders; between full syncs, only INBOX is
+    /// watched [15 minutes].
     pub full_sync: Duration,
-    /// How often INBOX is checked on a server that can't announce changes (no IDLE)
-    /// [2 minutes].
+    /// Interval between INBOX checks on servers that do not support `IDLE` [2 minutes].
     pub poll: Duration,
-    /// While waiting other than in IDLE (between checks, or before trying again), the
-    /// connection is sent a NOOP this often, so that it is still open for the next step
-    /// [45 seconds: NetEase closes one quiet for a minute]. Between polls, a change to
-    /// INBOX the server reports in answer to the NOOP ends the wait early.
+    /// Interval for sending `NOOP` while waiting outside `IDLE` (between polls or
+    /// retries) so the connection stays open [45 seconds, under NetEase's 1-minute idle
+    /// timeout]. Between polls, an INBOX update returned in the `NOOP` response ends the
+    /// wait early.
     pub keepalive: Duration,
-    /// How long one IDLE lasts before it is started over, so that a connection that died
-    /// without a word (a NAT box forgetting it, say) is noticed [10 minutes].
+    /// Maximum duration of a single `IDLE` command before restarting it to detect silent
+    /// connection drops such as NAT timeouts [10 minutes].
     pub idle: Duration,
-    /// How long to wait after a failure before trying again, doubling with each failure
-    /// in a row, up to `full_sync` [30 seconds]. Queued local changes try again at once,
-    /// except after the server rejected the login: that waits `full_sync`, whatever is
-    /// queued, or until a sync asked for gets through. An account over its download limit
-    /// waits `over_limit`.
+    /// Initial retry delay after a failure, doubling on consecutive failures up to
+    /// `full_sync` [30 seconds]. Local changes retry immediately unless the server
+    /// rejected login (which waits `full_sync` or until a manual sync succeeds) or the
+    /// account is over its download limit (which waits `over_limit`).
     pub retry: Duration,
-    /// After the computer woke, how long to wait after the first failure, doubling while
-    /// that is sooner than `retry`; failures then back off from `retry` as usual
-    /// [2 seconds]. The network is often back only a few seconds after the computer.
+    /// Initial retry delay after system wake, doubling while shorter than `retry` before
+    /// switching to normal `retry` backoff [2 seconds, because network recovery often
+    /// lags wake by a few seconds].
     pub retry_after_wake: Duration,
-    /// How long to wait after the server said the account went over its download limit
-    /// [1 hour]: Gmail usually lifts it after an hour, and both it and NetEase within a
-    /// day; each try in between may count towards it. Queued local changes wait too,
-    /// but a sync asked for or waking from sleep tries again at once.
+    /// Delay after the server reports a download-limit error [1 hour]. Gmail typically
+    /// clears limits after an hour (and Gmail and NetEase within a day), and retries in
+    /// between may extend the penalty. Queued local changes also wait, unless a manual
+    /// sync or system wake triggers an immediate attempt.
     pub over_limit: Duration,
 }
 
@@ -133,24 +128,25 @@ impl Default for SyncSchedule {
     }
 }
 
-/// How the background prefetch of bodies goes.
+/// Configuration for background body prefetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BodyPrefetch {
-    /// Bytes fetched per account and day (UTC) on a Gmail server, at most [1 GiB]. Gmail
-    /// suspends IMAP for an hour up to a day past 2500 MB downloaded in one, counting
-    /// other clients and messages opened, and the day it counts needn't be UTC's.
+    /// Maximum bytes prefetched per account per UTC day on Gmail [1 GiB]. Gmail suspends
+    /// IMAP for up to a day past 2500 MB downloaded in a rolling window across all
+    /// clients and user-opened messages, and its day boundary need not match UTC.
     pub gmail_daily_budget: u64,
-    /// The same on other servers [200 MiB]. Most don't publish a limit; NetEase's (163,
-    /// 126) is known to exist, and to be hit by syncing a few thousand messages.
+    /// Maximum bytes prefetched per account per UTC day on other servers [200 MiB]. Most
+    /// servers do not document limits; NetEase (163, 126) throttles after syncing a few
+    /// thousand messages.
     pub daily_budget: u64,
-    /// Messages up to this size (RFC822.SIZE) are fetched whole, attachments and all;
-    /// above it, only their text [256 KiB]. Most mail is smaller, and a message fetched
-    /// whole opens offline with everything in it.
+    /// Size limit (`RFC822.SIZE`) up to which prefetch downloads messages with all
+    /// attachments; larger messages prefetch text parts only [256 KiB]. Most email falls
+    /// below this limit and opens offline with attachments included.
     pub whole_limit: u32,
-    /// Bodies stored in one transaction and announced together \[20\].
+    /// Number of prefetched bodies committed and announced in one batch \[20\].
     pub batch: usize,
-    /// How long to wait after the connection or the login failed before trying again,
-    /// doubling with each failure in a row, up to 30 minutes [30 seconds].
+    /// Initial retry delay after a connection or login failure, doubling on consecutive
+    /// failures up to 30 minutes [30 seconds].
     pub retry: Duration,
 }
 

@@ -22,11 +22,7 @@
 
 - GUI 在单实例抢到数据目录（`Claim::First`）之后打开。只是把请求交给已在运行的实例的那次启动不写。
 - CLI 在打开引擎之前打开。GUI 正在运行时拿不到锁，而引擎反正也打不开，会报"quit it first"。
-- 打开之前先像引擎那样建好数据目录、检查它属于当前用户（`config::create_data_dir`）：CLI 这时还没打开
-  引擎，第一次运行时数据目录可能还不存在；如果数据目录属于别人，对方可能在里面放了符号链接，把日志
-  引到别处去。检查不通过就不写，由随后打开引擎时报错。"其他用户能列出数据目录"的 warn 只在
-  `Config::prepare_data_dir` 里打，不会因为两处都建目录而打两遍；也不在 `Config::lock` 里，单实例交接
-  等锁时会反复加锁。
+- 打开文件前先像引擎那样创建数据目录，并检查目录归属当前用户（`config::create_data_dir`）。因为此时 CLI 还没打开引擎，首次运行时数据目录可能还不存在；如果不检查归属，别人可能在目录里放符号链接把日志引向别处。归属检查失败就不写日志文件，由随后打开引擎的步骤报错。其中“其他用户能列出数据目录”的 warn 只在 `Config::prepare_data_dir` 里打，避免两处建目录时重复告警；也不放在 `Config::lock` 里，以免单实例交接循环等锁时反复刷日志。
 - 打开文件之前的事件（比如单实例交接时的警告）只到 stderr。
 
 ## 文件头
@@ -71,15 +67,10 @@ INFO catmail_core::logging: running on os="NixOS 26.11 (Zokor)" kernel="7.2.11-z
   `pool::ping`，记法相同，`whose` 字段区分是池里的连接（`pooled`）还是后台同步的（`background sync`）。
 - 按需从服务器取东西（`body::on_server`，正文和附件都走这里）：拿到连接、EXAMINE、FETCH 各用了多久。打开一封
   没下载的邮件慢时，靠它看出慢在哪一步。复用的文件夹 FETCH 落空、重新打开它时另记一行。
-- 问服务器的搜索（`search.rs`，见[问服务器](storage.md#问服务器)）：每次搜索每个账户 info 一行
-  `searched the server`：搜了几个文件夹（共几个）、服务器命中几封（`matched`，正文在不在都算）、补到几封
-  （`found`）、用的语法（`TextSearch`：`Keys` 即 `TEXT`、`GmRaw`、`QqMail`，不能按文字搜的为 `Unsupported`）、有没有带 `CHARSET UTF-8`、词数、EXAMINE 了几个
-  文件夹（`opened`，连接上已打开着的不再 EXAMINE）、EXAMINE 和 SEARCH 各花的总时间、是否被放弃、出错时的错误。不记搜索词本身。`matched` 为 0 而本地明明有这段正文，说明服务器不支持这种
-  搜索（比如中文不按子串）；`matched` 大而 `found` 为 0，是命中的正文都已在本地。服务器拒绝搜索时另记一行带服务器原话；
-  拒绝 `CHARSET UTF-8`（`BADCHARSET`）时这一行是 `the server only searches ASCII text`，之后不再问它非 ASCII 的文字；服务器不能按文字搜（Coremail，或无视文字、全部命中）时记一行
-  `the server can't search text`，之后不再问。每个文件夹的命中数和两段耗时、跳过的文件夹（UIDVALIDITY 变了、打不开）、
-  因登录被拒或超限不问的账户记在 debug：`CATMAIL_LOG=info,catmail_core::search=debug`；提前连接
-  失败记 info 一行（连上的是通常的 `logged in to IMAP`）。GUI 发起搜索或提前连接失败时 warn 一行。
+- **问服务器的搜索**（`search.rs`，见[问服务器](storage.md#问服务器)）：
+  - **每次搜索每个账户打一行 info（`searched the server`）**：记录搜了几个文件夹（及总文件夹数）、服务器命中数（`matched`，无论正文是否在本地）、新补到几封（`found`）、使用的语法（`TextSearch`：`Keys` 即 `TEXT`、`GmRaw`、`QqMail`，不支持文本搜索的记为 `Unsupported`）、是否带 `CHARSET UTF-8`、搜索词数（不记录词内容本身）、实际 `EXAMINE` 了几个文件夹（`opened`，连接上已选中的不重复 `EXAMINE`）、`EXAMINE` 与 `SEARCH` 各自的总耗时、是否被放弃以及出错信息。若 `matched` 为 0 而本地明明有对应正文，说明服务器不支持此类搜索（如中文不按子串匹配）；若 `matched` 很大而 `found` 为 0，则说明命中的正文早已全部在本地。
+  - **不支持或拒绝搜索时另记一行**：服务器拒绝搜索时，记录带有服务器原话的日志；若拒绝 `CHARSET UTF-8`（`BADCHARSET`），记一行 `the server only searches ASCII text`，此后不再向它发非 ASCII 查询；若服务器根本不能按文字搜索（如 Coremail，或无视关键词直接命中全部邮件），记一行 `the server can't search text`，此后不再向它询问。
+  - **Debug 与失败记录**：每个文件夹的命中数、两段耗时、跳过的文件夹（如 UIDVALIDITY 变更或打不开）以及因登录被拒、超限而跳过的账户，均记在 debug 级别（可用 `CATMAIL_LOG=info,catmail_core::search=debug` 开启）。提前建连失败记一行 info（成功则记常规的 `logged in to IMAP`）；GUI 发起搜索或提前建连失败时记一行 warn。
 - 退出：GUI 退出时记一行 `quitting reason=…`，退出被取消时记 `quit called off`（见[后台运行](background.md#退出)），
   `MailClient::shut_down` 记 `shutting down the engine`，引擎关闭时 core 记 `engine closed`；`catmail watch` 和 `catmail serve` 被 Ctrl+C 或 SIGTERM 中断时记 `interrupted; stopping`。日志停在别处，
   就是进程被杀或崩溃了。
@@ -104,20 +95,12 @@ INFO catmail_core::logging: running on os="NixOS 26.11 (Zokor)" kernel="7.2.11-z
   - 下载成功或失败，带耗时（`took`）；增量包打不上、退回完整包是 Velopack 自己记的（`Falling back to full update`）。
   - 启动时安装已下载的；`Update.exe` 装完起来的那次记 `Update.exe installed this version and started it`。
     Velopack 的 `on_restarted` 在文件打开之前，所以这一行等文件打开以后（`install_downloaded`）再记。
-  - `Update.exe` 为安装、更新、卸载起的钩子进程（第一个参数是 Velopack 的四个 `--veloapp-…` 之一）在
-    `launching` 里就结束了，比平常打开文件早。这种进程先打开文件再交给 Velopack：这时一般没有别的进程拿着锁。
-    只有旧版本的 `--veloapp-obsolete` 是在 `Update.exe` 结束应用之前跑的，应用还拿着锁，它的记录照旧只到
-    stderr。文件里是文件头，接着是 Velopack 的 `Running with args`、`Fast callback hook triggered` 和卸载时
-    清理的警告。这种进程没有 `quitting`，不是崩溃。
-  - 平常的启动里 Velopack 在 `launching` 里记的几行（启动参数、AUMID、删掉旧的完整包）在文件打开之前，只到
-    stderr。
-- **macOS**（Sparkle，`shell/appkit/updater/delegate.rs`）：Sparkle 自己只写系统日志，所以 updater delegate 在
-  回调里各记一行：读到更新源（条目数）；找到的更新（版本，`delta` 是不是增量包）；没有更新和原因（已是最新、
-  系统太旧等，以及更新源里最新的版本）；用户的选择（install、later、skip）；开始下载（也带 `delta`：增量包下载
-  失败或打不上时 Sparkle 自己退回完整包，会再记一行 `delta=false`）；完整包下载失败；开始安装；重启；中止
-  （NSError 的 domain、code、描述；"没有更新"前面记过，不再记）；一轮结束（检查的种类，出错时的 code）。
-  - 增量还是完整，看的是 Sparkle 选中的那一项（`SUAppcastItem.isDeltaUpdate`）：更新源里有从当前版本出发的
-    增量包、本机又能用（Sparkle.framework 的权限和大小没被改过）时，找到和下载的都是增量那一项。
+  - **`Update.exe` 钩子进程**：安装、更新、卸载期间拉起的钩子进程（首个参数为 Velopack 四个 `--veloapp-…` 之一）在 `launching` 阶段就会退出，比平常打开日志文件更早。为了留住这些记录，钩子进程会先打开日志文件再交给 Velopack——此时通常没有其他实例拿着锁；唯独旧版本的 `--veloapp-obsolete` 会在 `Update.exe` 结束旧应用前运行，由于应用仍持有锁，该次记录照旧只输出到 stderr。钩子进程写入的文件里包含文件头、Velopack 的 `Running with args`、`Fast callback hook triggered` 以及卸载清理警告；这类进程正常退出时不经过 `quitting`，不要误判为崩溃。
+  - **常规启动早期日志**：正常启动时，Velopack 在 `launching` 阶段输出的几行信息（启动参数、AUMID、清理旧完整包）发生在打开日志文件之前，因此只到 stderr。
+- **macOS**（Sparkle，`shell/appkit/updater/delegate.rs`）：由于 Sparkle 自身只写系统日志，updater delegate 会在各个回调里主动往应用日志写一行记录：
+  - **检查与选择**：读到更新源（条目数）；找到更新（版本号，以及 `delta` 标识是否为增量包）；无更新及原因（已是最新、系统太旧等，并附更新源里的最新版本）；用户的操作选择（install、later、skip）。
+  - **下载、安装与收尾**：开始下载（同样带 `delta`；若增量包下载失败或打补丁失败，Sparkle 会自动退回完整包并再记一行 `delta=false`）；完整包下载失败；开始安装；重启；中止（含 `NSError` 的 domain、code 和描述，前面已记过“无更新”的不再重复）；单轮检查结束（检查类型及出错时的 code）。
+  - **增量包判定依据**：日志里的增量标记看的是 Sparkle 选中的那一项（`SUAppcastItem.isDeltaUpdate`）。只有当更新源里存在从当前版本出发的增量包，且本机校验通过（`Sparkle.framework` 的权限和大小未被修改）时，找到和下载的才会是增量更新项。
 
 ### 在这个文件之外的
 

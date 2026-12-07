@@ -1,5 +1,5 @@
-//! The organize tier's tools: marking, moving, archiving, labelling and moving to Trash,
-//! here and then on the server.
+//! Organize-tier tools: marking, moving, archiving, labeling, and trashing messages
+//! locally and on the server.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -15,53 +15,53 @@ use serde::Deserialize;
 use super::{Failed, Mail, not_found};
 use crate::output::{AccountError, Changed, ErrorOut, PendingOut};
 
-/// Messages one change takes at most.
+/// Maximum number of messages accepted by a single organizing call.
 const MAX_MESSAGES: usize = 100;
-/// How long a change waits for the server to take it before answering that it is on
-/// its way: the replay waits for a sync under way, which can be a long one.
+/// How long to wait for server replay before returning pending status (replay may wait
+/// behind an active sync).
 const REPLAY_WAIT: Duration = Duration::from_secs(20);
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct MessagesParam {
-    /// Message ids, at most 100.
+    /// Message IDs to update (at most 100).
     pub messages: Vec<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct MarkParams {
-    /// Message ids, at most 100.
+    /// Message IDs to update (at most 100).
     pub messages: Vec<i64>,
-    /// Mark them read, or unread with false; left out, as they are.
+    /// Set `true` to mark read, `false` to mark unread; omit to leave unchanged.
     pub read: Option<bool>,
-    /// Star (flag) them, or take the star off with false; left out, as they are.
+    /// Set `true` to star (flag), `false` to unstar; omit to leave unchanged.
     pub starred: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct MoveParams {
-    /// Message ids, at most 100, of one account.
+    /// Message IDs from a single account (at most 100).
     pub messages: Vec<i64>,
-    /// The folder to move them to, of their account (on Gmail: a label, Trash or Spam).
+    /// Destination folder ID in the same account (on Gmail: a label, Trash, or Spam).
     pub to: i64,
-    /// The folder or label they were listed in, if any: on Gmail, moving takes that
-    /// label off them.
+    /// Source folder or label ID the messages were listed from; on Gmail, moving removes
+    /// this label.
     pub from: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct LabelParams {
-    /// Message ids, at most 100, of one Gmail account.
+    /// Message IDs from a single Gmail account (at most 100).
     pub messages: Vec<i64>,
-    /// Labels (folder ids, from `list_folders`) to put on them.
+    /// Label (folder) IDs from `list_folders` to add.
     #[serde(default)]
     pub add: Vec<i64>,
-    /// Labels to take off them.
+    /// Label (folder) IDs to remove.
     #[serde(default)]
     pub remove: Vec<i64>,
 }
 
 impl Mail {
-    /// The messages a change is to be made to: each once, all in the call's accounts.
+    /// Resolves and deduplicates `ids`, ensuring every message belongs to `self.scope`.
     async fn messages(&self, ids: &[i64]) -> Result<Vec<MessageSummary>, Failed> {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
@@ -89,8 +89,8 @@ impl Mail {
         Ok(found.into_values().collect())
     }
 
-    /// Makes `make`'s change to `messages` (each once, all in the call's accounts),
-    /// here and then on their servers, and answers with what of it isn't there.
+    /// Applies `make` locally to `messages`, waits briefly for server replay, and returns
+    /// any unapplied ops and errors.
     async fn change<F>(
         &self,
         messages: &[i64],
@@ -101,7 +101,8 @@ impl Mail {
     {
         let messages = self.messages(messages).await?;
         let change = make(messages.iter().map(|m| m.id).collect()).await?;
-        // The engine replays it on its own too; this is to answer with the outcome.
+        // Engine replays pending ops in the background too; wait here briefly to report
+        // immediate server results.
         let replays = join_all(change.accounts.iter().map(|&account| async move {
             let replay = tokio::time::timeout(REPLAY_WAIT, self.client.replay_pending(account));
             (account, replay.await)
@@ -112,7 +113,7 @@ impl Mail {
             let error = match replay {
                 Ok(Ok(report)) => report.error.as_ref().map(ErrorOut::from),
                 Ok(Err(e)) => Some(ErrorOut::from(&e)),
-                // Still under way; it shows as pending.
+                // Replay still in progress; the op remains visible as pending.
                 Err(_) => None,
             };
             errors.extend(error.map(|error| AccountError {
@@ -125,7 +126,7 @@ impl Mail {
             messages: messages.len(),
             not_on_server: pending
                 .iter()
-                // By op: a move turned into a conflict has lost its message's row.
+                // Match by op ID because a conflicting move deletes the local message row.
                 .filter(|op| change.ops.contains(&op.id))
                 .map(PendingOut::from)
                 .collect(),

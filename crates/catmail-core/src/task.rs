@@ -1,5 +1,7 @@
-//! What engine work is made of, below the engine: the signals that stop it, running
-//! blocking work, and time. Nothing here knows the engine, so everything can use it.
+//! Low-level primitives for engine tasks: shutdown and cancellation signals, blocking work,
+//! locks, and time.
+//!
+//! This module does not depend on the engine, so any submodule can use it.
 
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
@@ -11,31 +13,30 @@ use tokio::task::JoinError;
 
 use crate::{Error, Result};
 
-/// Tells a task holding the engine weakly that the engine is gone.
+/// Signals to tasks holding a weak engine reference that the engine has shut down.
 #[derive(Clone)]
 pub(crate) struct Closing(watch::Receiver<()>);
 
 impl Closing {
-    /// From the engine's sender, which is never sent to: it is dropped with the engine.
+    /// Creates a watcher from the engine's sender, which closes when the engine drops.
     pub fn new(receiver: watch::Receiver<()>) -> Self {
         Self(receiver)
     }
 
     pub async fn closed(&mut self) {
-        // Nothing is ever sent: this ends when the sender, owned by the engine, is gone.
+        // The sender never sends a value; `changed` resolves when the engine drops it.
         let _ = self.0.changed().await;
     }
 }
 
-/// Tells work on an account that the account is being removed.
+/// Signals to account tasks that the account is being removed.
 pub(crate) struct Cancellation {
     removed: watch::Receiver<bool>,
     account: AccountId,
 }
 
 impl Cancellation {
-    /// From the account's sender, set when its removal starts and dropped with the
-    /// engine.
+    /// Creates a cancellation token from the account's removal watch channel.
     pub fn new(removed: watch::Receiver<bool>, account: AccountId) -> Self {
         Self { removed, account }
     }
@@ -44,9 +45,10 @@ impl Cancellation {
         *self.removed.borrow()
     }
 
-    /// Runs `work` on the account. Fails with [`Error::AccountNotFound`] if the account
-    /// was removed before, and stops it with [`Error::Cancelled`] if it is removed
-    /// meanwhile.
+    /// Runs `work` for the account.
+    ///
+    /// Returns [`Error::AccountNotFound`] if removal already started, or [`Error::Cancelled`]
+    /// if removal starts while `work` runs.
     pub async fn run<T>(mut self, work: impl Future<Output = Result<T>>) -> Result<T> {
         if self.is_cancelled() {
             return Err(Error::AccountNotFound(self.account.to_string()));
@@ -57,16 +59,16 @@ impl Cancellation {
         }
     }
 
-    /// Resolves once the account is being removed (at once if it already is), or the
-    /// engine is gone: work holding the engine only weakly stops then too.
+    /// Resolves when account removal starts (immediately if already started) or when the
+    /// engine shuts down.
     pub async fn cancelled(&mut self) {
-        // Err: the sender, owned by the engine, is gone.
+        // An `Err` means the engine dropped the sender.
         let _ = self.removed.wait_for(|c| *c).await;
     }
 }
 
-/// A moment before which work no longer counts: when the computer last woke from
-/// sleep, or a sync of every folder of an account was last asked for.
+/// Tracks a cutoff timestamp before which older work is ignored (such as the last system
+/// wake or full-account sync request).
 #[derive(Default)]
 pub(crate) struct Cutoff(Mutex<Option<Instant>>);
 
@@ -79,29 +81,31 @@ impl Cutoff {
         lock(&self.0).is_none_or(|cutoff| at > cutoff)
     }
 
-    /// When work that `began` then finished, to record for [`since`](Self::since) to
-    /// check later, if it counts: not if it began before the cutoff. The time is taken
-    /// before the check, so a cutoff set after the check is later and leaves the record
-    /// out; taken after it, a cutoff set in between would let the record count.
+    /// Returns the completion timestamp if work that started at `began` still counts against
+    /// the cutoff.
+    ///
+    /// Calls `now` before checking [`since`](Self::since) so a cutoff set concurrently cannot
+    /// slip in between and validate stale work.
     pub fn finished(&self, began: Instant, now: impl FnOnce() -> Instant) -> Option<Instant> {
         let finished = now();
         self.since(began).then_some(finished)
     }
 }
 
-/// A panic while holding one of these locks can't leave the data inconsistent.
+/// Acquires a mutex, recovering the inner value if a previous holder panicked.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs blocking work (SQLite, keyring) on the current runtime's blocking pool.
+/// Runs blocking work (such as SQLite or keyring access) on the current runtime's blocking
+/// thread pool.
 pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(join_error)?
 }
 
-/// A task that ended without its result: it panicked, or was aborted.
+/// Converts a panicked or aborted tokio `JoinError` into [`Error::Task`].
 pub(crate) fn join_error(e: JoinError) -> Error {
     if e.is_panic() {
         let payload = e.into_panic();
@@ -116,14 +120,15 @@ pub(crate) fn join_error(e: JoinError) -> Error {
     }
 }
 
-/// `first`, doubled for each failure in a row after the first, up to `max`.
+/// Computes exponential backoff starting at `first`, doubling on each consecutive failure
+/// up to `max`.
 pub(crate) fn backoff(first: Duration, failures: u32, max: Duration) -> Duration {
     first
         .saturating_mul(1 << failures.saturating_sub(1).min(16))
         .min(max)
 }
 
-/// Now, in unix seconds.
+/// Returns the current wall-clock time in Unix seconds.
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -134,14 +139,13 @@ pub(crate) fn now() -> i64 {
 mod tests {
     use super::*;
 
-    /// Work begun before the computer slept, finishing as it wakes: whenever the wake
-    /// comes, the record doesn't count.
+    /// Work begun before a wake never counts, regardless of when the wake cutoff is recorded.
     #[test]
     fn work_begun_before_a_wake_never_counts() {
         let began = Instant::now();
         let later = |by| began + Duration::from_secs(by);
 
-        // As the time is taken.
+        // Cutoff set while reading `now`.
         let woke = Cutoff::default();
         let finished = woke.finished(began, || {
             woke.set(later(1));
@@ -149,13 +153,13 @@ mod tests {
         });
         assert!(finished.is_none_or(|at| !woke.since(at)));
 
-        // Between the check and the record.
+        // Cutoff set between `finished` and `since`.
         let woke = Cutoff::default();
         let finished = woke.finished(began, || later(1));
         woke.set(later(2));
         assert!(finished.is_none_or(|at| !woke.since(at)));
 
-        // Work begun after a wake counts.
+        // Work begun after the cutoff counts.
         let woke = Cutoff::default();
         woke.set(began);
         let finished = woke.finished(later(1), || later(2));

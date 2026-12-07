@@ -1,7 +1,7 @@
-//! Signing in to Microsoft and Google accounts with OAuth (docs/architecture/oauth.md):
-//! in the browser ([`SignIn`]), and what comes of it ([`OAuthGrant`]), an account added
-//! with it or one signed in to again. What tells the providers apart, and the accounts'
-//! access tokens, are the engine's (`engine::oauth`).
+//! OAuth 2.0 browser sign-in ([`SignIn`]) and grant handling ([`OAuthGrant`]) for
+//! Microsoft and Google accounts (`docs/architecture/oauth.md`).
+//!
+//! Provider configurations and token refresh management live in `engine::oauth`.
 
 mod addresses;
 
@@ -23,28 +23,30 @@ use crate::engine::runtime::run_on;
 use crate::task::lock;
 use crate::{Error, Result, Verify, accounts};
 
-/// How long the browser has to come back, or the address to be pasted.
+/// Maximum time to wait for the browser callback or a pasted redirect URL.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// A sign-in under way: the address to open in the browser, and a task on the engine's
-/// runtime (not keeping the engine alive) that waits for the browser to come back to a
-/// listener on 127.0.0.1, or for the address to be pasted, and trades the code for
-/// tokens, once; for an account to be added, it then finds the addresses the account
-/// sends as. Dropping it stops the task.
+/// Active OAuth browser sign-in flow.
+///
+/// Spawns a background task on the engine runtime (holding only a weak engine reference)
+/// that waits for the loopback callback on `127.0.0.1` or a pasted redirect URL,
+/// exchanges the authorization code for tokens, and discovers sendable addresses when
+/// adding a new account. Dropping `SignIn` aborts the task.
 pub struct SignIn {
     provider: OAuthProvider,
     authorization: Arc<Authorization>,
-    /// The task, with what signing in handed out; taken by [`finish`](Self::finish).
+    /// Background task producing the grant; consumed once by [`finish`](Self::finish).
     answer: Mutex<Option<JoinHandle<Result<OAuthGrant>>>>,
-    /// Hands the task what a pasted address says: a code, or the provider's refusal.
+    /// Delivers a user-pasted redirect URL's authorization code or provider error.
     pasted: SyncMutex<Option<oneshot::Sender<Result<String>>>>,
 }
 
 impl SignIn {
-    /// Starts signing in to `provider`, the browser to be sent back to a listener on a
-    /// port of 127.0.0.1 picked now. `login_hint` fills in the address on the provider's
-    /// page. `adding`: for an account to be added, which finds the addresses it sends
-    /// as; not for one signed in to again, which has them.
+    /// Starts an OAuth sign-in flow for `provider` bound to a fresh `127.0.0.1` loopback
+    /// listener.
+    ///
+    /// `login_hint` pre-fills the provider's login field. When `adding` is true, also
+    /// discovers sendable addresses for the new account (skipped during reauthorization).
     pub(crate) async fn begin(
         engine: Weak<Engine>,
         runtime: Handle,
@@ -83,7 +85,7 @@ impl SignIn {
                 let engine = engine.upgrade().ok_or(Error::Closed)?;
                 let (mut grant, id) = exchange(&engine, provider, &authorization, code).await?;
                 if adding {
-                    // Boxed: the task is copied about on its way to the runtime.
+                    // Box the future so spawning `begin` stays compact.
                     Box::pin(addresses::find(&engine, &mut grant, &id)).await;
                 }
                 Ok(grant)
@@ -97,7 +99,7 @@ impl SignIn {
         })
     }
 
-    /// The address to open in the browser.
+    /// Returns the authorization URL to open in a browser.
     pub fn url(&self) -> &str {
         self.authorization.url()
     }
@@ -106,42 +108,43 @@ impl SignIn {
         self.provider
     }
 
-    /// Waits for the browser to come back to the listener (or the address to be pasted:
-    /// [`paste`](Self::paste)), and the code to be traded for tokens.
-    /// [`Error::SignInTimedOut`] after ten minutes. Dropping the future stops waiting,
-    /// not the task: it can be waited for again.
+    /// Waits for the browser callback (or [`paste`](Self::paste)) and exchanges the code
+    /// for an [`OAuthGrant`], timing out with [`Error::SignInTimedOut`] after 10 minutes.
+    ///
+    /// Dropping the returned future stops waiting without cancelling the background task, so
+    /// callers can await [`finish`](Self::finish) again.
     pub async fn finish(&self) -> Result<OAuthGrant> {
         let mut answer = self.answer.lock().await;
         let waiting = answer
             .as_mut()
             .ok_or_else(|| Error::Conflict("the browser's answer was taken already".into()))?;
-        // Gone without an answer: the runtime shut down.
+        // Join error indicates the runtime shut down before completion.
         let grant = waiting.await.map_err(|_| Error::Closed);
         *answer = None;
         grant?
     }
 
-    /// Hands the sign-in `redirected`, the address the browser was sent back to, pasted
-    /// by the user where the browser can't reach the listener (another machine): checked
-    /// as the listener checks it, and traded, or the provider's refusal in it answered,
-    /// as [`finish`](Self::finish) then says; the listener stops. Whichever comes first,
-    /// the browser or the address, is answered. An address that isn't the browser's
-    /// answer (another sign-in's, cut short) is an error and hands over nothing.
+    /// Supplies a `redirected` URL pasted by the user when the browser cannot reach the
+    /// loopback listener directly (for example, on another machine).
+    ///
+    /// Validates the URL like the loopback listener and forwards the authorization code (or
+    /// provider refusal) to [`finish`](Self::finish); whichever of browser callback or
+    /// `paste` arrives first wins. Rejects unrelated URLs without consuming the sign-in.
     pub fn paste(&self, redirected: &str) -> Result<()> {
         let answer = match self.authorization.code_from(redirected) {
             Err(oauth::Error::NotTheAnswer) => return Err(oauth::Error::NotTheAnswer.into()),
             answer => answer.map_err(Error::from),
         };
         if let Some(pasted) = lock(&self.pasted).take() {
-            // Not wanted any more if the browser came back first.
+            // Ignore send error if the browser callback already completed.
             let _ = pasted.send(answer);
         }
         Ok(())
     }
 }
 
-/// Trades the `code` the browser came back with for tokens, and reads who signed in from
-/// the ID token, which comes back too.
+/// Exchanges authorization `code` for tokens and extracts the login username from the ID
+/// token.
 async fn exchange(
     engine: &Engine,
     provider: OAuthProvider,
@@ -189,9 +192,10 @@ impl Drop for SignIn {
     }
 }
 
-/// What signing in handed out, for
+/// Completed OAuth sign-in credentials passed to
 /// [`MailClient::add_oauth_account`](crate::MailClient::add_oauth_account) or
-/// [`MailClient::reauthorize`](crate::MailClient::reauthorize). The tokens don't leave the engine, nor show in `Debug`.
+/// [`MailClient::reauthorize`](crate::MailClient::reauthorize); tokens stay opaque in
+/// `Debug`.
 #[derive(Debug)]
 pub struct OAuthGrant {
     provider: OAuthProvider,
@@ -199,7 +203,7 @@ pub struct OAuthGrant {
     name: Option<String>,
     addresses: Vec<String>,
     refresh_token: SecretString,
-    /// Good for a while yet: logging in to check the account needn't refresh it.
+    /// Initial access token cached so account verification skips an immediate refresh.
     access_token: SecretString,
     expires: Instant,
 }
@@ -209,24 +213,24 @@ impl OAuthGrant {
         self.provider
     }
 
-    /// The login name, the IMAP and SMTP username.
+    /// Returns the login username used for IMAP and SMTP authentication.
     pub fn username(&self) -> &str {
         &self.username
     }
 
-    /// The user's name, as the provider has it.
+    /// Returns the user's display name from the ID token, if present.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
-    /// The addresses the account can send as, the one to suggest first. Possibly none:
-    /// then the user says. A sign-in again doesn't look for them: there, the login name.
+    /// Lists discovered sendable email addresses (recommended default first); empty if none
+    /// were found so callers prompt the user (reauthorization populates only `username`).
     pub fn addresses(&self) -> &[String] {
         &self.addresses
     }
 
-    /// An access token for another service (`scope`), traded for the refresh token,
-    /// which the provider may replace meanwhile (Microsoft does): the new one is kept.
+    /// Exchanges the refresh token for an access token scoped to `scope`, retaining any
+    /// rotated refresh token returned by the provider.
     async fn trade_for(&mut self, engine: &Engine, scope: &str) -> Result<SecretString> {
         let setup = engine.oauth_setup(self.provider)?;
         let client = engine.token_client()?;
@@ -240,8 +244,8 @@ impl OAuthGrant {
     }
 }
 
-/// Adds the account `grant` signed in to, sending as `email` (by default the first of
-/// [`OAuthGrant::addresses`]): see
+/// Adds an OAuth account from `grant`, sending as `email` (or the first address in
+/// [`OAuthGrant::addresses`]); see
 /// [`MailClient::add_oauth_account`](crate::MailClient::add_oauth_account).
 pub(crate) async fn add_account(
     engine: Arc<Engine>,

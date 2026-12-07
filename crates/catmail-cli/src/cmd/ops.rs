@@ -1,6 +1,6 @@
-//! `catmail mark`, `mv`, `archive`, `rm`, `label` and `ops`: changes to messages, made locally and then on
-//! the server at once, like `catmail send`. What can't be made on the server waits in
-//! the queue for the next `catmail sync` or `catmail ops flush`.
+//! `catmail mark`, `mv`, `archive`, `rm`, `label`, and `ops`: message changes applied
+//! locally first and pushed to the server immediately, like `catmail send`. Operations
+//! that fail transiently remain queued for `catmail sync` or `catmail ops flush`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -18,7 +18,7 @@ use crate::output::{errln, outln, print_ops, printable};
 #[derive(Args)]
 #[command(group(ArgGroup::new("change").required(true).multiple(true)))]
 pub(crate) struct Mark {
-    /// Message ids, as shown by `catmail ls`
+    /// Message IDs, as shown by `catmail ls`
     #[arg(required = true)]
     ids: Vec<i64>,
     #[arg(long, group = "change", conflicts_with = "unread")]
@@ -34,14 +34,14 @@ pub(crate) struct Mark {
 
 #[derive(Args)]
 pub(crate) struct Move {
-    /// Message ids, as shown by `catmail ls`
+    /// Message IDs, as shown by `catmail ls`
     #[arg(required = true)]
     ids: Vec<i64>,
-    /// Folder name (e.g. Archive), in the messages' account
+    /// Target folder name (e.g. Archive) in the messages' account
     #[arg(long)]
     to: String,
-    /// The folder they are moved out of: on Gmail, a label they lose [default: where
-    /// they are]
+    /// Source folder to move out of (on Gmail, removes that label) [default: current
+    /// folder]
     #[arg(long)]
     from: Option<String>,
 }
@@ -49,41 +49,42 @@ pub(crate) struct Move {
 #[derive(Args)]
 #[command(group(ArgGroup::new("labels").required(true).multiple(true)))]
 pub(crate) struct Label {
-    /// Message ids, as shown by `catmail ls`
+    /// Message IDs, as shown by `catmail ls`
     #[arg(required = true)]
     ids: Vec<i64>,
     /// Gmail label to add, by folder name (e.g. Work)
     #[arg(long, group = "labels")]
     add: Vec<String>,
-    /// Gmail label to take off, by folder name (e.g. INBOX)
+    /// Gmail label to remove, by folder name (e.g. INBOX)
     #[arg(long, group = "labels")]
     remove: Vec<String>,
 }
 
 #[derive(Args)]
 pub(crate) struct Archive {
-    /// Message ids, as shown by `catmail ls`
+    /// Message IDs, as shown by `catmail ls`
     #[arg(required = true)]
     ids: Vec<i64>,
 }
 
 #[derive(Args)]
 pub(crate) struct Remove {
-    /// Message ids, as shown by `catmail ls`
+    /// Message IDs, as shown by `catmail ls`
     #[arg(required = true)]
     ids: Vec<i64>,
-    /// Delete for good instead of moving to Trash (messages in Trash always are)
+    /// Delete permanently instead of moving to Trash (messages already in Trash are
+    /// always deleted permanently)
     #[arg(long)]
     permanent: bool,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum OpsCommand {
-    /// List changes not made on the server yet, and those it refused
+    /// List queued changes not yet pushed to the server, plus refused ones
     List,
-    /// Make the queued changes on the server now
+    /// Push all queued changes to the server now
     Flush,
-    /// Forget refused or conflicting changes
+    /// Dismiss refused or conflicting changes
     Dismiss {
         #[arg(required = true)]
         ids: Vec<i64>,
@@ -112,7 +113,7 @@ pub(crate) async fn mark(client: &MailClient, args: Mark, json: bool) -> Result<
 
 pub(crate) async fn move_messages(client: &MailClient, args: Move, json: bool) -> Result<()> {
     let messages = by_account(client, &args.ids).await?;
-    // Resolve every name first, so an unknown one in one account changes nothing.
+    // Resolve all folder names up front so a typo in one account aborts before mutating any.
     let mut moves = Vec::new();
     for (account, ids) in messages {
         let to = find_folder(client, account, &args.to).await?.id;
@@ -206,14 +207,14 @@ fn message_ids(ids: &[i64]) -> Vec<MessageId> {
     ids.iter().copied().map(MessageId).collect()
 }
 
-/// The messages grouped by account, which each name their target folder in, in the
-/// order given; fails if one doesn't exist.
+/// Groups message IDs by account (to resolve account-local folder names) while preserving
+/// input order; fails if any ID is missing.
 async fn by_account(
     client: &MailClient,
     ids: &[i64],
 ) -> Result<BTreeMap<AccountId, Vec<MessageId>>> {
-    // One read for them all; the summaries come in no particular order and leave out
-    // what doesn't exist, so the ids given decide both.
+    // Batch-fetch summaries; they return unsorted and omit missing IDs, so iterate `ids`
+    // in order to detect missing messages and preserve order.
     let accounts: HashMap<i64, AccountId> = client
         .message_summaries(message_ids(ids))
         .await?
@@ -230,8 +231,8 @@ async fn by_account(
     Ok(out)
 }
 
-/// Makes the accounts' queued changes on the server, all at once. Fails unless every
-/// change was made, saying why; with [`Outcome::Queued`] if nothing was refused.
+/// Replays queued changes for `accounts` concurrently. Returns [`Outcome::Queued`] on
+/// transient failures or [`Outcome::Failed`] if any change was refused.
 pub(crate) async fn replay(
     client: &MailClient,
     accounts: impl IntoIterator<Item = AccountId>,
@@ -244,8 +245,8 @@ pub(crate) async fn replay(
     replays.finish()
 }
 
-/// What making the accounts' queued changes on the server came to, for a command that
-/// prints it with something else ([`replay`] prints it alone).
+/// Aggregated replay results across accounts, usable when a command embeds replay output
+/// inside a larger JSON object (unlike [`replay`], which prints standalone JSON).
 pub(crate) struct Replays {
     results: Vec<(AccountId, ReplayReport)>,
     outcome: Outcome,
@@ -253,7 +254,7 @@ pub(crate) struct Replays {
 }
 
 impl Replays {
-    /// Makes the accounts' queued changes on the server, all at once.
+    /// Replays pending operations for all `accounts` concurrently.
     pub(crate) async fn of(
         client: &MailClient,
         accounts: impl IntoIterator<Item = AccountId>,
@@ -271,8 +272,8 @@ impl Replays {
         for (account, replayed) in replays.join_all().await {
             match replayed {
                 Ok(report) => {
-                    // The server wasn't reached, or not to the end: the changes left wait
-                    // for the next try. What it refused before is counted below.
+                    // Transient server/network errors keep `Outcome::Queued`; earlier
+                    // refused ops are checked in `finish`.
                     if let Some(e) = &report.error {
                         if !e.transient {
                             done.outcome = Outcome::Failed;
@@ -291,13 +292,14 @@ impl Replays {
         done
     }
 
-    /// Adds what an earlier replay of `account` did, one a sync the command needed made
-    /// (a rule's, of INBOX), to what replaying it here did: in the command's wake all the
-    /// same ([`ReplayReport::add`]). Replay the account here too, for what that one left.
+    /// Merges replay counts from an earlier operation on `account` (such as a rule's
+    /// pre-sync of INBOX) into this report ([`ReplayReport::add`]). Replay `account` here
+    /// first so any remaining ops are also accounted for.
     pub(crate) fn add(&mut self, account: AccountId, earlier: ReplayCounts) {
         match self.results.iter_mut().find(|(a, _)| *a == account) {
             Some((_, report)) => report.add(earlier),
-            // Its replay here failed outright (an error already): what the earlier did.
+            // No `ReplayReport` exists if the follow-up replay failed outright; record the
+            // earlier counts standalone.
             None => {
                 let mut report = ReplayReport::default();
                 report.add(earlier);
@@ -307,7 +309,7 @@ impl Replays {
         }
     }
 
-    /// Each account's, as `--json` prints it under `accounts`.
+    /// Formats per-account replay results for the `--json` `accounts` array.
     pub(crate) fn json(&self) -> Vec<JsonReplay> {
         self.results
             .iter()
@@ -315,7 +317,8 @@ impl Replays {
             .collect()
     }
 
-    /// Fails unless every change was made, saying why.
+    /// Returns `Ok(())` if every change succeeded on the server, or an [`Exit`] error
+    /// summarizing failures and remaining queued work.
     pub(crate) fn finish(self) -> Result<()> {
         let Self {
             results,
@@ -345,7 +348,7 @@ impl Replays {
     }
 }
 
-/// What makes on the server whatever couldn't be made there yet.
+/// CLI command hint for flushing pending operations later.
 pub(crate) const NEXT_FLUSH: &str = "the next `catmail sync` or `catmail ops flush`";
 
 pub(crate) fn refused_changes(count: u32) -> String {
@@ -359,9 +362,8 @@ pub(crate) fn refused_drafts(count: u32) -> String {
     )
 }
 
-/// Saves the account's changed drafts to its Drafts folder, deleting what they replace
-/// there (and making its other queued changes), warning if that can't be done: the
-/// drafts are saved locally all the same.
+/// Pushes local draft changes (and any other pending ops) for `account` to the server,
+/// emitting warnings on failure since the draft is already saved locally.
 pub(crate) async fn save_to_server(client: &MailClient, account: AccountId) {
     let error = match client.replay_pending(account).await {
         Ok(report) => {
@@ -389,7 +391,8 @@ mod tests {
     use super::*;
     use crate::test_support::{add_synced, synced};
 
-    /// A client synced with INBOX ("one", "two") and Archive, and the INBOX messages' ids.
+    /// Starts a fake IMAP server synced with INBOX (`"one"`, `"two"`) and `Archive`,
+    /// returning the client, account ID, and INBOX message IDs.
     async fn synced_inbox() -> (FakeImap, tempfile::TempDir, MailClient, AccountId, Vec<i64>) {
         let mut state = ServerState::new("alice", "pw");
         state.inbox().append_simple("one");
@@ -434,7 +437,7 @@ mod tests {
                 .all(|m| m.flags == ["\\Seen"])
         );
 
-        // An unknown folder changes nothing.
+        // An unknown target folder fails before making any changes.
         let to = |to: &str| Move {
             ids: ids.clone(),
             to: to.into(),
@@ -454,7 +457,7 @@ mod tests {
             2
         );
 
-        // Without the server, the change is kept for later, and the command says so.
+        // When the server is unreachable, the change stays queued and returns Queued.
         fake.state().drop_open_connections();
         drop(fake);
         let err = move_messages(&client, to("Archive"), false)
@@ -491,7 +494,7 @@ mod tests {
             ])
         );
 
-        // The one missing is the one named, wherever it is among the others.
+        // Reports the first missing message ID regardless of position.
         let err = by_account(&client, &[a, i64::MAX, bob_id])
             .await
             .unwrap_err();
@@ -508,8 +511,8 @@ mod tests {
         };
         move_messages(&client, to_archive, false).await.unwrap();
 
-        // INBOX refuses its change, then the connection is lost before Archive's: the
-        // refusal is final, so running the command again won't do.
+        // INBOX refuses its change, then the connection drops before Archive's: the
+        // permanent refusal must yield `Outcome::Failed`, not `Outcome::Queued`.
         {
             let mut state = fake.state();
             state.faults.refuse_next_changes = 1;

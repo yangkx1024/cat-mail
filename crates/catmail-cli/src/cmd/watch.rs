@@ -1,4 +1,4 @@
-//! `catmail watch`: background sync, in the foreground.
+//! `catmail watch`: stream background sync events to stdout in the foreground.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -9,15 +9,15 @@ use catmail_core::{Account, AccountId, Event, MailClient, RecvError};
 use crate::json::{self, JsonEvent};
 use crate::output::{Login, errln, login_hint, outln, printable, stdout_closed};
 
-/// Prints what changes while background sync keeps every account up to date, until
-/// `stop` resolves. The client must have been built with background sync.
+/// Streams sync events until `stop` resolves. Requires a client opened with background
+/// sync (`resident`).
 pub(crate) async fn watch(
     client: &MailClient,
     json: bool,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    // Background sync started with the client, so the first few changes may come before
-    // this; they only go unprinted.
+    // Background sync starts on `open()`, so early startup events may precede subscribing;
+    // only their printed lines are skipped.
     let mut events = client.subscribe();
     let accounts = client.list_accounts().await?;
     if accounts.is_empty() {
@@ -27,7 +27,7 @@ pub(crate) async fn watch(
         let emails: Vec<_> = accounts.iter().map(|a| printable(&a.email)).collect();
         errln!("Watching {}; press Ctrl-C to stop", emails.join(", "));
     }
-    // No account can be added or removed meanwhile: this process holds the data directory.
+    // Account list is static while running since this process holds the store lock.
     let accounts: HashMap<AccountId, Account> = accounts.into_iter().map(|a| (a.id, a)).collect();
     let mut stop = std::pin::pin!(stop);
     loop {
@@ -37,12 +37,11 @@ pub(crate) async fn watch(
         };
         let mut batch = match event {
             Ok(event) => vec![event],
-            // Only lines are lost; what they would say is in the database.
+            // Lagged events only miss log output; state is already persisted in SQLite.
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return Ok(()),
         };
-        // A sync announces each batch of messages it stores: one line per folder for
-        // whatever has piled up.
+        // Coalesce duplicate folder events emitted across consecutive sync batches.
         while let Ok(event) = events.try_recv() {
             if !batch.contains(&event) {
                 batch.push(event);
@@ -56,14 +55,15 @@ pub(crate) async fn watch(
                 outln!("{time} {line}")?;
             }
         }
-        // No one reads any more: stop, as on Ctrl-C.
+        // Exit cleanly once stdout pipe closes, matching Ctrl-C.
         if stdout_closed() {
             return Ok(());
         }
     }
 }
 
-/// A line about the event, for those worth one.
+/// Formats a human-readable line for `event`, returning `None` for events omitted in
+/// text mode.
 async fn describe(
     client: &MailClient,
     accounts: &HashMap<AccountId, Account>,
@@ -96,7 +96,7 @@ async fn describe(
             "{}: changes refused and undone; see `catmail ops list`",
             email(account)
         )),
-        // Sending happens in other commands, so only syncing.
+        // `watch` disables background sending, so only report sync status.
         Event::AccountStatusChanged { account } => {
             let status = client.account_status(account);
             Some(match status.sync {
@@ -198,7 +198,7 @@ mod tests {
         );
         assert!(line.ends_with(&hint), "{line}");
 
-        // Returns when told to.
+        // Exits immediately when `stop` is already ready.
         watch(&client, false, async {}).await.unwrap();
     }
 }

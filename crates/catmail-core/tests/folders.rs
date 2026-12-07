@@ -1,5 +1,5 @@
-//! Creating, renaming and deleting folders (Gmail's labels) against the fake server:
-//! made on the server at once, then stored as a sync would.
+//! Tests creating, renaming, and deleting folders (and Gmail labels) against the fake
+//! IMAP server: changes execute on the server immediately and sync back locally.
 
 use catmail_core::{Error, Event, Flags, FolderKind};
 use catmail_testkit::{FakeMailbox, ServerState};

@@ -20,20 +20,20 @@ pub struct RemoteFolder {
     pub role: Option<FolderRole>,
     pub kind: FolderKind,
     pub selectable: bool,
-    /// False for `\Noinferiors`.
+    /// `false` for `\Noinferiors`.
     pub inferiors: bool,
 }
 
-/// What [`Folders::store_listing`] did, and leaves to its caller.
+/// Summary of [`Folders::store_listing`] results returned to the caller.
 pub(crate) struct Listing {
     pub changed: bool,
-    /// The folders the server no longer lists, to delete.
+    /// Folders the server no longer lists, to be deleted.
     pub gone: Vec<FolderId>,
-    /// Kinds or roles changed: see [`Folders::recount`].
+    /// `true` if folder kinds or roles changed; see [`Folders::recount`].
     pub recount: bool,
 }
 
-/// What the sync engine needs to resume a folder.
+/// Sync metadata required to resume syncing a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderSyncState {
     pub id: FolderId,
@@ -41,25 +41,24 @@ pub struct FolderSyncState {
     pub name: String,
     pub selectable: bool,
     pub uidvalidity: Option<u32>,
-    /// Both cursors describe the last *completed* sync; see the `folders` schema.
+    /// Both cursors reflect the last *completed* sync (see the `folders` schema).
     pub uidnext: Option<u32>,
     pub highest_modseq: Option<u64>,
-    /// Messages stored now, and the highest stored UID (0 if none); enough to decide
-    /// whether anything changed without loading every UID.
+    /// Count of stored messages (excluding local moves) and highest stored UID (`0` if empty),
+    /// used to skip `SEARCH` when nothing changed.
     pub message_count: u32,
     pub max_uid: u32,
 }
 
-/// The highest UID stored in the folder of the `folders` row at hand, 0 if none. Shared by
-/// the sync state and the cursor `set_synced` derives, so the two can't drift apart.
+/// Highest UID stored for the current `folders` row (`0` if empty). Shared between
+/// `SYNC_STATE` and `set_synced` so both use the same value.
 macro_rules! max_stored_uid {
     () => {
         "(SELECT ifnull(max(uid), 0) FROM messages WHERE folder_id = folders.id)"
     };
 }
 
-/// Messages moved here locally and not yet on the server have no UID; sync leaves them
-/// out of its counts.
+/// Sync state query. Excludes messages moved locally that do not yet have a server UID.
 const SYNC_STATE: &str = concat!(
     "SELECT id, remote_name, name, selectable, uidvalidity, uidnext, highest_modseq,
             total_count - (SELECT count(*) FROM messages
@@ -69,8 +68,8 @@ const SYNC_STATE: &str = concat!(
     " FROM folders"
 );
 
-/// The order sync goes through an account's locations: INBOX first, where new mail is,
-/// then All Mail, then by id.
+/// Sync order for an account's locations: `INBOX` first (for new mail), then `All Mail`,
+/// then by folder ID.
 const LOCATION_ORDER: &str = "ORDER BY remote_name <> 'INBOX', role IS NOT 'all', id";
 
 fn sync_state(r: &rusqlite::Row<'_>) -> rusqlite::Result<FolderSyncState> {
@@ -96,7 +95,7 @@ impl<'c> Folders<'c> {
         Self { conn }
     }
 
-    /// INBOX first, then by name.
+    /// Lists folders for `account`, `INBOX` first and then sorted by name.
     pub fn list(&self, account: AccountId) -> Result<Vec<Folder>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM folders WHERE account_id = ?1
@@ -120,8 +119,7 @@ impl<'c> Folders<'c> {
             .optional()?)
     }
 
-    /// Looks a folder up by its display name, its remote name, or (case-insensitively,
-    /// as IMAP does) `INBOX`.
+    /// Looks up a folder by display name, remote name, or `INBOX` (case-insensitively, as in IMAP).
     pub fn find_by_name(&self, account: AccountId, name: &str) -> Result<Option<Folder>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM folders
@@ -141,8 +139,8 @@ impl<'c> Folders<'c> {
             .optional()?)
     }
 
-    /// The account's folder for `role` (id and server name), if it has one: the one
-    /// [`special_folder`] picks, as frontends do from the folder list.
+    /// Returns `(id, remote_name)` for `account`'s folder with `role`, using [`special_folder`]
+    /// to match frontend selection.
     pub fn by_role(
         &self,
         account: AccountId,
@@ -154,8 +152,8 @@ impl<'c> Folders<'c> {
         Ok(self.remote_name(id)?.map(|remote_name| (id, remote_name)))
     }
 
-    /// The sync state of the account's locations (labels have none), in
-    /// [`LOCATION_ORDER`].
+    /// Returns sync states for all locations in `account` (labels have none), ordered by
+    /// `LOCATION_ORDER`.
     pub(crate) fn sync_states(&self, account: AccountId) -> Result<Vec<FolderSyncState>> {
         let mut stmt = self.conn.prepare(&format!(
             "{SYNC_STATE} WHERE account_id = ?1 AND kind = 'location' {LOCATION_ORDER}"
@@ -164,8 +162,7 @@ impl<'c> Folders<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The account's locations that can hold messages, in `LOCATION_ORDER`: what a sync
-    /// of every folder goes through, one by one.
+    /// Returns selectable location IDs for `account` in `LOCATION_ORDER` for a full sync.
     pub fn location_ids(&self, account: AccountId) -> Result<Vec<FolderId>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT id FROM folders
@@ -175,13 +172,12 @@ impl<'c> Folders<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The locations a search on the server goes through, by account, each account's in
-    /// `LOCATION_ORDER`: those a search within `account` (every account with `None`) and
-    /// `folder` covers (see `Messages::search`), leaving out those without a message
-    /// whose body isn't downloaded, where the server can't find anything local search
-    /// doesn't, and those never synced. Within `folder`, that location, in its account;
-    /// within a Gmail label, All Mail, where its messages are. Accounts whose server
-    /// can't search text have none.
+    /// Returns the locations to search on the server for `accounts` (`None` searches all
+    /// accounts) and optional `folder` (see [`Messages::search`](crate::Messages::search)).
+    ///
+    /// Skips accounts whose server disables text search, unsynced folders, and locations
+    /// whose message bodies are already all downloaded. For a Gmail label, searches `All Mail`,
+    /// where those messages live.
     pub fn searched_on_server(
         &self,
         accounts: Option<&[AccountId]>,
@@ -239,10 +235,10 @@ impl<'c> Folders<'c> {
             .optional()?)
     }
 
-    /// Stores the account's folders as `remote` lists them: inserts new ones and updates
-    /// changed attributes. Returns those the server no longer lists, but for a label that
-    /// messages still carry, which stays, unlisted: Gmail leaves the labels hidden in its
-    /// settings out of LIST, not out of X-GM-LABELS.
+    /// Reconciles `account`'s stored folders with `remote`: inserts new folders and updates
+    /// changed attributes. Returns unlisted folders to delete, except labels still attached to
+    /// messages (kept unlisted because Gmail omits hidden labels from `LIST` while
+    /// `X-GM-LABELS` still returns them).
     pub(crate) fn store_listing(
         &self,
         account: AccountId,
@@ -250,7 +246,7 @@ impl<'c> Folders<'c> {
     ) -> Result<Listing> {
         let mut changed = false;
         let mut gone = Vec::new();
-        // (id, kind, role, whether messages carry it as a label), by remote name.
+        // Map remote_name -> (id, kind, role, attached_to_messages).
         let stored: HashMap<String, (i64, FolderKind, Option<FolderRole>, bool)> = self
             .conn
             .prepare(
@@ -271,24 +267,23 @@ impl<'c> Folders<'c> {
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        // A folder that is new, or whose kind or role changed.
+        // True for new folders or folders whose kind or role changed.
         let changed_kind = |f: &RemoteFolder| {
             stored
                 .get(&f.remote_name)
                 .map(|&(_, kind, role, _)| (kind, role))
                 != Some((f.kind, f.role))
         };
-        // What a folder counts follows from its kind and role, which the count triggers
-        // don't watch: a change of either (the account's mode changed, say), or a new
-        // Starred, which shows messages already stored, is counted anew.
+        // Recompute counts when kind or role changes (which count triggers do not track), or
+        // when `Starred` is newly listed and now displays already-stored flagged messages.
         let recount = remote.iter().any(|f| {
             changed_kind(f)
                 && (stored.contains_key(&f.remote_name)
                     || (f.kind == FolderKind::Label && f.role == Some(FolderRole::Flagged)))
         });
-        // X-GM-LABELS names a system label by its role, which only a listed mailbox has:
-        // the labels of one hidden until now were dropped, and its showing again changes
-        // no message's MODSEQ. Every location's flags and labels are fetched anew.
+        // `X-GM-LABELS` identifies system labels by role only while listed; hidden labels
+        // were dropped earlier, and unhiding them does not bump MODSEQ, so clear all location
+        // MODSEQs to re-fetch flags and labels.
         let relabel = remote.iter().any(|f| {
             use FolderRole::{Drafts, Important, Inbox, Sent};
             f.kind == FolderKind::Label
@@ -350,11 +345,10 @@ impl<'c> Folders<'c> {
         })
     }
 
-    /// The account's folders that hold no messages of their own but still have a
-    /// UIDVALIDITY, whose generation is to end: a location that became a label, and a
-    /// mailbox deleted while it had children, which stays listed as a \Noselect node
-    /// (RFC 3501 DELETE) for the hierarchy. Sync never opens such a folder, so its old
-    /// messages would linger.
+    /// Returns folders in `account` that still have a `UIDVALIDITY` even though they can no
+    /// longer hold messages: locations that became labels, and mailboxes deleted while still
+    /// having children (which remain as `\Noselect` hierarchy nodes per RFC 3501 `DELETE` and
+    /// are never synced again).
     pub(crate) fn emptied(&self, account: AccountId) -> Result<Vec<FolderId>> {
         Ok(self
             .conn
@@ -367,8 +361,8 @@ impl<'c> Folders<'c> {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The folders whose lists change as the folder is deleted: where the messages it is a
-    /// label of are, and the lists that only show them (see `Touched`).
+    /// Returns the folders whose lists change when `folder` is deleted: locations holding
+    /// labeled messages and other labels or `Starred` views that display them (see [`Touched`]).
     pub(crate) fn lists_of(&self, folder: FolderId) -> Result<Touched> {
         let folders = |sql| -> Result<BTreeSet<(AccountId, FolderId)>> {
             Ok(self
@@ -399,16 +393,15 @@ impl<'c> Folders<'c> {
         })
     }
 
-    /// Deletes the folder with its messages. A label comes off its messages.
+    /// Deletes `folder` and its messages (if it is a label, removes it from its messages).
     pub(crate) fn delete(&self, folder: FolderId) -> Result<()> {
         self.conn
             .execute("DELETE FROM folders WHERE id = ?1", [folder.0])?;
         Ok(())
     }
 
-    /// Gives the folder its new names, after the server renamed it, and the folders
-    /// under it theirs: a sync that lists them then finds the folders it has, with their
-    /// messages and queued changes, rather than new ones.
+    /// Renames `folder` and its child folders to match a server rename so the next `LIST`
+    /// matches existing rows, messages, and queued ops instead of creating new folders.
     pub fn rename(&self, folder: FolderId, remote_name: &str, name: &str) -> Result<()> {
         self.conn.execute(
             "WITH old AS (SELECT account_id, remote_name, name, ifnull(delimiter, '') AS d
@@ -429,7 +422,7 @@ impl<'c> Folders<'c> {
         Ok(())
     }
 
-    /// The folder's name on the server, as commands spell it.
+    /// Returns the folder's IMAP mailbox name on the server.
     pub fn remote_name(&self, folder: FolderId) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -438,10 +431,9 @@ impl<'c> Folders<'c> {
             .optional()?)
     }
 
-    /// Counts the account's folders anew, as the count triggers would have: needed when
-    /// what a folder counts changes, which follows from its kind and role (see
-    /// [`store_listing`](Self::store_listing)). A label that became a location is no
-    /// message's label first.
+    /// Recomputes unread and total counts for all folders in `account` after kind or role
+    /// changes (see [`store_listing`](Self::store_listing)). Clears stale `message_labels`
+    /// entries for any label that became a location.
     pub(crate) fn recount(&self, account: AccountId) -> Result<()> {
         self.conn.execute(
             "DELETE FROM message_labels WHERE folder_id IN (
@@ -473,9 +465,9 @@ impl<'c> Folders<'c> {
         Ok(())
     }
 
-    /// The label folder for a label X-GM-LABELS names. A user label the server doesn't
-    /// list (hidden in Gmail's settings) gets an unlisted folder; a system label without
-    /// a folder has none, nor does Starred: it is `\Flagged`, not a label row.
+    /// Resolves or creates the label folder matching `label` from `X-GM-LABELS`. Creates an
+    /// unlisted folder for hidden user labels; returns `None` for unmapped system labels and
+    /// `Starred` (represented by `\Flagged`, not a label row).
     pub fn label(&self, account: AccountId, label: &GmailLabel) -> Result<Option<FolderId>> {
         let mut by_role = self.conn.prepare_cached(
             "SELECT id FROM folders WHERE account_id = ?1 AND kind = 'label' AND role = ?2
@@ -514,10 +506,10 @@ impl<'c> Folders<'c> {
         Ok(id.map(FolderId))
     }
 
-    /// Starts the folder's generation `next` (`None`: the folder no longer holds messages
-    /// at all), dropping its message rows with a UID and its cursor. Messages moved here
-    /// locally stay: they have no UID here yet, and their moves name where the server has
-    /// them now. What else goes with the old generation is `Db::end_generation`'s.
+    /// Begins `UIDVALIDITY` generation `next` for `folder` (`None` clears the folder),
+    /// dropping stored messages with UIDs and resetting sync cursors. Keeps locally moved
+    /// messages (which have no UID yet and still point to their server location);
+    /// `Db::end_generation` cleans up dependent ops and draft copies.
     pub(crate) fn end_generation(&self, folder: FolderId, next: Option<u32>) -> Result<()> {
         self.conn.execute(
             "DELETE FROM messages WHERE folder_id = ?1 AND uid IS NOT NULL",
@@ -531,13 +523,14 @@ impl<'c> Folders<'c> {
         Ok(())
     }
 
-    /// Records the cursor of a sync that stored every message. It counts as a completed
-    /// sync (`last_synced_at`) only with `flags_refreshed`: a sync that left the flags of
-    /// stored messages alone may be behind on them.
+    /// Records sync cursors after storing all messages for `folder`. Updates `last_synced_at`
+    /// only when `flags_refreshed` is `true` (partial flag refreshes can leave older flags
+    /// behind).
     ///
-    /// Without the server's UIDNEXT (NetEase leaves it out of EXAMINE) the cursor is one
-    /// past the highest stored UID, which keeps its promise; see the sync document. Not
-    /// past the last UID there is, which is no `u32`: nothing arrives above it anyway.
+    /// When the server omits `UIDNEXT` from `EXAMINE` (such as NetEase/Coremail), sets `uidnext`
+    /// to one past the highest stored UID, clamped to `u32::MAX` (`4294967295`) because
+    /// higher UIDs cannot exist and overflowing would break future syncs. See
+    /// `docs/architecture/sync.md` for details.
     pub fn set_synced(
         &self,
         folder: FolderId,
@@ -656,7 +649,7 @@ mod tests {
         assert_eq!(by_role(FolderRole::Sent).as_deref(), Some("&XfJT0ZAB-"));
         assert_eq!(by_role(FolderRole::Trash), None);
 
-        // "Sent" gains a role, the UTF-7 folder disappears together with its messages.
+        // "Sent" gains a role, while the UTF-7 folder disappears with its messages.
         let sent_utf7 = folders[2].id;
         store
             .write(|db| db.messages().upsert(account, sent_utf7, &[message(1)]))
@@ -679,8 +672,8 @@ mod tests {
 
     #[test]
     fn becoming_a_hierarchy_node_ends_the_generation() {
-        // RFC 3501 DELETE of a mailbox with children empties it and leaves its name as
-        // \Noselect, which sync never opens again.
+        // RFC 3501 `DELETE` on a mailbox with children clears its messages and leaves it
+        // `\Noselect`, so sync never selects it again.
         let store = test_util::store();
         let (account, folder) = one_folder(&store, "Parent");
         store
@@ -812,7 +805,7 @@ mod tests {
             .unwrap();
         assert_eq!(cursor(), Some(9), "the server's when it says");
 
-        // The last UID there is: nothing can arrive above it, and one past it is no UID.
+        // At `u32::MAX`, `uidnext` cannot advance further because no higher UID exists.
         store
             .write(|db| {
                 db.messages()
@@ -901,7 +894,7 @@ mod tests {
             .write(|db| Ok(db.conn.execute(&insert_draft, [])?))
             .unwrap();
 
-        // A bare delete would leave the UID behind; the CHECK refuses that.
+        // A bare `DELETE` would leave `remote_uid` orphaned; the `CHECK` constraint rejects it.
         let bare = store.write(|db| Ok(db.conn.execute("DELETE FROM folders", [])?));
         assert!(bare.is_err());
 
@@ -950,7 +943,7 @@ mod tests {
             })
             .unwrap();
 
-        // Hidden in Gmail's settings: Work still labels a message, Old nothing.
+        // Hidden in Gmail settings: `Work` still labels a message, while `Old` does not.
         assert!(
             store
                 .write(|db| db.reconcile_folders(account, std::slice::from_ref(&all_mail)))
@@ -979,8 +972,8 @@ mod tests {
             .unwrap();
         assert_eq!(id("Work"), Some((work_id, FolderKind::Label, true)));
 
-        // A label that became a location labels nothing; a location that became a label
-        // holds no messages, nor a generation.
+        // A label converted to a location loses its label entries; a location converted to a
+        // label drops its messages and UIDVALIDITY.
         let work_location = remote("Work", "Work", None);
         let all_label = RemoteFolder {
             kind: FolderKind::Label,
@@ -1102,7 +1095,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["INBOX", "Projects2", "一行", "一行/日本語"]);
         assert_eq!(id("&TgCI-/&ZeVnLIqe-"), child);
-        // What the server lists now is what is stored: nothing changes, nothing goes.
+        // The server's renamed list now matches stored folders, so nothing changes or is deleted.
         let renamed = [
             remote("INBOX", "INBOX", Some(FolderRole::Inbox)),
             remote("&TgCI-", "一行", None),

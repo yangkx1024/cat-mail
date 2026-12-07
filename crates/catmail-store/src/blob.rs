@@ -28,18 +28,17 @@ use crate::private;
 /// restart that grace period. [`collect_garbage`](Self::collect_garbage) does all that.
 pub struct BlobStore {
     root: PathBuf,
-    /// Shared while `put` refreshes or creates a blob, exclusive while GC re-checks one
-    /// blob's age and deletes it. Otherwise `put` could refresh a blob right after GC
-    /// found it old, and hand out a hash GC is about to delete.
+    /// Held shared while `put` creates or refreshes a blob, and exclusive while GC re-checks
+    /// a blob's age and deletes it. Prevents `put` from returning a hash right before GC
+    /// deletes the file.
     gc: RwLock<()>,
-    /// How many copy out what a snapshot of the database refers to
-    /// ([`pinned`](Self::pinned)): no blob is deleted meanwhile.
+    /// Number of active [`pinned`](Self::pinned) scopes; while non-zero, GC deletes no blobs.
     pins: AtomicUsize,
 }
 
 impl BlobStore {
-    /// Opens the store at `root`, creating it if needed. `root` and the directories in it
-    /// are readable by the user alone, as are the blobs (temp files are).
+    /// Opens or creates the blob store at `root`. Ensures `root`, its subdirectories, and
+    /// temp files are readable only by the current user.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
         if let Some(parent) = root.parent() {
@@ -60,17 +59,16 @@ impl BlobStore {
         self.store(reader, true)
     }
 
-    /// [`put`](Self::put) without waiting for the disk: a power cut may leave the blob
-    /// empty or cut short under its name. Only for a store that is thrown away, never
-    /// for one a database row will name.
+    /// Stores a blob like [`put`](Self::put) without calling `sync_all`. A power cut may
+    /// leave the file empty or truncated; use only for disposable stores, never for blobs
+    /// referenced by database rows.
     pub fn put_unsynced(&self, reader: impl Read) -> io::Result<BlobHash> {
         self.store(reader, false)
     }
 
-    /// Makes the names of the blobs stored so far last: `put` waits for a blob's content
-    /// to reach the disk, not for the directory it is renamed into, and the file system
-    /// may write that one later. For a store that something written next promises to be
-    /// whole. Unix; elsewhere the file system keeps its own order.
+    /// Syncs directory entries for stored blobs on Unix. `put` syncs file contents, not the
+    /// parent directory rename, so call this before writing state that assumes the blobs are
+    /// durable. Non-Unix filesystems maintain their own directory ordering.
     pub fn sync_dirs(&self) -> io::Result<()> {
         #[cfg(unix)]
         {
@@ -80,7 +78,7 @@ impl BlobStore {
                     File::open(entry.path())?.sync_all()?;
                 }
             }
-            // Last: the directories above are entries of it.
+            // Sync root last because the prefix subdirectories are entries inside it.
             File::open(&self.root)?.sync_all()?;
         }
         Ok(())
@@ -105,8 +103,8 @@ impl BlobStore {
 
         let dest = self.path(&hash);
         let _gc = self.gc.read().unwrap_or_else(PoisonError::into_inner);
-        // Already stored: keep it alive for the GC grace period. The temp file is removed
-        // on drop. If it vanished in between, fall through and store it again.
+        // Blob already exists: refresh its mtime to restart the GC grace period (drop removes
+        // the temp file). If it disappeared in the meantime, fall through and write it.
         match touch(&dest) {
             Ok(()) => return Ok(hash),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -116,12 +114,11 @@ impl BlobStore {
             tmp.as_file().sync_all()?;
         }
         private::create_private_dir(dest.parent().expect("blob path has a parent"))?;
-        // Never replace a blob: a concurrent `put` of the same content may be storing it
-        // too, and on Windows replacing a file that is being replaced or is open fails.
+        // Never overwrite an existing blob: another thread may be storing the same content
+        // concurrently, and Windows rejects replacing an open or concurrently replaced file.
         match tmp.persist_noclobber(&dest) {
             Ok(_) => Ok(hash),
-            // Same hash, same content: whoever stored it first did our job. (The error
-            // still owns the temp file and removes it.)
+            // Another thread stored the same content first; touch its mtime and drop our temp file.
             Err(_) if dest.is_file() => {
                 touch(&dest)?;
                 Ok(hash)
@@ -130,8 +127,8 @@ impl BlobStore {
         }
     }
 
-    /// [`put`](Self::put) of content in memory. Content already stored (an attachment
-    /// parsed again, say) is only hashed, not written out to be thrown away.
+    /// Stores an in-memory byte slice like [`put`](Self::put). If the content already exists
+    /// (for example, a re-parsed attachment), refreshes its mtime without writing a temp file.
     pub fn put_bytes(&self, bytes: &[u8]) -> io::Result<BlobHash> {
         let hash = BlobHash::parse(&hex::encode(Sha256::digest(bytes)))
             .expect("hex-encoded SHA-256 is a valid BlobHash");
@@ -141,9 +138,8 @@ impl BlobStore {
         }
     }
 
-    /// What `put` of a blob's content does when it is already stored, without the
-    /// content: restarts its GC grace period. Returns its size, or `None` if it is
-    /// missing.
+    /// Restarts the GC grace period for an existing blob without re-reading its content.
+    /// Returns the blob's size in bytes, or `None` if it is missing.
     pub fn refresh(&self, hash: &BlobHash) -> io::Result<Option<u64>> {
         let path = self.path(hash);
         let _gc = self.gc.read().unwrap_or_else(PoisonError::into_inner);
@@ -154,10 +150,9 @@ impl BlobStore {
         }
     }
 
-    /// Runs `f` with no blob deleted meanwhile: a collection that comes then deletes
-    /// none. For copying out what a snapshot of the database refers to, which the
-    /// collection knows nothing of. However long `f` takes (a backup of all the mail,
-    /// minutes), blobs are stored and refreshed as ever: the lock isn't held through it.
+    /// Runs `f` while preventing garbage collection from deleting any blobs, without holding
+    /// the lock during `f` so concurrent `put` and `refresh` calls do not block (for example,
+    /// during a multi-minute backup of a database snapshot).
     pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> T {
         struct Pin<'a>(&'a AtomicUsize);
         impl Drop for Pin<'_> {
@@ -166,7 +161,7 @@ impl BlobStore {
             }
         }
         let _pin = {
-            // Not while a blob is being deleted: that one was looked at before the pin.
+            // Sync with active deletions: any blob currently being deleted was checked before the pin.
             let _gc = self.gc.read().unwrap_or_else(PoisonError::into_inner);
             self.pins.fetch_add(1, Ordering::SeqCst);
             Pin(&self.pins)
@@ -184,32 +179,31 @@ impl BlobStore {
         self.path(hash).is_file()
     }
 
-    /// The whole content; `NotFound` if it is missing.
+    /// Reads the full blob content, returning `NotFound` if the blob is missing.
     pub fn read(&self, hash: &BlobHash) -> io::Result<Vec<u8>> {
         fs::read(self.path(hash))
     }
 
-    /// Returns whether a blob was removed. Not public: only the collection, which holds
-    /// the lock and checks the grace period, deletes blobs.
+    /// Deletes a blob and returns whether it existed. Private so only GC (which holds the
+    /// lock and enforces the grace period) can remove blobs.
     fn remove(&self, hash: &BlobHash) -> io::Result<bool> {
         remove_if_exists(&self.path(hash))
     }
 
-    /// Deletes blobs that are not in `referenced` and were last written or refreshed
-    /// more than `grace` ago, and temp files left behind by interrupted writes.
+    /// Deletes unreferenced blobs and orphaned temp files older than `grace`.
     ///
-    /// `referenced` must be read from the database *before* this is called: a blob
-    /// referenced by a row committed later was `put` within the grace period (which
-    /// must be far longer than any write transaction), so it is still too young.
+    /// Callers must query `referenced` from the database before calling this function: any
+    /// blob referenced by a row committed afterward was `put` within the grace period (which
+    /// must exceed the longest write transaction) and will be spared.
     ///
-    /// Deletes no blob while any is [`pinned`](Self::pinned): the next collection does.
+    /// Skips deletion while any [`pinned`](Self::pinned) scope is active.
     pub fn collect_garbage(
         &self,
         referenced: &HashSet<BlobHash>,
         grace: Duration,
     ) -> io::Result<GcReport> {
         let mut report = GcReport::default();
-        // Nothing would go: not worth looking at every blob for.
+        // Skip scanning when a pin blocks all deletions.
         if self.pins.load(Ordering::SeqCst) > 0 {
             return Ok(report);
         }
@@ -230,7 +224,7 @@ impl BlobStore {
         Ok(report)
     }
 
-    /// Unreferenced blobs that looked older than `grace` at the time.
+    /// Returns unreferenced blobs whose mtime was older than `grace` when scanned.
     fn gc_candidates(
         &self,
         referenced: &HashSet<BlobHash>,
@@ -243,7 +237,7 @@ impl BlobStore {
                 continue;
             };
             if prefix.len() != 2 || !dir.file_type()?.is_dir() {
-                continue; // `tmp`, or something that isn't ours
+                continue; // Skip `tmp` and non-store entries.
             }
             for file in fs::read_dir(dir.path())? {
                 let file = file?;
@@ -262,8 +256,8 @@ impl BlobStore {
         Ok(candidates)
     }
 
-    /// Removes the blob if it is still older than `grace`: `put` may have refreshed it
-    /// since it became a candidate. Returns its size if removed.
+    /// Deletes `hash` if its mtime is still older than `grace` (a concurrent `put` may have
+    /// refreshed it since scanning). Returns the deleted size in bytes.
     fn remove_if_older(&self, hash: &BlobHash, grace: Duration) -> io::Result<Option<u64>> {
         let _gc = self.gc.write().unwrap_or_else(PoisonError::into_inner);
         if self.pins.load(Ordering::SeqCst) > 0 {
@@ -276,8 +270,8 @@ impl BlobStore {
     }
 }
 
-/// The file's size, if it was last modified more than `grace` ago. A file that is
-/// already gone, or whose mtime lies in the future, is not removable.
+/// Returns the file's size if its mtime is older than `grace`. Missing files or files with
+/// future mtimes return `None`.
 fn removable(path: &Path, grace: Duration) -> io::Result<Option<u64>> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
@@ -315,7 +309,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("blobs");
-        // As left by a version that didn't restrict it.
+        // Simulate an older version that left permissions unrestricted.
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
         let blobs = BlobStore::open(&root).unwrap();
@@ -334,8 +328,8 @@ mod tests {
 
     #[test]
     fn concurrent_puts_of_the_same_content_all_succeed() {
-        // Two downloads of one message store the same blobs at the same time. Replacing
-        // a file that another thread is replacing fails on Windows (os error 5).
+        // Concurrent downloads of the same message write identical blobs simultaneously;
+        // replacing a file while another thread replaces it fails on Windows (OS error 5).
         let dir = tempfile::tempdir().unwrap();
         let store = BlobStore::open(dir.path()).unwrap();
         for round in 0..50u32 {
@@ -396,8 +390,7 @@ mod tests {
         assert_eq!(blobs.put_bytes(b"hello").unwrap(), hash);
         assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
 
-        // Nothing to see of it but that every directory can be synced, the empty store's
-        // too.
+        // Verify that `sync_dirs` succeeds on both populated and empty stores.
         blobs.sync_dirs().unwrap();
         BlobStore::open(dir.path().join("empty"))
             .unwrap()
@@ -495,7 +488,7 @@ mod tests {
         assert!(!stale_tmp.exists());
         assert!(dir.path().join("stray.txt").exists());
 
-        // Putting the content again brings it back.
+        // Re-putting the same content restores the blob.
         assert_eq!(blobs.put_bytes(b"old and unreferenced").unwrap(), old);
         assert!(blobs.contains(&old));
         assert_eq!(
@@ -514,7 +507,7 @@ mod tests {
         let candidates = blobs.gc_candidates(&HashSet::new(), grace).unwrap();
         assert_eq!(candidates, std::slice::from_ref(&hash));
 
-        // A row is about to refer to it again.
+        // Simulate a new row referencing this blob before GC runs.
         blobs.put_bytes(b"x").unwrap();
         assert_eq!(blobs.remove_if_older(&hash, grace).unwrap(), None);
         assert!(blobs.contains(&hash));
@@ -525,13 +518,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blobs = BlobStore::open(dir.path()).unwrap();
         let grace = Duration::from_secs(3600);
-        // What a snapshot refers to, and a row deleted since no longer does.
+        // Create a blob referenced by a snapshot, then delete its row so `referenced` omits it.
         let hash = blobs.put_bytes(b"in the snapshot").unwrap();
         set_mtime(&blobs.path(&hash), 7200);
 
         let report = blobs.pinned(|| {
-            // Without waiting for the copy to end, which may take minutes; and blobs
-            // are stored meanwhile as ever.
+            // GC deletes nothing while pinned, without blocking concurrent puts.
             let report = blobs.collect_garbage(&HashSet::new(), grace).unwrap();
             blobs.put_bytes(b"fetched meanwhile").unwrap();
             report
@@ -539,7 +531,7 @@ mod tests {
         assert_eq!(report, GcReport::default());
         assert!(blobs.contains(&hash));
 
-        // The next collection takes it.
+        // Once unpinned, the next GC run removes the blob.
         let report = blobs.collect_garbage(&HashSet::new(), grace).unwrap();
         assert_eq!(report.removed, 1);
         assert!(!blobs.contains(&hash));

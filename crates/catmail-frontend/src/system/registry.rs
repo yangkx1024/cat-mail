@@ -1,5 +1,4 @@
-//! The current user's registry on Windows (`HKEY_CURRENT_USER`): what opening at login
-//! reads and writes, and what uninstalling takes away.
+//! Windows registry helpers under `HKEY_CURRENT_USER` for autostart and uninstall cleanup.
 
 use std::io;
 
@@ -10,12 +9,13 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
-/// The value `name` of `key` as `flags` reads it, `None` if there is none.
+/// Reads registry value `name` under `key` with type filter `flags`.
+/// Returns `Ok(None)` if the key or value does not exist.
 fn read(key: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Result<Option<Vec<u8>>> {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     let get = |data: Option<&mut [u8]>, size: &mut u32| {
         let data = data.map(|data| data.as_mut_ptr().cast());
-        // SAFETY: valid strings, and `data` of `size` bytes if any.
+        // SAFETY: `key` and `name` are null-terminated UTF-16 strings; `data` holds `size` bytes.
         unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -53,10 +53,10 @@ pub fn read_binary(key: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     read(key, name, RRF_RT_REG_BINARY)
 }
 
-/// Sets the string `name` of `key`, making the key if it is missing.
+/// Writes string value `name` under `key`, creating `key` if missing.
 pub fn write_string(key: &str, name: &str, value: &str) -> io::Result<()> {
     let data: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: valid strings, and `data` with its length in bytes.
+    // SAFETY: valid null-terminated UTF-16 strings and `data` buffer matching the byte length.
     let error = unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
@@ -70,9 +70,9 @@ pub fn write_string(key: &str, name: &str, value: &str) -> io::Result<()> {
     win32(error)
 }
 
-/// Deletes the value `name` of `key`: done if there is none.
+/// Deletes value `name` under `key`, succeeding if it is already absent.
 pub fn delete_value(key: &str, name: &str) -> io::Result<()> {
-    // SAFETY: valid strings.
+    // SAFETY: valid null-terminated UTF-16 strings.
     let error =
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name)) };
     match error {
@@ -81,16 +81,16 @@ pub fn delete_value(key: &str, name: &str) -> io::Result<()> {
     }
 }
 
-/// Deletes `key`, with its values and the keys under it: done if there is none.
+/// Deletes `key` and all subkeys recursively, succeeding if already absent.
 pub fn delete_tree(key: &str) -> io::Result<()> {
-    // SAFETY: a valid string.
+    // SAFETY: valid null-terminated UTF-16 string.
     match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) } {
         ERROR_FILE_NOT_FOUND => Ok(()),
         error => win32(error),
     }
 }
 
-/// The error as `std::io` has it, its kind from the Win32 code (`NotFound`...).
+/// Converts a Win32 error code to `io::Result<()>`, preserving `ErrorKind`.
 fn win32(error: WIN32_ERROR) -> io::Result<()> {
     if error.is_ok() {
         Ok(())
@@ -99,7 +99,7 @@ fn win32(error: WIN32_ERROR) -> io::Result<()> {
     }
 }
 
-/// Keys of a test's own, deleted after it.
+/// Isolated per-test registry subtree deleted on drop.
 #[cfg(test)]
 pub(crate) mod testing {
     use windows::Win32::System::Registry::{
@@ -107,7 +107,7 @@ pub(crate) mod testing {
     };
     use windows::core::HSTRING;
 
-    /// `Software\catmail-tests\<test>-<process>`, and the keys under it.
+    /// Scoped test registry root `Software\catmail-tests\<test>-<pid>`.
     pub struct TestKey(pub String);
 
     impl TestKey {
@@ -123,7 +123,7 @@ pub(crate) mod testing {
         }
 
         pub fn write_binary(&self, path: &str, name: &str, data: &[u8]) {
-            // SAFETY: valid strings and data of its length.
+            // SAFETY: valid UTF-16 strings and `data` slice matching the byte count.
             let error = unsafe {
                 RegSetKeyValueW(
                     HKEY_CURRENT_USER,
@@ -140,7 +140,7 @@ pub(crate) mod testing {
 
     impl Drop for TestKey {
         fn drop(&mut self) {
-            // SAFETY: a valid string; the test's own key.
+            // SAFETY: valid UTF-16 string naming the test's isolated subtree.
             let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&self.0)) };
         }
     }

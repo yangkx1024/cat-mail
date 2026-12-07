@@ -1,9 +1,8 @@
-//! Rules that sort arriving mail, and the senders blocked in every account.
+//! Rules that sort arriving mail, and global blocked senders.
 //!
-//! A rule belongs to one account. It is run by the engine on mail arriving in the
-//! account's INBOX, in the transaction that stores it; see `docs/architecture/rules.md`.
-//! A rule an AI agent drafted ([`RuleState::Draft`]) never runs until the user activates
-//! it.
+//! Each rule belongs to one account and runs inside the transaction that stores new
+//! INBOX mail (see `docs/architecture/rules.md`). Rules drafted by AI agents
+//! ([`RuleState::Draft`]) never run until activated by the user.
 
 use std::fmt;
 
@@ -15,7 +14,7 @@ use crate::{
     ReplayCounts, special_folder,
 };
 
-/// Local identifier of a rule.
+/// Local identifier for a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RuleId(pub i64);
@@ -26,19 +25,17 @@ impl fmt::Display for RuleId {
     }
 }
 
-/// The most drafts of rules one MCP token keeps waiting for the user in an account, so
-/// that an agent can't bury the ones worth looking at. Each token's own: an agent can only
-/// discard its own drafts, and one that filled a shared allowance would leave the others
-/// waiting for the user.
+/// Maximum pending rule drafts per MCP token in an account, preventing one agent from
+/// crowding out user-reviewable drafts or exhausting another token's quota.
 pub const MAX_RULE_DRAFTS: usize = 20;
 
-/// Which mail a rule takes: every field filled in must match.
+/// Conditions a message must match; every non-empty field must match.
 ///
-/// `from` and `to` are lists of alternatives, separated by commas, any of which matches
-/// (each like a search's `from:` term: words of the name or the address). `subject`,
-/// `has_words` and `not_words` hold search terms (see `SearchQuery`); `has_words` must
-/// all be in the message and none of `not_words` may be: in its subject, addresses or
-/// body. The body is asked of the server when it isn't downloaded.
+/// `from` and `to` accept comma-separated alternatives, any of which can match (each
+/// parsed like a search `from:` term). `subject`, `has_words`, and `not_words` use search
+/// terms (see [`SearchQuery`](crate::SearchQuery)): all `has_words` terms must match and
+/// no `not_words` terms may appear in the subject, addresses, or body. Missing bodies are
+/// fetched from the server before rules run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleCriteria {
@@ -48,15 +45,15 @@ pub struct RuleCriteria {
     pub has_words: String,
     pub not_words: String,
     pub has_attachment: bool,
-    /// Bytes, as the server counts the message (`RFC822.SIZE`).
+    /// Message size threshold in bytes (`RFC822.SIZE`).
     pub larger_than: Option<u64>,
     pub smaller_than: Option<u64>,
 }
 
 impl RuleCriteria {
-    /// Whether it takes no mail apart from every message: a rule needs a criterion. Text
-    /// counts as a search reads it ([`SearchTerm::parse`](crate::SearchTerm::parse)), as
-    /// matching does: `subject:` alone is no criterion.
+    /// Returns `true` if no effective criterion is set (a rule requires at least one).
+    /// Text fields use [`SearchTerm::parse`](crate::SearchTerm::parse), so `subject:`
+    /// alone does not count.
     pub fn is_empty(&self) -> bool {
         ![
             &self.from,
@@ -72,9 +69,9 @@ impl RuleCriteria {
             && self.smaller_than.is_none()
     }
 
-    /// Fails if it takes every message, or if some text in it reads as no words at all
-    /// (`subject:`, or only punctuation as `$$$`): matching would leave that condition
-    /// out, and take more than what was asked for.
+    /// Validates that at least one criterion is set and every non-empty text field parses
+    /// into words (rejecting empty field prefixes like `subject:` or punctuation like
+    /// `$$$` that matching would ignore).
     pub fn check(&self) -> Result<(), RuleProblem> {
         let alternatives = [&self.from, &self.to]
             .into_iter()
@@ -92,22 +89,23 @@ impl RuleCriteria {
         }
     }
 
-    /// The alternatives of `from` or `to`, without blank ones.
+    /// Returns non-empty comma-separated alternatives from `from` or `to`.
     pub fn alternatives(list: &str) -> impl Iterator<Item = &str> {
         list.split(',').map(str::trim).filter(|s| !s.is_empty())
     }
 
-    /// Whether it has words to have or not to have, which may be in the body: arriving
-    /// mail's is fetched before the rules run on it.
+    /// Returns `true` if `has_words` or `not_words` requires downloading message bodies
+    /// before evaluating incoming mail.
     pub fn reads_bodies(&self) -> bool {
         has_terms(&self.has_words) || has_terms(&self.not_words)
     }
 
-    /// The criteria a search typed as `text` would be: its `from:`, `to:` and `subject:`
-    /// terms, and the rest as words to have. Several `from:` terms are one alternative,
-    /// whose words must all match as the search's must: not a list, any of which would.
-    /// Nor does a comma in one make a list of it (`from:"Smith, John"`): a search reads
-    /// it as it reads a space.
+    /// Converts a search query string into rule criteria.
+    ///
+    /// Maps `from:`, `to:`, and `subject:` terms to their corresponding fields and
+    /// remaining terms to `has_words`. Multiple `from:` terms combine into one
+    /// AND-matched alternative, and commas inside a term are treated as spaces instead of
+    /// splitting into alternatives.
     pub fn from_search(text: &str) -> Self {
         use crate::{SearchField, SearchTerm};
         let mut criteria = Self::default();
@@ -115,7 +113,7 @@ impl RuleCriteria {
             true => format!("\"{t}\""),
             false => t.to_owned(),
         };
-        // Without the commas that would split it into alternatives.
+        // Strip commas so search terms are not split into alternatives.
         let one = |t: &str| Self::alternatives(t).collect::<Vec<_>>().join(" ");
         let push = |field: &mut String, sep: &str, t: &str| {
             if !field.is_empty() {
@@ -139,9 +137,9 @@ const KB: u64 = 1 << 10;
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
 
-/// A size a rule's condition is typed as, in bytes: a number, in megabytes unless a unit
-/// follows (`500 KB`, `500K`, `2 GB`, `1500 B`, `1500 bytes`; powers of 1024). `None` if
-/// it isn't one.
+/// Parses a rule size string into bytes using binary units (powers of 1024). Defaults to
+/// megabytes when no unit is given (`500 KB`, `500K`, `2 GB`, `1500 B`); returns `None`
+/// if invalid.
 pub fn parse_size(typed: &str) -> Option<u64> {
     let typed = typed.trim();
     let digits = typed.len() - typed.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -156,8 +154,7 @@ pub fn parse_size(typed: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// A size in the largest unit that says it exactly: what [`parse_size`] reads back as
-/// the same.
+/// Formats `bytes` using the largest exact binary unit so [`parse_size`] round-trips it.
 pub fn size_text(bytes: u64) -> String {
     match bytes {
         n if n >= GB && n % GB == 0 => format!("{} GB", n / GB),
@@ -167,22 +164,22 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
-/// What a rule does with the mail it takes.
+/// Actions a rule runs on matching messages.
 ///
-/// Where the mail goes is one of `archive`, `folder` (on a standard account), `junk` and
-/// `trash`; on Gmail `folder` is a label to add, which goes with `archive` (together they
-/// move the mail out of INBOX to the label).
+/// A rule moves mail to at most one destination (`archive`, `folder`, `junk`, or
+/// `trash`), except on Gmail where `folder` adds a label and can combine with `archive`
+/// to move mail out of INBOX into that label.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleActions {
-    /// Out of INBOX: to the Archive folder, or on Gmail `\Inbox` taken off.
+    /// Moves out of INBOX: to Archive on standard accounts, or removes `\Inbox` on Gmail.
     pub archive: bool,
     pub mark_read: bool,
     pub flag: bool,
-    /// The folder to move to, or on Gmail the label to add.
+    /// Target folder to move to on standard accounts, or Gmail label to add.
     pub folder: Option<FolderId>,
     pub junk: bool,
-    /// To Trash; never deleted for good.
+    /// Moves to Trash (never deletes permanently).
     pub trash: bool,
 }
 
@@ -191,7 +188,7 @@ impl RuleActions {
         *self == Self::default()
     }
 
-    /// The bits stored for the actions besides `folder`.
+    /// Encodes the boolean action flags into a bitmask.
     pub fn bits(&self) -> u32 {
         [
             self.archive,
@@ -206,8 +203,8 @@ impl RuleActions {
         .sum()
     }
 
-    /// These actions as far as the account with `folders` can take them: one whose
-    /// folder is gone, or that has no Junk, Trash or Archive now, does without.
+    /// Returns a copy of these actions restricted to folders and roles currently present
+    /// in `folders`.
     pub fn usable(&self, folders: &[Folder]) -> Self {
         let mut usable = self.clone();
         usable.archive &= MovePlan::can_archive(folders);
@@ -219,7 +216,7 @@ impl RuleActions {
         usable
     }
 
-    /// Where the mail goes: nowhere, one place, or on Gmail archived with a label.
+    /// Returns the destinations configured by these actions.
     pub fn destinations(&self) -> Vec<Destination> {
         let mut to = Vec::new();
         if self.archive {
@@ -237,7 +234,7 @@ impl RuleActions {
         to
     }
 
-    /// Whether the mail would go to two places that don't go together.
+    /// Returns `true` if the actions specify mutually incompatible destinations.
     fn clash(&self, gmail: bool) -> bool {
         let to = self.destinations();
         let mut pairs = to
@@ -247,8 +244,8 @@ impl RuleActions {
         pairs.any(|(a, b)| !a.goes_with(*b, gmail))
     }
 
-    /// Sends the mail to `to`, instead of where else it went unless that goes with it
-    /// (on Gmail, `gmail`, archiving and a label do): what [`RuleSpec::check`] allows.
+    /// Sets `to` as the destination, clearing incompatible destinations (allowing
+    /// `Archive` alongside a label on Gmail) as [`RuleSpec::check`] requires.
     pub fn send_to(&mut self, to: Destination, gmail: bool) {
         for there in self.destinations() {
             if !to.goes_with(there, gmail) {
@@ -285,26 +282,26 @@ impl RuleActions {
     }
 }
 
-/// Where a rule sends the mail it takes. Mail goes to one place, except that on Gmail
-/// archiving goes with a label: together they move the mail out of INBOX to the label.
+/// Target location or label for a rule. Standard rules pick one destination; Gmail rules
+/// may combine `Archive` with a `Folder` label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
     Archive,
-    /// The folder to move to, or on Gmail the label to add.
+    /// Target folder to move to on standard accounts, or Gmail label to add.
     Folder(FolderId),
     Junk,
     Trash,
 }
 
 impl Destination {
-    /// Whether a rule may send mail both here and to `other`, on Gmail (`gmail`) or not.
+    /// Returns `true` if `self` and `other` can both be set on the same rule.
     fn goes_with(self, other: Destination, gmail: bool) -> bool {
         use Destination::{Archive, Folder};
         gmail && matches!((self, other), (Archive, Folder(_)) | (Folder(_), Archive))
     }
 }
 
-/// A rule as written: what is shown, saved and drafted.
+/// Editable rule definition used for display, persistence, and drafts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSpec {
     #[serde(default)]
@@ -314,8 +311,8 @@ pub struct RuleSpec {
 }
 
 impl RuleSpec {
-    /// Why the rule can't be saved for an account with these `folders`, if it can't.
-    /// Frontends offer what this allows; the engine checks it again.
+    /// Validates this rule against the account's `folders`. Frontends use this to gate
+    /// input, and the engine re-checks before saving.
     pub fn check(&self, folders: &[Folder]) -> Result<(), RuleProblem> {
         self.criteria.check()?;
         let a = &self.actions;
@@ -342,8 +339,8 @@ impl RuleSpec {
     }
 }
 
-/// The folders a rule may move mail to (on a standard account) or the labels it may add
-/// (on Gmail): not INBOX, where the mail is, nor the folders the other actions are for.
+/// Returns folders a rule can target: non-INBOX selectable locations on standard
+/// accounts, or user labels on Gmail.
 pub fn rule_folders(folders: &[Folder]) -> impl Iterator<Item = &Folder> {
     let gmail = is_gmail(folders);
     folders.iter().filter(move |f| match gmail {
@@ -367,22 +364,23 @@ pub fn rule_folders(folders: &[Folder]) -> impl Iterator<Item = &Folder> {
     })
 }
 
-/// Why a rule can't be saved.
+/// Validation error preventing a rule from being saved or run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleProblem {
     NoCriteria,
-    /// A condition's text reads as no words: only a field name.
+    /// A text condition contains no searchable words (only field prefixes or
+    /// punctuation).
     NoWords,
     NoActions,
-    /// More than one place for the mail to go.
+    /// More than one incompatible destination is set.
     TwoDestinations,
     NoArchive,
     NoJunk,
     NoTrash,
-    /// The folder or label isn't one of the account's a rule may use.
+    /// Target folder or label is not valid for rule actions in this account.
     BadFolder,
-    /// Running or applying a rule one of whose actions the account can't take now: its
-    /// folder was deleted, or the Archive, Junk or Trash it needs is gone.
+    /// A configured destination folder or required special folder (`Archive`, `Junk`, or
+    /// `Trash`) no longer exists.
     ActionGone,
 }
 
@@ -413,9 +411,9 @@ impl fmt::Display for RuleProblem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleState {
-    /// Run on arriving mail, while enabled.
+    /// Evaluated on arriving mail when enabled.
     Active,
-    /// Drafted by an AI agent, waiting for the user: never run.
+    /// Proposed by an AI agent for user review; never runs automatically.
     Draft,
 }
 
@@ -440,7 +438,7 @@ impl std::str::FromStr for RuleState {
     }
 }
 
-/// A rule as stored.
+/// Stored rule record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub id: RuleId,
@@ -448,28 +446,29 @@ pub struct Rule {
     pub state: RuleState,
     #[serde(flatten)]
     pub spec: RuleSpec,
-    /// Off: kept, but not run. Only for an active rule.
+    /// Whether an active rule runs; ignored for drafts.
     pub enabled: bool,
-    /// Its folder (`actions.folder`) was deleted: the rule does nothing until it is given
-    /// another ([`doable`](Self::doable)).
+    /// True when `actions.folder` was deleted; the rule is skipped until assigned a new
+    /// folder ([`Self::doable`]).
     pub folder_lost: bool,
-    /// A draft's: the name of the MCP token that drafted it.
+    /// Name of the MCP token that drafted this rule.
     pub proposed_by: Option<String>,
-    /// A draft's: the active rule it would replace.
+    /// Active rule ID that this draft would replace if activated.
     pub replaces: Option<RuleId>,
-    /// Bumped by each change of a draft: activating names the one the user saw.
+    /// Incremented on each draft edit so activation confirms the user-reviewed version.
     pub revision: u32,
-    /// Messages it took, and when it last took one (unix seconds).
+    /// Number of messages matched and timestamp of the most recent match (Unix seconds).
     pub hits: u64,
     pub last_hit_at: Option<i64>,
 }
 
 impl Rule {
-    /// Whether the account with `folders` can do all the rule says now: its folder wasn't
-    /// deleted, and it has the Archive, Junk or Trash its actions need
-    /// ([`RuleActions::usable`]). One that can't does nothing, rather than the rest of it:
-    /// moving mail to a folder deleted since and marking it read would leave it read in
-    /// INBOX, unannounced, where the user never looks for it.
+    /// Checks whether the account's `folders` still support all actions in this rule
+    /// ([`RuleActions::usable`]).
+    ///
+    /// Rules with missing destinations are skipped entirely rather than partially
+    /// applied, avoiding silent side effects such as marking a message read in INBOX
+    /// when its target folder no longer exists.
     pub fn doable(&self, folders: &[Folder]) -> Result<(), RuleProblem> {
         let actions = &self.spec.actions;
         match !self.folder_lost && actions.usable(folders) == *actions {
@@ -479,50 +478,46 @@ impl Rule {
     }
 }
 
-/// The messages in an account's INBOX that a rule takes: the newest, and how many.
+/// Matching INBOX messages (newest first) and total match count for a rule preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulePreview {
     pub messages: Vec<MessageSummary>,
     pub total: u32,
 }
 
-/// What applying a rule to the mail in INBOX did: how many messages it matched there (its
-/// hits; one already as the rule would leave it, read say, needs no change, and one can
-/// take several ops: marked read and archived), and the change, queued for the server.
+/// Result of applying a rule to existing INBOX mail, including matched count and queued
+/// operations (a single message may queue multiple ops, while already-matching messages
+/// queue none).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleApplied {
     pub messages: u32,
     pub change: ChangeReport,
-    /// What making the account's queued changes on the server made of them as INBOX was
-    /// synced first, every folder's, and the drafts': those queued before, and those
-    /// rules queued for mail arriving then. None of the rule's own; only what adds up
-    /// (what was left pending, or refused and is tried again, a replay after says). A
-    /// command that reports what replaying its changes came to adds it to that
-    /// ([`ReplayReport::add`](crate::ReplayReport::add)).
+    /// Cumulative counts from replaying existing pending ops and drafts during the
+    /// pre-apply INBOX sync. Can be merged into a [`ReplayReport`](crate::ReplayReport)
+    /// via [`ReplayReport::add`](crate::ReplayReport::add).
     pub replayed_first: ReplayCounts,
 }
 
-/// What the rules a message matched do with it together, folded in their order
-/// ([`add`](Self::add)): flags and labels add up, and the mail goes where the first rule
-/// sending it somewhere says, on Gmail as on a standard account (archiving there is out
-/// of INBOX, a place as Spam and Trash are; a label is not).
+/// Combined actions of all rules matching a message, folded in rule order via
+/// [`Self::add`]. Flags and labels accumulate, while the first rule specifying a
+/// destination sets the move target (on Gmail, `archive` is a destination alongside `junk`
+/// and `trash`, whereas labels are not).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleOutcome {
     pub mark_read: bool,
     pub flag: bool,
     /// Gmail labels to add.
     pub labels: Vec<FolderId>,
-    /// On Gmail, `\Inbox` taken off; on a standard account, a move to Archive.
+    /// Removes `\Inbox` on Gmail, or moves to `Archive` on standard accounts.
     pub archive: bool,
-    /// A standard account's folder to move to.
+    /// Destination folder on standard accounts.
     pub move_to: Option<FolderId>,
     pub junk: bool,
     pub trash: bool,
 }
 
 impl RuleOutcome {
-    /// Adds what `actions` does, on Gmail (`gmail`) or not, after what the rules before
-    /// it did.
+    /// Folds `actions` into this outcome in rule order.
     pub fn add(&mut self, actions: &RuleActions, gmail: bool) {
         self.mark_read |= actions.mark_read;
         self.flag |= actions.flag;
@@ -558,30 +553,31 @@ impl RuleOutcome {
     }
 }
 
-/// Whether `s` holds a word, not only blanks and punctuation.
-/// Whether `s` reads as words to look for, as a search reads it.
+/// Returns `true` if `s` parses into at least one search term (ignoring whitespace and
+/// punctuation).
 fn has_terms(s: &str) -> bool {
     !crate::SearchTerm::parse(s).is_empty()
 }
 
-/// Whether the account `folders` are of is Gmail's: its INBOX is a label.
+/// Returns `true` if `folders` represents a Gmail account (both INBOX label and All Mail
+/// location exist).
 pub fn is_gmail(folders: &[Folder]) -> bool {
     inbox_label(folders).is_some() && all_mail(folders).is_some()
 }
 
-/// A sender whose mail goes to Junk, in every account.
+/// Sender address or domain whose mail moves directly to Junk across all accounts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockedSender {
-    /// Lowercase: an address, or `@` and a domain for all of the domain's (not its
-    /// subdomains').
+    /// Lowercase email address or `@domain` rule (exact domain only, excluding
+    /// subdomains).
     pub address: String,
-    /// Unix seconds.
+    /// Block timestamp in Unix seconds.
     pub blocked_at: i64,
 }
 
 impl BlockedSender {
-    /// `input` as stored: trimmed and lowercased, `a@b.c` or `@b.c`. `None` if it is
-    /// neither.
+    /// Normalizes `input` into a lowercase `user@domain` or `@domain` entry, returning
+    /// `None` if invalid.
     pub fn normalize(input: &str) -> Option<String> {
         let address = input
             .trim()
@@ -599,15 +595,14 @@ impl BlockedSender {
         (domain_ok && (local.is_empty() || valid(local))).then_some(address)
     }
 
-    /// The entries that block mail from `email`: the address, and `@` its domain (not a
-    /// parent domain's), lowercase.
+    /// Yields the normalized lowercase `email` and its `@domain` key (exact domain only).
     pub fn entries_for(email: &str) -> impl Iterator<Item = String> {
         let email = email.to_lowercase();
         let domain = email.rsplit_once('@').map(|(_, d)| format!("@{d}"));
         std::iter::once(email).chain(domain)
     }
 
-    /// Whether mail from `email` is blocked by this entry.
+    /// Returns `true` if this entry blocks `email`.
     pub fn blocks(&self, email: &str) -> bool {
         Self::entries_for(email).any(|e| e == self.address)
     }
@@ -687,12 +682,14 @@ mod tests {
 
     #[test]
     fn text_that_reads_as_no_words_is_no_condition() {
-        // Matching would leave each out, and take every message (or every one from shop).
+        // Matching would ignore empty terms and match every message (or every message
+        // from shop).
         for (field, text) in [
             ("has", "subject:"),
             ("subject", "to:"),
             ("from", "shop, from:"),
-            // Indexed as no words: "from shop, has $$$" would take all shop's mail.
+            // Punctuation-only text produces no search terms, so "from shop, has $$$"
+            // would match all shop mail.
             ("has", "$$$"),
             ("subject", "!!"),
             ("from", "shop, --"),
@@ -732,7 +729,7 @@ mod tests {
             spec(both.clone()).check(&standard()),
             Err(RuleProblem::TwoDestinations)
         );
-        // On Gmail that is moving the mail to the label.
+        // On Gmail, combining archive and a label moves mail to that label.
         assert_eq!(spec(both).check(&gmail()), Ok(()));
         let junk_and_trash = RuleActions {
             junk: true,
@@ -810,14 +807,15 @@ mod tests {
             folder: Some(FolderId(id)),
             ..RuleActions::default()
         };
-        // INBOX, Junk, Trash are not where a rule moves mail; Archive is.
+        // Rules cannot move mail into INBOX, Junk, or Trash; Archive is allowed.
         let standard = standard();
         assert_eq!(spec(to(5)).check(&standard), Ok(()));
         assert_eq!(spec(to(2)).check(&standard), Ok(()));
         for id in [1, 3, 4, 99] {
             assert_eq!(spec(to(id)).check(&standard), Err(RuleProblem::BadFolder));
         }
-        // On Gmail only the user's labels; not INBOX or Starred.
+        // On Gmail, only user labels are valid destinations; INBOX and Starred are
+        // excluded.
         let gmail = gmail();
         assert_eq!(spec(to(5)).check(&gmail), Ok(()));
         for id in [1, 2, 4, 6] {
@@ -865,7 +863,7 @@ mod tests {
         );
         gmail.add(&actions(|a| a.junk = true), true);
         gmail.add(&actions(|a| a.trash = true), true);
-        // Archived by the first to say where it goes, as a standard account would.
+        // Archived by the first rule specifying a destination, matching standard accounts.
         assert_eq!(
             gmail,
             RuleOutcome {
@@ -919,7 +917,7 @@ mod tests {
         let from: Vec<&str> = RuleCriteria::alternatives(&criteria.from).collect();
         assert_eq!(from, ["alice bob"]);
 
-        // A comma in a search's term is no list of alternatives.
+        // Commas inside a search term do not create separate alternatives.
         let criteria = RuleCriteria::from_search(r#"from:"Smith, John" to:a,b"#);
         assert_eq!(
             (criteria.from.as_str(), criteria.to.as_str()),

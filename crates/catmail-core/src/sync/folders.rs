@@ -1,11 +1,10 @@
-//! Creating, renaming and deleting an account's folders (on Gmail, its labels).
+//! Creates, renames, and deletes IMAP folders (and Gmail labels).
 //!
-//! Made on the server at once, unlike changes to messages, which are queued: a folder
-//! that is only local has no UIDVALIDITY to tie moves into it to, and a name the server
-//! refuses (taken, not allowed) would only be found out later. Each runs on a pooled
-//! connection holding the account's sync permit, then lists the mailboxes and stores
-//! them as a sync does, so what the account has is what the server says. See
-//! `docs/architecture/folders.md`.
+//! Unlike message changes (which queue locally), folder mutations execute immediately on
+//! the server because local-only folders lack a `UIDVALIDITY` for move targets and
+//! invalid or taken names must fail right away. Each operation acquires the account's
+//! sync permit, runs on a pooled connection, and re-syncs the mailbox list afterward so
+//! local state matches the server (see `docs/architecture/folders.md`).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -22,16 +21,16 @@ use crate::engine::connection::with_session_redone;
 use crate::task::lock;
 use crate::{Error, Result, sync, sync::ops};
 
-/// Creates a folder named `name` under `parent`, which must allow one
-/// ([`can_create_in`]), or at the top of the account's folders. On a server that keeps
-/// them all under INBOX, "the top" is under INBOX.
+/// Creates a folder named `name` under `parent` (if allowed by [`can_create_in`]), or at
+/// the top level of the account. On servers that nest every folder under INBOX, top-level
+/// folders are placed under INBOX.
 pub(crate) async fn create(
     engine: Arc<Engine>,
     account: AccountId,
     parent: Option<FolderId>,
     name: String,
 ) -> Result<Folder> {
-    // Everything is read holding the permit: a rename may be moving the parent.
+    // Hold the sync permit before reading folders so a concurrent rename cannot move `parent`.
     let permit = engine.sync_permit(account).await;
     permit
         .run(async {
@@ -52,7 +51,7 @@ pub(crate) async fn create(
                     else {
                         return Err(Error::FolderNotFound(id));
                     };
-                    // The INBOX a server keeps every folder in is "the top", not asked for.
+                    // Allow implicit INBOX nesting on servers where all folders live under INBOX.
                     if parent.is_some() && !can_create_in(&folders, id) {
                         return Err(Error::InvalidInput(format!(
                             "folders can't be made in “{}”",
@@ -62,7 +61,7 @@ pub(crate) async fn create(
                     let d = folder.delimiter.ok_or_else(|| {
                         Error::InvalidInput("this server has no folders inside others".into())
                     })?;
-                    // Namespaces may have delimiters of their own: the parent's is the one.
+                    // Namespaces can use different delimiters; always validate against the parent's.
                     let leaf = check_name(&name, Some(d))?;
                     named(Some((&remote_name, &folder.name, d)), leaf)
                 }
@@ -78,8 +77,8 @@ pub(crate) async fn create(
             with_session_redone(&engine, account, {
                 let engine = engine.clone();
                 async move |session, again| {
-                    // A broken connection may have taken the command before failing, and
-                    // doing it once more would be refused.
+                    // On retry after a dropped connection, skip CREATE if the folder
+                    // already exists so we do not fail with ALREADYEXISTS.
                     if !again || !listed_names(session).await?.contains(&remote_name) {
                         session.create(&remote_name).await?;
                     }
@@ -97,8 +96,8 @@ pub(crate) async fn create(
         .await
 }
 
-/// Renames the folder to `name`, under the same folder as before, and the folders under
-/// it with it. They keep their messages and queued changes.
+/// Renames `id` and all its subfolders to `name` under the same parent, preserving their
+/// messages and queued operations.
 pub(crate) async fn rename(engine: Arc<Engine>, id: FolderId, name: String) -> Result<Folder> {
     let permit = engine.sync_permit(account_of(&engine, id).await?).await;
     permit
@@ -120,7 +119,8 @@ pub(crate) async fn rename(engine: Arc<Engine>, id: FolderId, name: String) -> R
             with_session_redone(&engine, account, {
                 let engine = engine.clone();
                 async move |session, again| {
-                    // As when creating: it may have been renamed before the connection broke.
+                    // On retry after a dropped connection, skip RENAME if the server
+                    // already completed it.
                     let done = again && {
                         let names = listed_names(session).await?;
                         names.contains(&remote_name) && !names.contains(&old_remote)
@@ -149,13 +149,13 @@ pub(crate) async fn rename(engine: Arc<Engine>, id: FolderId, name: String) -> R
         .await
 }
 
-/// Deletes the folder, the folders under it (as the server lists them now), and the
-/// messages in them, on the server too. On Gmail a label comes off its messages, which
-/// stay. Queued changes go to the server first, so that messages moved out of them
-/// aren't deleted with them; it fails, deleting nothing, if some of those changes to
-/// their messages are refused or can't be made. Local changes to their messages are
-/// refused while it runs. If the server refuses to delete one of the folders, those
-/// deleted before it stay deleted.
+/// Deletes `id`, its subfolders on the server, and their messages. On Gmail, deletes the
+/// label while keeping the underlying messages.
+///
+/// Replays queued local operations first so messages moved out of the deleted subtree are
+/// saved beforehand; aborts without deleting if any replay in these folders is refused or
+/// remains pending. Rejects new local edits in these folders while running. If the server
+/// refuses to delete one subfolder mid-way, earlier deleted folders remain deleted.
 pub(crate) async fn delete(engine: Arc<Engine>, id: FolderId) -> Result<()> {
     let permit = engine.sync_permit(account_of(&engine, id).await?).await;
     permit
@@ -180,9 +180,9 @@ pub(crate) async fn delete(engine: Arc<Engine>, id: FolderId) -> Result<()> {
                     }
                 })
                 .await?;
-            // Before the queue is looked at: a change made after that is refused.
+            // Mark folders as deleting before replaying so concurrent edits are rejected.
             let _deleting = engine.deleting(ids.clone());
-            // Every try adds to what was refused, as replaying does (see `replay_account`).
+            // Accumulate replay outcomes across connection retries (as `replay_account` does).
             let replayed = Arc::new(Mutex::new(ops::Replayed::default()));
 
             with_session_redone(&engine, account, {
@@ -205,8 +205,8 @@ pub(crate) async fn delete(engine: Arc<Engine>, id: FolderId) -> Result<()> {
                              nothing was deleted"
                         )));
                     }
-                    // In a write: one that went before has committed, and every one after
-                    // sees the folders marked.
+                    // Use a write transaction as a barrier so any earlier local mutation
+                    // commits before we inspect remaining pending ops.
                     let waiting = engine
                         .write(move |db| db.ops().pending_folders(account))
                         .await?;
@@ -217,10 +217,10 @@ pub(crate) async fn delete(engine: Arc<Engine>, id: FolderId) -> Result<()> {
                         )));
                     }
 
-                    // As the server has them now: another client may have made folders in
-                    // it, and a try after a lost answer finds some deleted already. The
-                    // deepest first, as a folder deleted with others under it is only
-                    // emptied; one is always longer than the folder it is in.
+                    // List live mailboxes so subfolders created by other clients are caught
+                    // and retried deletions skip already-removed ones. Delete deepest-first
+                    // (longer names first) because deleting a parent with children only
+                    // empties it or fails.
                     let listed = listed_names(session).await?;
                     let under = delimiter.map(|d| format!("{remote_name}{d}"));
                     let mut doomed: Vec<&String> = listed
@@ -244,8 +244,8 @@ pub(crate) async fn delete(engine: Arc<Engine>, id: FolderId) -> Result<()> {
                         }
                         deleted.insert(name.clone());
                     }
-                    // What the server deleted goes here too, whatever it refused after.
-                    // Removed first: a label messages carry would otherwise stay, unlisted.
+                    // Remove folders deleted on the server locally before reconciling so
+                    // message labels do not remain unlisted on Gmail.
                     let gone: Vec<FolderId> = local
                         .iter()
                         .filter(|(_, name)| deleted.contains(name) || !listed.contains(name))
@@ -277,8 +277,8 @@ async fn account_of(engine: &Arc<Engine>, id: FolderId) -> Result<AccountId> {
         .ok_or(Error::FolderNotFound(id))
 }
 
-/// The folder, its account's folders and its name on the server, if the user may change
-/// it ([`can_change_folder`]).
+/// Loads `id`, its sibling folders, and its server mailbox name after verifying it can
+/// be edited ([`can_change_folder`]).
 async fn editable(engine: &Arc<Engine>, id: FolderId) -> Result<(Folder, Vec<Folder>, String)> {
     let found = engine
         .read(move |db| {
@@ -302,17 +302,17 @@ async fn editable(engine: &Arc<Engine>, id: FolderId) -> Result<(Folder, Vec<Fol
     Ok((folder, folders, remote_name))
 }
 
-/// Where new folders go when no folder is asked for: under INBOX on a server that keeps
-/// every folder there (as Courier and Cyrus do), told by every other folder being under
-/// it; at the top otherwise. NAMESPACE (RFC 2342) would say, but few servers need it.
+/// Returns INBOX as the implicit parent on servers that store every folder under INBOX
+/// (such as Courier and Cyrus), detected by checking whether all other folders sit under
+/// INBOX. Avoids a `NAMESPACE` (RFC 2342) command.
 fn top_level(folders: &[Folder]) -> Option<FolderId> {
     let inbox = special_folder(folders, FolderRole::Inbox)?;
     let mut others = folders.iter().filter(|f| f.id != inbox.id).peekable();
     (others.peek().is_some() && others.all(|f| inbox.is_above(f))).then_some(inbox.id)
 }
 
-/// The name, trimmed, if a folder can have it: one level of a name, without the
-/// delimiter, LIST's wildcards, or control characters.
+/// Validates and trims a single folder name segment, rejecting empty names, hierarchy
+/// delimiters, `LIST` wildcards (`*`, `%`), and control characters.
 fn check_name(name: &str, delimiter: Option<char>) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
@@ -331,7 +331,8 @@ fn check_name(name: &str, delimiter: Option<char>) -> Result<&str> {
     Ok(name)
 }
 
-/// Fails if another folder than `except` has the full name `name`; INBOX is any case.
+/// Fails if any folder other than `except` already uses `name` (treating `INBOX`
+/// case-insensitively).
 fn check_free(folders: &[Folder], name: &str, except: Option<FolderId>) -> Result<()> {
     let taken = folders.iter().any(|f| {
         Some(f.id) != except
@@ -346,9 +347,8 @@ fn check_free(folders: &[Folder], name: &str, except: Option<FolderId>) -> Resul
     Ok(())
 }
 
-/// The server's name and the display name of the folder `leaf` in `parent` (its server
-/// name, display name and delimiter), or at the top. The parent's server name is kept as
-/// it is, not encoded again.
+/// Builds `(remote_name, display_name)` for `leaf` under `parent` or at top level. Keeps
+/// `parent`'s raw server name untouched instead of re-encoding it.
 fn named(parent: Option<(&str, &str, char)>, leaf: &str) -> (String, String) {
     match parent {
         Some((remote, name, d)) => (
@@ -359,7 +359,7 @@ fn named(parent: Option<(&str, &str, char)>, leaf: &str) -> (String, String) {
     }
 }
 
-/// The names of the server's mailboxes, as commands spell them.
+/// Lists all mailbox names on the server in raw wire encoding.
 async fn listed_names(session: &mut Session) -> Result<HashSet<String>> {
     let listed = session.list().await?;
     Ok(listed.into_iter().map(|m| m.raw_name).collect())

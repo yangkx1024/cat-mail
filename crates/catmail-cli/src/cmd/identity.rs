@@ -1,5 +1,5 @@
-//! `catmail identity`: other addresses an account sends as, each through an SMTP server
-//! of its own, and `--from`, which picks one for a message.
+//! `catmail identity`: manage additional sending addresses (each with its own SMTP
+//! server) and resolve `--from` targets.
 
 use anyhow::{Context, Result, bail};
 use catmail_core::{
@@ -14,47 +14,46 @@ use crate::output::{outln, print_identities};
 
 #[derive(Subcommand)]
 pub(crate) enum IdentityCommand {
-    /// Add an address to send as through another SMTP server (a sending service, say),
-    /// once the server accepts the login
+    /// Add an address to send as through a custom SMTP server (verified against the
+    /// server first)
     Add(AddIdentity),
     /// List an account's identities
     List {
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// Make an identity the default: new messages are from it
+    /// Make an identity the default for new messages
     Default {
-        /// Identity id, as shown by `catmail identity list`
+        /// Identity ID, as shown by `catmail identity list`
         id: i64,
     },
-    /// Change the name an identity sends as, in the From header; its drafts are uploaded
-    /// again with it
+    /// Update an identity's display name in the From header (re-uploads its drafts)
     Name {
-        /// Identity id, as shown by `catmail identity list`
+        /// Identity ID, as shown by `catmail identity list`
         id: i64,
-        /// Left out or empty: the address alone
+        /// Display name; omit or pass empty to use the bare address
         name: Option<String>,
     },
-    /// Give an identity that logs in to its SMTP server on its own its password (or API
-    /// key) again, once the server accepts it
+    /// Update the password or API key for an identity that uses its own SMTP login
+    /// (verified against the server first)
     Password {
-        /// Identity id, as shown by `catmail identity list`
+        /// Identity ID, as shown by `catmail identity list`
         id: i64,
         #[command(flatten)]
         login: Login,
     },
-    /// Remove an identity other than the default; its drafts are sent as the default
+    /// Remove a non-default identity (its drafts revert to the default identity)
     Rm {
-        /// Identity id, as shown by `catmail identity list`
+        /// Identity ID, as shown by `catmail identity list`
         id: i64,
     },
-    /// Say whether an identity's SMTP server saves what it sends to Sent itself (Gmail's
-    /// does), so that no second copy is saved
+    /// Configure whether this identity's SMTP server auto-saves sent mail to Sent (e.g.
+    /// Gmail does), to avoid duplicate copies
     SavesSent {
-        /// Identity id, as shown by `catmail identity list`
+        /// Identity ID, as shown by `catmail identity list`
         id: i64,
-        /// `auto` guesses: yes for Gmail's own SMTP server with the account's login
+        /// `auto` infers this automatically (yes for Gmail's SMTP using account credentials)
         saves: SavesSent,
     },
 }
@@ -78,16 +77,16 @@ impl SavesSent {
 
 #[derive(Args)]
 pub(crate) struct AddIdentity {
-    /// Account id or email address [default: the only account]
+    /// Account ID or email address [default: the only account]
     #[arg(short, long)]
     account: Option<String>,
-    /// The address messages are from
+    /// Email address for the From header
     #[arg(long)]
     email: String,
-    /// Display name used in the From header
+    /// Display name for the From header
     #[arg(long)]
     name: Option<String>,
-    /// Login name for the SMTP server [default: the email address]
+    /// SMTP login username [default: the email address]
     #[arg(long)]
     username: Option<String>,
 
@@ -157,7 +156,7 @@ pub(crate) async fn identity(client: &MailClient, cmd: IdentityCommand, json: bo
     Ok(())
 }
 
-/// Logs in first, unless told not to, as `catmail account add` does.
+/// Verifies SMTP credentials before persisting unless `--no-verify` is set.
 async fn add(
     client: &MailClient,
     account: &Account,
@@ -188,9 +187,8 @@ async fn add(
     Ok(())
 }
 
-/// Identity `id`, of whichever account, for a password of its own; fails, before one is
-/// asked for, for one that logs in as its account does, naming the command for that
-/// login.
+/// Looks up identity `id` across accounts and ensures it has its own SMTP credentials
+/// before prompting for a password.
 async fn with_own_login(client: &MailClient, id: i64) -> Result<Identity> {
     for account in client.list_accounts().await? {
         let identities = client.list_identities(account.id).await?;
@@ -209,8 +207,8 @@ async fn with_own_login(client: &MailClient, id: i64) -> Result<Identity> {
     bail!("no identity {id}; see `catmail identity list`")
 }
 
-/// Logs in to its SMTP server with it first, unless told not to, as `catmail account
-/// password` does.
+/// Verifies the new password against SMTP before updating the keyring unless
+/// `--no-verify` is set.
 async fn set_password(
     client: &MailClient,
     identity: &Identity,
@@ -223,8 +221,8 @@ async fn set_password(
     login.stored(stored)
 }
 
-/// The identity of the account `--from` names, by id or address (for an address two of
-/// them send as, see [`MailClient::identity_by_address`]).
+/// Resolves `--from` within `account` by ID or email address (see
+/// [`MailClient::identity_by_address`]).
 pub(crate) async fn resolve_from(
     client: &MailClient,
     account: AccountId,
@@ -245,9 +243,8 @@ pub(crate) async fn resolve_from(
     })
 }
 
-/// The identity `--from` names for the draft, among those it can be sent as (see
-/// [`MailClient::draft_senders`]): by id, or by address as [`resolve_from`] finds it,
-/// in the draft's own account first, then in the others in turn.
+/// Resolves `--from` among identities permitted for `draft` ([`MailClient::draft_senders`]),
+/// checking the draft's current account first when matching by address.
 pub(crate) async fn resolve_draft_from(
     client: &MailClient,
     draft: &Draft,
@@ -342,7 +339,7 @@ mod tests {
         let identities = client.list_identities(account.id).await.unwrap();
         let (own, identity) = (&identities[0], &identities[1]);
 
-        // The key replaced at the service, and given again.
+        // Update the identity's password after rotating it on the SMTP server.
         let found = with_own_login(&client, identity.id.0).await.unwrap();
         assert_eq!(found.email, "news@example.org");
         smtp.state().password = "newer-key".into();

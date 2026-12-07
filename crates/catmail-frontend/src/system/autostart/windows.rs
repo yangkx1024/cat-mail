@@ -1,15 +1,11 @@
-//! Opening at login on Windows: a value of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-//! named by the app id, `"<catmail-gui.exe>" --background`, which Windows starts when the
-//! user logs in, and Settings › Apps › Startup and Task Manager's Startup tab list. The
-//! value is the setting, the app's whichever copy wrote it, as on Linux: turning it on
-//! writes it again for this executable.
+//! Windows launch-at-login integration via the current-user `Run` registry key.
 //!
-//! Turned off in Settings or Task Manager, the value stays and is marked in
-//! `...\Explorer\StartupApproved\Run` (a binary value of the same name whose first byte is
-//! odd). Only the user turns it back on there, so that reads as [`State::NeedsApproval`], as
-//! a login item turned off in System Settings on macOS, and turning it on opens Settings'
-//! list. The mark's format isn't documented: one missing or of a form not known reads as
-//! approved.
+//! - Stores `"<catmail-gui.exe>" --background` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, keyed by `APP_ID`.
+//! - Windows Settings and Task Manager track user overrides in `...\Explorer\StartupApproved\Run`
+//!   using a binary marker whose first byte is odd when disabled.
+//! - Disabled entries read as [`State::NeedsApproval`], and enabling opens Windows Startup Apps
+//!   because only the user can re-enable them there.
+//! - Missing or unrecognized approval markers default to approved.
 
 use std::io;
 use std::path::Path;
@@ -18,14 +14,14 @@ use crate::system::registry::{delete_value, read_binary, read_string, write_stri
 
 use super::{Error, State};
 
-/// The programs Windows starts at the user's login.
+/// Registry subkey storing per-user startup commands.
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Where Settings and Task Manager mark the ones the user turned off.
+/// Registry subkey storing Settings and Task Manager startup-approval markers.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-/// The longest command a `Run` value holds, in characters.
+/// Maximum command length supported by the Windows `Run` registry key, in UTF-16 code units.
 const MAX_COMMAND: usize = 260;
 
-/// The keys, under `HKEY_CURRENT_USER`: [`RUN`] and [`APPROVED`], or a test's own.
+/// Registry paths under `HKEY_CURRENT_USER` (`RUN` and `APPROVED` in production, or test keys).
 struct Keys<'a> {
     run: &'a str,
     approved: &'a str,
@@ -68,12 +64,12 @@ pub fn forget() -> Result<(), Error> {
     KEYS.forget().map_err(|e| Error(e.to_string()))
 }
 
-/// The login's launch says `--background`.
+/// Always returns `false` because Windows login launches pass `--background`.
 pub fn launched_at_login() -> bool {
     false
 }
 
-/// Settings › Apps › Startup, where the user turns the app back on.
+/// Opens Windows Settings › Apps › Startup so the user can re-enable the entry.
 fn open_startup_apps() {
     let opened = std::process::Command::new("explorer.exe")
         .arg("ms-settings:startupapps")
@@ -90,7 +86,7 @@ impl Keys<'_> {
         Ok(state_of(command.as_deref(), mark.as_deref()))
     }
 
-    /// The value and its mark, both gone.
+    /// Removes both the `Run` value and its `StartupApproved` marker.
     fn forget(&self) -> io::Result<()> {
         delete_value(self.run, crate::APP_ID)?;
         delete_value(self.approved, crate::APP_ID)
@@ -101,7 +97,7 @@ impl Keys<'_> {
             return delete_value(self.run, crate::APP_ID);
         }
         let command = command(exe)?;
-        // Not written again as it is: a program the key started shouldn't write to it.
+        // Skip rewriting an identical command so a startup-launched instance avoids touching the key.
         if read_string(self.run, crate::APP_ID)?.as_deref() != Some(command.as_str()) {
             write_string(self.run, crate::APP_ID, &command)?;
         }
@@ -109,20 +105,18 @@ impl Keys<'_> {
     }
 }
 
-/// The state for the `Run` value `command` and its `StartupApproved` `mark`.
+/// Derives the autostart state from the `Run` value `command` and its `StartupApproved` `mark`.
 fn state_of(command: Option<&str>, mark: Option<&[u8]>) -> State {
     match (command, mark) {
         (None, _) => State::Off,
-        // Odd first bytes (`03`, `07`) are what Settings and Task Manager write for an app
-        // turned off; even ones (`02`, `06`) for one turned on.
+        // Settings and Task Manager write an odd first byte (such as `03` or `07`) when disabled,
+        // and an even byte (such as `02` or `06`) when enabled.
         (Some(_), Some([first, ..])) if first & 1 == 1 => State::NeedsApproval,
         (Some(_), _) => State::On,
     }
 }
 
-/// The `Run` command that starts `exe` without a window: its path, quoted. A path that
-/// isn't Unicode (an unpaired surrogate, which Windows allows) is refused: written as text,
-/// it would name another file.
+/// Formats the quoted `Run` command for `exe`, rejecting non-UTF-8 paths and commands exceeding [`MAX_COMMAND`].
 fn command(exe: &Path) -> io::Result<String> {
     let exe = exe.to_str().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "the app's path isn't Unicode")
@@ -142,7 +136,7 @@ mod tests {
     use super::*;
     use crate::system::registry::testing::TestKey;
 
-    /// A test's own keys, in place of [`RUN`] and [`APPROVED`].
+    /// Isolated registry keys replacing [`RUN`] and [`APPROVED`] in tests.
     struct TestKeys {
         key: TestKey,
         run: String,
@@ -185,7 +179,7 @@ mod tests {
         );
         keys.set(false, &exe).unwrap();
         assert_eq!(keys.state().unwrap(), State::Off);
-        // Off twice is off.
+        // Disabling an already disabled entry succeeds.
         keys.set(false, &exe).unwrap();
     }
 
@@ -207,14 +201,14 @@ mod tests {
         let exe = Path::new(r"C:\catmail-gui.exe");
         keys.set(true, exe).unwrap();
         test.mark(0x03);
-        // Turned off and on again here, it's still the user's to approve in Settings.
+        // Toggling off and back on preserves the user's disabled approval marker in Settings.
         keys.set(false, exe).unwrap();
         keys.set(true, exe).unwrap();
         assert_eq!(keys.state().unwrap(), State::NeedsApproval);
         keys.forget().unwrap();
         assert_eq!(read_binary(&test.approved, crate::APP_ID).unwrap(), None);
         assert_eq!(keys.state().unwrap(), State::Off);
-        // Nothing left to forget is done.
+        // Forgetting a missing entry succeeds.
         keys.forget().unwrap();
     }
 

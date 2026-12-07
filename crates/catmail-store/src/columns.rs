@@ -41,7 +41,8 @@ pub(crate) fn size_limit<I: rusqlite::RowIndex>(
     Ok(row.get::<_, Option<i64>>(col)?.map(|l| l as u64))
 }
 
-/// A size limit as stored: larger than SQLite holds is no limit worth telling apart.
+/// Converts a size limit for storage, clamping values larger than `i64::MAX` to `i64::MAX`
+/// because limits that large are indistinguishable in practice.
 pub(crate) fn size_limit_column(limit: Option<u64>) -> Option<i64> {
     limit.map(|l| i64::try_from(l).unwrap_or(i64::MAX))
 }
@@ -56,7 +57,7 @@ pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string(value).expect("plain data serializes")
 }
 
-/// Reads a Message-ID list (References), stored space-separated without brackets.
+/// Reads a space-separated `Message-ID` list (such as `References`), stored without angle brackets.
 pub(crate) fn id_list(row: &Row<'_>, col: &str) -> rusqlite::Result<Vec<String>> {
     let value: Option<String> = row.get(col)?;
     Ok(value
@@ -64,7 +65,7 @@ pub(crate) fn id_list(row: &Row<'_>, col: &str) -> rusqlite::Result<Vec<String>>
         .unwrap_or_default())
 }
 
-/// NULL for an empty list.
+/// Joins `ids` with spaces, returning `None` (`NULL`) when the list is empty.
 pub(crate) fn to_id_list(ids: &[String]) -> Option<String> {
     (!ids.is_empty()).then(|| ids.join(" "))
 }

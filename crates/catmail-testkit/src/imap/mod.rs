@@ -21,23 +21,23 @@ use crate::tls::{Stream, TlsMode, lock};
 #[derive(Debug, Clone)]
 pub struct FakeMessage {
     pub uid: u32,
-    /// Wire form, e.g. `\Seen` or `$Junk`.
+    /// Flags in wire form, such as `\Seen` or `$Junk`.
     pub flags: Vec<String>,
     pub modseq: u64,
-    /// The raw message. BODYSTRUCTURE and body sections are derived from it.
+    /// Raw message bytes; `BODYSTRUCTURE` and body sections are derived from this.
     pub raw: Vec<u8>,
-    /// IMAP date-time, e.g. `17-Oct-2026 09:30:01 +0800`.
+    /// IMAP internal date-time, such as `17-Oct-2026 09:30:01 +0800`.
     pub internal_date: String,
-    /// On a Gmail server ([`ServerState::gmail`]): X-GM-MSGID and X-GM-THRID, given
-    /// when the message is first seen in a location (0 until then), and the labels in
-    /// wire form (`\Inbox`, `Work`).
+    /// Gmail `X-GM-MSGID`, `X-GM-THRID`, and wire labels (such as `\Inbox` or `Work`).
+    /// Assigned when a message first appears in a Gmail location (`0` until then).
     pub gm_msgid: u64,
     pub gm_thrid: u64,
     pub labels: Vec<String>,
 }
 
-/// When a message arrived, on 17 Oct 2026 from 09:30: a second apart in UID order, so
-/// newest first is the reverse of UID order, as it is with real mail.
+/// Formats a message timestamp on 17 Oct 2026 starting at 09:30, one second apart per UID.
+///
+/// Ordering messages newest-first therefore reverses UID order, matching real mail.
 fn time_of(uid: u32) -> String {
     let seconds = 9 * 3600 + 30 * 60 + uid;
     assert!(seconds < 24 * 3600, "UID {uid} would arrive the next day");
@@ -51,12 +51,11 @@ fn time_of(uid: u32) -> String {
 
 #[derive(Debug, Clone)]
 pub struct FakeMailbox {
-    /// Wire name (modified UTF-7 for non-ASCII).
+    /// Mailbox name in IMAP wire encoding (modified UTF-7 for non-ASCII).
     pub name: String,
-    /// LIST attributes, e.g. `\Sent` or `\Noselect`.
+    /// `LIST` attributes, such as `\Sent` or `\Noselect`.
     pub attributes: Vec<String>,
-    /// The hierarchy delimiter LIST gives it: `/`, unless a test makes a namespace of
-    /// its own.
+    /// Hierarchy delimiter returned by `LIST`; defaults to `/`.
     pub delimiter: char,
     pub uidvalidity: u32,
     pub uidnext: u32,
@@ -128,8 +127,7 @@ impl FakeMailbox {
         });
     }
 
-    /// Sets the message's Gmail labels, in wire form (`\\Inbox`, `Work`). Like flags,
-    /// a change of labels raises its MODSEQ.
+    /// Sets the message's Gmail labels in wire form (`\Inbox`, `Work`), raising its `MODSEQ`.
     pub fn set_labels(&mut self, uid: u32, labels: &[&str]) {
         self.change(uid, |msg| {
             msg.labels = labels.iter().map(|l| l.to_string()).collect();
@@ -142,7 +140,7 @@ impl FakeMailbox {
         self.highest_modseq += 1;
     }
 
-    /// Sets or clears `flag` on the message, bumping MODSEQ if that changed anything.
+    /// Sets or clears `flag` on the message, bumping `MODSEQ` if the flags changed.
     fn change_flag(&mut self, uid: u32, flag: &str, on: bool) -> bool {
         self.change(uid, |msg| toggle(&mut msg.flags, flag, on))
     }
@@ -151,7 +149,7 @@ impl FakeMailbox {
         self.change(uid, |msg| toggle(&mut msg.labels, label, on))
     }
 
-    /// Applies `edit` to the message, bumping its MODSEQ if `edit` says it changed it.
+    /// Applies `edit` to the message and bumps its `MODSEQ` if `edit` reports a change.
     fn change(&mut self, uid: u32, edit: impl FnOnce(&mut FakeMessage) -> bool) -> bool {
         if !edit(self.message_mut(uid)) {
             return false;
@@ -162,11 +160,11 @@ impl FakeMailbox {
         true
     }
 
-    /// Removes the messages with UIDs in `uids` (all of them if `None`) that have
-    /// `\Deleted`, and returns the `* n EXPUNGE` lines announcing it.
+    /// Removes `\Deleted` messages matching `uids` (or all `\Deleted` messages if `None`) and
+    /// returns `* n EXPUNGE` lines.
     fn expunge_deleted(&mut self, uids: Option<&[u32]>) -> String {
         let mut out = String::new();
-        // Each EXPUNGE renumbers the messages after it, so announce from the end.
+        // Each EXPUNGE shifts later sequence numbers, so emit them from highest to lowest.
         for i in (0..self.messages.len()).rev() {
             let msg = &self.messages[i];
             if has(&msg.flags, "\\Deleted") && uids.is_none_or(|uids| uids.contains(&msg.uid)) {
@@ -186,15 +184,17 @@ impl FakeMailbox {
             .any(|a| a.eq_ignore_ascii_case(attribute))
     }
 
-    /// On Gmail, whether messages are here rather than labelled: All Mail, Trash, Spam.
+    /// Returns `true` if this mailbox stores messages on Gmail (`All Mail`, `Trash`, or `Spam`).
     pub fn is_location(&self) -> bool {
         ["\\All", "\\Trash", "\\Junk"]
             .iter()
             .any(|a| self.has_attribute(a))
     }
 
-    /// On Gmail, the label a label mailbox shows, in wire form; `None` for a location,
-    /// a `\\Noselect` node, and Starred, which shows `\\Flagged` instead.
+    /// Returns the Gmail label represented by this mailbox in wire form.
+    ///
+    /// Returns `None` for storage locations, `\Noselect` folders, and Starred (which maps
+    /// to `\Flagged`).
     fn label(&self) -> Option<String> {
         if self.is_location() || self.has_attribute("\\Noselect") || self.has_attribute("\\Flagged")
         {
@@ -215,7 +215,7 @@ impl FakeMailbox {
         })
     }
 
-    /// Whether a message in All Mail shows here, on Gmail.
+    /// Returns `true` if `msg` in All Mail should appear in this Gmail label mailbox.
     fn shows(&self, msg: &FakeMessage) -> bool {
         if self.has_attribute("\\Flagged") {
             return has(&msg.flags, "\\Flagged");
@@ -223,8 +223,7 @@ impl FakeMailbox {
         self.label().is_some_and(|label| has(&msg.labels, &label))
     }
 
-    /// Simulates the server rebuilding the mailbox: new UIDVALIDITY, UIDs renumbered
-    /// from 1.
+    /// Simulates a mailbox rebuild by setting `uidvalidity` and renumbering UIDs from 1.
     pub fn reset_uidvalidity(&mut self, uidvalidity: u32) {
         self.uidvalidity = uidvalidity;
         for (i, msg) in self.messages.iter_mut().enumerate() {
@@ -235,217 +234,203 @@ impl FakeMailbox {
     }
 }
 
-/// Deviations from a well-behaved server.
+/// Fault-injection settings that control how [`FakeImap`] deviates from a standard server.
 #[derive(Debug, Clone)]
 pub struct Faults {
-    /// Advertise CONDSTORE and report MODSEQs.
+    /// Advertise `CONDSTORE` and report `MODSEQ` values.
     pub condstore: bool,
-    /// Advertise AUTH=PLAIN (otherwise only LOGIN is available).
+    /// Advertise `AUTH=PLAIN` (when `false`, only `LOGIN` is advertised for password auth).
     pub auth_plain: bool,
-    /// Advertise AUTH=XOAUTH2, which takes the password as the one valid access token.
+    /// Advertise `AUTH=XOAUTH2`, treating `password` as the valid access token.
     pub auth_xoauth2: bool,
-    /// Refuse a wrong XOAUTH2 token as Gmail does: first a challenge carrying the reason
-    /// as JSON, which wants an empty answer, then NO (BAD for any other answer). Without
-    /// it, NO at once, as Exchange does.
+    /// Reject invalid `XOAUTH2` tokens using Gmail's two-step flow: send a JSON challenge
+    /// (expecting an empty response), then `NO` (or `BAD` on a non-empty response). When
+    /// `false`, reply with `NO` immediately (Exchange behavior).
     pub xoauth2_challenge: bool,
-    /// Close the connection without answering when the n-th header FETCH arrives
-    /// (1-based, counted across connections). Fires once.
+    /// Close the connection without replying when the `n`-th header `FETCH` arrives
+    /// (1-based across connections). Fires once.
     pub drop_on_fetch: Option<usize>,
-    /// Never answer header FETCHes; the connection stays open.
+    /// Leave header `FETCH` commands unanswered while keeping the connection open.
     pub hang_on_fetch: bool,
-    /// Hold each header FETCH until it gets a permit, e.g. to keep a sync from finishing.
+    /// Hold each header `FETCH` until a semaphore permit is available.
     pub fetch_gate: Option<Arc<Semaphore>>,
-    /// Like `drop_on_fetch`, for FETCHes of body content (`BODY.PEEK[]`,
-    /// `BODY.PEEK[<section>]`).
+    /// Close the connection without replying when the `n`-th body `FETCH` (`BODY.PEEK[]`
+    /// or `BODY.PEEK[<section>]`) arrives (1-based across connections). Fires once.
     pub drop_on_body_fetch: Option<usize>,
-    /// Never answer body FETCHes; the connection stays open.
+    /// Leave body `FETCH` commands unanswered while keeping the connection open.
     pub hang_on_body_fetch: bool,
-    /// Hold each body FETCH until it gets a permit, e.g. to keep several connections
-    /// busy at once.
+    /// Hold each body `FETCH` until a semaphore permit is available.
     pub body_fetch_gate: Option<Arc<Semaphore>>,
-    /// Answer `BODY.PEEK[<section>]` with NIL, as if the part had no content.
+    /// Reply to `BODY.PEEK[<section>]` with `NIL`, simulating an unreadable part.
     pub nil_sections: bool,
-    /// Likewise, for these sections only.
+    /// Reply with `NIL` only for the listed body section specs.
     pub nil_parts: Vec<&'static str>,
-    /// Answer this many UID FETCHes that ask for a body with nothing but OK, as a server
-    /// does about a UID the connection's view of the mailbox doesn't have.
+    /// Reply to this many body `UID FETCH` commands with only `OK` (no `FETCH` data),
+    /// simulating a UID missing from the session's view.
     pub empty_body_fetches: usize,
-    /// UIDs whose body FETCHes are refused with NO, every time, as a server does with a
-    /// message it can't read.
+    /// Refuse body `FETCH` commands for these UIDs with `NO` every time.
     pub refuse_body_fetch: Vec<u32>,
-    /// Refuse with NO a FETCH that asks for more than one body section, as a server
-    /// might when one of them is beyond what it can serve.
+    /// Refuse with `NO` any `FETCH` requesting more than one body section.
     pub refuse_several_sections: bool,
-    /// Refuse every body FETCH with `NO <text>`, e.g. NetEase's `Fetch volume limit
-    /// exceed` once an account went over its download limit.
+    /// Refuse every body `FETCH` with `NO <text>` (for example, NetEase's `Fetch volume limit exceed`).
     pub body_fetch_refusal: Option<String>,
-    /// Send every FETCH response twice.
+    /// Send every `FETCH` response twice.
     pub duplicate_fetch: bool,
-    /// Report each RFC822.SIZE one byte larger than the message, as some servers count
-    /// differently than the bytes they send.
+    /// Report `RFC822.SIZE` one byte larger than the raw message length.
     pub inexact_sizes: bool,
-    /// Send FETCH responses in descending UID order.
+    /// Return `FETCH` responses in descending UID order.
     pub reverse_fetch: bool,
-    /// Interleave unsolicited `* n FETCH (FLAGS …)` without UID, and `* n EXISTS`.
+    /// Interleave unsolicited `* 1 FETCH (FLAGS ...)` lines without UIDs and append `* n EXISTS`.
     pub unsolicited: bool,
-    /// Right after `OK Begin TLS`, also send a forged CAPABILITY in plaintext.
+    /// After `OK Begin TLS`, append a forged plaintext `* CAPABILITY` line.
     pub inject_after_starttls: bool,
-    /// Reject every login.
+    /// Reject every login attempt.
     pub reject_login: bool,
-    /// Refuse every login with `NO <text>`, the right password too, e.g. Gmail's
-    /// `[ALERT] Account exceeded command or bandwidth limits` once an account went over
-    /// its download limit.
+    /// Refuse every login with `NO <text>` even with valid credentials (for example, Gmail's
+    /// bandwidth-limit alert).
     pub login_refusal: Option<String>,
-    /// Greet with PREAUTH: the connection starts out authenticated.
+    /// Send a `* PREAUTH` greeting so the connection starts authenticated.
     pub preauth: bool,
-    /// Advertise ID (RFC 2971) and answer it.
+    /// Advertise and respond to `ID` (RFC 2971).
     pub id: bool,
-    /// Refuse every ID with `NO <text>`.
+    /// Refuse every `ID` command with `NO <text>`.
     pub id_refusal: Option<String>,
-    /// Refuse to open a mailbox on a connection that hasn't sent ID yet, as NetEase
-    /// does: `NO EXAMINE Unsafe Login. Please contact kefu@188.com for help`.
+    /// Refuse `EXAMINE` and `SELECT` until the connection sends `ID` (NetEase behavior).
     pub require_id: bool,
-    /// Refuse to open this mailbox with `NO`, as a server does with one it can't serve
-    /// now.
+    /// Refuse `EXAMINE` and `SELECT` for this mailbox name with `NO [UNAVAILABLE]`.
     pub refuse_open: Option<String>,
-    /// Replace the first untagged response line containing this text with one no
-    /// parser accepts, e.g. `"* SEARCH"` or `"* LIST"`. Fires once.
+    /// Replace the first untagged response line containing this substring with unparseable
+    /// output (for example, `"* SEARCH"` or `"* LIST"`). Fires once.
     pub garble: Option<String>,
-    /// Like `garble`, but leave the line out entirely, as a non-conforming server would.
+    /// Omit the first untagged response line containing this substring. Fires once.
     pub omit: Option<String>,
-    /// Split each FETCH response in two: UID + FLAGS + MODSEQ, then UID + the rest.
+    /// Split each `FETCH` response into two lines: `UID`/`FLAGS`/`MODSEQ` first, then `UID`
+    /// and the remaining items.
     pub split_fetch: bool,
-    /// UIDs whose BODYSTRUCTURE is sent in a form no parser accepts, every time (unlike
-    /// `garble`, which fires once). The rest of their FETCH responses is well-formed.
+    /// Send an unparseable `BODYSTRUCTURE` for these UIDs on every `FETCH` while keeping
+    /// the rest of the response valid.
     pub broken_bodystructure: Vec<u32>,
-    /// UIDs whose FLAGS are sent as `NIL`, which no parser takes for flags, every time.
+    /// Send `FLAGS NIL` for these UIDs on every `FETCH`.
     pub broken_flags: Vec<u32>,
-    /// Advertise IMAP4rev2 (RFC 9051) instead of IMAP4rev1.
+    /// Advertise `IMAP4rev2` (RFC 9051) instead of `IMAP4rev1`.
     pub imap4rev2_only: bool,
-    /// Advertise UIDPLUS and answer APPEND with APPENDUID.
+    /// Advertise `UIDPLUS` and include `APPENDUID` in `APPEND` responses.
     pub uidplus: bool,
-    /// Refuse this many APPENDs (with NO) before accepting them again.
+    /// Refuse this many `APPEND` commands with `NO` before accepting `APPEND` again.
     pub reject_appends: usize,
-    /// Refuse APPENDs with NO right away, instead of asking for the message (`+`), as
-    /// Dovecot does when it can't store anything.
+    /// Refuse `APPEND` literals with `NO` immediately instead of sending `+` (Dovecot
+    /// quota or storage failure behavior).
     pub reject_append_literal: bool,
-    /// Store the next APPENDed message, then close the connection without answering:
-    /// the client can't tell whether it was saved. Fires once.
+    /// Store the next `APPEND` message, then close the connection without replying so the
+    /// client cannot tell whether it succeeded. Fires once.
     pub drop_after_append: bool,
-    /// Store the next APPENDed message and answer OK, but with a line no parser accepts
-    /// before that. Fires once.
+    /// Store the next `APPEND` message and emit an unparseable line before `OK`. Fires once.
     pub garble_append: bool,
-    /// Advertise MOVE (otherwise clients have to COPY, mark `\Deleted` and expunge).
+    /// Advertise `MOVE` (when `false`, clients must `COPY`, set `\Deleted`, and expunge).
     pub move_command: bool,
-    /// Refuse STORE, COPY and MOVE with `NO <text>`, e.g. `[CANNOT] Permission denied`.
+    /// Refuse `STORE`, `COPY`, and `MOVE` with `NO <text>` (for example, `[CANNOT] Permission denied`).
     pub refuse_changes: Option<String>,
-    /// Refuse this many STORE, COPY and MOVE commands, with `NO [CANNOT] Refused`, before
-    /// making them again.
+    /// Refuse this many `STORE`, `COPY`, and `MOVE` commands with `NO [CANNOT] Refused`
+    /// before succeeding again.
     pub refuse_next_changes: usize,
-    /// Make the next STORE, COPY, MOVE or EXPUNGE, then close the connection without
-    /// answering. Fires once.
+    /// Execute the next `STORE`, `COPY`, `MOVE`, or `EXPUNGE`, then close the connection
+    /// without replying. Fires once.
     pub drop_after_change: bool,
-    /// Close the connection when the next STORE, COPY, MOVE or EXPUNGE arrives, without
-    /// making it. Fires once.
+    /// Close the connection when the next `STORE`, `COPY`, `MOVE`, or `EXPUNGE` arrives,
+    /// without executing it. Fires once.
     pub drop_before_change: bool,
-    /// Like `drop_after_change`, but only for the next EXPUNGE (or UID EXPUNGE): the
-    /// changes before it are answered. Fires once.
+    /// Execute the next `EXPUNGE` or `UID EXPUNGE`, then close the connection without
+    /// replying. Fires once.
     pub drop_after_expunge: bool,
-    /// When the next UID COPY arrives, first add this message to the mailbox with this
-    /// name, as another client might right then. Fires once.
+    /// Before the next `UID COPY` runs, append `(mailbox, raw)` to simulate concurrent
+    /// delivery. Fires once.
     pub deliver_before_copy: Option<(String, Vec<u8>)>,
-    /// Answer COPY and MOVE with `[COPYUID <this>]` instead of the true one, e.g.
-    /// `"1 1:4294967295 1:4294967295"`.
+    /// Override `[COPYUID ...]` on `COPY` and `MOVE` with `[COPYUID <this>]` (for example,
+    /// `"1 1:4294967295 1:4294967295"`).
     pub forged_copyuid: Option<String>,
-    /// Advertise IDLE, and report changes to the selected mailbox while idling.
+    /// Advertise `IDLE` and stream changes to the selected mailbox while idling.
     pub idle: bool,
-    /// Advertise `APPENDLIMIT=<n>` (RFC 7889). Larger APPENDs are not refused.
+    /// Advertise `APPENDLIMIT=<n>` (RFC 7889); larger `APPEND` commands are still accepted.
     pub append_limit: Option<u64>,
-    /// Accept every IDLE, then close the connection, as a misbehaving proxy might.
+    /// Accept `IDLE` with `+ idling`, then close the connection immediately.
     pub drop_on_idle: bool,
-    /// Accept every IDLE, then end it at once with OK, before the client's DONE.
+    /// Accept `IDLE` with `+ idling`, then immediately terminate it with `OK` before the
+    /// client sends `DONE`.
     pub end_idle_early: bool,
-    /// Accept every IDLE, then send a line no parser accepts.
+    /// Accept `IDLE` with `+ idling`, then send an unparseable line.
     pub garble_idle: bool,
-    /// Refuse every IDLE with `NO <text>`, e.g. Gmail's over-limit alert.
+    /// Refuse every `IDLE` with `NO <text>`.
     pub idle_refusal: Option<String>,
-    /// Accept every IDLE, then close the connection with `* BYE <text>`.
+    /// Accept `IDLE`, then close the connection with `* BYE <text>`.
     pub bye_on_idle: Option<String>,
-    /// Refuse every NOOP with `NO <text>`, e.g. Gmail's over-limit alert.
+    /// Refuse every `NOOP` with `NO <text>`.
     pub noop_refusal: Option<String>,
-    /// Answer every NOOP by closing the connection with `* BYE <text>`.
+    /// Close the connection on every `NOOP` with `* BYE <text>`.
     pub bye_on_noop: Option<String>,
-    /// Answer every NOOP with a line no parser accepts before OK.
+    /// Emit an unparseable line before `OK` on every `NOOP`.
     pub garble_noop: bool,
-    /// Hold each command that starts with this text (`DELETE`) until it gets a permit,
-    /// e.g. to make changes while the server is at it, or to keep a sync from reporting
-    /// that it finished (`LOGOUT`). Logged before it waits; one already waiting keeps
-    /// waiting when the gate is taken away.
+    /// Hold every command starting with `prefix` until a semaphore permit is available.
+    ///
+    /// Commands are logged before waiting; an already-waiting command stays blocked even
+    /// if the gate is cleared later.
     pub gate: Option<(String, Arc<Semaphore>)>,
-    /// Close this many new connections before the greeting, as if the network were down.
+    /// Close this many incoming connections before sending the greeting.
     pub refuse_connections: usize,
-    /// Make the next CREATE, RENAME or DELETE, then close the connection without
-    /// answering. Fires once.
+    /// Execute the next `CREATE`, `RENAME`, or `DELETE`, then close the connection without
+    /// replying. Fires once.
     pub drop_after_mailbox_change: bool,
-    /// Answer STATUS with an empty list, as NetEase does: `* STATUS "INBOX" ()`.
+    /// Reply to `STATUS` with an empty item list (`* STATUS "INBOX" ()`), matching NetEase.
     pub bare_status: bool,
-    /// Leave UIDNEXT out of EXAMINE and SELECT, as NetEase does.
+    /// Omit `UIDNEXT` from `EXAMINE` and `SELECT` responses, matching NetEase.
     pub no_uidnext: bool,
-    /// Refuse every SEARCH with a CHARSET, with `NO [BADCHARSET (US-ASCII)]`, as servers
-    /// that only search ASCII may.
+    /// Refuse every `SEARCH` that specifies a `CHARSET` with `NO [BADCHARSET (US-ASCII)]`.
     pub refuse_search_charset: bool,
-    /// Match every message in a UID SEARCH with text in it (`TEXT`, `BODY`, a header,
-    /// X-GM-RAW), as a server ignoring the text does.
+    /// Match every message in `UID SEARCH` when the query contains text terms (`TEXT`,
+    /// `BODY`, `HEADER`, or `X-GM-RAW`).
     pub search_ignores_text: bool,
-    /// Behave as QQ Mail does: greet with `QQMail XMIMAP4Server ready`, match every
-    /// message in a UID SEARCH with `TEXT` in it, and take a literal in one for the text
-    /// `{n}`.
+    /// Simulate QQ Mail: greet with `QQMail XMIMAP4Server ready`, match all messages on
+    /// `UID SEARCH TEXT`, and accept `{n}` literals in `UID SEARCH`.
     pub qq_mail: bool,
-    /// Greet as Coremail (NetEase) does: `Coremail System IMap Server Ready`.
+    /// Greet with `Coremail System IMap Server Ready(fake)`.
     pub coremail: bool,
-    /// Close a connection that sent no command for this long, without a word, as NetEase
-    /// does after about a minute. Not while it idles.
+    /// Close an idle non-`IDLE` connection without replying after this duration without a command.
     pub idle_timeout: Option<Duration>,
-    /// Advertise PREVIEW (RFC 8970), and answer it as this says.
+    /// Advertise `PREVIEW` (RFC 8970) and generate previews according to [`Previews`].
     pub preview: Option<Previews>,
-    /// Advertise LITERAL+ (RFC 7888): any literal may be sent without waiting for `+`.
-    /// Without it or `literal_minus`, a non-synchronizing literal closes the connection.
+    /// Advertise `LITERAL+` (RFC 7888) so clients may send literals of any size without `+`.
+    /// When both `literal_plus` and `literal_minus` are `false`, non-synchronizing literals
+    /// close the connection.
     pub literal_plus: bool,
-    /// Advertise LITERAL- (RFC 7888), as Gmail does: literals up to 4096 bytes may be sent
-    /// without waiting for `+`.
+    /// Advertise `LITERAL-` (RFC 7888), allowing non-synchronizing literals up to 4096 bytes.
     pub literal_minus: bool,
-    /// Advertise `MESSAGELIMIT=<n>` (RFC 9738) and keep to it: UID SEARCH, UID FETCH, UID
-    /// STORE, UID MOVE and UID EXPUNGE get to at most this many messages, from the highest
-    /// UID down, and say where they stopped (`OK [MESSAGELIMIT <n> <LastUID>]`); a UID COPY
-    /// of more is refused (`NO [MESSAGELIMIT <n>]`). A SEARCH counts the messages its `UID`
-    /// keys leave it, matching or not. Not on Gmail.
+    /// Advertise `MESSAGELIMIT=<n>` (RFC 9738) and enforce it on non-Gmail accounts.
+    ///
+    /// `UID SEARCH`, `UID FETCH`, `UID STORE`, `UID MOVE`, and `UID EXPUNGE` process at most
+    /// `n` messages from the highest UID down and return `OK [MESSAGELIMIT <n> <LastUID>]`.
+    /// `UID COPY` refuses batches exceeding `n` with `NO [MESSAGELIMIT <n>]`. `UID SEARCH`
+    /// counts messages within its `UID` filter even when other keys do not match.
     pub message_limit: Option<u32>,
-    /// Keep to `message_limit` without advertising it, as a server does that enforces a
-    /// limit above the one it advertises (RFC 9738 §4.2): a client can't send the messages
-    /// a part at a time from the start.
+    /// Enforce `message_limit` without advertising `MESSAGELIMIT=<n>` (RFC 9738 §4.2),
+    /// simulating a server that caps commands without telling the client the batch size.
     pub hide_message_limit: bool,
-    /// Say where `message_limit` stopped a command without the UID: `[MESSAGELIMIT <n>]`,
-    /// as RFC 9738 allows when the server doesn't know it.
+    /// Omit `<LastUID>` from `[MESSAGELIMIT <n>]` responses, as RFC 9738 allows when the
+    /// server does not know it.
     pub message_limit_without_uid: bool,
-    /// Say 0 for both numbers where `message_limit` stopped a command (`[MESSAGELIMIT 0
-    /// 0]`), as a broken server might: both must be nonzero (RFC 9738).
+    /// Emit `[MESSAGELIMIT 0 0]` instead of valid nonzero values to simulate a broken server.
     pub message_limit_zero: bool,
-    /// Make this many UID COPYs, then refuse every other with `NO [OVERQUOTA] Quota
-    /// exceeded`, as a server running out of room does.
+    /// Allow this many `UID COPY` commands, then refuse subsequent ones with
+    /// `NO [OVERQUOTA] Quota exceeded`.
     pub refuse_copies_after: Option<usize>,
 }
 
-/// How a server with [`Faults::preview`] answers PREVIEW: with the start of the message's
-/// first part on one line, `""` if that is empty.
+/// Controls how [`FakeImap`] answers `PREVIEW` requests (see [`Faults::preview`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Previews {
-    /// Made when asked for: asked for with LAZY, answer NIL, as Dovecot does about a
-    /// message it hasn't made one of yet.
+    /// Generate previews on demand; requests with `LAZY` return `NIL`.
     OnDemand,
-    /// Made when the message arrived: LAZY gets them too.
+    /// Pre-generate previews on arrival so `LAZY` requests also return them.
     AtHand,
-    /// Like `OnDemand`, but refuse with NO every FETCH that asks for them without LAZY,
-    /// as a server might that can't make them right then.
+    /// Like `OnDemand`, but refuse non-`LAZY` `PREVIEW` requests with `NO`.
     Refused,
 }
 
@@ -534,7 +519,7 @@ impl Default for Faults {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedCommand {
     pub tls: bool,
-    /// The command line without the tag; literals inlined.
+    /// Command line without its tag, with literals inlined.
     pub line: String,
 }
 
@@ -542,7 +527,7 @@ fn has(list: &[String], item: &str) -> bool {
     list.iter().any(|i| i.eq_ignore_ascii_case(item))
 }
 
-/// Adds `item` to `list` or removes it, whatever its case. Returns whether that changed it.
+/// Adds or removes `item` in `list` case-insensitively, returning `true` if `list` changed.
 fn toggle(list: &mut Vec<String>, item: &str, on: bool) -> bool {
     if has(list, item) == on {
         return false;
@@ -560,24 +545,24 @@ pub struct ServerState {
     pub username: String,
     pub password: String,
     pub mailboxes: Vec<FakeMailbox>,
-    /// Mailboxes subscribed to, by wire name.
+    /// Subscribed mailbox names in wire form.
     pub subscriptions: BTreeSet<String>,
-    /// Behave as Gmail (X-GM-EXT-1; see [`ServerState::gmail`]).
+    /// Enables Gmail `X-GM-EXT-1` simulation (see [`ServerState::gmail`]).
     pub gmail: bool,
     next_gm_msgid: u64,
     pub faults: Faults,
     pub log: Vec<LoggedCommand>,
-    /// Connections accepted so far.
+    /// Total connections accepted.
     pub connections: usize,
-    /// Connections open now.
+    /// Currently open connections.
     pub open_connections: usize,
     header_fetches: usize,
     body_fetches: usize,
-    /// Literals the server asked for with `+`; the others came non-synchronizing.
+    /// Number of literals for which the server sent a `+` continuation prompt.
     pub synchronized_literals: usize,
-    /// Connections numbered up to this one are closed at their next command.
+    /// Connections with ID `<= dropped_through` close on their next command.
     dropped_through: usize,
-    /// Connections numbered up to this one answer nothing more, and stay open.
+    /// Connections with ID `<= silenced_through` stop replying and stay open.
     silenced_through: usize,
 }
 
@@ -602,27 +587,28 @@ impl ServerState {
         }
     }
 
-    /// `username`, signing in with XOAUTH2 (AUTH=XOAUTH2) and taking `token` as the one
-    /// valid access token: a provider's server.
+    /// Creates server state for `username` using `AUTH=XOAUTH2`, with `token` as the valid
+    /// access token.
     pub fn xoauth2(username: &str, token: &str) -> Self {
         let mut state = Self::new(username, token);
         state.faults.auth_xoauth2 = true;
         state
     }
 
-    /// A Gmail server, as checked against a real account (`docs/architecture/labels.md`):
-    /// All Mail, Trash and Spam hold the messages; INBOX and the other mailboxes are
-    /// labels, rebuilt from All Mail's labels before each command, each with UIDs of its
-    /// own. Changes go to All Mail (or Trash, Spam), e.g. with
-    /// [`append_simple`](FakeMailbox::append_simple) and
-    /// [`set_labels`](FakeMailbox::set_labels); a change made in a label's mailbox is
-    /// lost. Commands on a label's mailbox act on the message in its location, as on
-    /// Gmail: flags are the message's, `\\Deleted` there removes the label at once (all
-    /// of the message in Drafts), and moving between locations keeps the X-GM-MSGID.
+    /// Creates a Gmail-mode server matching real Gmail behavior (`docs/architecture/labels.md`).
+    ///
+    /// All Mail, Trash, and Spam store messages; `INBOX` and other mailboxes act as labels
+    /// rebuilt from All Mail before each command, each maintaining independent UIDs. Tests
+    /// should modify messages in All Mail, Trash, or Spam (using
+    /// [`FakeMailbox::append_simple`] and [`FakeMailbox::set_labels`]); edits made directly
+    /// in a label mailbox are overwritten. Commands on a label mailbox act on the underlying
+    /// message in its storage location: flags are shared, `\Deleted` removes only the label
+    /// (except in Drafts, where it expunges the message), and moving between locations
+    /// preserves `X-GM-MSGID`.
     pub fn gmail(username: &str, password: &str) -> Self {
         let mut state = Self::new(username, password);
         state.gmail = true;
-        // As Gmail advertises it.
+        // Match Gmail's advertised LITERAL- capability.
         state.faults.literal_minus = true;
         let mailbox =
             |name: &str, attribute: &str| FakeMailbox::new(name).with_attribute(attribute);
@@ -650,9 +636,8 @@ impl ServerState {
             .position(|mb| mb.has_attribute("\\All"))
     }
 
-    /// On Gmail: gives new messages in a location their X-GM-MSGID (and X-GM-THRID), and
-    /// rebuilds every label's mailbox from All Mail. A message keeps its UID in a label
-    /// while it has the label.
+    /// Assigns `X-GM-MSGID` and `X-GM-THRID` to new messages in Gmail storage locations and
+    /// rebuilds every label mailbox from All Mail, preserving existing UIDs for retained labels.
     fn refresh_labels(&mut self) {
         if !self.gmail {
             return;
@@ -702,7 +687,7 @@ impl ServerState {
                     .iter()
                     .zip(&before)
                     .all(|(a, b)| (a.uid, &a.flags, a.modseq) == (b.uid, &b.flags, b.modseq));
-            // Every change a label shows raises All Mail's, so CHANGEDSINCE finds it.
+            // Match All Mail's MODSEQ whenever a label mailbox changes so CHANGEDSINCE detects it.
             if !same {
                 mb.highest_modseq = mb.highest_modseq.max(all_mail.highest_modseq);
             }
@@ -710,7 +695,7 @@ impl ServerState {
         }
     }
 
-    /// On Gmail, where the message with this X-GM-MSGID is: its location and index there.
+    /// Returns `(mailbox_index, message_index)` for the Gmail storage location holding `gm_msgid`.
     fn locate(&self, gm_msgid: u64) -> Option<(usize, usize)> {
         self.mailboxes.iter().enumerate().find_map(|(i, mb)| {
             mb.is_location()
@@ -720,8 +705,8 @@ impl ServerState {
         })
     }
 
-    /// On Gmail, moves the message to location `to`, under a new UID there. Its labels
-    /// go as Gmail takes them: Trash removes `\\Inbox`, Spam also `\\Important`.
+    /// Moves `gm_msgid` to storage location `to` under a new UID, stripping `\Inbox` in Trash
+    /// and `\Inbox` plus `\Important` in Spam.
     fn relocate(&mut self, gm_msgid: u64, to: usize) {
         let Some((from, at)) = self.locate(gm_msgid) else {
             return;
@@ -748,8 +733,7 @@ impl ServerState {
         target.messages.push(msg);
     }
 
-    /// On Gmail, moves the message at `uid` in location `from` to location `to`, as
-    /// another client would, and returns its UID there.
+    /// Moves the message at `uid` from location `from` to location `to` and returns its new UID.
     pub fn move_message(&mut self, from: &str, uid: u32, to: &str) -> u32 {
         self.refresh_labels();
         let gm_msgid = self.mailbox_mut(from).message_mut(uid).gm_msgid;
@@ -758,7 +742,7 @@ impl ServerState {
         self.mailboxes[to].uidnext - 1
     }
 
-    /// On Gmail, adds or removes a label of the message; `\\Starred` is `\\Flagged`.
+    /// Adds or removes `label` on `gm_msgid`; `\Starred` maps to the `\Flagged` flag.
     fn change_label(&mut self, gm_msgid: u64, label: &str, on: bool) {
         let Some((i, at)) = self.locate(gm_msgid) else {
             return;
@@ -779,15 +763,13 @@ impl ServerState {
             .unwrap_or_else(|| panic!("no mailbox {name}"))
     }
 
-    /// Closes every connection open now, as a server or NAT box does with idle ones:
-    /// each answers its next command by hanging up.
+    /// Marks all open connections to close on their next command or `IDLE` tick.
     pub fn drop_open_connections(&mut self) {
         self.dropped_through = self.connections;
     }
 
-    /// Stops answering on every connection open now, IDLEs included, without closing
-    /// them: as with connections that died while the computer slept, which the client
-    /// only finds out about by timing out.
+    /// Silences all open connections (including `IDLE`) without closing them, simulating
+    /// half-open TCP drops.
     pub fn silence_open_connections(&mut self) {
         self.silenced_through = self.connections;
     }
@@ -796,41 +778,38 @@ impl ServerState {
         self.mailbox_mut("INBOX")
     }
 
-    /// Holds each header FETCH from now on until the gate returned gets a permit
-    /// (`fetch_gate`).
+    /// Holds every header `FETCH` until the returned semaphore receives a permit (`fetch_gate`).
     pub fn hold_fetches(&mut self) -> Arc<Semaphore> {
         let gate = Arc::new(Semaphore::new(0));
         self.faults.fetch_gate = Some(gate.clone());
         gate
     }
 
-    /// Likewise for body FETCHes (`body_fetch_gate`).
+    /// Holds every body `FETCH` until the returned semaphore receives a permit (`body_fetch_gate`).
     pub fn hold_body_fetches(&mut self) -> Arc<Semaphore> {
         let gate = Arc::new(Semaphore::new(0));
         self.faults.body_fetch_gate = Some(gate.clone());
         gate
     }
 
-    /// Likewise for each command that starts with `prefix` (`gate`).
+    /// Holds every command starting with `prefix` until the returned semaphore receives a permit (`gate`).
     pub fn hold(&mut self, prefix: &str) -> Arc<Semaphore> {
         let gate = Arc::new(Semaphore::new(0));
         self.faults.gate = Some((prefix.into(), gate.clone()));
         gate
     }
 
-    /// How many header FETCHes the server received, as `drop_on_fetch` counts them, those
-    /// held at `fetch_gate` included.
+    /// Returns the total number of header `FETCH` commands received, including those held at `fetch_gate`.
     pub fn header_fetches(&self) -> usize {
         self.header_fetches
     }
 
-    /// Likewise for body FETCHes, as `drop_on_body_fetch` counts them, those held at
-    /// `body_fetch_gate` included.
+    /// Returns the total number of body `FETCH` commands received, including those held at `body_fetch_gate`.
     pub fn body_fetches(&self) -> usize {
         self.body_fetches
     }
 
-    /// How many commands the server received that start with `prefix` (`IDLE`, `LIST`).
+    /// Returns how many logged commands start with `prefix` (such as `IDLE` or `LIST`).
     pub fn received(&self, prefix: &str) -> usize {
         self.log
             .iter()
@@ -838,14 +817,13 @@ impl ServerState {
             .count()
     }
 
-    /// The mailboxes, by wire name.
+    /// Returns all mailbox names in wire form.
     pub fn mailbox_names(&self) -> Vec<String> {
         self.mailboxes.iter().map(|m| m.name.clone()).collect()
     }
 
-    /// CREATE: an empty mailbox, under a UIDVALIDITY no other has had (a mailbox deleted
-    /// and made again is another mailbox), with the delimiter of the one it is in. On
-    /// Gmail, a label.
+    /// Handles `CREATE`, creating an empty mailbox (or a Gmail label) with a fresh
+    /// `UIDVALIDITY` and its parent's hierarchy delimiter.
     fn create(&mut self, name: &str) -> Result<(), &'static str> {
         if self.find(name).is_some() {
             return Err("[ALREADYEXISTS] Mailbox already exists");
@@ -870,15 +848,15 @@ impl ServerState {
         Ok(())
     }
 
-    /// Whether the mailbox can't be renamed or deleted: INBOX, or one of Gmail's
-    /// locations.
+    /// Returns `true` if the mailbox cannot be renamed or deleted (`INBOX` or a Gmail location).
     fn fixed(&self, i: usize) -> bool {
         let mb = &self.mailboxes[i];
         mb.name == "INBOX" || mb.is_location() && self.gmail
     }
 
-    /// RENAME: the mailbox and those under it, keeping their UIDVALIDITY, as Dovecot
-    /// does. On Gmail the label is renamed on its messages too.
+    /// Handles `RENAME`, renaming the mailbox and its descendants while keeping `UIDVALIDITY`.
+    ///
+    /// On Gmail, also renames the corresponding label on all stored messages.
     fn rename(&mut self, from: &str, to: &str) -> Result<(), &'static str> {
         let Some(i) = self.find(from) else {
             return Err("[NONEXISTENT] Mailbox doesn't exist");
@@ -917,9 +895,10 @@ impl ServerState {
         Ok(())
     }
 
-    /// DELETE: a mailbox with others under it is emptied and kept as a level
-    /// (`\Noselect`), refused if it is one already (RFC 3501 §6.3.4). On Gmail the label
-    /// comes off its messages.
+    /// Handles `DELETE`: converts a non-empty parent mailbox to `\Noselect`, or removes it if
+    /// it has no children (RFC 3501 §6.3.4).
+    ///
+    /// On Gmail, also removes the deleted label from all messages.
     fn delete(&mut self, name: &str) -> Result<(), &'static str> {
         let Some(i) = self.find(name) else {
             return Err("[NONEXISTENT] Mailbox doesn't exist");
@@ -961,7 +940,7 @@ impl ServerState {
     }
 }
 
-/// A running fake server. Dropping it stops accepting connections.
+/// A running fake IMAP server. Dropping it stops the accept loop.
 pub struct FakeImap {
     addr: SocketAddr,
     state: Arc<Mutex<ServerState>>,
@@ -975,17 +954,17 @@ impl Drop for FakeImap {
 }
 
 impl FakeImap {
-    /// Plaintext server on 127.0.0.1.
+    /// Starts a plaintext IMAP server on `127.0.0.1`.
     pub async fn start(state: ServerState) -> Self {
         Self::spawn(state, TlsMode::None, None).await
     }
 
-    /// TLS from the first byte.
+    /// Starts an implicit-TLS IMAP server.
     pub async fn start_tls(state: ServerState, cert: &TestCert) -> Self {
         Self::spawn(state, TlsMode::Implicit, Some(cert.clone())).await
     }
 
-    /// Plaintext with STARTTLS; LOGIN is refused until TLS is up.
+    /// Starts a plaintext IMAP server with `STARTTLS`; `LOGIN` is refused until TLS starts.
     pub async fn start_starttls(state: ServerState, cert: &TestCert) -> Self {
         Self::spawn(state, TlsMode::StartTls, Some(cert.clone())).await
     }
@@ -1042,7 +1021,7 @@ impl FakeImap {
         lock(&self.state)
     }
 
-    /// Commands the server received from the `start`-th on, without tags.
+    /// Returns logged commands starting from index `start`, without tags.
     pub fn commands_since(&self, start: usize) -> Vec<String> {
         self.state().log[start..]
             .iter()
@@ -1050,8 +1029,8 @@ impl FakeImap {
             .collect()
     }
 
-    /// Waits until `ready` holds for the server state, looking every few milliseconds.
-    /// Panics after 10 seconds.
+    /// Polls every 5 ms until `ready` returns `true` for the server state, panicking after
+    /// 10 seconds.
     pub async fn wait_until(&self, ready: impl Fn(&ServerState) -> bool) {
         let poll = async {
             while !ready(&self.state()) {
@@ -1072,15 +1051,15 @@ struct Session {
     tls: bool,
     mode: TlsMode,
     authenticated: bool,
-    /// The selected mailbox, by name: renaming or deleting another moves it in
-    /// `ServerState::mailboxes`.
+    /// Selected mailbox name (stored by name because renames or deletes shift
+    /// `ServerState::mailboxes` indices).
     selected: Option<String>,
-    /// Opened with SELECT rather than EXAMINE.
+    /// `true` when opened via `SELECT`, `false` via `EXAMINE`.
     writable: bool,
     condstore_enabled: bool,
-    /// Sent ID.
+    /// `true` after the connection has sent `ID`.
     identified: bool,
-    /// The selected mailbox as this connection was last told about it.
+    /// Snapshot of the selected mailbox last reported to this connection.
     view: Option<View>,
 }
 
@@ -1094,13 +1073,14 @@ impl Session {
     }
 }
 
-/// What a connection knows about its selected mailbox. Changes others make since are
-/// reported like a server does: new messages with the answer to any command, and expunges
-/// and flag changes too in IDLE and NOOP.
+/// Tracks a session's last-known view of its selected mailbox.
+///
+/// Concurrent changes are reported per IMAP rules: new arrivals on any command, and
+/// expunges or flag updates during `IDLE` and `NOOP`.
 #[derive(Debug, Clone, PartialEq)]
 struct View {
     uidvalidity: u32,
-    /// (UID, flags), in mailbox order.
+    /// `(uid, flags)` pairs in mailbox sequence order.
     messages: Vec<(u32, Vec<String>)>,
 }
 
@@ -1116,14 +1096,12 @@ impl View {
         }
     }
 
-    /// The newest message the connection was told of: UIDs only grow, as messages
-    /// arrive.
+    /// Returns the highest UID known to this session, or `0` if empty.
     fn last_uid(&self) -> u32 {
         self.messages.last().map_or(0, |(uid, _)| *uid)
     }
 
-    /// The untagged responses that bring this view up to `now`, which it then becomes:
-    /// EXPUNGEs, then EXISTS, then FETCH for changed flags.
+    /// Emits untagged `EXPUNGE`, `EXISTS`, and flag `FETCH` responses to advance `self` to `now`.
     fn catch_up(&mut self, now: View) -> String {
         let mut out = String::new();
         for i in (0..self.messages.len()).rev() {
@@ -1216,7 +1194,7 @@ async fn serve(
             )
         };
         let command = read_command(&mut io, refuse, qq_mail, non_sync_up_to);
-        // Timed out: closed as at EOF.
+        // Treat an idle read timeout as EOF and close the connection.
         let command = match idle_timeout {
             Some(t) => tokio::time::timeout(t, command).await.unwrap_or(Ok(None)),
             None => command.await,
@@ -1235,8 +1213,7 @@ async fn serve(
             Next::Close => return Ok(()),
             Next::StartTls => {
                 let cert = cert.as_ref().expect("STARTTLS needs a certificate");
-                // Dropping the BufReader discards anything the client pipelined in
-                // plaintext, as a careful server must.
+                // Dropping BufReader discards any pipelined plaintext commands before the TLS handshake.
                 let tls = cert.acceptor().accept(io.into_inner()).await?;
                 io = BufReader::new(Box::new(tls));
                 session.tls = true;
@@ -1393,7 +1370,7 @@ async fn handle(
             }
             next = Next::StartTls;
         }
-        // Allowed in any state (RFC 2971 §3.1).
+        // `ID` is allowed in any state (RFC 2971 §3.1).
         "ID" if lock(state).faults.id => {
             let st = lock(state);
             if let Some(text) = &st.faults.id_refusal {
@@ -1486,7 +1463,7 @@ async fn handle(
             }
             out += &format!("{tag} OK LIST completed\r\n");
         }
-        // Nothing can be open yet.
+        // Require `ID` before opening any mailbox when `require_id` is enabled.
         "EXAMINE" | "SELECT" if lock(state).faults.require_id && !session.identified => {
             out += &format!(
                 "{tag} NO {command} Unsafe Login. Please contact kefu@188.com for help\r\n"
@@ -1550,7 +1527,7 @@ async fn handle(
                     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
                     let label = st.mailboxes[i].label().filter(|_| st.gmail);
                     let uid = if let Some(label) = label {
-                        // Into All Mail, with the label.
+                        // Store in All Mail with the target label attached.
                         let all_mail = st.all_mail();
                         let uid = all_mail.append(raw, &flags);
                         all_mail.message_mut(uid).labels.push(label);
@@ -1638,7 +1615,7 @@ async fn handle(
                 charset = args.get(1).map(Tok::text);
                 i = 2;
             }
-            // `None` if one isn't a key.
+            // Any `None` element indicates an unrecognized search key.
             let keys: Option<Vec<SearchKey>> =
                 std::iter::from_fn(|| (i < args.len()).then(|| search_key(args, &mut i, st.gmail)))
                     .collect();
@@ -1651,7 +1628,7 @@ async fn handle(
             } else if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
                 match session.mailbox(&st) {
                     Some(mb) => {
-                        // What `*` stands for in a UID set, found once.
+                        // Resolve `*` once for all UID keys in this search.
                         let max_uid = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
                         let f = &st.faults;
                         let ignored = keys.iter().any(|k| {
@@ -1667,7 +1644,7 @@ async fn handle(
                                 })
                                 || f.qq_mail && k.has(|k| matches!(k, SearchKey::Text(_)))
                         });
-                        // What the search looks at: its UID keys' messages.
+                        // Count messages matching the UID filter keys for `message_limit`.
                         let scanned = mb
                             .messages
                             .iter()
@@ -1727,7 +1704,7 @@ async fn handle(
                     } else {
                         change(st, i, &command, args, &tag)
                     };
-                    // Its own changes are in the answer (or silent, as asked).
+                    // Reflect this command's changes in `session.view` so `new_messages` does not re-emit them.
                     session.view = Some(View::of(&st.mailboxes[i]));
                     if std::mem::take(&mut st.faults.drop_after_change)
                         || (command.ends_with("EXPUNGE")
@@ -1738,8 +1715,7 @@ async fn handle(
                 }
             }
         }
-        // By sequence number, as the client knows them (it may not have been told of
-        // every expunge yet); only UID.
+        // Sequence-number `FETCH` uses `session.view` (because expunges may not be flushed) and supports only `UID`.
         "FETCH" => match &session.view {
             Some(view)
                 if fetch_items(args)
@@ -1840,11 +1816,10 @@ async fn handle(
             let st = lock(state);
             match session.mailbox(&st) {
                 Some(_) if empty => out += &format!("{tag} OK FETCH completed\r\n"),
-                // Header literals may not be UTF-8, so FETCH output is bytes.
+                // Header literals may contain non-UTF-8 bytes, so build `FETCH` responses as raw bytes.
                 Some(mb) => {
                     let gmail = st.gmail;
-                    // Only what the connection has been told of: one that arrived since
-                    // is reported (EXISTS) with this answer, but not fetched (Gmail).
+                    // Restrict `FETCH` to UIDs already known to `session.view`; newer arrivals are announced via `EXISTS`.
                     let known = session.view.as_ref().map_or(0, View::last_uid);
                     fetched = Some(fetch(
                         mb,
@@ -1872,16 +1847,16 @@ async fn handle(
     Ok(next)
 }
 
-/// Whether the mailbox `name` is inside `parent`, at any depth, `delimiter` separating
-/// the levels.
+/// Returns `true` if `name` is a descendant of `parent` using `delimiter`.
 fn under(name: &str, parent: &str, delimiter: char) -> bool {
     name.strip_prefix(parent)
         .is_some_and(|rest| rest.starts_with(delimiter))
 }
 
-/// `* n EXISTS` if messages arrived in the selected mailbox since the connection was last
-/// told, as servers report new mail with the answer to any command. (Other changes wait
-/// for IDLE: a server can't announce expunges during FETCH, STORE or SEARCH.)
+/// Emits `* n EXISTS` if new messages arrived in the selected mailbox since the last update.
+///
+/// Expunges and flag updates wait for `IDLE` or `NOOP`, because IMAP forbids announcing
+/// expunges during `FETCH`, `STORE`, or `SEARCH`.
 fn new_messages(session: &mut Session, st: &ServerState) -> String {
     let (Some(mb), Some(view)) = (session.mailbox(st), &mut session.view) else {
         return String::new();
@@ -1899,7 +1874,7 @@ fn new_messages(session: &mut Session, st: &ServerState) -> String {
     format!("* {} EXISTS\r\n", view.messages.len())
 }
 
-/// Inserts `lines` before the last line of `out`, the tagged answer.
+/// Inserts `lines` immediately before the final tagged response line in `out`.
 fn insert_before_last_line(out: &mut Vec<u8>, lines: &[u8]) {
     if lines.is_empty() {
         return;
@@ -1912,13 +1887,11 @@ fn insert_before_last_line(out: &mut Vec<u8>, lines: &[u8]) {
     out.splice(at..at, lines.iter().copied());
 }
 
-/// What a connection whose selected mailbox was rebuilt (see [`rebuilt`]) is told before
-/// it is closed.
+/// Untagged `BYE` sent before closing a connection whose selected mailbox was rebuilt.
 const REBUILT: &str = "* BYE UIDVALIDITY changed\r\n";
 
-/// Whether the connection's selected mailbox was rebuilt since it was opened: its UIDs
-/// mean other messages now, so the connection is ended, as Dovecot does, whether it
-/// idles or sends a command. So is one whose mailbox was renamed or deleted.
+/// Returns `true` if the selected mailbox was rebuilt (`UIDVALIDITY` changed), renamed,
+/// or deleted since this session opened it.
 fn rebuilt(st: &ServerState, session: &Session) -> bool {
     match (&session.selected, &session.view) {
         (Some(_), Some(view)) => session
@@ -1928,9 +1901,10 @@ fn rebuilt(st: &ServerState, session: &Session) -> bool {
     }
 }
 
-/// IDLE until DONE: reports changes to the selected mailbox as they happen. A new
-/// UIDVALIDITY ends the connection with BYE, as Dovecot does; so does
-/// [`ServerState::drop_open_connections`] (without the BYE).
+/// Runs `IDLE` until `DONE`, streaming mailbox changes as they happen.
+///
+/// Closes the connection with `* BYE` on `UIDVALIDITY` changes, or silently when
+/// [`ServerState::drop_open_connections`] triggers.
 async fn idle(
     io: &mut BufReader<Box<dyn Stream>>,
     session: &mut Session,
@@ -1986,7 +1960,7 @@ async fn idle(
         if let Next::Close = next {
             return Ok(next);
         }
-        // `fill_buf` keeps what it read if the timer wins.
+        // `fill_buf` preserves buffered bytes if the sleep branch wins `select!`.
         tokio::select! {
             ready = io.fill_buf() => {
                 if ready?.is_empty() {
@@ -2008,7 +1982,7 @@ async fn idle(
     }
 }
 
-/// Reads and ignores whatever comes until the client closes the connection.
+/// Drains incoming bytes until the client closes the connection without sending replies.
 async fn silent(io: &mut BufReader<Box<dyn Stream>>) -> std::io::Result<Next> {
     loop {
         let read = io.fill_buf().await?.len();
@@ -2019,10 +1993,10 @@ async fn silent(io: &mut BufReader<Box<dyn Stream>>) -> std::io::Result<Next> {
     }
 }
 
-/// STORE, COPY, MOVE and EXPUNGE (all but the last by UID) on mailbox `selected`.
+/// Executes `STORE`, `COPY`, `MOVE`, and `EXPUNGE` on the non-Gmail mailbox at `selected`.
 fn change(st: &mut ServerState, selected: usize, command: &str, args: &[Tok], tag: &str) -> String {
     let set = args.first().map(Tok::text).unwrap_or_default();
-    // UID EXPUNGE counts only those it removes.
+    // `UID EXPUNGE` counts only `\Deleted` messages toward `message_limit`.
     let deleted_only = command == "UID EXPUNGE";
     let mut uids: Vec<u32> = {
         let mb = &st.mailboxes[selected];
@@ -2039,7 +2013,7 @@ fn change(st: &mut ServerState, selected: usize, command: &str, args: &[Tok], ta
         _ => message_limit(&st.faults, st.gmail, uids.iter().copied()),
     };
     if command == "UID COPY" {
-        // All or nothing.
+        // Reject the entire `UID COPY` if it exceeds `message_limit`.
         if !code.is_empty() {
             return format!("{tag} NO {code}Too many messages to copy\r\n");
         }
@@ -2094,7 +2068,7 @@ fn change(st: &mut ServerState, selected: usize, command: &str, args: &[Tok], ta
             }
             let code = copyuid_code(st, target, &pairs);
             if command == "UID MOVE" {
-                // RFC 6851: COPYUID comes untagged, before the expunges.
+                // RFC 6851: emit untagged `COPYUID` before the `EXPUNGE` lines.
                 if !code.is_empty() {
                     out += &format!("* OK {code}Moved\r\n");
                 }
@@ -2120,8 +2094,7 @@ fn change(st: &mut ServerState, selected: usize, command: &str, args: &[Tok], ta
     out
 }
 
-/// The item and values of `UID STORE <set> <item> <values>`: `+FLAGS.SILENT (\Seen)`,
-/// `-X-GM-LABELS (Work)`, `FLAGS (…)`. The item upper-cased.
+/// Parses `(item, values)` from `UID STORE <set> <item> <values>` with `item` uppercased.
 fn store_args(args: &[Tok]) -> (String, Vec<String>) {
     let item = args
         .get(1)
@@ -2136,8 +2109,7 @@ fn store_args(args: &[Tok]) -> (String, Vec<String>) {
     (item, values)
 }
 
-/// `[COPYUID …] ` for messages copied to `target` as these (old UID, new UID) pairs, as
-/// the faults allow; empty without one.
+/// Formats `[COPYUID <uidvalidity> <src> <dst>] ` for `pairs`, honoring `forged_copyuid` and `uidplus`.
 fn copyuid_code(st: &ServerState, target: usize, pairs: &[(u32, u32)]) -> String {
     let list = |uids: Vec<u32>| {
         uids.iter()
@@ -2159,7 +2131,7 @@ fn copyuid_code(st: &ServerState, target: usize, pairs: &[(u32, u32)]) -> String
     }
 }
 
-/// [`change`] on Gmail, where a label's mailbox shows messages that are in a location.
+/// Gmail counterpart of [`change`], translating mailbox operations into location and label updates.
 fn gmail_change(
     st: &mut ServerState,
     selected: usize,
@@ -2192,8 +2164,8 @@ fn gmail_change(
             let labels = item
                 .trim_start_matches(['+', '-'])
                 .starts_with("X-GM-LABELS");
-            // Auto-expunge: `\Deleted` in a label's mailbox takes the label off at once, or
-            // the whole message in Drafts.
+            // Auto-expunge: setting `\Deleted` in a label mailbox immediately removes the label,
+            // or expunges the message if the selected mailbox is Drafts.
             let deletes =
                 on && !labels && has(&values, "\\Deleted") && !st.mailboxes[selected].is_location();
             let drafts = st.mailboxes[selected].has_attribute("\\Drafts");
@@ -2252,7 +2224,7 @@ fn gmail_change(
             let all = st.all_mail_index();
             for &(_, msgid) in &chosen {
                 if st.mailboxes[target].is_location() {
-                    // Into All Mail from a label is archiving it: the label goes.
+                    // Moving from a label mailbox to All Mail archives the message by removing that label.
                     if Some(target) == all
                         && moving
                         && st.locate(msgid).map(|l| l.0) == all
@@ -2263,7 +2235,7 @@ fn gmail_change(
                     st.relocate(msgid, target);
                     continue;
                 }
-                // Into a label: out of Trash or Spam into All Mail first.
+                // Adding a label to a message in Trash or Spam moves it to All Mail first.
                 if let Some(all) = all
                     && st.locate(msgid).is_some_and(|(i, _)| i != all)
                 {
@@ -2300,7 +2272,7 @@ fn gmail_change(
                 format!("{tag} OK {code}COPY completed\r\n")
             }
         }
-        // Only a location has messages marked `\Deleted`: the rest were expunged at once.
+        // Only location mailboxes retain `\Deleted` messages; label mailboxes auto-expunge them.
         "UID EXPUNGE" => {
             let uids: Vec<u32> = chosen.iter().map(|&(uid, _)| uid).collect();
             st.mailboxes[selected].expunge_deleted(Some(&uids));
@@ -2313,7 +2285,7 @@ fn gmail_change(
             format!("{tag} OK EXPUNGE completed\r\n")
         }
     };
-    // What left the selected mailbox, from the end so each number holds.
+    // Emit `EXPUNGE` lines for messages that left `selected`, from highest sequence number down.
     let after = &st.mailboxes[selected].messages;
     let mut expunged = String::new();
     for (i, (uid, _)) in before.iter().enumerate().rev() {
@@ -2324,9 +2296,9 @@ fn gmail_change(
     out + &expunged + &answer
 }
 
-/// X-GM-LABELS of a message in `mb`: system labels as quoted strings, as Gmail sends
-/// them, with Starred for `\\Flagged`; not the label `mb` shows itself, which Gmail
-/// leaves out.
+/// Formats `X-GM-LABELS` for `msg` in `mb`.
+///
+/// Quotes system labels, maps `\Flagged` to `"\Starred"`, and omits `mb`'s own label.
 fn gmail_labels(mb: &FakeMailbox, msg: &FakeMessage) -> String {
     let own = mb.label();
     let mut labels: Vec<String> = msg
@@ -2347,8 +2319,7 @@ fn gmail_labels(mb: &FakeMailbox, msg: &FakeMessage) -> String {
     labels.join(" ")
 }
 
-/// Answers a UID FETCH about the messages up to UID `known`, the last one the
-/// connection was told of.
+/// Builds a `UID FETCH` response for messages up to `known` (the highest UID known to the session).
 fn fetch(
     mb: &FakeMailbox,
     known: u32,
@@ -2370,7 +2341,7 @@ fn fetch(
         _ => None,
     };
     let in_set = uid_set(&set, mb);
-    // What the FETCH gets to, CHANGEDSINCE or not.
+    // Collect candidate UIDs within `known` and `set` for `message_limit`.
     let fetched = mb
         .messages
         .iter()
@@ -2485,10 +2456,11 @@ fn fetch(
     out
 }
 
-/// Where a command on `uids` (ascending) stops with [`Faults::message_limit`] (not on
-/// Gmail), going from the highest down: the lowest UID it gets to, and the code saying so
-/// (`[MESSAGELIMIT <n> <LastUID>] `). `(0, "")` if it gets to all of them. Looks at no more
-/// than `n + 1` of them.
+/// Computes `(first_uid, response_code)` for [`Faults::message_limit`] on non-Gmail accounts.
+///
+/// Inspects at most `n + 1` UIDs from highest to lowest. If more than `n` exist, returns
+/// the `n`-th highest UID as `first_uid` and `[MESSAGELIMIT <n> <LastUID>] ` (or a fault
+/// variant). Returns `(0, "")` when all UIDs fit within the limit.
 fn message_limit(
     faults: &Faults,
     gmail: bool,
@@ -2512,8 +2484,7 @@ fn message_limit(
     (last, code)
 }
 
-/// What [`Faults::preview`] answers PREVIEW with: the first 200 characters of the first
-/// part, its whitespace collapsed.
+/// Generates the `PREVIEW` text for `raw`: the first 200 characters of part `1` with collapsed whitespace.
 fn preview(raw: &[u8]) -> String {
     let text = mime::section(raw, "1").unwrap_or_default();
     let words = String::from_utf8_lossy(&text)
@@ -2530,8 +2501,7 @@ fn fetch_response(seq: usize, items: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// Counts a FETCH for the drop and hang faults: `None` to drop the connection (once, at
-/// the `drop_on`-th), else whether to hang.
+/// Increments `count` and returns `None` to drop the connection once at `drop_on`, or `Some(hang)`.
 fn count_fetch(count: &mut usize, drop_on: &mut Option<usize>, hang: bool) -> Option<bool> {
     *count += 1;
     if *drop_on == Some(*count) {
@@ -2541,8 +2511,7 @@ fn count_fetch(count: &mut usize, drop_on: &mut Option<usize>, hang: bool) -> Op
     Some(hang)
 }
 
-/// `BODY.PEEK[]` → `""`, `BODY.PEEK[1.2]` → `"1.2"`, `BODY.PEEK[1.2.MIME]` →
-/// `"1.2.MIME"`; `None` for other items, including `BODY.PEEK[HEADER.FIELDS …]`.
+/// Extracts the section spec from `BODY.PEEK[<spec>]`, returning `None` for non-body or header items.
 fn body_section(item: &str) -> Option<&str> {
     const PREFIX: &str = "BODY.PEEK[";
     let spec = item
@@ -2556,7 +2525,7 @@ fn body_section(item: &str) -> Option<&str> {
         .then_some(spec)
 }
 
-/// The item list of `UID FETCH <set> (<items>) [modifiers]`.
+/// Extracts the requested item list from `UID FETCH <set> (<items>) [modifiers]`.
 fn fetch_items(args: &[Tok]) -> Vec<String> {
     match args.get(1) {
         Some(Tok::List(items)) => items.iter().map(Tok::text).collect(),
@@ -2565,7 +2534,7 @@ fn fetch_items(args: &[Tok]) -> Vec<String> {
     }
 }
 
-/// The `BODY.PEEK[HEADER.FIELDS (…)]` item, if the FETCH asks for headers.
+/// Returns the `BODY.PEEK[HEADER.FIELDS ...]` item if `items` requests message headers.
 fn header_item(items: &[String]) -> Option<&String> {
     items.iter().find(|i| {
         i.to_ascii_uppercase()
@@ -2573,13 +2542,13 @@ fn header_item(items: &[String]) -> Option<&String> {
     })
 }
 
-/// Applies [`Faults::garble`] and [`Faults::omit`] to a response about to be sent.
+/// Applies [`Faults::garble`] and [`Faults::omit`] to an outgoing response.
 fn garble(state: &mut ServerState, out: Vec<u8>) -> Vec<u8> {
     let out = replace_line(&mut state.faults.garble, out, b"* GARBLED (((\r\n");
     replace_line(&mut state.faults.omit, out, b"")
 }
 
-/// Replaces the first line containing `pattern` and clears `pattern` once it fired.
+/// Replaces the first line matching `pattern` with `with` and clears `pattern` after firing.
 fn replace_line(pattern: &mut Option<String>, out: Vec<u8>, with: &[u8]) -> Vec<u8> {
     let Some(p) = pattern.as_deref() else {
         return out;
@@ -2600,10 +2569,10 @@ fn replace_line(pattern: &mut Option<String>, out: Vec<u8>, with: &[u8]) -> Vec<
     result
 }
 
-/// Whether a UID is in an IMAP UID set like `1:3,7,9:*`, with `*` meaning the highest
-/// UID in the mailbox (so `5:*` matches it even when it is below 5). Made once per
-/// command and asked about every message: it finds the highest UID once, where finding
-/// it each time would make a FETCH on a large mailbox quadratic.
+/// Returns a closure testing whether a UID belongs to `set` (such as `1:3,7,9:*`).
+///
+/// Resolves `*` to the mailbox's highest UID once per command so large mailboxes do not
+/// scan all messages on every check.
 fn uid_set<'a>(set: &'a str, mb: &'a FakeMailbox) -> impl Fn(u32) -> bool + 'a {
     let max_uid = std::cell::OnceCell::new();
     move |uid| {
@@ -2613,7 +2582,7 @@ fn uid_set<'a>(set: &'a str, mb: &'a FakeMailbox) -> impl Fn(u32) -> bool + 'a {
     }
 }
 
-/// Whether the sequence set or UID set `set` has `n`; `star` is what `*` stands for.
+/// Returns `true` if `set` contains `n`, resolving `*` using `star`.
 fn set_contains(set: &str, n: u32, star: impl Fn() -> u32) -> bool {
     let bound = |s: &str| {
         if s == "*" {
@@ -2631,15 +2600,14 @@ fn set_contains(set: &str, n: u32, star: impl Fn() -> u32) -> bool {
     })
 }
 
-/// Where the header of `raw` ends, its last CRLF included; all of it without a blank line.
+/// Returns the byte offset immediately after the header's terminating CRLF (or `raw.len()` if none).
 fn header_end(raw: &[u8]) -> usize {
     raw.windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map_or(raw.len(), |p| p + 2)
 }
 
-/// The header lines (with continuations) whose names are in `fields`, plus the blank
-/// line that ends a header block.
+/// Extracts header lines (including folded continuations) matching `fields`, plus the trailing blank line.
 fn filter_headers(raw: &[u8], fields: &[String]) -> Vec<u8> {
     let end = header_end(raw);
     let mut out = Vec::new();

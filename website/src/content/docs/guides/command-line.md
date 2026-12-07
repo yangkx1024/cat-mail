@@ -9,9 +9,9 @@ sidebar:
 organize mail. It comes with the Flatpak (`flatpak run --command=catmail net.yangkx.catmail`) and as
 its own download for each system; see [Download](/download/).
 
-Run `catmail --help`, or `catmail <command> --help`, for every option. Messages are named by the id
-`catmail ls` shows. With more than one account, name the one you mean with `-a <address>` where a
-command asks for it.
+Run `catmail --help`, or `catmail <command> --help`, for every option. Messages are identified by the ID
+shown in `catmail ls`. If you have more than one account, pass `-a <address>` to choose one when
+a command asks for it.
 
 ## Accounts
 
@@ -27,12 +27,13 @@ With a password, `account add` asks for it, or reads it from the first line of s
 the servers accept the login. After you change the password at your provider,
 `catmail account password <account>` takes the new one.
 
-`--oauth google` or `--oauth microsoft` signs in in the browser. On a machine without one, open the
-address it prints on any device, then paste back the address the browser ends up on. When a sign-in
-expires, `catmail account reauth <account>` signs in again.
+`--oauth google` or `--oauth microsoft` opens your browser to sign in. If this machine has no browser
+(for example, a remote server), open the printed URL in a browser on another device, finish
+signing in, and paste the final redirect URL back into the terminal. When a sign-in expires,
+`catmail account reauth <account>` signs in again.
 
-`catmail identity add` adds another address to send as, and `catmail identity password <id>` gives
-it a new password or API key; `catmail identity --help` lists the rest.
+`catmail identity add` adds another address to send from, and `catmail identity password <id>` sets
+a new password or SMTP API key for it; `catmail identity --help` lists the rest.
 
 ## Sync and read
 
@@ -50,12 +51,12 @@ catmail search from:alex "quarterly report"
   until you press `Ctrl+C`.
 - `ls` without a folder lists the folders. In a list of messages, `*` marks unread, `!` flagged and
   `@` attachments. `--only` takes `unread`, `read`, `flagged` or `unflagged`, in `search` too.
-- `read` downloads the message if needed and shows its text. It doesn't mark it read: use
-  `catmail mark 42 --read`. `--save` saves the attachments into a folder.
-- `search` looks through subjects, addresses and the downloaded text of messages. Every word must
-  match; `from:`, `to:` and `subject:` search one field. Chinese, Japanese and Korean match as
-  substrings. `--server` also asks the servers about
-  messages whose text isn't downloaded.
+- `read` downloads the message if needed and shows its text. Reading a message does not mark it as
+  read; run `catmail mark 42 --read` to do so. `--save` saves attachments to a folder.
+- `search` searches subjects, addresses, and the downloaded text of messages. Every word must
+  match; `from:`, `to:`, and `subject:` search one field. Chinese, Japanese, and Korean text matches
+  partial words (substring matching). `--server` also asks the servers about messages whose text
+  has not been downloaded.
 
 ## Write and send
 
@@ -120,9 +121,9 @@ catmail restore FILE                     # replaces what this computer has; --re
 ```
 
 A backup has your accounts, rules, drafts, outbox and settings, mail only with `--full`, and passwords only with
-`--passwords` (restoring then asks for the passphrase; `--passphrase-stdin` pipes it); see
-[Back up and restore](/guides/backup/). After restoring on another computer, `catmail sync` says which
-accounts need `catmail account password` or `catmail account reauth`.
+`--passwords` (restoring then asks for the passphrase; `--passphrase-stdin` reads it from standard
+input); see [Back up and restore](/guides/backup/). After restoring on another computer,
+`catmail sync` says which accounts need `catmail account password` or `catmail account reauth`.
 
 ## Scripts
 
@@ -133,15 +134,16 @@ Add `--json` to any command for output a program can read. The exit status says 
 | `0` | Done |
 | `1` | Failed |
 | `2` | Wrong usage |
-| `3` | Not done yet, but kept: `catmail sync`, `ops flush` or `outbox flush` does it |
+| `3` | Queued locally; run `catmail sync`, `ops flush`, or `outbox flush` to finish |
 | `4` | A message may or may not have been delivered: see `catmail outbox` |
 
 ## While the app is open
 
-Only one catmail can use your mail at a time. While the app is running, even in the background, the
-command line can't open the same data and says so. Quit the app first, or let your scripts and agents
-use the app over [MCP](/guides/ai-agents/). To keep mail in sync on a machine without the app, run
-`catmail watch`, or `catmail serve` for MCP as well.
+Only one `catmail` process can access your mail data at a time. While the app is running (even in
+the background), the command line cannot open the same data folder and reports an error. Quit the
+app first, or let your scripts and AI agents connect to it over [MCP](/guides/ai-agents/). On a
+machine without the app, run `catmail watch` to keep mail synced, or `catmail serve` to sync and
+serve MCP.
 
 `--data-dir` and `--config-dir` (or `CATMAIL_DATA_DIR` and `CATMAIL_CONFIG_DIR`) point the command line
 at other folders; see [Where your data is](/guides/data-locations/).

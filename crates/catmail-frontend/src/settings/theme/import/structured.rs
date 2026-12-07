@@ -1,9 +1,9 @@
-//! The formats with a structure to parse: Alacritty's and WezTerm's TOML, iTerm2's
-//! property list, and JSON (Windows Terminal, GPUI Kit).
+//! Structured theme parsers: Alacritty and WezTerm TOML, iTerm2 XML property lists,
+//! Windows Terminal JSON, and GPUI Kit theme JSON.
 
 use super::*;
 
-/// Alacritty or WezTerm, which both write TOML.
+/// Parses Alacritty or WezTerm TOML schemes.
 pub(super) fn toml_scheme(contents: &str, stem: &str) -> Result<(TerminalPalette, ThemeFormat)> {
     let table: toml::Table = toml::from_str(contents).map_err(|e| ImportError::Syntax {
         format: "TOML",
@@ -56,8 +56,8 @@ pub(super) fn toml_scheme(contents: &str, stem: &str) -> Result<(TerminalPalette
     Ok((slots.finish(name)?, format))
 }
 
-/// `.itermcolors`: an XML property list of `<key>Ansi 4 Color</key><dict>…</dict>`
-/// entries, each with `Red Component` etc. as reals from 0 to 1.
+/// Parses an iTerm2 `.itermcolors` XML property list with floating-point RGB
+/// components.
 pub(super) fn iterm2(contents: &str, stem: &str) -> Result<TerminalPalette> {
     use quick_xml::Reader;
     use quick_xml::events::Event;
@@ -142,7 +142,7 @@ pub(super) fn iterm2(contents: &str, stem: &str) -> Result<TerminalPalette> {
     slots.finish(stem.to_owned())
 }
 
-/// A Windows Terminal scheme or settings file, or a GPUI Kit theme set.
+/// Parses a Windows Terminal scheme/settings file or a GPUI Kit theme JSON set.
 pub(super) fn json(contents: &str) -> Result<Vec<ImportedTheme>> {
     let value: Value =
         serde_json::from_str(&strip_json_comments(contents)).map_err(|e| ImportError::Syntax {
@@ -157,7 +157,7 @@ pub(super) fn json(contents: &str) -> Result<Vec<ImportedTheme>> {
         if set.themes.is_empty() {
             return Err(ImportError::Empty);
         }
-        // As GPUI Kit reads them: a color is a string, if it is set.
+        // Enforce GPUI Kit theme JSON expectations: non-null color values must be strings.
         let mut colors = set.themes.iter().flat_map(|theme| &theme.colors);
         if let Some((key, _)) = colors.find(|(_, v)| !(v.is_string() || v.is_null())) {
             return Err(ImportError::Syntax {
@@ -194,7 +194,7 @@ pub(super) fn json(contents: &str) -> Result<Vec<ImportedTheme>> {
 
 pub(super) fn windows_terminal(scheme: &Value) -> Result<TerminalPalette> {
     let get = |key: &str| scheme.get(key).and_then(Value::as_str);
-    // Windows Terminal says purple where others say magenta.
+    // Windows Terminal names ANSI slot 5 `purple` instead of `magenta`.
     const KEYS: [&str; 8] = [
         "black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
     ];
@@ -214,13 +214,15 @@ pub(super) fn windows_terminal(scheme: &Value) -> Result<TerminalPalette> {
     slots.finish(name)
 }
 
-/// Windows Terminal's settings file is JSON with comments and trailing commas.
+/// Strips comments and trailing commas from JSONC files such as Windows Terminal
+/// settings.
 pub(super) fn strip_json_comments(json: &str) -> String {
-    // Comments first: one may stand between a trailing comma and its `}`.
+    // Strip comments before trailing commas because a comment can sit between a comma
+    // and `}`.
     drop_trailing_commas(&drop_comments(json))
 }
 
-/// Drops `//` and `/* */` comments outside strings; a line comment keeps its newline.
+/// Removes `//` and `/* */` comments outside strings, preserving line-comment newlines.
 fn drop_comments(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     let mut chars = json.chars().peekable();
@@ -264,7 +266,7 @@ fn drop_comments(json: &str) -> String {
     out
 }
 
-/// Drops the commas outside strings with only whitespace before the closing `}` or `]`.
+/// Removes trailing commas before `}` or `]` outside strings.
 fn drop_trailing_commas(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     let mut chars = json.chars();

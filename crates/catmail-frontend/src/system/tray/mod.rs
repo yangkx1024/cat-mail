@@ -1,8 +1,8 @@
-//! The tray icon's model: its menu, and what it looks like for a count ([`Panel::look`]): a
-//! template nsh paints in the panel's color, on macOS the menu bar's with the count beside
-//! it, elsewhere with the count cut out of a badge on it ([`badged`]), as Windows' and
-//! most Linux panels show no text beside an icon. nsh shows it. See
-//! docs/architecture/background.md.
+//! Tray icon model, appearance, and context menu ([`Panel::look`]).
+//!
+//! - On macOS, uses the menu bar template SVG with the unread count rendered beside it as a title.
+//! - On Linux and Windows, embeds the unread count inside an SVG badge ([`badged`]) because
+//!   most trays ignore titles; see `docs/architecture/background.md`.
 
 pub mod badged;
 
@@ -10,43 +10,40 @@ use std::borrow::Cow;
 
 use crate::i18n::Text;
 
-/// The template the tray shows, which a badge goes on.
+/// Monochrome template SVG used for the tray icon and badge base.
 pub const MENU_BAR_ICON: &str = include_str!("../../../assets/app-icon/catmail-menu-bar.svg");
 
-/// What the tray is in.
+/// Host desktop environment surface displaying the tray item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
-    /// macOS's menu bar: text shows beside a status item's icon, and clicking it opens its
-    /// menu.
+    /// macOS menu bar: displays the unread count beside the icon and opens the menu on click.
     MenuBar,
-    /// Windows' notification area, Linux panels: an icon alone (only some Linux panels
-    /// show text beside it), which a click opens the app from.
+    /// Windows notification area or Linux panel: embeds the count on the icon and opens the app on click.
     Tray,
 }
 
-/// This system's.
+/// Tray surface type for the current operating system.
 pub const PANEL: Panel = if cfg!(target_os = "macos") {
     Panel::MenuBar
 } else {
     Panel::Tray
 };
 
-/// The tray for a count.
+/// Visual properties for the tray icon at a given unread count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
-    /// An SVG, a template.
+    /// Monochrome template SVG source.
     pub icon: Cow<'static, str>,
-    /// Beside the icon.
+    /// Text displayed beside the icon on macOS.
     pub title: Option<String>,
-    /// Shown when the pointer rests on the icon.
+    /// Tooltip text shown on pointer hover.
     pub tool_tip: Text,
 }
 
 impl Panel {
-    /// How the tray shows `unread` messages. In the menu bar the count is beside the icon;
-    /// in a tray it is on it, and the tool tip names the app, which an icon alone doesn't.
-    /// No title there: a Linux panel that shows one (GNOME's AppIndicator extension) would
-    /// show the count twice.
+    /// Builds the tray [`Look`] for `unread` messages.
+    /// Menu bar panels show the count beside the icon; tray panels embed it in the SVG and
+    /// omit `title` so Linux indicators (such as GNOME AppIndicator) do not render the count twice.
     pub fn look(self, app_name: &str, unread: u32) -> Look {
         let count = match unread {
             0 => Text::key("tray.no_unread"),
@@ -69,14 +66,13 @@ impl Panel {
         }
     }
 
-    /// Whether clicking the icon opens the main window, rather than the menu.
+    /// Returns `true` when clicking the icon opens the main window instead of the menu.
     pub fn click_opens(self) -> bool {
         self == Panel::Tray
     }
 }
 
-/// What the tray asks the app for. Clicking the icon is `Open` where that doesn't open
-/// the menu.
+/// Actions triggered from the tray menu (or by clicking the icon when [`Panel::click_opens`] is `true`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
@@ -96,7 +92,7 @@ impl Command {
     }
 }
 
-/// The menu, top to bottom; `None` is a separator.
+/// Tray menu items from top to bottom; `None` inserts a separator.
 pub const MENU: [Option<Command>; 5] = [
     Some(Command::Open),
     Some(Command::Compose),
@@ -105,7 +101,7 @@ pub const MENU: [Option<Command>; 5] = [
     Some(Command::Quit),
 ];
 
-/// The count as shown, beside the icon or on it.
+/// Formats the unread count badge string (`"1"`–`"99"`, or `"99+"` above 99), returning `None` for zero.
 pub fn badge(unread: u32) -> Option<String> {
     match unread {
         0 => None,

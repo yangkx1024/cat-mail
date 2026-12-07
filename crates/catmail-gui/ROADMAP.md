@@ -10,7 +10,7 @@ Win32 和 WebView2。它起初是
 **当前剩余未完成项**（完整上下文见下文各节）：
 - P4：正文的页内查找（需注入脚本实现）
 - P5：正文里直接拖入图片作为内嵌图
-- P10：内存、滚动帧率与冷启动时间基准；Windows 的打包
+- P10：性能基准（内存、滚动帧率与冷启动时间）；Windows 真机验证（托盘、通知、开机启动与安装/更新/卸载）
 
 **做法**
 
@@ -21,30 +21,19 @@ Win32 和 WebView2。它起初是
 ## P0 只读三栏
 
 - [x] 文件夹、邮件列表（虚拟列表、滚到底取下一页）、读信区
-- [x] 正文在 web view 里：CSP 断网，图片由读信区经自定义 scheme 应答，页面 JS 关闭（Windows 上靠 CSP，见下），
-      注入脚本回报高度和链接，`allow_navigation([])` 拒掉网页
+- [x] 正文在 WebView 中渲染：CSP 断网，图片通过自定义 scheme 应答，页面 JS 禁用（Windows 靠 CSP），注入脚本回报高度和链接，并禁用页面导航
 - [x] 暗色重新着色（`serve_images` 建页时同一遍里改色）
-- [x] 三栏可以横向拖动（侧栏 192–384 px，读信时列表 256–640 px）。⚠️ 宽度由应用自己记，用 nsh-base 单独的
-      `resize_handle`：它的 `h_resizable` 快速来回拖时会丢掉拖动结束，之后分隔线错位；每次拖动从开始时的宽度
-      算起，丢了结束也不会累积
+- [x] 三栏可以横向拖动（侧栏 192–384 px，读信时列表 256–640 px）。⚠️ 因 nsh 的 `h_resizable` 快速拖动时会丢失结束事件导致分隔线错位，改为自己记录宽度并配合 `resize_handle`
 
 ## P1 应用骨架
 
-- [x] 跑在 nsh 的 `run_app` 上（window model v2，#413）：根（`shell/app.rs`）不显示、一直活着，用 `open_window` 开
-      主窗口和写信窗口，一个引擎渲染所有窗口；窗口自己的状态用 `shell::local`，不用 `global`。引擎由应用持有
-      （`engine.rs`），退出时先存写信窗口，再 `shut_down` 并等它关好，最后 `quit()`。到 2026-11 是自建的
-      `gtk::Application` / `NSApplication` / Win32 消息循环，每个窗口一个 `AppView`。⚠️ 缺口：
-      - Linux 的 SIGTERM 是 nsh 直接关窗口，写信窗口来不及存；没有会话管理器问应用时，注销也一样
-      - 不能调整文字大小：`set_font_scale` 只在嵌入的 `AppView` 上（文字大小的设置因此去掉了）
-      - Windows 的 Ctrl+Q：nsh 只在应用菜单（菜单栏）的 Quit 项上接，又不让应用绑，用 `WH_GETMESSAGE` hook 补
-      - 碰工具包对象的变通都从全局拿（GTK 的 `gio::Application::default()`、AppKit 的 `NSApp`、Win32 自己的
-        message-only 窗口）：GApplication 的 action 和占用 app id、Wayland 的激活令牌（按标题找主窗口）
-      - 还没在真机上看过：macOS（菜单栏、Sparkle 的装更新并重启、注销时的询问、在输入框外按下时
-        输入框失焦、nsh 的通知）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 和它的点击、窗口的图标）、Linux 的画面
-- [x] 会话结束时先存写信窗口、关不了就拒绝注销（Windows、Linux）：nsh 做到了（longbridge/nsh#3669，Windows 的
-      #3682、Linux 的 #3746），外壳早已对所有平台设了 `QuitRequestOptions::system`，代码没改。Linux 上只在会话管理器
-      先问应用时（portal 的 Inhibit monitor、GNOME 的会话管理器，GTK 的 `query-end`）。⚠️ 还没在真的注销上确认过：
-      Windows、Linux 上各注销一次，看写信窗口先存好，有一个关不了时注销被拒绝
+- [x] 迁至 nsh `run_app`（#413，替代早期的平台自建循环与单窗口 `AppView`）：隐藏根常驻，用 `open_window` 打开主窗口和写信窗口；共用一个引擎，各窗口用 `shell::local` 隔离状态，退出时先保存写信窗口再关闭引擎。⚠️ 已知缺口与变通（详见 [gui.md](../../docs/architecture/gui.md#已知问题与上游)）：
+      - Linux 收到 SIGTERM 时 nsh 直接关窗，写信窗口来不及保存；无会话管理器询问时注销亦然
+      - 全局字号缩放不可用（`set_font_scale` 仅支持嵌入的 `AppView`，已移除该设置项）
+      - Windows 通过 `WH_GETMESSAGE` hook 补齐 Ctrl+Q（nsh 仅在菜单栏 Quit 项绑定且不开放应用自定义）
+      - 操作底层工具包对象时从全局句柄获取（如 GTK `gio::Application`、AppKit `NSApp`、Win32 message-only 窗口），用于 GApplication action 与 Wayland 激活等
+      - 部分平台原生行为待真机验证：macOS（菜单栏、Sparkle 安装并重启、注销询问、输入框失焦、nsh 通知）、Windows（Ctrl+Q / Ctrl+W、托盘、toast 及其点击、窗口图标）与 Linux 画面表现
+- [x] 会话注销前先保存写信窗口，无法关闭时阻止注销（已设 `QuitRequestOptions::system`，依赖 nsh 在 Windows/Linux 的注销支持）。⚠️ Windows、Linux 真实注销流程待实测
 - [x] 引擎异步打开（`open_async`）：先显示窗口，打不开时显示原因
 - [x] 单实例（`catmail_frontend::system::instance`）：再次启动时唤起已有窗口；Wayland 下用启动方的 activation token 获得焦点
 - [x] 日志写进数据目录（`logging::write_file`）
@@ -91,12 +80,7 @@ Win32 和 WebView2。它起初是
 - [x] 远程图片：先显示缓存里的；点击后逐批显示，换邮件即取消。不重新载入页面：页面早就请求了这些图片，
       读信区把请求留着，图片到了再应答
 - [x] 打开时先显示文字、内嵌图片后到，同样是留着的请求取到一张应答一张
-- [x] 图片由 WebKit 自己读：nsh 的 URL scheme handler（longbridge/nsh#1136，#1233）。页面里的 `cid:` 和远程
-      图片改写成 `catmail-image:` 的 URL，CSP 的 `img-src` 放行它；不再把 `data:` URL 写进脚本一次发一张。
-      ⚠️ Linux 上限流：WebKitGTK 按 8 KB 一块读 scheme 的应答，大图一起应答时下一封邮件要等（见 gui.md 的图片）；
-      同时在传的不超过 1 MiB，页面报一张到了再放行（`html::pacer`）。WebKitGTK 按大块读之后去掉
-      （WebKit bug 330624）；不放进 nsh，原因见 gui.md 的图片。macOS 不限流，还要用
-      图片多的邮件看一眼
+- [x] 图片经 nsh 自定义 URL scheme 加载（`catmail-image:`），不再向脚本注入 `data:` URL。⚠️ Linux 上因 WebKitGTK 按 8 KB 分块读取应答，用 `html::pacer` 将并发传输限制在 1 MiB 以内，防止切信卡顿（原因见 [gui.md](../../docs/architecture/gui.md#图片)）；macOS 不限流，待多图邮件实测
 - [x] 附件（系统保存对话框，写文件在另一个线程）、头部（"Details"）、在浏览器打开（`hand_off`）
 - [ ] 正文的查找：WebKit 没有自带的查找栏，nsh 也没给 `WebKitFindController`，要自己用注入脚本做。选中、复制、
       全选是 WebKit 自带的
@@ -145,53 +129,18 @@ Win32 和 WebView2。它起初是
 
 ## P9 常驻与系统集成（docs/architecture/background.md）
 
-- [x] 托盘：菜单 Open catmail、New message、Sync now、Quit。起初 Linux 是 ksni，图标用 resvg 画成带角标的应用图标；
-      迁到 `run_app` 后三个平台都换成 nsh 的托盘，见下面"托盘换成 nsh 的"
-- [x] **托盘换成 nsh 的**（`set_tray`，在应用的根里，#413 之后）：单色模板图，macOS 未读数写在旁边和 Dock 角标上，
-      Linux、Windows 挖空在图标的角标里（数字是自己的路径，不用系统字体）。系统亮暗变了由 nsh 重涂（longbridge/nsh#3685）；
-      Flatpak 里 nsh 用连接的唯一名注册，不占名字（longbridge/nsh#3681）
-- [x] 关窗后常驻，重开时回到上次的位置（`shell::left_at`）。Quit（Ctrl+Q、托盘、SIGHUP / SIGINT / SIGTERM）先关写信
-      窗口，第二个信号直接退出；日志记 `quitting reason=…`。⚠️ GTK 常驻时仍连着显示服务器
-- [x] 新邮件通知（Linux）：⚠️ nsh 的通知要经过视图的根，常驻时没有视图，改用 GLib 的 `GNotification`。点击走应用的 `open-mail` action，打开
-      对应账户的 Inbox，列表读到那封后选中它（`Reveal`）。为让 Flatpak Notification portal 和 GNOME Shell 的点击
-      能经 `org.freedesktop.Application.ActivateAction` 唤起应用，`shell/gtk.rs` 在 nsh 的 GTK 应用跑起来后主动
-      占用 app id（`DO_NOT_QUEUE`，单实例仍由 socket 负责，见 `background.md`）
-- [x] 系统唤醒后马上同步：⚠️ nsh 的 `wake_count()` 记在视图上，常驻时没有视图，所以自己听 logind 的
-      `PrepareForSleep(false)`（Linux，GIO 的 D-Bus，Flatpak 里要 `--system-talk-name=org.freedesktop.login1`）和
-      `NSWorkspaceDidWakeNotification`（macOS），调 `MailClient::resume()`（`wake.rs`）。听不到时靠引擎自己发现睡眠（`sleep.rs`，最多晚 30 秒）。⚠️ 还没在真机的
-      睡眠上确认过（看日志的 `the frontend says the computer woke`）
-- [x] 开机启动（macOS）：Settings › General 的 "Open at login" 是 `SMAppService.mainApp`（frontend 的 `system::autostart`），
-      只在 bundle 里、macOS 13 起显示。`--background` 和登录时的启动不开窗口（`shell/app.rs` 的 `launched`）；
-      登录时的启动按启动的 Apple Event 判断，⚠️ 还没在真的登录上确认过（看日志的 `launched opened=…`）
-- [x] 开机启动（Linux）：XDG autostart 文件，Flatpak 里经 Background portal 的 `RequestBackground`，都带
-      `--background`（frontend 的 `system::autostart::platform`）。Flatpak 里的状态是 portal 上次的答复。Flatpak 里对真
-      portal 的请求试过，写出、删掉都对。⚠️ 还没在真的登录上确认过；portal 配置里没有 Background 的桌面
-      （wlroots 系常见）按开关会报错
-- [x] macOS 常驻时切到 Accessory 激活策略：只留状态栏图标，Dock 图标和应用切换器里都没有，开窗时切回 Regular
-      （`toolkit::resident`、`toolkit::presented`）；`--background` 一开始就是 Accessory
-      （`AppOptions::activation_policy`）。⚠️ 有窗口（Regular）时在别的应用的全屏 Space 里点状态栏图标不出菜单，是
-      AppKit 的限制，见 background.md「两个状态」；要解决得把状态栏项拆成单独的 `LSUIElement` 辅助应用
-- [x] 退出时等引擎关闭有上限：最多等 2 秒（`shell::app::ENGINE_CLOSING`，平时关引擎不到 1 ms），到时间记
-      `the engine didn't close in time` 直接退出，引擎里一次卡住的写入不再让进程退不出去、会话结束时等不到它
-- [x] Linux 新邮件通知的正文转义（主题带 `&`、`<`）：GLib 的 freedesktop 后端不转义，portal 和
-      `org.gtk.Notifications` 不读标记，`new_mail/linux.rs` 照 GLib 的选路决定转不转义（#331，见
-      background.md「Linux」）。Flatpak（`xdg-desktop-portal-gtk` + `noctalia`）已真机实测，`new_mail/linux.rs` 的
-      `dbus-run-session` 测试覆盖了全部 5 条 GLib 选路（`body-markup`、无标记 freedesktop、`org.gtk.Notifications`、
-      portal、`GNOTIFICATION_BACKEND=freedesktop`）
-- [x] 常驻时回收内存：关掉最后一个窗口 2 秒后 `malloc_trim`。nsh 0.5.0+（longbridge/nsh#1051）与 web view 的
-      `incognito` 之后，关窗时 WebKit 渲染进程和网络进程都在约 50–60 ms 内退出。2026-11-22 实测（Flatpak release，
-      nsh 0.6.1，真实账户常驻关窗 + trim 后）：主进程 231 MB RSS / 216 MB PSS（anon 68 MB、file 148 MB），
-      WebKit 渲染进程和网络进程均已退出，合计约 216 MB PSS（旧版网络进程滞留时约 238 MB，见 background.md）
-- [x] 读信区和它的 web view 随主窗口一直存在，渲染进程开窗时就起好、换邮件不换（原来每封一个，约 100 MB PSS，
-      还要起一次 bwrap 沙箱）。⚠️ 没选中邮件时藏在列表下面，不用 `invisible`：一阵没画的 web view 再画时，WebKit
-      画好之前会先闪一帧黑。开窗后点开第一封，内容约 2 帧（约 33 ms）就出现，原来约 13 帧
-- [x] 比读信区宽的邮件，横向滚动条在读信区底部，不用纵向滚到底才看得见（#355）。⚠️ nsh 的滚动区只沿一个方向
-      滚（两个方向都滚要后端支持缩放，macOS、Linux 都不支持），所以页面藏起 body 自己的横向滚动条、回报横向
-      滚动，读信区自己画一条（`web::Sideways`）
-- [x] 常驻时网络进程随最后一个 web view 退出（longbridge/nsh#1051、nsh 0.6.1 + `incognito`）：Linux 上已用真实账户
-      （Flatpak release）确认关窗后 `WebKitNetworkProcess` 和 `WebKitWebProcess` 均退出（约 50–60 ms）；重开窗口时
-      重新拉起网络进程多花约 34 ms（WebKitGTK 2.54.1 / GTK 4.22.4 实测：冷启约 242 ms vs 网络进程常驻约 207 ms），
-      数字已更新到 background.md
+- [x] 托盘（Open catmail、New message、Sync now、Quit）：迁至 `run_app` 后三平台统一改用 nsh `set_tray`（替代早期的 `ksni` 与平台自建托盘），单色模板图显示未读角标，随系统亮暗重绘，Flatpak 下使用唯一总线名注册
+- [x] 关窗后常驻，重开时恢复上次位置（`shell::left_at`）；Quit 先保存并关闭写信窗口，再停引擎，二次信号直接退出。⚠️ GTK 常驻时仍保持与显示服务器的连接
+- [x] Linux 新邮件通知：⚠️ 因常驻时无视图，改用 GLib `GNotification`，点击走 `open-mail` action 打开对应 Inbox 并选中邮件（`shell/gtk.rs` 主动占用 app id 以支持 Flatpak/GNOME 唤起，详见 [background.md](../../docs/architecture/background.md#系统通知)）
+- [x] 系统唤醒后立即同步：⚠️ 因常驻时无视图无法使用 `wake_count()`，改为在平台层监听唤醒信号（Linux logind `PrepareForSleep`、macOS `NSWorkspaceDidWakeNotification`）调用 `MailClient::resume()`；监听不可用时由引擎兜底（最多晚 30 秒，详见 [background.md](../../docs/architecture/background.md#系统睡眠与唤醒)）。⚠️ 真机睡眠待验证
+- [x] 开机启动（macOS）：Settings › General 的“Open at login”调用 `SMAppService.mainApp`（仅 bundle 内显示），后台或登录启动带 `--background` 不开窗。⚠️ 真实登录流程待实测
+- [x] 开机启动（Linux）：桌面环境写 XDG autostart 文件，Flatpak 走 Background portal（详见 [background.md](../../docs/architecture/background.md#开机启动)）。⚠️ 真实登录流程待实测；无 Background portal 的桌面会报错
+- [x] macOS 常驻时切为 Accessory 激活策略：关窗后隐藏 Dock 与应用切换器图标，仅留状态栏，开窗切回 Regular。⚠️ 处于 Regular 状态且在其他应用全屏 Space 中点击状态栏不出菜单，属 AppKit 限制（见 [background.md](../../docs/architecture/background.md#两个状态)）
+- [x] 退出时引擎关闭超时上限为 2 秒（`shell::app::ENGINE_CLOSING`）：超时记录日志后直接退出，避免卡住的写入阻塞退出或注销
+- [x] Linux 通知正文转义（#331）：根据 GLib 实际选路决定是否转义 `&`、`<`（见 [background.md](../../docs/architecture/background.md#系统通知)），已在 Flatpak 真机实测并用 `dbus-run-session` 覆盖全部 5 条路径
+- [x] 常驻内存与 WebKit 进程回收：关窗 2 秒后触发 `malloc_trim`；启用 WebView `incognito`（nsh 0.6.1）后，WebKit 渲染进程与网络进程在关窗约 50–60 ms 内退出（实测常驻主进程约 216 MB PSS，重开窗口约 242 ms；详见 [background.md](../../docs/architecture/background.md#进程模型gui-进程常驻)）
+- [x] 读信区与 WebView 随主窗口复用：开窗即建渲染进程，换信不重建。⚠️ 未选邮件时置于列表下层而非隐藏，避免重绘时闪黑帧（首封内容约 2 帧出现）
+- [x] 超宽邮件横向滚动条固定在读信区底部（#355）。⚠️ 因 nsh 滚动区仅支持单向滚动，由网页隐藏原生横向滚动条并回传滚动位置，读信区自绘 `web::Sideways`
 - [x] 快捷键：Sync（Ctrl+Shift+N、F5）、Ctrl+F 聚焦搜索框、写信窗口的 Escape 关闭和 Ctrl+Shift+A 加附件
 - [x] 对话框开着时列表的键（E、X、L、Delete、Enter、Escape、F2 等）不作用于后面的邮件。⚠️ nsh 的键不按模态框
       分范围，应用自己数开着的对话框，有就解绑（`form::keys_without_dialog`）
@@ -202,63 +151,22 @@ Win32 和 WebView2。它起初是
 - [x] 测试：用 nsh-testing 无头驱动窗口（读信、写信、设置、文件夹），对着假 IMAP / SMTP 服务器（`src/tests/`）。
       一个 `Headless` 跑应用的根和它开的每个窗口（`shell/headless.rs`），开写信窗口、关窗、退出、常驻都走真实的
       外壳代码。web view 里的正文、画出来的样子不在其内（docs/architecture/testing.md）
-- [x] 在主 workspace 里：longbridge/nsh#966 在上游 main 修好（#1022），曾用 git 依赖钉在 main 的 commit 上。
-      nsh 0.6.0 起声音（GStreamer）、HTTP、WebSocket、SVG 都是可选的 feature，只打开 `webview` 和画图标的
-      `svg`，开发 shell 和 CI 不再装 GStreamer 的开发包
-- [x] 换回 crates.io：nsh 0.5.0 包含之前钉的所有修复，仓库已移出 `deny.toml` 的 `allow-git`
-- [x] cargo deny：许可证（target-lexicon、winx 的 LLVM-exception）在
-      `deny.toml` 里逐个放行；nsh-updater 换成 zip 9（longbridge/nsh#1164）后，zip 8 的四个 advisory 不再忽略
-- [x] GTK 4.22 上 `gtk_widget_measure` 警告刷屏：`NshView::size_allocate` 不 measure 就 allocate 子 widget，上游
-      longbridge/nsh#1048 已由 longbridge/nsh#1049 修好，nsh 0.5.0 已包含（已在 GTK 4.22.4 上确认无警告）
-- [ ] 内存、滚动帧率、冷启动时间的基准
-- [x] **Linux 的安装包**：图形界面打成 Flatpak（`packaging/linux/`），用 GNOME runtime 带上 GTK 4 和 WebKitGTK，
-      发布时随 CLI 一起发 `.flatpak` 包（docs/architecture/packaging.md）
-- [x] Flatpak 自动更新：不上 Flathub（它的 AI 政策），发布在自己的仓库 `https://catmail.yangkx.net/flatpak/`，签名、带增量（#406）
-- [x] Flatpak 的应用内更新提示：Flatpak portal 的 `UpdateMonitor`（frontend 的 `system::update`），侧栏底部的按钮
-      安装、重启到新版本，没有主窗口时发系统通知（#406 第 4 步；background.md「更新（Flatpak）」）
-- [x] macOS 后端（AppKit，正文在 WKWebView）：`shell/` 分成共用的部分和两个工具包（`gtk.rs`、`appkit.rs`），窗口、
-      退出流程、常驻、设置和主题两边共用。⚠️ AppKit 没有 GLib 那样的主循环 future 执行器，用 `async-task` 在主
-      dispatch queue 上跑。菜单栏、外观映射抄了 nsh `run_app` 的私有
-      实现（停主循环原来也抄了，现在退出都经过 AppKit 的 `terminate:`，用不着了，#366）。菜单栏有应用菜单（⌘Q 走退出流程）、Edit、Window（⌘W
-      走窗口的关闭询问），点 Dock 图标唤回主窗口；信号用 `ctrlc`。快捷键提示用 nsh 的 `key_label`
-- [x] macOS 状态栏图标：计数与 Linux 共用（`system/tray/mod.rs`），模板图，未读数写在图标旁和 Dock 角标上。起初是
-      frontend 自己的 `NSStatusItem`，现在是 nsh 的托盘，Dock 角标是 nsh 的 `set_badge`
-- [x] macOS 窗口外框（`chrome.rs`，nsh 的 `TitleBarStyle::Hidden` 和 `window_drag`）：主窗口一体式，红绿灯在侧栏
-      左上角、各栏顶部那一行里（52 pt，AppKit unified 工具栏给按钮的那一行高；主窗口通过 `controls_offset` 居中并
-      与侧栏 12 pt 左边距对齐，写信窗口由 nsh 居中；高度从 `title_bar()` 读，longbridge/nsh#1068 已修），这一行按下
-      拖动窗口。写信窗口保留标题栏，但是应用自己画的
-- [x] macOS 磁盘映像打包这个 `catmail-gui`（`packaging/macos/build-dmg.sh`）：菜单栏显示应用名、Dock 有图标。
-      `cargo run` 起的没有 bundle，仍显示可执行文件名
-- [x] macOS 新邮件通知：起初应用自己用 `UNUserNotificationCenter`、自己做 delegate，因为 nsh 的通知挂在视图上、
-      常驻时没有视图；`run_app` 下根一直在，换成了 nsh 的（#413），Sparkle 的提醒也是。只在 bundle 里有，
-      `cargo run` 起的没有。⚠️ 换过之后还没在 Mac 上看过（显示、点击、点击启动应用、更新的提醒）
-- [x] macOS：注销时不取消。nsh 的 `QuitRequestOptions::system` 把注销交给 `on_quit_request`，写信窗口存完、引擎关好
-      再 `quit()`；有写信窗口关不了时 `cancel_quit_request`，注销随之取消。⚠️ 还没在真的注销上确认过
-- [x] **Windows 外壳**：接上 nsh 的 Windows 后端（`nsh-platform-windows`：Win32、Direct2D、DirectWrite、正文在 WebView2），
-      外壳的第三个工具包 `shell/win32.rs`：自己的消息循环和隐藏窗口（主线程的任务、定时器、会话结束），nsh 的窗口
-      子类化（关闭询问、写信窗口最小尺寸），Ctrl+W / Ctrl+Q，Ctrl+C（debug 的控制台），注销时先存写信窗口，
-      系统唤醒（电源管理的回调）。⚠️ nsh 的 `AppView` 不让应用问关窗、定最小尺寸，也没有快捷键的入口，所以用子类化和
-      消息循环补上；nsh 关掉最后一个窗口时 `PostQuitMessage`，外壳的循环不理它。迁到 `run_app` 后（#413）这些都
-      没了，只剩 UI 线程上的 message-only 窗口和 Ctrl+Q 的 hook
-- [x] **Windows 托盘**（#109）：起初是 frontend 自己的 `Shell_NotifyIconW`，因为那时 nsh 的托盘挂在视图的窗口上、常驻时
-      没有视图；`run_app` 下根一直在，换成了 nsh 的（见上）
-- [x] **Windows 新邮件通知**：起初同 macOS 由应用自己发（WinRT 的 toast、自己的 COM 类）；`run_app` 下换成了 nsh 的
-      （#413）。toast 和窗口的图标是外壳在启动时画成的 `.ico`（`AppOptions::icon`）。⚠️ 还没在真机上看过
-- [x] **Windows 开机启动**：frontend 的 `system::autostart`，`HKCU\…\Run`，`--background`
-- [x] Windows 的正文（WebView2）：开 JS，页面自己的脚本靠 CSP 挡，因为 Chromium 关 JS 时注入脚本的回调都不调，
-      页面报不出高度；经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 关掉 Chromium 的遮挡判断，虚拟机里它误判窗口被
-      挡住、不出帧。两处都是 Chromium 本身的行为，由应用处理
-- [x] Windows 正文的图片：nsh 的 Windows 后端有了 `url_scheme`（longbridge/nsh#3748）。WebView2 带 authority 注册
-      scheme，图片的 URL 在三个平台上都换成 `catmail-image://app/<页号>/…`（scheme、主机、路径）。
-      ⚠️ 还没在真机上看过（内嵌、远程、换邮件时旧页面的请求）
-- [ ] 在真机上确认 Windows 的托盘（nsh 的：单击后主窗口能拿到前台、Explorer 重启、缩放、退出时图标拿掉、角标在 16 像素
-      下的样子）、toast（显示、点击、退出后点击启动）和开机启动
-- [x] Windows 打包（#422）：Velopack 的 `Setup.exe` 和自己签名的更新源（`packaging/windows/`，发布的
-      `windows-feed` job），x64 和 arm64；`build.rs` 把图标和版本信息编进 exe（开发构建只有版本信息，窗口的图标
-      照旧由外壳在启动时给）。⚠️ 还没在真机上装过
-- [x] Windows 的应用内更新（#422）：frontend 的 `system::update`（`windows.rs`、签名的更新源 `feed.rs`），提示和重启
-      同 Flatpak。⚠️ 卸载时照着 nsh 写的东西删：toast 的 `AppUserModelId\<id>` 和它 `CustomActivator` 指向的
-      `CLSID`，WebView2 的 `%LOCALAPPDATA%\<id>\WebView2`（上面那层 nsh 当作应用的数据留着）。nsh 只在 `run_app` 带着
-      `--nsh-unregister` 启动时删 toast 的注册（longbridge/nsh#3714），卸载钩子在 `main` 里、`run_app` 之前跑，再启动
-      一次应用又要过单实例和装下载好的更新，所以照旧自己删；类 id 从 `CustomActivator` 读，不照 nsh 的算法算。nsh 改了
-      键名或目录，这里就删不干净。⚠️ 还没在真机上装过、更新过、卸载过
+- [x] 依赖回归主 workspace 与 crates.io：nsh 0.5.0 / 0.6.0 已合入所需修复并拆出可选 feature，只启用 `webview` 与 `svg`（不再依赖 GStreamer），并移除了 `deny.toml` 中的 git 依赖例外
+- [x] `cargo deny` 清理：许可证逐个放行；nsh-updater 升级至 zip 9 后移除 zip 8 的四个安全公告忽略
+- [x] GTK 4.22 `gtk_widget_measure` 警告已随 nsh 0.5.0 修复（已在 GTK 4.22.4 确认无警告）
+- [ ] 性能基准：内存、滚动帧率与冷启动时间
+- [x] **Linux 打包与更新**：Flatpak（`packaging/linux/`）自建仓库发布与增量更新（不上 Flathub，详见 [packaging.md](../../docs/architecture/packaging.md)），应用内经 Flatpak portal `UpdateMonitor` 检查并提示更新（见 [background.md](../../docs/architecture/background.md#更新flatpak)）
+- [x] macOS 后端（AppKit + WKWebView，`shell/appkit.rs`）：与 GTK 共用窗口状态、退出、常驻、设置与主题。⚠️ AppKit 无原生异步执行器，用 `async-task` 在主 dispatch queue 调度 future；菜单栏提供应用菜单（⌘Q）、Edit 与 Window（⌘W），点击 Dock 图标唤回主窗口
+- [x] macOS 状态栏图标与 Dock 未读角标：共用计数逻辑，迁至 nsh 托盘与 `set_badge`
+- [x] macOS 窗口外框（`chrome.rs`）：主窗口一体式标题栏（红绿灯对齐 52 pt 工具栏并居中），写信窗口保留自绘标题栏
+- [x] macOS 磁盘映像打包（`packaging/macos/build-dmg.sh`）：bundle 内菜单栏与 Dock 图标正常（`cargo run` 启动无 bundle，仍显示可执行文件名）
+- [x] macOS 新邮件与更新通知：迁至 nsh `run_app` 统一通知（仅 bundle 内可用，含 Sparkle 更新提醒）。⚠️ 迁移后待 Mac 真机实测
+- [x] macOS 注销确认：通过 `QuitRequestOptions::system` 接入 `on_quit_request`，待写信窗口保存并关闭引擎后退出，无法关闭时取消注销。⚠️ 真实注销待实测
+- [x] **Windows 外壳**（`shell/win32.rs`：Win32 + WebView2）：已迁至 nsh `run_app`（#413），仅保留 UI 线程 message-only 窗口与补齐 Ctrl+Q 的 `WH_GETMESSAGE` hook
+- [x] **Windows 托盘与通知**：已随 `run_app` 统一改用 nsh 托盘与通知（#413），启动时生成 `.ico` 用于窗口与 toast 图标。⚠️ 真机表现待测
+- [x] **Windows 开机启动**：`catmail-frontend` 的 `system::autostart` 写入 `HKCU\…\Run`（带 `--background`）
+- [x] Windows 正文渲染（WebView2）：开启 JS 并靠 CSP 拦截页面脚本（否则 Chromium 禁用 JS 会导致注入脚本无法回报高度），同时关闭 Chromium 遮挡判断以免虚拟机不出帧
+- [x] Windows 正文图片：启用 nsh `url_scheme` 注册 `catmail-image://app/<页号>/…`。⚠️ 真机实测待验证（内嵌、远程与切信取消）
+- [ ] 在真机上确认 Windows 的托盘（点击置前、Explorer 重启、缩放、退出清理与 16 px 角标）、toast（显示、点击与冷启动）及开机启动
+- [x] Windows 打包（#422）：使用 Velopack 打出 x64 / arm64 的 `Setup.exe` 与自签名更新源（`packaging/windows/`），`build.rs` 内嵌版本与图标资源。⚠️ 真机安装待测
+- [x] Windows 应用内更新（#422）：由 `catmail-frontend` 实现自签名更新源检查、提示与重启（见 [background.md](../../docs/architecture/background.md#更新windows)）。⚠️ 因卸载钩子在 `run_app` 之前执行，卸载时需对照 nsh 路径自行清理 toast 注册表（读取 `CustomActivator`）与 WebView2 缓存目录（若 nsh 改名则会残留）。⚠️ 真机安装、更新与卸载待测

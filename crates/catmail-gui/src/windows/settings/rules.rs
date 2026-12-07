@@ -1,8 +1,7 @@
-//! Settings › Rules: the drafts AI agents proposed, waiting for a review; each account's
-//! rules in the order they run, turned on and off, edited, moved and deleted; and the
-//! senders blocked in every account. The rules are the window's (`crate::windows::rules`), read
-//! again as the engine says they changed; their wording is `catmail_frontend::mailbox::rules`'; a
-//! rule opens in `crate::windows::rules::dialog`.
+//! Settings › Rules section: agent rule drafts, active sorting rules, and blocked senders.
+//!
+//! Reads cached lists from `crate::windows::rules`, formats text with
+//! `catmail_frontend::mailbox::rules`, and opens rules in `crate::windows::rules::dialog`.
 
 use std::rc::Rc;
 
@@ -32,7 +31,7 @@ pub fn rules(w: Window) -> impl IntoElement {
     let listed = w.local::<Rules>();
     let drafts = move || -> Vec<Rule> { listed.with(|r| rules::drafts(&r.0).cloned().collect()) };
     let any_drafts = move || listed.with(|r| rules::waiting(&r.0) > 0);
-    // The accounts that have rules, in the sidebar's order.
+    // Accounts that have active rules, ordered to match the sidebar.
     let accounts = move || -> Vec<AccountId> {
         let have = |id| listed.with(|r| rules::active(&r.0).any(|r| r.account_id == id));
         w.local::<Accounts>().with(|a| {
@@ -69,7 +68,7 @@ pub fn rules(w: Window) -> impl IntoElement {
         .child(part(i18n::key("settings.rules.blocked")).child(blocked(w)))
 }
 
-/// A row's two lines: what it is, over what is said of it.
+/// Renders a two-line row with a primary title above secondary help text.
 fn lines(title: String, line: impl Label) -> View {
     view()
         .flex_1()
@@ -84,7 +83,7 @@ fn lines(title: String, line: impl Label) -> View {
         .child(help(line))
 }
 
-/// A draft, by what it would take and do: its name is its agent's.
+/// Renders an agent-proposed draft rule row with a review button.
 fn draft_row(w: Window, draft: &Rule) -> AnyElement {
     let id = draft.id;
     let conditions = i18n::text_now(&rules::criteria_line(&draft.spec.criteria));
@@ -108,7 +107,7 @@ fn draft_row(w: Window, draft: &Rule) -> AnyElement {
         .into_element()
 }
 
-/// An account's rules under its address, in the order they run.
+/// Renders all active rules for `account` in execution order.
 fn account_rules(w: Window, account: AccountId) -> impl IntoElement {
     let listed = w.local::<Rules>();
     let own = move || -> Vec<Rule> {
@@ -129,7 +128,7 @@ fn rule_row(w: Window, rule: &Rule) -> AnyElement {
     let id = rule.id;
     let enabled = rule.enabled;
     let title = i18n::text_now(&rules::title(rule));
-    // The row's closures share the rule.
+    // Share the rule across the row's action closures.
     let rule = Rc::new(rule.clone());
     let of = |f: fn(Window, &Rule)| {
         let rule = rule.clone();
@@ -188,7 +187,7 @@ fn rule_row(w: Window, rule: &Rule) -> AnyElement {
         .into_element()
 }
 
-/// A rule's menu: its place among its account's, and deleting it.
+/// Opens the rule context menu to reorder or delete `rule`.
 fn more(w: Window, rule: &Rule) {
     let id = rule.id;
     let order = |up| {
@@ -218,13 +217,12 @@ fn more(w: Window, rule: &Rule) {
             });
         }),
     ];
-    // Under the window, not the row: read again while its menu is open (the rule was
-    // changed meanwhile), the row is made anew.
+    // Anchor the popup menu to the window rather than the row so background rule reloads
+    // do not rebuild and dismiss it.
     w.open_menu(items);
 }
 
-/// The senders blocked, and the field that blocks another: an address, or `@` and a
-/// domain.
+/// Renders the blocked senders list and an input to block an address or `@domain`.
 fn blocked(w: Window) -> impl IntoElement {
     let listed = move || w.local::<Blocked>().with(|b| b.0.clone());
     let typed = signal(String::new());

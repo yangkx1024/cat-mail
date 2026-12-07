@@ -1,9 +1,10 @@
-//! Logged-in IMAP (and SMTP) connections for an account, and the rules for using an IMAP
-//! one again, pooled or not ([`with_session`], [`on_session`], [`with_session_redone`]):
-//! on-demand requests (bodies, attachments, saving to Sent, replays, the sync of an
-//! opened folder) take one from the account's [`Pool`](crate::engine::pool::Pool), so that
-//! opening messages one after another doesn't log in each time; sync of every folder and
-//! background sync keep connections of their own, which follow the same rules.
+//! Manages logged-in IMAP and SMTP connections and IMAP session reuse
+//! ([`with_session`], [`on_session`], [`with_session_redone`]).
+//!
+//! On-demand requests (bodies, attachments, saving to Sent, op replay, and opening a
+//! folder) borrow a connection from the account's [`Pool`](crate::engine::pool::Pool) so
+//! opening messages sequentially does not re-authenticate each time. Full sync and
+//! background sync maintain dedicated connections that follow the same reuse rules.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,16 +23,17 @@ use crate::engine::oauth::tokens::{OAuthLogin, access_token};
 use crate::task::blocking;
 use crate::{Error, Result};
 
-/// Per network read or write, not per command.
+/// Timeout per network read or write (not per IMAP/SMTP command).
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Opens a new connection to the account's IMAP server and logs in. What the server
-/// tells of itself is recorded if it changed: servers change their APPENDLIMIT, and
-/// whether it is Gmail's is known from the first login, not only once synced (identities
-/// guess by it whether the server saves what they send to Sent), and whether it searches
-/// text, so that searches on the server needn't log in to find out. Failing to only
-/// leaves what was recorded before, which sending checks anyway, and a search finds out
-/// again.
+/// Opens an IMAP connection to the account's server and logs in.
+///
+/// Updates stored server capabilities if they changed: `APPENDLIMIT` (which servers can
+/// change over time), whether the server is Gmail (used early by identities to decide
+/// whether the server auto-saves to Sent), and whether it supports text search (so
+/// searches skip connecting if unsupported). If persisting capabilities fails, the
+/// previous values stay in place because sending checks limits anyway and searches
+/// re-detect text search support.
 pub(crate) async fn connect(engine: &Arc<Engine>, account_id: AccountId) -> Result<Session> {
     let (account, mut credentials, recorded, mut bearer) =
         account_credentials(engine, account_id).await?;
@@ -61,20 +63,20 @@ pub(crate) async fn connect(engine: &Arc<Engine>, account_id: AccountId) -> Resu
     Ok(session)
 }
 
-/// What the IMAP server tells of itself, as recorded on connecting (see [`connect`]).
+/// Server capabilities announced on connect and stored for the account (see [`connect`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Announced {
-    /// The largest message it takes in APPEND. `APPENDLIMIT=0` is no APPEND at all
-    /// (RFC 7889): no size, nor anything for attachments to fit, since no copy of any
-    /// size is kept.
+    /// Largest message accepted by `APPEND`. `APPENDLIMIT=0` means `APPEND` is disabled
+    /// (RFC 7889), so neither size limit nor attachment room applies because no copy is
+    /// stored.
     pub append_limit: Option<u64>,
-    /// It is Gmail's (X-GM-EXT-1): [`Account::gmail_server`].
+    /// True if the server advertises `X-GM-EXT-1` ([`Account::gmail_server`]).
     pub gmail: bool,
-    /// Its greeting doesn't say it can't search text (see `Session::text_search`).
+    /// True if the server greeting does not forbid text search (see `Session::text_search`).
     pub searches_text: bool,
 }
 
-/// As for a server not connected to yet.
+/// Default capabilities assumed before the first connection.
 impl Default for Announced {
     fn default() -> Self {
         Self {
@@ -94,7 +96,8 @@ impl Announced {
         }
     }
 
-    /// Returns whether the [`Account`] changed: whether it is Gmail's.
+    /// Saves the announced capabilities and returns whether [`Account::gmail_server`]
+    /// changed.
     pub fn record(self, db: &Db<'_>, account: AccountId) -> catmail_store::Result<bool> {
         let accounts = db.accounts();
         accounts.set_append_limit(account, self.append_limit)?;
@@ -103,22 +106,22 @@ impl Announced {
     }
 }
 
-/// Where the access token in an account's credentials came from, when it signs in with
-/// OAuth.
+/// OAuth token source metadata accompanying bearer credentials.
 #[derive(Clone)]
 pub(crate) struct Bearer {
     login: OAuthLogin,
-    /// Just refreshed: a server turning it down isn't turning down an old token.
+    /// True if this token was just refreshed, so a server rejection is not caused by an
+    /// expired cached token.
     fresh: bool,
 }
 
-/// A login with `credentials` failed with `e`. If a server turned down an access token
-/// that wasn't just refreshed ([`Error::SignInRejected`]), refreshes it into
-/// `credentials` to try once more: tokens run out, and are taken back, before the time
-/// they were given for. Otherwise `e`.
+/// Handles a failed login `e` when using OAuth `credentials`. If the server rejected a
+/// non-fresh access token ([`Error::SignInRejected`]), refreshes the token into
+/// `credentials` so the caller can retry once, because providers can revoke or expire
+/// tokens early. Otherwise returns `e`.
 ///
-/// Not a function taking the login to retry: a closure borrowing the server can't be
-/// proven `Send` (see [`with_session`]).
+/// Takes mutable references instead of a login closure because a closure borrowing
+/// server config cannot be proven `Send` across `.await` (see [`with_session`]).
 async fn another_token(
     engine: &Arc<Engine>,
     credentials: &mut Credentials,
@@ -143,8 +146,8 @@ async fn another_token(
     Ok(())
 }
 
-/// A login refused with `credentials`: for an access token,
-/// [`SignInRejected`](Error::SignInRejected), which doesn't blame a password.
+/// Maps authentication failure on bearer credentials to [`Error::SignInRejected`] so
+/// UI prompts do not blame a password.
 fn refused(credentials: &Credentials, e: Error) -> Error {
     match (e, &credentials.secret) {
         (Error::AuthFailed(text), Secret::Bearer(_)) => Error::SignInRejected(text),
@@ -152,7 +155,8 @@ fn refused(credentials: &Credentials, e: Error) -> Error {
     }
 }
 
-/// Writes a size limit with `record`, which only logs failing to: see [`connect`].
+/// Persists a server size limit with `record`, logging and ignoring database errors (see
+/// [`connect`]).
 async fn record_limit(
     engine: &Arc<Engine>,
     record: impl FnOnce(&Db<'_>) -> catmail_store::Result<()> + Send + 'static,
@@ -162,7 +166,7 @@ async fn record_limit(
     }
 }
 
-/// The draft as it is now, and who it is from; `None` if it is gone.
+/// Loads the current state of `draft` and its sender address, or `None` if deleted.
 pub(crate) fn draft_sender(
     db: &Db<'_>,
     draft: DraftId,
@@ -171,20 +175,19 @@ pub(crate) fn draft_sender(
         return Ok(None);
     };
     let d = &snapshot.draft;
-    // The composite key keeps the identity the draft's account's.
+    // The composite foreign key guarantees the identity belongs to the draft's account.
     let identity = db.identities().get(d.identity)?;
     Ok(identity.map(|identity| (snapshot, identity.address())))
 }
 
-/// Identities of an account that send over the same SMTP login: the same server,
-/// username and password, as aliases set up at one provider are.
+/// Group of account identities that share the same SMTP server, username, and secret,
+/// such as aliases hosted at one provider.
 pub(crate) struct SmtpLogin {
-    /// With what was recorded of the server's announcements for each.
+    /// Each identity paired with its previously recorded SMTP capabilities.
     identities: Vec<(SendAs, Option<SmtpAnnounced>)>,
     server: ServerConfig,
     credentials: Credentials,
-    /// Where the token in `credentials` came from, for the account's own login when it
-    /// signs in with OAuth.
+    /// Token source for OAuth accounts using the account's own login.
     bearer: Option<Bearer>,
 }
 
@@ -193,8 +196,8 @@ impl SmtpLogin {
         self.identities.iter().map(|(identity, _)| identity)
     }
 
-    /// Opens a new connection and logs in. What the server announces (SIZE, 8BITMIME) is
-    /// recorded for every identity sending over it, as [`connect`] does the APPENDLIMIT.
+    /// Opens an SMTP connection and logs in, persisting any changed capabilities (`SIZE`,
+    /// `8BITMIME`) for every identity sharing this login (mirroring [`connect`]).
     pub async fn connect(&mut self, engine: &Arc<Engine>) -> Result<smtp::Session> {
         let session = match smtp_login(engine, &self.server, &self.credentials).await {
             Ok(session) => session,
@@ -225,7 +228,7 @@ impl SmtpLogin {
     }
 }
 
-/// What the SMTP server announced that sending depends on.
+/// Extracts SMTP capabilities relevant to sending from `session`.
 pub(crate) fn announced(session: &smtp::Session) -> SmtpAnnounced {
     SmtpAnnounced {
         max_size: session.max_size(),
@@ -239,12 +242,11 @@ pub(crate) struct SendAs {
     pub email: String,
 }
 
-/// The logins that send as the account's `identities`, each identity in exactly one, in
-/// the order of the first identity of each. One that is gone, or whose password can't be
-/// read, comes back with why.
+/// Groups `identities` by SMTP login in the order each login first appears. Missing
+/// identities or unreadable passwords are returned as per-identity errors.
 ///
-/// Identities with the same server and username but different passwords stay apart: one
-/// of the passwords is out of date, and logging in with it mustn't hold back the other.
+/// Identities that share a server and username but have different passwords stay separate
+/// so one stale password does not block another identity from sending.
 pub(crate) async fn smtp_logins(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -259,12 +261,12 @@ pub(crate) async fn smtp_logins(
         })
         .await?;
     let mut logins: Vec<std::result::Result<SmtpLogin, _>> = Vec::new();
-    // Each keyring entry read once, and the account's login got once: it serves every
-    // identity without a password of its own.
+    // Cache keyring lookups and load the account's login at most once for all aliases
+    // that share it.
     let mut passwords: HashMap<String, SecretString> = HashMap::new();
     let mut account_login: Option<(Secret, Option<Bearer>)> = None;
     for (identity, sending) in found {
-        // One gone has no address, nor needs one: nothing is recorded about sending as it.
+        // Missing identities have no address and need none because nothing is recorded for them.
         let email = sending.as_ref().map(|s| s.identity.email.clone());
         let send_as = SendAs {
             id: identity,
@@ -334,9 +336,8 @@ pub(crate) async fn smtp_login(
     }
 }
 
-/// How the account logs in: its credentials, and for an account that signs in with
-/// OAuth where its access token came from. Also the APPENDLIMIT the server announced
-/// when last connected to.
+/// Loads the account row, login credentials (plus OAuth token source if applicable),
+/// and the server capabilities recorded on the last connection.
 async fn account_credentials(
     engine: &Arc<Engine>,
     account_id: AccountId,
@@ -382,8 +383,8 @@ async fn account_credentials(
     Ok((account, credentials, recorded, bearer))
 }
 
-/// The password in the keyring entry `secret_key`, for the account or identity with
-/// that address; [`Error::NoPassword`] if the entry is gone.
+/// Reads the password stored under `secret_key` for `email`, returning
+/// [`Error::NoPassword`] if missing.
 async fn password(engine: &Arc<Engine>, secret_key: String, email: &str) -> Result<SecretString> {
     let storage = engine.storage();
     blocking(move || storage.secret(&secret_key))
@@ -403,13 +404,13 @@ pub(crate) async fn login(
     }
 }
 
-/// Runs `op` on one of the account's idle connections, or a new one, and keeps the
-/// connection for next time unless it failed; see [`on_session`].
+/// Runs `op` using an idle pooled connection or a new one, returning healthy connections
+/// to the pool afterward; see [`on_session`].
 ///
-/// Pass an `async move` closure that owns what it captures (a clone of the engine, not a
-/// reference to it): with a borrowed capture held across an `.await`, the closure's
-/// future can't be proven `Send` (a compiler limitation with higher-ranked lifetimes),
-/// so neither can the caller's.
+/// Pass an `async move` closure that owns its captures (for example, a cloned `Arc<Engine>`
+/// instead of `&Engine`). Because `op` borrows `&mut Session` with a higher-ranked
+/// lifetime, holding another borrowed reference across `.await` prevents rustc from
+/// proving the returned future is `Send`.
 pub(crate) async fn with_session<T>(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -421,10 +422,9 @@ pub(crate) async fn with_session<T>(
     .await
 }
 
-/// As [`with_session`], for a change the server may have made before its answer was lost:
-/// `op` also runs once more if a new connection breaks while it runs, not only a reused
-/// one, and is told whether this is a try after the first, when it should look at what
-/// the server already did rather than do it again.
+/// Variant of [`with_session`] for operations that might succeed on the server before the
+/// response is lost. Also retries once if a fresh connection drops mid-operation, and
+/// passes `again = true` on retries so `op` inspects server state before repeating work.
 pub(crate) async fn with_session_redone<T>(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -450,9 +450,10 @@ async fn pooled<T>(
     result
 }
 
-/// Runs `op` on the connection in `slot`, or on a new one put there: also in place of one
-/// that isn't [`usable`](Engine::usable). If the one there turns out to be dead (disconnected, not merely
-/// unusable after a refusal), `op` runs once more on a fresh one.
+/// Runs `op` on the session in `slot` (replacing stale connections that fail
+/// [`Engine::usable`]) or connects a new one. If the existing session turns out to be
+/// disconnected (not merely returning a server refusal), retries `op` once on a fresh
+/// connection.
 pub(crate) async fn on_session<T>(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -465,8 +466,8 @@ pub(crate) async fn on_session<T>(
     .await
 }
 
-/// [`on_session`], and with `redo_new` once more on a fresh connection if the new one
-/// broke too; `op` is told whether it runs after a try that broke.
+/// Runs `op` as [`on_session`] does, and when `redo_new` is true, retries once more if a
+/// newly opened connection also disconnects. Passes `again` to `op` on any retry.
 async fn trying<T>(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -481,7 +482,7 @@ async fn trying<T>(
     let mut again = false;
     if let Some(session) = slot {
         match op(session, again).await {
-            // A fresh connection, not another idle one: those are likely dead too.
+            // Reconnect rather than taking another idle connection, which is likely dead too.
             Err(e) if e.is_disconnected() => {
                 tracing::info!(%account, error = %e, "reused connection was dead; reconnecting");
                 again = true;

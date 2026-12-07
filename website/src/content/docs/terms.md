@@ -17,11 +17,11 @@ There are no catmail accounts and no catmail mail servers. You are responsible f
 
 - the email accounts you connect, the messages you send, and backing up your local data;
 - keeping your device, system keyring, and any MCP tokens you create secure;
-- any actions performed by AI assistants you choose to connect to catmail's local MCP server.
+- any actions performed by AI agents (assistants) you choose to connect to catmail's local MCP server.
 
 ## Third-party services
 
-catmail connects directly from your device to the mail providers you add (such as Google, Microsoft, iCloud, QQ Mail, NetEase Mail, or your own IMAP/SMTP servers). An AI assistant you allow connects to catmail on your device, not the other way round. Your use of those services is governed by their own terms and policies, not by catmail. The [Privacy policy](/privacy/) lists everything catmail connects to.
+catmail connects directly from your device to the mail providers you add (such as Google, Microsoft, iCloud, QQ Mail, NetEase Mail, or your own IMAP/SMTP servers). An AI agent you allow connects to catmail on your device, not the other way around. Your use of those services is governed by their own terms and policies, not by catmail. The [Privacy policy](/privacy/) lists everything catmail connects to.
 
 ## Updates and this website
 

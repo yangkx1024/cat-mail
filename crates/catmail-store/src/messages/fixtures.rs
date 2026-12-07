@@ -1,4 +1,4 @@
-//! What the tests of the messages' rows start from.
+//! Test fixtures for message repository tests.
 
 use std::collections::HashMap;
 
@@ -19,7 +19,7 @@ pub(super) fn setup() -> (TestStore, AccountId, Folder) {
     (store, account, folder)
 }
 
-/// Gives the account an INBOX, its only folder.
+/// Creates an `INBOX` folder for `account`.
 pub(super) fn inbox(store: &Store, account: AccountId) -> Folder {
     let inbox = RemoteFolder {
         remote_name: "INBOX".into(),
@@ -98,8 +98,7 @@ pub(super) fn search(store: &Store, text: &str) -> Vec<Option<String>> {
         .collect()
 }
 
-/// The account's folders by name, after creating them with these roles (and
-/// UIDVALIDITY 1).
+/// Creates folders with the given roles and `UIDVALIDITY = 1`, returning a name-to-ID map.
 pub(super) fn folders(
     store: &Store,
     account: AccountId,
@@ -130,7 +129,7 @@ pub(super) fn folders(
     list.into_iter().map(|f| (f.name, f.id)).collect()
 }
 
-/// A message dated by its UID, with this Message-ID.
+/// Creates a message with `date = uid` and an optional `Message-ID`.
 pub(super) fn copy(uid: u32, message_id: Option<&str>) -> NewMessage {
     NewMessage {
         message_id: message_id.map(Into::into),
@@ -142,7 +141,7 @@ pub(super) fn user(name: &str) -> GmailLabel {
     GmailLabel::user(name, name)
 }
 
-/// A Gmail message dated by its UID, its X-GM-MSGID 100 more.
+/// Creates a Gmail message with `date = uid` and `gm_msgid = 100 + uid`.
 pub(super) fn labelled(uid: u32, flags: Flags, labels: Vec<GmailLabel>) -> NewMessage {
     let mut m = message(uid, Some(uid as i64), flags);
     m.state.labels = Some(labels);

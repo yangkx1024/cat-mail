@@ -12,24 +12,23 @@ use crate::folders::Folders;
 use crate::identities::Identities;
 use crate::{Error, Result};
 
-/// What a [`DraftSummary`] is read from, with the draft joined to its outbox entry `o`.
+/// Columns read for [`DraftSummary`], joining `drafts` (`d`) with `outbox` (`o`).
 const SUMMARY_COLUMNS: &str = "d.id, d.account_id, d.reply_to_message_id, d.in_reply_to,
     d.references_hdr, d.identity_id, d.subject, d.to_json, d.cc_json, d.bcc_json,
     d.body_text, d.body_html IS NOT NULL AS formatted, d.quote_head,
     d.quote_text, d.revision, d.updated_at,
     d.remote_revision IS d.revision AS on_server, d.upload_error, o.id AS outbox_id";
 
-/// What a [`Draft`] is read from: a summary's and the HTML.
+/// Columns read for [`Draft`]: summary columns plus full HTML content.
 const COLUMNS: &str = "d.id, d.account_id, d.reply_to_message_id, d.in_reply_to, d.references_hdr,
     d.identity_id, d.subject, d.to_json, d.cc_json, d.bcc_json, d.body_text, d.body_html,
     d.quote_head, d.quote_text, d.quote_html, d.revision,
     d.updated_at,
     d.remote_revision IS d.revision AS on_server, d.upload_error, o.id AS outbox_id";
 
-/// Drafts whose copy on the server is missing or out of date, and that may be uploaded:
-/// not being sent, and with no upload of theirs left to settle. With an [`UploadDue`]
-/// (`?2`, `?3`), not those whose revision the server refused until their backoff runs
-/// out.
+/// Drafts whose server copy is missing or stale and that are eligible for upload (not in
+/// `outbox` and without an unsettled `draft_uploads` row). When [`UploadDue`] (`?2`, `?3`)
+/// is provided, skips drafts whose failed revision is still in backoff.
 const STALE: &str = "SELECT d.id FROM drafts d
      WHERE d.account_id = ?1 AND d.remote_revision IS NOT d.revision
        AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = d.id)
@@ -37,71 +36,71 @@ const STALE: &str = "SELECT d.id FROM drafts d
        AND (?2 IS NULL OR d.upload_failed_revision IS NOT d.revision
             OR d.upload_retry_at <= ?2 OR d.upload_retry_at > ?2 + ?3)";
 
-/// Forgets why uploads of a draft failed, and their backoff (`upload_failures` and
-/// `upload_retry_at` count only with `upload_failed_revision`).
+/// Clears a draft's upload failure state (`upload_failures` and `upload_retry_at` only
+/// apply when `upload_failed_revision` matches).
 const UPLOAD_OK: &str = "upload_error = NULL, upload_failed_revision = NULL";
 
-/// Whether the draft `d` is a reply, which is sent from its account only. Its original
-/// may be gone, but not the Message-ID it answers, unless it had none.
+/// Matches reply drafts (`true` when replying to a message or `Message-ID`), which can
+/// only be sent from their original account.
 const REPLY: &str = "d.reply_to_message_id IS NOT NULL OR d.in_reply_to IS NOT NULL";
 
-/// Forgets a draft's copy on the server: its columns are set and cleared together.
+/// Clears all server-copy tracking columns on a draft together.
 const NO_COPY: &str = "remote_folder_id = NULL, remote_uidvalidity = NULL, remote_uid = NULL,
     remote_message_id = NULL, remote_revision = NULL";
 
-/// The SIZE of the SMTP server that sends a draft and the APPENDLIMIT of its account's
-/// IMAP server, as last announced.
+/// SMTP `SIZE` limit and IMAP `APPENDLIMIT` for a draft's identity and account.
 type SizeLimits = (Option<u64>, Option<u64>);
 
-/// When a refused draft's backoff counts as run out: by `now`, or if it would still
-/// run longer than `max_wait`, the longest any backoff is set for. Such a time was set
-/// before the clock went back, and would otherwise hold the draft until the clock caught
-/// up. The time is wall-clock as it has to outlast the process.
+/// Controls when a refused draft's backoff expires.
+///
+/// Expires at `now`, or immediately if `upload_retry_at` exceeds `now + max_wait` (the
+/// maximum backoff duration), which happens when the system clock jumps backward. Uses
+/// wall-clock timestamps because backoffs outlive the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadDue {
     pub now: i64,
     pub max_wait: i64,
 }
 
-/// What a reply draft keeps of the message it answers.
+/// Threading metadata preserved for a reply draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftReply {
     pub message: MessageId,
-    /// Message-IDs without angle brackets.
+    /// `Message-ID` headers without angle brackets.
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
 }
 
-/// A file being attached, already in the blob store.
+/// An attachment being added to a draft, with content already stored in the blob store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDraftAttachment {
     pub blob: BlobHash,
     pub filename: String,
     pub mime_type: String,
     pub size: u64,
-    /// An image of the draft's HTML ([`DraftAttachment::content_id`]).
+    /// `Content-ID` for an inline image in the draft's HTML ([`DraftAttachment::content_id`]).
     pub content_id: Option<String>,
 }
 
-/// An upload of a draft to the Drafts folder (see the `draft_uploads` schema).
+/// Pending upload of a draft to the Drafts folder (see the `draft_uploads` schema).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftUpload {
     pub id: i64,
     pub account: AccountId,
     pub folder: FolderId,
     pub remote_name: String,
-    /// Of the uploaded message, without brackets.
+    /// `Message-ID` of the uploaded message without angle brackets.
     pub message_id: String,
     pub revision: i64,
 }
 
-/// A draft as it is about to be sent, with what building the message needs.
+/// Draft snapshot prepared for building and sending a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSnapshot {
     pub draft: Draft,
-    /// Queue only if the draft still has this revision.
+    /// Expected revision; queueing fails if the draft changed since this snapshot.
     pub revision: i64,
-    /// The attachments' content, in `draft.attachments` order.
+    /// Attachment blob hashes in `draft.attachments` order.
     pub blobs: Vec<BlobHash>,
 }
 
@@ -114,8 +113,8 @@ impl<'c> Drafts<'c> {
         Self { conn }
     }
 
-    /// Sent as `identity`, the account's default with `None`. The account must own the
-    /// message replied to, and the identity.
+    /// Inserts a new draft sent as `identity` (or the account's default if `None`). Both
+    /// `identity` and any replied-to message must belong to `account`.
     pub fn insert(
         &self,
         account: AccountId,
@@ -184,8 +183,8 @@ impl<'c> Drafts<'c> {
         Ok(self.snapshot(id)?.map(|s| s.draft))
     }
 
-    /// The account's drafts that can be edited, most recently changed first, without
-    /// their HTML. Drafts being sent are in the outbox instead.
+    /// Lists editable drafts for `account`, most recently updated first, omitting full HTML
+    /// bodies. Drafts being sent live in the outbox instead.
     pub fn list(&self, account: AccountId) -> Result<Vec<DraftSummary>> {
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM drafts d LEFT JOIN outbox o ON o.draft_id = d.id
@@ -205,10 +204,9 @@ impl<'c> Drafts<'c> {
         Ok(drafts)
     }
 
-    /// How many drafts [`list`](Self::list) returns, without reading them.
-    /// The identities the draft may be sent as: every account's, or for a reply its own
-    /// account's only (see [`update`](Self::update)). By account, each one's default
-    /// first; none if there is no such draft.
+    /// Lists identities that may send draft `id`: all identities across accounts, or only the
+    /// draft's account for replies (see [`update`](Self::update)), grouped by account with
+    /// defaults first. Returns empty if `id` does not exist.
     pub fn senders(&self, id: DraftId) -> Result<Vec<Identity>> {
         let draft: Option<(i64, bool)> = self
             .conn
@@ -226,6 +224,7 @@ impl<'c> Drafts<'c> {
         }
     }
 
+    /// Counts editable drafts returned by [`list`](Self::list) without loading their rows.
     pub fn count(&self, account: AccountId) -> Result<usize> {
         let n: i64 = self
             .conn
@@ -259,10 +258,10 @@ impl<'c> Drafts<'c> {
         }))
     }
 
-    /// Replaces what the user wrote, and the identity it is sent as. Returns the account
-    /// the draft was in, `None` if there is no such draft. An identity of another account
-    /// moves the draft there (`move_to`), unless it is a reply; one
-    /// removed since leaves the draft from the identity it has.
+    /// Updates draft `id`'s content and sending identity, returning its previous account or
+    /// `None` if missing. Choosing an identity from another account moves non-reply drafts
+    /// there (`move_to`); if the identity was deleted in the meantime, keeps the draft's
+    /// current identity.
     pub fn update(
         &self,
         id: DraftId,
@@ -279,8 +278,8 @@ impl<'c> Drafts<'c> {
                 self.move_to(id, owner, identity)?;
                 Some(identity)
             }
-            // Removed since it was read: the draft is from the default now, which
-            // `Db::delete_identity` made it. Ids aren't reused.
+            // Identity was deleted concurrently (IDs are never reused), so `Db::delete_identity`
+            // already reassigned this draft to the account's default.
             None => None,
         };
         let quote = content.quote.as_ref();
@@ -312,10 +311,9 @@ impl<'c> Drafts<'c> {
         Ok(Some(account))
     }
 
-    /// Moves the draft to `account`, sent as its `identity`. What the old account's
-    /// Drafts folder has of it is deleted as if the draft were gone: its copy, and what
-    /// an upload of it still to settle made. The new account's gets a copy as of a draft
-    /// that never had one. A reply stays in the account of the message it answers.
+    /// Moves draft `id` to `account` and `identity`. Orphans the old server copy and any
+    /// unsettled upload so the next upload pass deletes them, resets copy and failure tracking
+    /// so the new account uploads a fresh copy, and rejects replies.
     fn move_to(&self, id: DraftId, account: AccountId, identity: IdentityId) -> Result<()> {
         let reply: bool = self.conn.query_row(
             &format!("SELECT {REPLY} FROM drafts d WHERE d.id = ?1"),
@@ -342,8 +340,8 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// Deletes the draft; its copy on the server is deleted by the next upload pass.
-    /// Returns false if there is no such draft.
+    /// Deletes editable draft `id`; the next upload pass deletes its server copy. Returns
+    /// `false` if `id` does not exist.
     pub fn delete(&self, id: DraftId) -> Result<bool> {
         if self.editable(id)?.is_none() {
             return Ok(false);
@@ -352,8 +350,8 @@ impl<'c> Drafts<'c> {
         Ok(true)
     }
 
-    /// Deletes the draft, editable or not, leaving its copy on the server to the next
-    /// upload pass to find and delete, like that of an upload of it still to settle.
+    /// Deletes draft `id` regardless of editability, scheduling its server copy (and any
+    /// unsettled uploads) for deletion on the next upload pass.
     pub(crate) fn remove(&self, id: DraftId) -> Result<()> {
         self.orphan_copy(id)?;
         self.conn
@@ -361,9 +359,9 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// Hands the draft's copy on the server, if it has one, to the next upload pass to
-    /// find by its Message-ID and delete, as an upload without a draft. Its UID can't be
-    /// used: the folder may have a new UIDVALIDITY that no sync has seen yet.
+    /// Queues the draft's server copy for `Message-ID` deletion on the next upload pass. Uses
+    /// `Message-ID` instead of UID because `Drafts` may have switched `UIDVALIDITY` before a
+    /// sync observed it.
     fn orphan_copy(&self, id: DraftId) -> Result<()> {
         self.conn
             .prepare_cached(
@@ -376,9 +374,8 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// Whether the account has uploads to settle, or drafts to upload and a Drafts
-    /// folder to upload them to. With `due`, only drafts [`stale`](Self::stale) takes
-    /// then.
+    /// Returns `true` if `account` has unsettled uploads, or stale drafts eligible under `due`
+    /// when `account` has a Drafts folder.
     pub fn need_upload(&self, account: AccountId, due: Option<UploadDue>) -> Result<bool> {
         let (unsettled, stale): (bool, bool) = self
             .conn
@@ -394,10 +391,9 @@ impl<'c> Drafts<'c> {
                     .is_some())
     }
 
-    /// Drafts to upload: their copy on the server is missing or out of date, they are
-    /// not being sent, and no upload of theirs is left to settle. With `due`, not those
-    /// the server refused as they are and whose backoff runs out later. Least recently
-    /// changed first.
+    /// Returns draft IDs for `account` that need uploading (missing or stale server copy, not
+    /// in outbox, no unsettled upload), ordered oldest update first. When `due` is `Some`,
+    /// skips failed revisions still in backoff.
     pub fn stale(&self, account: AccountId, due: Option<UploadDue>) -> Result<Vec<DraftId>> {
         let mut stmt = self
             .conn
@@ -406,7 +402,7 @@ impl<'c> Drafts<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The account's uploads still to settle, oldest first.
+    /// Lists unsettled uploads for `account`, oldest first.
     pub fn uploads(&self, account: AccountId) -> Result<Vec<DraftUpload>> {
         let mut stmt = self
             .conn
@@ -415,10 +411,9 @@ impl<'c> Drafts<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Records an upload of `revision` of the draft to `folder` (of its account, named
-    /// `remote_name` on the server) before the APPEND is sent. `None` if the draft is
-    /// gone, being sent or changed since, or moved to another account: the revision
-    /// read may be of after the move, by a pass of the account it left.
+    /// Records a pending upload for `revision` of `draft` before sending `APPEND`. Returns
+    /// `None` if `draft` was deleted, modified, queued in outbox, or moved to another account
+    /// (checked via `folder`'s account).
     pub fn begin_upload(
         &self,
         draft: DraftId,
@@ -450,12 +445,14 @@ impl<'c> Drafts<'c> {
             .optional()?)
     }
 
-    /// Settles an upload: the server has its message at `uids` under `uidvalidity`, which
-    /// it just reported (searched by its Message-ID; none if the APPEND didn't go
-    /// through). The newest becomes the draft's copy. Returns the others, as (folder,
-    /// UIDVALIDITY, UID), to delete; all of them if the draft is gone, or has a newer
-    /// copy already. The copy it replaces is among them if it is of that same generation,
-    /// else looked for by its Message-ID first ([`orphan_copy`](Self::orphan_copy)).
+    /// Settles an upload after `APPEND` using `uids` found under `uidvalidity` by
+    /// `Message-ID` (empty if `APPEND` did not succeed).
+    ///
+    /// Keeps the highest UID as the draft's server copy and returns all other UIDs (plus any
+    /// replaced copy in the same `UIDVALIDITY`) as `(folder, uidvalidity, uid)` for deletion.
+    /// If the replaced copy was from another generation, queues it for `Message-ID` cleanup
+    /// via [`orphan_copy`](Self::orphan_copy). If the draft was deleted or already has a newer
+    /// copy, returns all `uids` for deletion.
     pub(crate) fn uploaded(
         &self,
         upload: &DraftUpload,
@@ -468,7 +465,7 @@ impl<'c> Drafts<'c> {
             .map(|&uid| (upload.folder, uidvalidity, uid))
             .collect();
         delete.sort_unstable();
-        // The draft's copy now and its revision, if the draft is still there.
+        // Read the draft's current server copy and revision if the draft still exists.
         let current = match draft {
             Some(draft) => self
                 .conn
@@ -515,10 +512,9 @@ impl<'c> Drafts<'c> {
         Ok(delete)
     }
 
-    /// Forgets the copies in `folder` that aren't of generation `keep`: their UIDs are
-    /// meaningless once the folder is gone or has a new UIDVALIDITY, and the drafts are
-    /// uploaded again. In a new generation a copy is likely still there under another
-    /// UID: it becomes an upload to settle, which looks for it by its Message-ID.
+    /// Drops server-copy tracking in `folder` for generations other than `keep` (`None`
+    /// clears the folder), because old UIDs are invalid. When `keep` is `Some`, converts
+    /// existing copies into `draft_uploads` rows to locate them by `Message-ID` and re-bind.
     pub(crate) fn end_generation(&self, folder: FolderId, keep: Option<u32>) -> Result<()> {
         if keep.is_some() {
             self.conn.execute(
@@ -540,7 +536,7 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// The server refused the upload, which so stored nothing. See
+    /// Records a server refusal for `upload` and delegates backoff tracking to
     /// [`upload_failed`](Self::upload_failed).
     pub fn upload_refused(
         &self,
@@ -554,8 +550,8 @@ impl<'c> Drafts<'c> {
         }
     }
 
-    /// Forgets the upload, returning the draft it is of: `None` if that was deleted, sent
-    /// or moved to another account since the upload began, and what it made is deleted.
+    /// Removes `upload` from `draft_uploads` and returns its `DraftId`, or `None` if the draft
+    /// was deleted, sent, or moved to another account.
     fn end_upload(&self, upload: &DraftUpload) -> Result<Option<DraftId>> {
         let draft: Option<Option<i64>> = self
             .conn
@@ -568,9 +564,8 @@ impl<'c> Drafts<'c> {
         Ok(draft.flatten().map(DraftId))
     }
 
-    /// Records why the draft couldn't be uploaded as it was at `revision`; the next
-    /// upload that succeeds clears it. Background sync uploads that revision again at
-    /// `retry_at` of the refusals of it in a row, this one included; a change, at once.
+    /// Records an upload failure for `revision`, resetting `upload_failures` to 1 when the
+    /// revision changes and scheduling `upload_retry_at`. Any edit clears the backoff.
     pub fn upload_failed(
         &self,
         draft: DraftId,
@@ -599,7 +594,7 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// `None` if there is no such draft.
+    /// Attaches a blob to draft `id`, returning `None` if `id` does not exist.
     pub fn add_attachment(
         &self,
         draft: DraftId,
@@ -633,8 +628,8 @@ impl<'c> Drafts<'c> {
         }))
     }
 
-    /// The SIZE of the SMTP server that sends the draft and the APPENDLIMIT of its
-    /// account's IMAP server, as last announced; `None` if there is no such draft.
+    /// Returns the SMTP `SIZE` and IMAP `APPENDLIMIT` for draft `draft`'s identity and
+    /// account, or `None` if `draft` does not exist.
     pub fn size_limits(&self, draft: DraftId) -> Result<Option<SizeLimits>> {
         let identity: Option<i64> = self
             .conn
@@ -649,10 +644,8 @@ impl<'c> Drafts<'c> {
             .transpose()
     }
 
-    /// [`size_limits`](Self::size_limits) for a new draft of the account sent as
-    /// `identity`, its default with `None`, and that identity: the default may change
-    /// before the draft is inserted. Fails as [`insert`](Self::insert) does if there is
-    /// no such identity.
+    /// Resolves `identity` (or `account`'s default when `None`) and returns `(identity,
+    /// size_limits)` for a new draft, failing if `identity` is invalid.
     pub fn new_size_limits(
         &self,
         account: AccountId,
@@ -662,8 +655,7 @@ impl<'c> Drafts<'c> {
         Ok((identity, self.identity_size_limits(identity)?))
     }
 
-    /// What a draft sent as `identity` is limited by: its SMTP server's SIZE and its
-    /// account's APPENDLIMIT.
+    /// Queries SMTP `SIZE` and IMAP `APPENDLIMIT` for `identity` and its account.
     fn identity_size_limits(&self, identity: IdentityId) -> Result<SizeLimits> {
         Ok(self.conn.query_row(
             "SELECT i.smtp_max_size, a.imap_append_limit FROM identities i
@@ -674,7 +666,7 @@ impl<'c> Drafts<'c> {
         )?)
     }
 
-    /// The size of the draft's attachments together; 0 if there is no such draft.
+    /// Returns total attachment size in bytes for `draft` (`0` if missing).
     pub fn attachments_size(&self, draft: DraftId) -> Result<u64> {
         let size: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(size), 0) FROM draft_attachments WHERE draft_id = ?1",
@@ -684,7 +676,7 @@ impl<'c> Drafts<'c> {
         Ok(size as u64)
     }
 
-    /// The images of the draft's HTML and its quote's: each one's Content-ID and content.
+    /// Returns `(content_id, blob_hash)` pairs for inline images in `draft` and its quote.
     pub fn images(&self, draft: DraftId) -> Result<Vec<(String, BlobHash)>> {
         Ok(self
             .attachments(draft)?
@@ -693,8 +685,8 @@ impl<'c> Drafts<'c> {
             .collect())
     }
 
-    /// Removes the images of the draft's HTML and quote but those in `shown`; true if there were
-    /// others (the draft changed).
+    /// Removes inline image attachments from `draft` whose `content_id` is not in `shown`,
+    /// returning `true` if any were deleted.
     pub fn remove_images(&self, draft: DraftId, shown: &HashSet<String>, now: i64) -> Result<bool> {
         let mut removed = false;
         for (id, _) in self.images(draft)? {
@@ -712,7 +704,7 @@ impl<'c> Drafts<'c> {
         Ok(removed)
     }
 
-    /// Returns the draft it was attached to, or `None` if there is no such attachment.
+    /// Removes attachment `id` from its draft and returns the `DraftId`, or `None` if missing.
     pub fn remove_attachment(&self, id: DraftAttachmentId, now: i64) -> Result<Option<DraftId>> {
         let draft: Option<i64> = self
             .conn
@@ -732,8 +724,8 @@ impl<'c> Drafts<'c> {
         Ok(Some(draft))
     }
 
-    /// The draft's account; `None` if there is no such draft, an error if it is being
-    /// sent.
+    /// Returns the draft's `AccountId`, `None` if missing, or `Error::Conflict` if queued in
+    /// the outbox.
     pub fn editable(&self, id: DraftId) -> Result<Option<AccountId>> {
         let found: Option<(i64, Option<i64>)> = self
             .conn
@@ -753,8 +745,8 @@ impl<'c> Drafts<'c> {
         }
     }
 
-    /// Drafts written as `from` are written as `to`: each changes, and its next upload
-    /// is from `to`'s address. Returns how many there were.
+    /// Reassigns all drafts from `from` to `to`, bumping their revisions so the next upload
+    /// updates the sender address. Returns the number of drafts updated.
     pub(crate) fn reassign_identity(
         &self,
         from: IdentityId,
@@ -768,8 +760,8 @@ impl<'c> Drafts<'c> {
         )?)
     }
 
-    /// Drafts written as `identity` are uploaded again, unchanged otherwise: when it was
-    /// last changed stays when the user did. Returns how many there were.
+    /// Bumps revisions on all drafts using `identity` to trigger re-uploading without changing
+    /// `updated_at`. Returns the number of drafts updated.
     pub(crate) fn reupload_identity(&self, identity: IdentityId) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE drafts SET revision = revision + 1 WHERE identity_id = ?1",
@@ -821,7 +813,7 @@ fn upload_from_row(r: &Row<'_>) -> rusqlite::Result<DraftUpload> {
     })
 }
 
-/// The quote of a draft row with `html` read already, if it has one.
+/// Parses the quote columns of a draft row using pre-fetched `html`, if present.
 fn quote(row: &Row<'_>, html: Option<String>) -> rusqlite::Result<Option<Quote>> {
     if row.get_ref("quote_head")? == ValueRef::Null {
         return Ok(None);
@@ -833,7 +825,7 @@ fn quote(row: &Row<'_>, html: Option<String>) -> rusqlite::Result<Option<Quote>>
     }))
 }
 
-/// Without attachments.
+/// Builds a [`DraftSummary`] without attachments.
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<DraftSummary> {
     Ok(DraftSummary {
         id: DraftId(row.get("id")?),
@@ -859,7 +851,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<DraftSummary> {
     })
 }
 
-/// Without attachments.
+/// Builds a [`Draft`] without attachments.
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Draft> {
     Ok(Draft {
         id: DraftId(row.get("id")?),
@@ -889,7 +881,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Draft> {
     })
 }
 
-/// [`STALE`]'s parameters.
+/// Binds [`STALE`] parameters `(account, now, max_wait)`.
 fn due_params(account: AccountId, due: Option<UploadDue>) -> [Option<i64>; 3] {
     [Some(account.0), due.map(|d| d.now), due.map(|d| d.max_wait)]
 }
@@ -923,7 +915,7 @@ mod tests {
         }
     }
 
-    /// Changes what the draft says, keeping who it is from.
+    /// Updates a draft's content while preserving its sending identity.
     fn edit(db: &Db<'_>, id: DraftId, content: &DraftContent, now: i64) -> Result<bool> {
         let identity = db.drafts().get(id)?.map_or(IdentityId(0), |d| d.identity);
         Ok(db.drafts().update(id, identity, content, now)?.is_some())
@@ -1058,11 +1050,11 @@ mod tests {
             .unwrap();
         let get = || store.read(|db| db.drafts().get(id)).unwrap().unwrap();
         assert_eq!(get().content, quoted);
-        // Listed without the HTML, the same otherwise.
+        // Listed without HTML, but identical otherwise.
         let listed = store.read(|db| db.drafts().list(account)).unwrap();
         assert_eq!(listed, [DraftSummary::from(&get())]);
         assert!(listed[0].formatted && listed[0].quote.is_some());
-        // A forward's headers, in their order.
+        // Forward quote headers preserve their field order.
         let mut forward = quoted.clone();
         forward.quote.as_mut().unwrap().head = QuoteHead::Forward(vec![
             (ForwardField::From, "张三 <zhang@example.com>".into()),
@@ -1122,7 +1114,7 @@ mod tests {
         ));
         assert!(locked(queue(&store, account, id)), "queued once");
 
-        // Cancelling a send that never went out hands the draft back.
+        // Cancelling an unsent outbox entry returns the draft for editing.
         let entry = store.write(|db| db.cancel_outbox(outbox)).unwrap().unwrap();
         assert_eq!(entry.status, OutboxStatus::Queued);
         assert_eq!(store.read(|db| db.drafts().list(account)).unwrap().len(), 1);
@@ -1202,7 +1194,7 @@ mod tests {
         assert_eq!(draft.references, ["root@x", "parent@x"]);
     }
 
-    /// An account with a Drafts folder at UIDVALIDITY 7, and a draft in it.
+    /// Creates a store, an account with a `Drafts` folder (`UIDVALIDITY = 7`), and one draft.
     fn with_drafts_folder() -> (TestStore, AccountId, FolderId, DraftId) {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
@@ -1266,8 +1258,7 @@ mod tests {
             .collect()
     }
 
-    /// The account's uploads still to settle, oldest first: the draft each is of, if it
-    /// still is, and its Message-ID.
+    /// Lists unsettled `draft_uploads` rows for `account` oldest first as `(draft_id, message_id)`.
     fn unsettled(store: &Store, account: AccountId) -> Vec<(Option<DraftId>, String)> {
         store
             .read(|db| {
@@ -1291,7 +1282,7 @@ mod tests {
         stale_at(store, account, None)
     }
 
-    /// Due by `now`, waits of 5000 at most.
+    /// Returns stale drafts due at `now` with `max_wait = 5000`.
     fn stale_at(store: &Store, account: AccountId, now: Option<i64>) -> (Vec<DraftId>, bool) {
         let due = now.map(|now| UploadDue {
             now,
@@ -1331,7 +1322,7 @@ mod tests {
         assert!(!get(&store, draft).on_server);
         assert_eq!(stale(&store, account), (vec![draft], true));
         let second = begin(&store, draft, folder, "two@x");
-        // A sync stored the first copy meanwhile.
+        // Simulate a concurrent sync storing the first server copy.
         store
             .write(|db| {
                 let copy = NewMessage {
@@ -1350,8 +1341,8 @@ mod tests {
         assert_eq!(deletions(&store, folder), [5], "the copy it replaced");
         assert!(get(&store, draft).on_server);
 
-        // Deleted, the draft leaves its copy to be found by its Message-ID: no sync may
-        // have seen the folder's current UIDVALIDITY.
+        // Deleting the draft queues `Message-ID` cleanup because sync may not have seen the
+        // current `UIDVALIDITY` yet.
         assert!(store.write(|db| db.drafts().delete(draft)).unwrap());
         assert_eq!(unsettled(&store, account), [(None, "two@x".into())]);
         assert_eq!(deletions(&store, folder), [5]);
@@ -1364,7 +1355,7 @@ mod tests {
         store
             .write(|db| edit(db, draft, &content("two"), 2))
             .unwrap();
-        // Its next upload is under way.
+        // Start a new upload while moving the draft to another account.
         let under_way = begin(&store, draft, folder, "two@x");
         let b = test_util::account(&store, "b@example.com");
         let theirs = store
@@ -1381,8 +1372,7 @@ mod tests {
         let list = |account| store.read(|db| db.drafts().list(account)).unwrap();
         assert!(list(a).is_empty());
         assert_eq!(list(b).len(), 1);
-        // Its copy in the old account's Drafts is looked for by its Message-ID, and
-        // deleted; and so is what the upload under way makes, though it was of the draft.
+        // Both the settled copy and the in-flight upload become orphans for the old account to delete.
         assert_eq!(
             unsettled(&store, a),
             [(None, "two@x".into()), (None, "one@x".into())]
@@ -1390,7 +1380,7 @@ mod tests {
         settle(&store, &under_way, 7, &[6]);
         assert_eq!(deletions(&store, folder), [6]);
         assert!(!get(&store, draft).on_server);
-        // The new account uploads it, once it has a Drafts folder.
+        // The new account uploads the draft once it has a `Drafts` folder.
         assert_eq!(stale(&store, b), (vec![draft], false));
     }
 
@@ -1398,7 +1388,7 @@ mod tests {
     fn a_draft_moved_during_its_old_accounts_upload_pass_is_skipped() {
         let (store, a, folder, draft) = with_drafts_folder();
         assert_eq!(stale(&store, a), (vec![draft], true));
-        // Moved after the pass listed it, before it read the draft.
+        // Simulate moving the draft after the old account listed it as stale.
         let b = test_util::account(&store, "b@example.com");
         store
             .write(|db| {
@@ -1446,8 +1436,8 @@ mod tests {
 
     #[test]
     fn a_copy_of_another_generation_is_found_by_its_message_id() {
-        // The folder got a new UIDVALIDITY that no sync has seen, and the draft changed:
-        // the APPEND reports the new generation, under which UID 5 means nothing.
+        // `Drafts` got a new `UIDVALIDITY` before sync saw it, so `APPEND` returns the new
+        // generation where UID 5 is meaningless.
         let (store, account, folder, draft) = with_drafts_folder();
         settle(&store, &begin(&store, draft, folder, "one@x"), 7, &[5]);
         store
@@ -1457,7 +1447,7 @@ mod tests {
         assert!(get(&store, draft).on_server);
         assert!(deletions(&store, folder).is_empty());
         assert_eq!(unsettled(&store, account), [(None, "one@x".into())]);
-        // Found in the new generation, and deleted there.
+        // The orphan upload finds the old copy in the new generation and deletes it.
         let orphan = store.read(|db| db.drafts().uploads(account)).unwrap();
         settle(&store, &orphan[0], 9, &[2]);
         let ops = store.read(|db| db.ops().list(Some(account))).unwrap();

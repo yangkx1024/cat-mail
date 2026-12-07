@@ -18,8 +18,9 @@ Every change takes effect at once, in every open window.
   menu or with `Ctrl+Q`. When this is off, closing the last window quits catmail.
 - **Notify about new mail** (on by default).
 - **Backup**: **Back up** saves your accounts, rules, drafts and settings to a file, and **Restore**
-  puts such a file back; see [Back up and restore](/guides/backup/). **Back up** asks whether to
-  include downloaded mail and passwords: with passwords the backup is encrypted with a passphrase you enter.
+  restores your data from a backup file; see [Back up and restore](/guides/backup/). **Back up** asks
+  whether to include downloaded mail and passwords. If you include passwords, the backup is encrypted
+  with a passphrase you enter.
 
 ## Appearance
 
@@ -28,14 +29,15 @@ Choose **System**, **Light** or **Dark**, and a theme for each. See [Themes](/gu
 ## Accounts
 
 - **Add account** opens the same sign-in as the first time you opened catmail.
-- **Remove account** deletes the account's mail, drafts and outbox from this computer, and its
-  password or sign-in from the keyring. Nothing changes on the server.
+- **Remove account** deletes the account's mail, drafts and outbox from this computer, and removes its
+  password or sign-in from your system's keyring (Keychain on macOS, Credential Manager on Windows,
+  or keyring on Linux). Nothing changes on the server.
 - **Change password** (the key button) takes a new password for an account that signs in with
   one, or for a sending address with a login of its own, after you change it at your provider.
   It is saved once the server accepts it.
 - **Add sending address** lets an account send as another address, through that address's
-  own SMTP server. **Make default** picks the address new messages are from. Removing an
-  address sends its drafts from the default address instead.
+  own SMTP server. **Make default** picks the address new messages are from. If you remove an
+  address, any drafts using it will send from your default address instead.
 - **Server saves to Sent**: turn it on for a sending address whose server already puts a copy
   of what it sends in Sent (Gmail's does), so catmail doesn't save a second one.
 
@@ -44,7 +46,8 @@ Choose **System**, **Light** or **Dark**, and a theme for each. See [Themes](/gu
 - **Mark messages as read when opened** (on by default).
 - **Remote images**: messages open without loading anything from the internet. To see a
   message's images, choose **Show remote images** in it. The images you chose to show are kept on
-  this computer and show again without being loaded; **Clear image cache** deletes them.
+  this computer and show again right away without being downloaded again. **Clear image cache**
+  deletes them.
 
 ## Rules
 

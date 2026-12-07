@@ -1,8 +1,9 @@
-//! Writing: `compose`, `reply`, `forward` and `draft`. Sending is `outbox.rs`.
+//! Message composition: `compose`, `reply`, `forward`, and `draft` (sending lives in
+//! `outbox.rs`).
 //!
-//! Drafts are saved to the server's Drafts folder at once, like changes to messages
-//! (`ops.rs`); if that can't be done, the draft is still saved locally, and the next
-//! `catmail sync` or `catmail ops flush` uploads it.
+//! Draft changes are pushed to the server's Drafts folder immediately; if the server is
+//! unreachable, the draft is still persisted locally for the next `catmail sync` or
+//! `catmail ops flush`.
 
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
@@ -25,20 +26,20 @@ fn print_draft_json(draft: &Draft) -> Result<()> {
 
 #[derive(Args)]
 pub(crate) struct Compose {
-    /// Account id or email address to send from [default: the only account]
+    /// Account ID or email address to send from [default: the only account]
     #[arg(short, long)]
     account: Option<String>,
     #[command(flatten)]
     fields: Fields,
-    /// Attach a file (repeatable); its content is copied in now
+    /// Attach a file (repeatable); contents are copied immediately
     #[arg(long, value_name = "FILE")]
     attach: Vec<PathBuf>,
-    /// Send it right away instead of keeping it as a draft
+    /// Send immediately instead of saving as a draft
     #[arg(long)]
     send: bool,
 }
 
-/// What `compose` and `draft edit` set. In `draft edit`, only the options given change.
+/// Shared fields for `compose` and `draft edit` (only provided fields change on edit).
 #[derive(Args)]
 pub(crate) struct Fields {
     #[command(flatten)]
@@ -47,19 +48,19 @@ pub(crate) struct Fields {
     recipients: Recipients,
     #[arg(short, long)]
     subject: Option<String>,
-    /// The text of the message
+    /// Message body text
     #[arg(long, conflicts_with = "body_file")]
     body: Option<String>,
-    /// Read the text from a file, or from stdin with `-`
+    /// Read message body text from a file, or stdin with `-`
     #[arg(long, value_name = "FILE")]
     body_file: Option<PathBuf>,
 }
 
 #[derive(Args)]
 pub(crate) struct SendAs {
-    /// Send as one of the account's identities, by address or id [default: its default
-    /// identity]. `draft edit` takes another account's too, moving the draft there,
-    /// unless it is a reply
+    /// Identity to send as, by address or ID [default: account's default identity]. In
+    /// `draft edit`, may name another account's identity to move the draft there (except
+    /// for replies)
     #[arg(long, value_name = "IDENTITY")]
     from: Option<String>,
 }
@@ -72,7 +73,7 @@ impl SendAs {
         Ok(Some(identity::resolve_from(client, account, from).await?))
     }
 
-    /// The identity named among those the draft can be sent as, if one was.
+    /// Resolves `self.from` among the identities permitted for `draft`, if specified.
     async fn resolve_for(&self, client: &MailClient, draft: &Draft) -> Result<Option<IdentityId>> {
         let Some(from) = &self.from else {
             return Ok(None);
@@ -85,82 +86,82 @@ impl SendAs {
 
 #[derive(Args)]
 pub(crate) struct Recipients {
-    /// Recipients, separated by commas or semicolons: `a@example.com, 张三 <zhang@example.com>`
+    /// Recipients, comma- or semicolon-separated (e.g. `a@example.com, 张三 <zhang@example.com>`)
     #[arg(long)]
     to: Option<String>,
     #[arg(long)]
     cc: Option<String>,
-    /// Get the message without being shown to the other recipients
+    /// Blind carbon-copy recipients (hidden from other recipients)
     #[arg(long)]
     bcc: Option<String>,
 }
 
 #[derive(Args)]
 pub(crate) struct Reply {
-    /// Message id, as shown by `catmail ls`
+    /// Message ID, as shown by `catmail ls`
     id: i64,
-    /// [default: the address the message was written to]
+    /// [default: the address the message was sent to]
     #[command(flatten)]
     from: SendAs,
-    /// Reply to everyone the message went to, not just its sender
+    /// Reply to all recipients instead of only the sender
     #[arg(long)]
     all: bool,
-    /// Your text, written above the quoted message
+    /// Reply text placed above the quoted message
     #[arg(long, conflicts_with = "body_file")]
     body: Option<String>,
-    /// Read your text from a file, or from stdin with `-`
+    /// Read reply text from a file, or stdin with `-`
     #[arg(long, value_name = "FILE")]
     body_file: Option<PathBuf>,
     /// Attach a file (repeatable)
     #[arg(long, value_name = "FILE")]
     attach: Vec<PathBuf>,
-    /// Send it right away instead of keeping it as a draft
+    /// Send immediately instead of saving as a draft
     #[arg(long)]
     send: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct Forward {
-    /// Message id, as shown by `catmail ls`
+    /// Message ID, as shown by `catmail ls`
     id: i64,
     #[command(flatten)]
     from: SendAs,
     #[command(flatten)]
     recipients: Recipients,
-    /// Your text, written above the forwarded message
+    /// Introductory text placed above the forwarded message
     #[arg(long, conflicts_with = "body_file")]
     body: Option<String>,
-    /// Read your text from a file, or from stdin with `-`
+    /// Read introductory text from a file, or stdin with `-`
     #[arg(long, value_name = "FILE")]
     body_file: Option<PathBuf>,
-    /// Attach a file (repeatable), besides the message's own attachments
+    /// Attach an additional file (repeatable), alongside the original attachments
     #[arg(long, value_name = "FILE")]
     attach: Vec<PathBuf>,
-    /// Attach the message whole, exactly as the server has it (an .eml with every
-    /// header), instead of quoting it and copying its attachments
+    /// Attach the original message whole as a `.eml` file with all headers instead of
+    /// quoting it and copying its attachments
     #[arg(long)]
     as_attachment: bool,
-    /// Send it right away instead of keeping it as a draft
+    /// Send immediately instead of saving as a draft
     #[arg(long)]
     send: bool,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum DraftCommand {
-    /// List drafts (those being sent are in `catmail outbox`)
+    /// List drafts (messages currently sending appear in `catmail outbox`)
     List {
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
     /// Show a draft
     Show { id: i64 },
-    /// Change a draft; only the options given change
+    /// Edit a draft; only specified options are updated
     Edit {
         id: i64,
         #[command(flatten)]
         fields: Fields,
-        /// Take out the message a reply or forward quotes; `--body` alone keeps it
+        /// Remove the quoted reply or forwarded message (`--body` alone keeps it)
         #[arg(long)]
         no_quote: bool,
     },
@@ -170,7 +171,7 @@ pub(crate) enum DraftCommand {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Remove an attachment, by the id `catmail draft show` lists
+    /// Remove an attachment, by the ID shown in `catmail draft show`
     Detach { attachment: i64 },
     /// Delete a draft
     Rm { id: i64 },
@@ -183,7 +184,7 @@ pub(crate) async fn compose(client: &MailClient, args: Compose, json: bool) -> R
     let identity = args.fields.from.resolve(client, account.id).await?;
     let mut content = DraftContent::default();
     args.fields.changes()?.apply(&mut content);
-    // Before the draft exists, so a mistake doesn't leave one behind.
+    // Validate recipients before creating a draft so invalid input leaves nothing behind.
     if args.send && content.recipients().next().is_none() {
         bail!(NO_RECIPIENT);
     }
@@ -194,7 +195,7 @@ pub(crate) async fn compose(client: &MailClient, args: Compose, json: bool) -> R
 }
 
 pub(crate) async fn reply(client: &MailClient, args: Reply, json: bool) -> Result<()> {
-    // Before the draft exists, so a missing file doesn't leave one behind.
+    // Read body before creating the draft so a missing file leaves nothing behind.
     let text = read_body(args.body, args.body_file.as_ref())?;
     let from = from_for(client, &args.from, MessageId(args.id)).await?;
     let draft = client
@@ -210,7 +211,7 @@ pub(crate) async fn reply(client: &MailClient, args: Reply, json: bool) -> Resul
 }
 
 pub(crate) async fn forward(client: &MailClient, args: Forward, json: bool) -> Result<()> {
-    // Before the draft exists, so a mistake doesn't leave one behind.
+    // Validate body and recipients before creating the draft so errors leave nothing behind.
     let text = read_body(args.body, args.body_file.as_ref())?;
     let [to, cc, bcc] = args.recipients.parse()?.map(Option::unwrap_or_default);
     let forwarding = Forwarding {
@@ -230,8 +231,8 @@ pub(crate) async fn forward(client: &MailClient, args: Forward, json: bool) -> R
     finish_draft(client, draft, args.send, json).await
 }
 
-/// The identity `from` names for an answer to `message`, among its account's: the
-/// message is read for its account, so the draft is made as it from the start.
+/// Resolves `from` against the account of `message` so the draft starts with the right
+/// identity.
 async fn from_for(
     client: &MailClient,
     from: &SendAs,
@@ -248,9 +249,9 @@ fn files(paths: Vec<PathBuf>) -> Vec<NewFile> {
     paths.into_iter().map(NewFile::Path).collect()
 }
 
-/// Sends the new draft or shows it. Its files were attached as it was made: a file that
-/// can't be fails the command before there is a draft, which the user, never told its id,
-/// would only make again by running the command again.
+/// Sends the new draft if `send_now` is set, otherwise uploads it to Drafts and prints
+/// its ID. Attachments are read during draft creation so an unreadable file fails before
+/// any draft is persisted.
 async fn finish_draft(
     client: &MailClient,
     mut draft: Draft,
@@ -278,7 +279,7 @@ async fn finish_draft(
 }
 
 pub(crate) async fn draft(client: &MailClient, cmd: DraftCommand, json: bool) -> Result<()> {
-    // The account whose drafts changed, to save them to the server.
+    // Account whose server Drafts folder should be synced after the mutation.
     let changed = match cmd {
         DraftCommand::List { account } => {
             let account = one_account(client, account.as_deref()).await?;
@@ -309,7 +310,7 @@ pub(crate) async fn draft(client: &MailClient, cmd: DraftCommand, json: bool) ->
             let draft = get_draft(client, id).await?;
             let was_in = draft.account_id;
             let from = fields.from.resolve_for(client, &draft).await?;
-            // Only what was given: the engine makes it to the draft as it is then.
+            // Apply only specified fields; untouched fields preserve existing draft state.
             let changes = DraftChanges {
                 from,
                 quote: no_quote.then_some(None),
@@ -322,7 +323,7 @@ pub(crate) async fn draft(client: &MailClient, cmd: DraftCommand, json: bool) ->
                 outln!("Saved draft {}.", draft.id)?;
             }
             if was_in != draft.account_id {
-                // Moved: its copy there goes.
+                // Draft moved accounts: delete the old server-side draft copy.
                 save_to_server(client, was_in).await;
             }
             Some(draft.account_id)
@@ -376,7 +377,7 @@ pub(crate) async fn draft(client: &MailClient, cmd: DraftCommand, json: bool) ->
     Ok(())
 }
 
-/// To, Cc and Bcc, each `None` if it wasn't given.
+/// Parsed To, Cc, and Bcc recipient lists (`None` if not specified).
 type ParsedRecipients = [Option<Vec<Address>>; 3];
 
 impl Recipients {
@@ -387,7 +388,8 @@ impl Recipients {
 }
 
 impl Fields {
-    /// The fields that were given, besides who it is from (which needs the engine).
+    /// Converts provided CLI fields into `DraftChanges` (leaving `from` to be resolved
+    /// asynchronously).
     fn changes(self) -> Result<DraftChanges> {
         let [to, cc, bcc] = self.recipients.parse()?;
         Ok(DraftChanges {
@@ -558,14 +560,14 @@ mod tests {
             drafts.iter().all(|d| d.identity == identity.id),
             "{drafts:?}"
         );
-        // Most recent first.
+        // Drafts are returned newest-first.
         assert_eq!(drafts[0].text, "fyi", "{drafts:?}");
         assert!(drafts[0].quote.is_some(), "{drafts:?}");
         assert_eq!(drafts[0].to[0].email, "bob@example.com");
         assert_eq!(drafts[1].text, "thanks", "{drafts:?}");
         assert!(drafts[1].quote.is_some(), "{drafts:?}");
 
-        // As an attachment: nothing quoted, the message attached whole.
+        // Forwarded as attachment: no inline quote, full original attached as `.eml`.
         let forwarding = Forward {
             id: 1,
             from: SendAs { from: None },

@@ -1,8 +1,9 @@
-//! Updates of the Flatpak and of the Windows app (`catmail_frontend::system::update`; on
-//! macOS Sparkle updates the app, in the AppKit shell, and there is never one here).
-//! Watched from launch, with the engine open or not. The main window's sidebar shows what
-//! there is ([`follow`]), installs it and restarts into it; while the main window isn't
-//! open, a notification says there is one, and clicking it opens the window.
+//! Auto-update watcher for Flatpak (Linux) and Velopack (Windows) via
+//! `catmail_frontend::system::update`. (macOS uses Sparkle inside the AppKit shell.)
+//!
+//! Starts at launch regardless of whether the engine opened. Views subscribe via
+//! [`follow`] to show update status in the sidebar, and background notifications alert the
+//! user when the main window is closed.
 
 use std::sync::OnceLock;
 
@@ -15,17 +16,17 @@ use futures_util::{Stream, StreamExt as _};
 
 use crate::shell;
 
-/// What there is, for the views to follow.
+/// Latest update state watched by UI views.
 static UPDATE: Watched<Option<Update>> = Watched::new(None);
 
-/// What watches for updates (the portal's monitor, Velopack's thread), once watching.
+/// Active platform update watcher (Flatpak portal monitor or Velopack worker thread).
 static UPDATES: OnceLock<Updates> = OnceLock::new();
 
-/// The notification's id.
+/// Notification ID for update-available alerts.
 #[cfg(any(target_os = "linux", windows))]
 const ID: &str = "update";
 
-/// Watches for updates, if there's anything to update. On the main thread, at launch.
+/// Starts watching for updates on the main thread at launch.
 #[cfg(any(target_os = "linux", windows))]
 pub fn start() {
     let Some(updates) = catmail_frontend::system::update::watch(|update| UPDATE.set(update)) else {
@@ -37,15 +38,14 @@ pub fn start() {
     }
 }
 
-/// Tells of an update to act on while the main window isn't open, and takes the
-/// notification back once there's nothing to tell (being made ready, or gone).
+/// Posts an OS notification when an actionable update arrives while the main window is
+/// closed, and withdraws it once the update is staged or cleared.
 #[cfg(any(target_os = "linux", windows))]
 fn remind(notifier: platform::Notifier) {
-    // From what there is already: the watching started first, and may have said so (an
-    // update downloaded at an earlier launch), which it doesn't say again.
+    // Emit the initial value too so an update downloaded before launch triggers a notice.
     let mut updates = Box::pin(from_now(&UPDATE));
     shell::spawn(async move {
-        // A notification is out.
+        // Tracks whether an update notification is currently posted.
         let mut told = false;
         while let Some(update) = updates.next().await {
             let Some((title, body)) = update.as_ref().and_then(|u| u.notice()) else {
@@ -64,35 +64,34 @@ fn remind(notifier: platform::Notifier) {
     });
 }
 
-/// What `watched` holds now, then each time that changes.
+/// Yields the current value of `watched` followed by each subsequent change.
 #[cfg(any(target_os = "linux", windows, test))]
 fn from_now<T: Clone + PartialEq>(watched: &Watched<T>) -> impl Stream<Item = T> + use<T> {
     let (now, changes) = watched.follow();
     futures_util::stream::once(std::future::ready(now)).chain(changes)
 }
 
-/// The monitor says `update`, as a test would have it.
+/// Overrides the current update state for tests.
 #[cfg(test)]
 pub fn said(update: Option<Update>) {
     UPDATE.set(update);
 }
 
-/// What there is now, and each time that changes.
+/// Returns the current update state and a stream of changes.
 pub fn follow() -> (Option<Update>, mpsc::UnboundedReceiver<Option<Update>>) {
     UPDATE.follow()
 }
 
-/// Installs the update: [`follow`] says how it goes.
+/// Starts installing the available update; progress is reported through [`follow`].
 pub fn install() {
     if let Some(updates) = UPDATES.get() {
         updates.install();
     }
 }
 
-/// Quits, and starts the new version once the engine has closed: unless a composer stays
-/// open, which calls quitting off, as any quit. Not at all while another copy of the
-/// Windows app runs from the installation, which installing would stop: what to tell the
-/// user then. From a view.
+/// Quits gracefully and launches the updated version once the engine closes.
+/// Cancelled if an open composer prevents quitting; returns an error on Windows if another
+/// instance is running from the same installation directory.
 pub fn restart() -> Result<(), Error> {
     #[cfg(windows)]
     catmail_frontend::system::update::can_restart()?;
@@ -100,9 +99,8 @@ pub fn restart() -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether the notification called `id` is the update's toast: if so, its press shows the
-/// main window, where the update's button is. From any thread. (On Linux the press is a
-/// GLib action of its own.)
+/// Handles clicks on the Windows update toast notification, opening the main window where
+/// the restart action lives. Callable from any thread. (Linux uses a GLib action instead.)
 #[cfg(windows)]
 pub(super) fn pressed(id: &str) -> bool {
     let ours = id == ID;
@@ -112,16 +110,15 @@ pub(super) fn pressed(id: &str) -> bool {
     ours
 }
 
-/// Starts the new version, from the Flatpak portal or Velopack's `Update.exe`: it outlives
-/// this process, finds it quitting (no longer answering later launches), and waits for it
-/// to let go of the data directory.
+/// Triggers the Flatpak portal or Velopack `Update.exe` to wait for exit and relaunch the
+/// updated binary.
 fn start_new_version() {
     if let Err(e) = catmail_frontend::system::update::restart() {
         tracing::error!(error = %e, "couldn't start the update; quitting without it");
     }
 }
 
-/// The notification while the main window isn't open: GLib's, as new mail's.
+/// GLib update notifier used on Linux while the main window is closed.
 #[cfg(target_os = "linux")]
 mod platform {
     use nsh_platform_linux::gtk4::{gio, prelude::*};
@@ -130,13 +127,13 @@ mod platform {
     use crate::shell;
     use crate::shell::i18n::{self, Text};
 
-    /// The action the notification's click runs.
+    /// `GAction` name activated when the notification is clicked.
     const SHOW: &str = "show-update";
 
     pub struct Notifier(gio::Application);
 
     impl Notifier {
-        /// The app's, once its click has an action to run.
+        /// Creates a notifier after registering the `show-update` action on the app.
         pub fn new() -> Option<Self> {
             let app = gio::Application::default()?;
             let show = gio::SimpleAction::new(SHOW, None);
@@ -145,8 +142,8 @@ mod platform {
             Some(Self(app))
         }
 
-        /// Shows `title` and `body` in the language shown, which only the app has: GLib's
-        /// notifications are the main thread's.
+        /// Formats `title` and `body` on the engine thread before sending via `GNotification`
+        /// on the main thread.
         pub async fn show(&self, title: Text, body: Text) {
             let render = move || (i18n::text_now(&title), i18n::text_now(&body));
             let Some((title, body)) = shell::from_app(render).await else {
@@ -164,8 +161,7 @@ mod platform {
     }
 }
 
-/// The notification while the main window isn't open: nsh's toast, from the app's root, as
-/// new mail's; its press comes back through [`pressed`].
+/// Windows toast update notifier running in the app root; clicks route through [`pressed`].
 #[cfg(windows)]
 mod platform {
     use nsh_core::notifications::Notification;
@@ -182,7 +178,7 @@ mod platform {
             Some(Self)
         }
 
-        /// Shows `title` and `body`, in the language shown: nsh's notifications are the app's.
+        /// Formats `title` and `body` and posts a silent toast from the app root.
         pub async fn show(&self, title: Text, body: Text) {
             shell::in_app(move || {
                 let (title, body) = (i18n::text_now(&title), i18n::text_now(&body));

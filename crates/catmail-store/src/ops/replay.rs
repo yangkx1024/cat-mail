@@ -1,4 +1,4 @@
-//! Replay's bookkeeping: the ops it asks for, and what it reports back.
+//! Operation replay queries and settlement bookkeeping.
 
 use std::collections::HashMap;
 
@@ -11,46 +11,47 @@ use crate::columns::parse_opt_text;
 use crate::messages::shown;
 use crate::touched::Touched;
 
-/// Whether op `o` waits for a move of its message (`after_op`) that is still pending.
+/// Evaluates to `true` when operation `o` is waiting on an in-flight move (`after_op`).
 const WAITING: &str =
     "EXISTS (SELECT 1 FROM pending_ops w WHERE w.id = o.after_op AND w.status = 'pending')";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayOp {
     pub id: PendingOpId,
-    /// The generation `uid` is of: the op is made only if the server reports it.
+    /// Expected `UIDVALIDITY` generation for `uid`; replay runs only if the server matches.
     pub uidvalidity: u32,
     pub uid: u32,
     pub kind: ReplayKind,
-    /// For a move on a server without MOVE: where an earlier COPY may have put it.
+    /// Checkpoint for moves on servers without `MOVE`, recording where an earlier `COPY` may
+    /// have placed the message.
     pub copy: Option<CopyCheckpoint>,
-    /// With `copy`: the copy's UID there, if the COPY was answered with COPYUID.
+    /// Destination UID from `COPYUID` if the earlier `COPY` returned one.
     pub copy_uid: Option<u32>,
-    /// For a label change: the earlier changes of the same label of the message, oldest
-    /// first, which this one makes moot. They are settled with it.
+    /// Earlier label changes on the same `(uid, label)` (oldest first) superseded by this
+    /// operation; settled together with it.
     pub superseded: Vec<ReplayOp>,
 }
 
 impl ReplayOp {
-    /// The ops settled when this one is: those it supersedes, oldest first, then itself.
+    /// Iterates over all operations settled by this one: superseded ops oldest first, then `self`.
     pub fn settled(&self) -> impl Iterator<Item = &ReplayOp> {
         self.superseded.iter().chain(std::iter::once(self))
     }
 }
 
-/// The target of a COPY as it was right before the COPY was sent.
+/// Snapshot of the destination folder immediately before sending `COPY`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CopyCheckpoint {
     pub folder: FolderId,
-    /// `None` if the folder is gone since.
+    /// `None` if the destination folder was deleted afterward.
     pub remote_name: Option<String>,
     pub uidvalidity: u32,
-    /// The copy, if made, has a UID from here on.
+    /// Lower bound on the destination UID assigned to the copied message.
     pub uidnext: u32,
 }
 
-/// [`OpKind`], with the target's name on the server for a move, and the label as
-/// X-GM-LABELS names it for a label change.
+/// [`OpKind`] enriched with the remote folder name for moves and the [`GmailLabel`] for
+/// label changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayKind {
     Flags {
@@ -74,12 +75,11 @@ pub struct ReplayFolder {
     pub id: FolderId,
     pub name: String,
     pub remote_name: String,
-    /// Those [`pending`](PendingOps::pending) gives now.
+    /// Operation IDs returned by [`pending`](PendingOps::pending) at the time of the query.
     pub ops: Vec<PendingOpId>,
 }
 
-/// What the server said a move did (COPYUID): the target's UIDVALIDITY, and the new
-/// UID of each old one.
+/// Server response to a move (`COPYUID`): destination `UIDVALIDITY` and old-to-new UID map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moved {
     pub uidvalidity: u32,
@@ -87,7 +87,7 @@ pub struct Moved {
 }
 
 impl PendingOps<'_> {
-    /// Folders of `account` with ops to replay, INBOX first.
+    /// Lists folders in `account` with pending replay operations, `INBOX` first.
     pub fn pending_folders(&self, account: AccountId) -> Result<Vec<ReplayFolder>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT f.id, f.name, f.remote_name, o.id FROM pending_ops o
@@ -112,19 +112,19 @@ impl PendingOps<'_> {
         Ok(folders)
     }
 
-    /// The folder's ops in replay order, grouped by what they do so that one command can
-    /// make each group: flag changes, label changes, then moves and deletes. Only the
-    /// order of one message's flag changes, or changes to one of its labels, matters, so
-    /// they go in rounds: every message's first change, then every second one, and so on.
-    /// A message has at most one pending move or delete (moving or deleting it again
-    /// rewrites that op). A label change made after a pending move of its message isn't
-    /// here: it waits for the move (`after_op`), and follows the message to its new place.
+    /// Lists pending operations in `folder` in replay order, grouped so each kind batches into
+    /// a single IMAP command: flags first, then labels, then moves and deletes.
     ///
-    /// Of a message's changes to one label, only the last is made: here they all come
-    /// before any move of it, so nothing changes the label on the server between them,
-    /// and adding or taking off a label ends the same whatever was done before. The rest
-    /// go along ([`ReplayOp::superseded`]). So a restore out of Trash cancelled before it
-    /// was made never adds `\Inbox` to a message in Trash.
+    /// Ordering only matters between multiple flag changes or label changes on the same
+    /// message, so operations run in per-message rounds (first change per message, then second,
+    /// and so on). Each message has at most one pending move or delete (subsequent moves/deletes
+    /// rewrite it). Label changes queued after a pending move wait on `after_op` and follow the
+    /// message to its destination.
+    ///
+    /// For repeated changes to the same `(uid, label)`, only the final operation runs; earlier
+    /// operations sit in [`ReplayOp::superseded`] and settle alongside it. Because all label
+    /// ops in a folder precede any move, a cancelled restore from `Trash` never sends `+\Inbox`
+    /// while the message is still in `Trash`.
     pub fn pending(&self, folder: FolderId) -> Result<Vec<ReplayOp>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT o.id, o.uidvalidity, o.uid, o.kind, o.flags_add, o.flags_remove,
@@ -147,7 +147,7 @@ impl PendingOps<'_> {
                 uid: r.get("uid")?,
                 kind: match kind(r)? {
                     OpKind::Flags { add, remove } => ReplayKind::Flags { add, remove },
-                    // Ops go with their target folder, so it is there.
+                    // Operations cascade-delete with their target folder, so `remote_name` is present.
                     OpKind::Move { to } => ReplayKind::Move {
                         to,
                         remote_name: r.get("remote_name")?,
@@ -176,7 +176,7 @@ impl PendingOps<'_> {
         Ok(supersede(ops))
     }
 
-    /// The server made these flag changes or deletions.
+    /// Marks flag changes, label changes, or deletions as applied by the server.
     pub fn applied(&self, ops: &[ReplayOp]) -> Result<()> {
         let mut delete = self
             .conn
@@ -187,15 +187,13 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// The server moved these messages from `folder` (at `uidvalidity`) to `to`, and said
-    /// where they ended up if `moved` is set. A move to its own folder is settled here
-    /// without asking the server.
+    /// Settles moves from `folder` (at `uidvalidity`) to `to`, applying `COPYUID` mappings when
+    /// `moved` is present. Moves to the same folder settle locally without hitting the server.
     ///
-    /// A message whose op is unchanged keeps its row, which gets the new UID; without
-    /// one the row is dropped, and the next sync of `to` fetches the message. Ops that
-    /// still name the old place (made while the move was in flight, including this op
-    /// if it was changed meanwhile) follow the message to its new one, or become
-    /// conflicts if that isn't known. Returns the folders whose messages this changed.
+    /// Unchanged operations update the local message row with its new UID (or drop the row if
+    /// `moved` is missing so the next sync re-fetches it). Other pending operations referencing
+    /// the old location (including this move if redirected mid-flight) follow the message to its
+    /// new UID, or become conflicts if the new location is unknown. Returns affected folders.
     pub fn moved(
         &self,
         folder: FolderId,
@@ -215,7 +213,7 @@ impl PendingOps<'_> {
             .optional()?
             .flatten();
         let moved = moved.filter(|m| Some(m.uidvalidity) == current);
-        // (UIDVALIDITY, UID) where the message ended up.
+        // Target `(uidvalidity, uid)` where the message landed.
         let place_of = |uid: u32| {
             if to == folder {
                 return Some((uidvalidity, uid));
@@ -271,17 +269,17 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// The server refused these ops of `folder`. Each is marked failed and its local
-    /// change undone: the message's flags (or one of its labels) become what the changes
-    /// still pending make of what they were before any of them, a moved message goes
-    /// back, and the label changes waiting for its move fail with it. A deleted message
-    /// can't be restored here; the next sync fetches it again. A move changed meanwhile
-    /// stays pending, for its new target. Returns the folders whose messages this changed.
+    /// Marks `ops` in `folder` as failed and reverts their local changes: flags and labels
+    /// recompute from the remaining pending operations, moved messages return to their source
+    /// UID, and label changes waiting on a failed move fail with it.
+    ///
+    /// Deleted messages cannot be restored here and are re-fetched on the next sync. Moves
+    /// redirected to a new target while in flight remain pending. Returns affected folders.
     pub fn failed(&self, folder: FolderId, ops: &[ReplayOp], error: &str) -> Result<Touched> {
         let mut touched = Touched::new();
         for op in ops {
-            // Flag changes and deletes have no target; a move only fails if it still goes
-            // where it went when it was refused.
+            // Only moves and label ops check `target_folder_id`, so a move redirected in flight does
+            // not fail against its old target.
             let target = match op.kind {
                 ReplayKind::Move { to, .. } | ReplayKind::Label { label: to, .. } => Some(to),
                 _ => None,
@@ -291,8 +289,7 @@ impl PendingOps<'_> {
             };
             match op.kind {
                 ReplayKind::Flags { .. } => {
-                    // Starred shows it before or after: its flags as they were, then as
-                    // unwound.
+                    // Check `Starred` visibility both before and after unwinding flags.
                     self.touch_shown(row, false, &mut touched)?;
                     touched.folders.extend(self.unwind_flags(row, op.id)?);
                     self.touch_shown(row, false, &mut touched)?;
@@ -313,8 +310,8 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Marks op `id` failed, if it is still pending and goes to `target`, recording its
-    /// account in `touched`. Returns its message, if it was marked and has one.
+    /// Marks pending operation `id` (matching `target`) as failed, adds its account to
+    /// `touched.refused`, and returns its `MessageId` if present.
     fn fail(
         &self,
         id: PendingOpId,
@@ -339,8 +336,8 @@ impl PendingOps<'_> {
         }))
     }
 
-    /// Fails, with the refused move `moved`, the label changes that wait for it
-    /// (`after_op`): they were meant for where it was going.
+    /// Fails pending label operations waiting on failed move `moved` (`after_op`), since
+    /// they were meant for the destination.
     fn fail_waiting(&self, moved: PendingOpId, error: &str, touched: &mut Touched) -> Result<()> {
         let waiting: Vec<(PendingOpId, FolderId)> = self
             .conn
@@ -353,7 +350,7 @@ impl PendingOps<'_> {
                 Ok((PendingOpId(r.get(0)?), FolderId(r.get(1)?)))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        // Oldest first: each undoes what is left after the ones before it.
+        // Unwind oldest first so each label op sees the state left by preceding ones.
         for (id, label) in waiting {
             if let Some(row) = self.fail(id, Some(label), error, touched)? {
                 touched.folders.extend(self.unwind_label(row, label, id)?);
@@ -362,8 +359,8 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// Records where a COPY is about to put these messages; see [`CopyCheckpoint`].
-    /// Commit it durably: it is what keeps a retry from copying again.
+    /// Records the destination state before a `COPY` command ([`CopyCheckpoint`]). Commit
+    /// durably so retries do not duplicate the copy.
     pub fn before_copy(&self, ops: &[ReplayOp], checkpoint: &CopyCheckpoint) -> Result<()> {
         let mut update = self.conn.prepare_cached(
             "UPDATE pending_ops SET copy_folder_id = ?2, copy_uidvalidity = ?3, copy_uidnext = ?4,
@@ -381,9 +378,8 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// Records where the COPY after [`before_copy`](Self::before_copy) put these
-    /// messages, by (op, UID of the copy) under the checkpoint's UIDVALIDITY. Commit it
-    /// durably, before the originals are deleted.
+    /// Records the copied UIDs from `COPYUID` after [`before_copy`](Self::before_copy). Commit
+    /// durably before deleting the source messages.
     pub fn copied(&self, copies: &[(PendingOpId, u32)]) -> Result<()> {
         let mut update = self.conn.prepare_cached(
             "UPDATE pending_ops SET copy_uid = ?2
@@ -395,7 +391,7 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// No earlier COPY made these messages' copies: the checkpoints have done their job.
+    /// Clears `COPY` checkpoints after confirming no prior `COPY` duplicated the messages.
     pub fn forget_checkpoints(&self, ops: &[ReplayOp]) -> Result<()> {
         let mut update = self.conn.prepare_cached(
             "UPDATE pending_ops
@@ -409,13 +405,12 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// Takes the refused flag change `failed` out of the message's flags. Each change
-    /// records the bits it actually changed, so undoing the pending ones and `failed`
-    /// newest first gives the flags before them all, exactly. The pending ones are then
-    /// made again on those, each re-recording what it changes now, so that a later
-    /// refusal can be undone exactly as well. Undoing `failed` alone would be wrong when
-    /// a later change depends on it (read, then unread again).
-    /// Returns the message's folder.
+    /// Reverts a refused flag change `failed` on `row` and returns its `(account, folder)`.
+    ///
+    /// Walks backward through `failed` and all pending flag ops to recover the pre-op flags,
+    /// then replays the remaining pending ops forward and updates their stored delta bits so
+    /// later failures still unwind cleanly. Simply inverting `failed` alone would misbehave
+    /// when a later change depended on it (for example, marking read then unread).
     fn unwind_flags(
         &self,
         row: MessageId,
@@ -466,11 +461,9 @@ impl PendingOps<'_> {
         Ok(Some(folder))
     }
 
-    /// Takes the refused change `failed` to `label` out of the message's labels, as
-    /// [`unwind_flags`](Self::unwind_flags) does for flags: each change of the label
-    /// changed it, so before them all it was the opposite of the first. The pending ones
-    /// are made again on that; one that changes nothing now is dropped. Returns the
-    /// label and the message's folder.
+    /// Reverts a refused label change `failed` on `row` for `label` and returns affected
+    /// folders. Inverts the first op to recover the initial state, then replays remaining
+    /// pending ops and drops no-ops.
     fn unwind_label(
         &self,
         row: MessageId,
@@ -514,7 +507,7 @@ impl PendingOps<'_> {
             .collect())
     }
 
-    /// The connection was lost while replaying these; they stay pending.
+    /// Increments attempt counts and records `error` for ops interrupted by a connection loss.
     pub fn attempted(&self, ops: &[ReplayOp], error: &str) -> Result<()> {
         let mut update = self.conn.prepare_cached(
             "UPDATE pending_ops SET attempts = attempts + 1, last_error = ?2
@@ -526,10 +519,9 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// Before `folder` is deleted (the server no longer lists it), with its ops and the
-    /// moves into it: messages moved out of it locally are gone along with it, messages
-    /// moved into it go back to where the server has them.
-    /// Returns the other folders whose messages this changed.
+    /// Cleans up pending ops before deleting `folder`: drops locally moved messages
+    /// leaving `folder` and restores locally moved messages entering `folder` back to their
+    /// server locations. Returns other affected folders.
     pub(crate) fn forget_folder(&self, folder: FolderId) -> Result<Touched> {
         let mut touched = self.drop_moving_rows("folder_id = ?1", [folder.0])?;
         let moves_in: Vec<(i64, i64, u32)> = self
@@ -549,11 +541,9 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Turns the folder's pending ops of other generations than `keep` into conflicts,
-    /// dropping the rows of their moves: those UIDs are gone. Sync asks when it finds a
-    /// new generation, replay before making them (a label's mailbox, Gmail's Drafts that
-    /// holds the copies of drafts, is never synced). Returns the folders whose messages or
-    /// ops this changed.
+    /// Marks pending ops in `folder` outside `keep` as conflicts and drops unplaced rows of
+    /// pending moves, because those UIDs are invalid. Called by sync on a new generation and by
+    /// replay before applying ops (label mailboxes such as Gmail `Drafts` never sync).
     pub fn end_generation(&self, folder: FolderId, keep: Option<u32>) -> Result<Touched> {
         self.conflict(
             "folder_id = ?1 AND uidvalidity IS NOT ?2",
@@ -561,9 +551,8 @@ impl PendingOps<'_> {
         )
     }
 
-    /// Marks the pending ops matching `filter` conflicts, dropping the rows of moves
-    /// among them, whose messages' place on the server is no longer known. Returns the
-    /// folders of those rows and ops, and the ops' accounts as refused.
+    /// Marks pending ops matching `filter` as conflicts and drops unplaced local move rows
+    /// whose server locations are no longer known. Returns affected folders and accounts.
     fn conflict(&self, filter: &str, params: impl Params + Clone) -> Result<Touched> {
         let mut touched = self.drop_moving_rows(filter, params.clone())?;
         let mut stmt = self.conn.prepare_cached(&format!(
@@ -579,8 +568,8 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Deletes the rows, still without a UID, of the pending moves matching `filter`.
-    /// Returns their folders, and the lists that showed them.
+    /// Deletes unplaced message rows (`uid IS NULL`) for pending moves matching `filter` and
+    /// returns affected folders and shown lists.
     fn drop_moving_rows(&self, filter: &str, params: impl Params) -> Result<Touched> {
         let rows: Vec<MessageId> = self
             .conn
@@ -599,15 +588,14 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Deletes a message moved locally whose place on the server isn't known; the next
-    /// sync fetches it where it is. Records the lists that showed it in `touched`.
-    /// Returns its folder, if it was there.
+    /// Deletes a locally moved message row without a UID so the next sync re-fetches it at
+    /// its server location, returning its folder if deleted.
     fn drop_unplaced(
         &self,
         row: MessageId,
         touched: &mut Touched,
     ) -> Result<Option<(AccountId, FolderId)>> {
-        // Its labels go with the row, without a change of their own to announce it.
+        // Deleting the row cascades its labels without emitting label-removal changes.
         let shown = shown(self.conn, row.0, false)?;
         let dropped = self
             .conn
@@ -623,9 +611,8 @@ impl PendingOps<'_> {
         Ok(dropped)
     }
 
-    /// Gives a message moved to `folder` its UID there, or drops its row if that isn't
-    /// known. Should a sync have stored the message under that UID already, that row
-    /// wins. Returns the row's folder, if it was there.
+    /// Assigns `uid` to a locally moved message in `folder`, or drops the row if `uid` is
+    /// missing or already synced (the synced row wins). Returns the message's folder.
     fn place(
         &self,
         row: MessageId,
@@ -650,8 +637,8 @@ impl PendingOps<'_> {
         self.drop_unplaced(row, touched)
     }
 
-    /// Puts a message moved locally back where the server has it, `uid` in `folder`.
-    /// Returns the folders that lost and got it.
+    /// Restores a locally moved message back to `uid` in `folder`, returning source and
+    /// destination folders.
     fn restore(&self, row: MessageId, folder: FolderId, uid: u32) -> Result<Touched> {
         let Some(moved_to) = self
             .conn
@@ -688,8 +675,8 @@ fn folder_of(r: &Row<'_>) -> rusqlite::Result<(AccountId, FolderId)> {
     Ok((AccountId(r.get(0)?), FolderId(r.get(1)?)))
 }
 
-/// Folds every message's earlier changes to a label into its last one (see
-/// [`PendingOps::pending`]), keeping the order of what is left.
+/// Folds earlier changes per `(uid, label)` into the final op's `superseded` list (see
+/// [`PendingOps::pending`]), preserving order.
 fn supersede(ops: Vec<ReplayOp>) -> Vec<ReplayOp> {
     let key = |op: &ReplayOp| match op.kind {
         ReplayKind::Label { label, .. } => Some((op.uid, label)),
@@ -716,8 +703,7 @@ fn supersede(ops: Vec<ReplayOp>) -> Vec<ReplayOp> {
     kept
 }
 
-/// The label of a label op as X-GM-LABELS names it, from its folder's `role`,
-/// `remote_name` and `name`.
+/// Builds a [`GmailLabel`] from a label op's folder attributes.
 fn gmail_label(r: &Row<'_>) -> rusqlite::Result<GmailLabel> {
     Ok(GmailLabel::for_mailbox(
         parse_opt_text(r, "role")?,
@@ -747,7 +733,7 @@ mod tests {
         let ops = f.pending(f.inbox);
         let touched = f.write(|db| db.ops().failed(f.inbox, &ops[..2], "NO read-only"));
         assert_eq!(touched.refused, BTreeSet::from([f.account]));
-        // m1 back to read; m2's later change is still pending, so it keeps it.
+        // `m1` returns to `\Seen`; `m2` keeps its remaining pending unread op.
         assert_eq!(f.row(m1).unwrap().2, Flags::SEEN);
         assert_eq!(f.row(m2).unwrap().2, Flags::empty());
         let statuses: Vec<_> = f.ops().into_iter().map(|op| op.status).collect();
@@ -762,7 +748,7 @@ mod tests {
     fn refused_changes_in_a_row_restore_where_they_started() {
         let f = setup();
         let m2 = f.message(f.inbox, 2);
-        // Unread: read, then unread again, both refused.
+        // Start unread: mark read, then unread again, and fail both.
         f.write(|db| {
             db.ops().set_flags(&[m2], Flags::SEEN, Flags::empty(), 0)?;
             db.ops().set_flags(&[m2], Flags::empty(), Flags::SEEN, 0)
@@ -774,7 +760,7 @@ mod tests {
         });
         assert_eq!(f.row(m2).unwrap().2, Flags::empty());
 
-        // Read and flagged, then unflagged; only the first is refused.
+        // Mark read and flagged, then unflag; fail only the first op.
         f.write(|db| {
             db.ops()
                 .set_flags(&[m2], Flags::SEEN | Flags::FLAGGED, Flags::empty(), 0)?;
@@ -791,7 +777,7 @@ mod tests {
         let (m2, m3) = (f.message(f.inbox, 2), f.message(f.inbox, 3));
         f.write(|db| db.ops().move_messages(&[m2, m3], None, f.archive, 0));
         let ops = f.pending(f.inbox);
-        // The server answered without COPYUID, or for another UIDVALIDITY.
+        // Server omitted `COPYUID` or returned a different `UIDVALIDITY`.
         f.write(|db| {
             db.ops().moved(f.inbox, 7, f.archive, &ops[..1], None)?;
             db.ops()
@@ -808,8 +794,7 @@ mod tests {
         let m2 = f.message(f.inbox, 2);
         f.write(|db| db.ops().move_messages(&[m2], None, f.archive, 0));
         let in_flight = f.pending(f.inbox);
-        // While the server moves it to Archive, the user moves it on to Trash, and marks
-        // it read.
+        // While moving `m2` to `Archive`, the user moves it on to `Trash` and marks it seen.
         f.write(|db| {
             db.ops().move_messages(&[m2], None, f.trash, 0)?;
             db.ops().set_flags(&[m2], Flags::SEEN, Flags::empty(), 0)
@@ -840,7 +825,7 @@ mod tests {
                 (40, OpKind::Move { to: f.trash }),
             ]
         );
-        // Downloads look for it in Archive now.
+        // Downloads now look for the message in `Archive`.
         let location = f
             .store
             .read(|db| db.messages().location(m2))
@@ -863,7 +848,7 @@ mod tests {
         assert_eq!(f.row(m2), Some((f.inbox, None, Flags::empty())));
         let ops = f.pending(f.inbox);
         assert_eq!(ops[0].kind.op_kind(), OpKind::Move { to: f.inbox });
-        // What replay does for a move to its own folder.
+        // Replay settles a move back to the same folder locally.
         f.write(|db| db.ops().moved(f.inbox, 7, f.inbox, &ops, None));
         assert_eq!(f.row(m2), Some((f.inbox, Some(2), Flags::empty())));
         assert!(f.ops().is_empty());
@@ -881,7 +866,7 @@ mod tests {
         assert_eq!(f.ops()[0].status, OpStatus::Failed);
         assert_eq!((f.counts(f.inbox), f.counts(f.archive)), ((3, 2), (0, 0)));
 
-        // One that was sent elsewhere meanwhile waits for its new target instead.
+        // A move redirected to another target stays pending for its new target.
         let m3 = f.message(f.inbox, 3);
         f.write(|db| db.ops().move_messages(&[m3], None, f.archive, 0));
         let ops = f.pending(f.inbox);
@@ -905,7 +890,7 @@ mod tests {
             f.message(f.inbox, 3),
         );
         let (seen, flagged, none) = (Flags::SEEN, Flags::FLAGGED, Flags::empty());
-        // Interleaved, as a user going through the list would; 1 starts out read.
+        // Interleave edits as a user triaging the list might; message 1 starts read.
         f.write(|db| {
             db.ops().set_flags(&[m1], none, seen, 0)?;
             db.ops().set_flags(&[m2], flagged, none, 0)?;
@@ -922,11 +907,11 @@ mod tests {
         assert_eq!(
             order,
             [
-                // Every message's first change, grouped by what it does...
+                // First op per message, grouped by kind...
                 (1, change(none, seen)),
                 (2, change(flagged, none)),
                 (3, change(flagged, none)),
-                // ...then the second ones, each after its message's first.
+                // ...then second ops, preserving per-message order.
                 (1, change(seen, none)),
                 (2, change(seen, none)),
             ]
@@ -941,7 +926,7 @@ mod tests {
             f.message(f.inbox, 2),
             f.message(f.inbox, 3),
         );
-        // Archive, Trash, Archive, as a user triaging would.
+        // Interleave targets (`Archive`, `Trash`, `Archive`) as a user triaging might.
         f.write(|db| {
             db.ops().move_messages(&[m1], None, f.archive, 0)?;
             db.ops().delete_messages(&[m2], DeleteMode::ToTrash, 0)?;
@@ -970,7 +955,7 @@ mod tests {
         });
         let touched = f.write(|db| db.reset_uidvalidity(f.inbox, 8));
         assert_eq!(touched.refused, BTreeSet::from([f.account]));
-        // The moved row named an old UID too.
+        // The moved row also depended on the old `UIDVALIDITY` and is dropped.
         assert_eq!(f.row(m2), None);
         assert!(f.ops().iter().all(|op| op.status == OpStatus::Conflict));
         assert!(f.pending(f.inbox).is_empty());
@@ -982,7 +967,7 @@ mod tests {
         let f = setup();
         let m2 = f.message(f.inbox, 2);
         f.write(|db| db.ops().move_messages(&[m2], None, f.archive, 0));
-        // The target is rebuilt: the move names INBOX's UID, which still holds.
+        // Rebuilding `Archive` keeps the pending move because it references `INBOX`'s UID.
         let touched = f.write(|db| db.reset_uidvalidity(f.archive, 8));
         assert!(touched.refused.is_empty());
         assert_eq!(f.row(m2), Some((f.archive, None, Flags::empty())));
@@ -1001,7 +986,7 @@ mod tests {
             db.ops().move_messages(&[m2], None, f.archive, 0)?;
             db.ops().move_messages(&[m3], None, f.trash, 0)
         });
-        // Archive is gone from the server: m2 goes back to INBOX, where the server has it.
+        // Deleting `Archive` restores `m2` to `INBOX`, where the server holds it.
         f.write(|db| {
             db.reconcile_folders(
                 f.account,
@@ -1012,7 +997,7 @@ mod tests {
             )
         });
         assert_eq!(f.row(m2), Some((f.inbox, Some(2), Flags::empty())));
-        // INBOX is gone: so is m3, moved out of it.
+        // Deleting `INBOX` removes `m3`, which was moved out of `INBOX`.
         f.write(|db| db.reconcile_folders(f.account, &[folder("Trash", Some(FolderRole::Trash))]));
         assert_eq!(f.row(m3), None);
         assert!(f.ops().is_empty());
@@ -1023,7 +1008,7 @@ mod tests {
     fn refused_label_changes_are_undone_unless_changed_again() {
         let g = gmail();
         let (m1, work) = (g.message(1), g.f["Work"]);
-        // Added, taken off, added again: only the last is made, the others along.
+        // Adding, removing, then re-adding `Work` keeps only the final add, with the first two in `superseded`.
         g.write(|db| {
             db.ops().label_messages(&[m1], &[work], &[], 0)?;
             db.ops().label_messages(&[m1], &[], &[work], 0)?;
@@ -1032,17 +1017,17 @@ mod tests {
         let ops = g.replay_ops("All Mail");
         assert_eq!(g.pending("All Mail"), [(1, g.label("Work", true))]);
         assert_eq!(ops[0].superseded.len(), 2);
-        // The first refused alone (as a lost connection could leave it).
+        // Fail only the first op (simulating a connection loss mid-batch).
         let first = &ops[0].superseded[..1];
         let touched = g.write(|db| db.ops().failed(g.f["All Mail"], first, "NO"));
         assert_eq!(touched.refused, BTreeSet::from([g.account]));
         assert!(touched.folders.contains(&(g.account, work)));
-        // Without it, taking it off changes nothing: only adding it again is left.
+        // Without the first op, removing `Work` becomes a no-op and drops, leaving only the re-add.
         let ops = g.replay_ops("All Mail");
         assert_eq!(g.pending("All Mail"), [(1, g.label("Work", true))]);
         assert!(ops[0].superseded.is_empty());
         assert_eq!(g.state(m1).2, ["INBOX", "Important", "Work"]);
-        // Refused too: as before them all.
+        // Failing the remaining op reverts the message to its initial labels.
         g.write(|db| db.ops().failed(g.f["All Mail"], &ops, "NO"));
         assert_eq!(g.state(m1).2, ["INBOX", "Important"]);
         assert_eq!(g.count("Work"), (0, 0));
@@ -1058,7 +1043,7 @@ mod tests {
         });
         assert_eq!(g.state(m2), ("All Mail", None, vec!["INBOX"]));
         assert_eq!(g.count("INBOX"), (2, 2));
-        // Gmail takes labels in All Mail: the label waits for the move.
+        // Gmail applies label changes in `All Mail`, so the label waits on the move.
         assert_eq!(
             g.pending("Trash"),
             [(2, OpKind::Move { to: f["All Mail"] })]
@@ -1076,8 +1061,7 @@ mod tests {
         assert_eq!(g.state(m2), ("All Mail", Some(50), vec!["INBOX"]));
         assert_eq!(g.pending("All Mail"), [(50, g.label("INBOX", true))]);
 
-        // Refused, the move takes the label changes along: INBOX, which Trash took off,
-        // and Work.
+        // Failing the move also fails the waiting label ops (`-\Inbox` from `Trash` and `+\Work`).
         let m1 = g.message(1);
         g.write(|db| {
             db.ops().delete_messages(&[m1], DeleteMode::ToTrash, 0)?;
@@ -1132,7 +1116,7 @@ mod tests {
                 Some(&moved(1, &[(50, 60)])),
             )
         });
-        // Gmail took \Inbox off on the way into Trash: it must be added again.
+        // Gmail stripped `\Inbox` on the move to `Trash`, so the return move must re-add it.
         assert!(
             g.pending("All Mail")
                 .contains(&(60, g.label("INBOX", true))),
@@ -1152,7 +1136,7 @@ mod tests {
         let shown = |g: &Gmail, names: &[&str]| -> BTreeSet<_> {
             names.iter().map(|name| (g.account, g.f[name])).collect()
         };
-        // Starred and Important, on its way to Trash; the server answers without COPYUID.
+        // Message in `Starred` and `Important` moved to `Trash`; server omits `COPYUID`.
         let g = gmail();
         let (m1, f) = (g.message(1), &g.f);
         g.write(|db| {
@@ -1169,7 +1153,7 @@ mod tests {
         assert!(gone(&g, m1));
         assert_eq!(touched.shown, shown(&g, &["Important", "Starred"]));
 
-        // A new generation of the folder it is moving out of drops it the same way.
+        // A new `UIDVALIDITY` on the source folder drops the unplaced row the same way.
         let g = gmail();
         let (m1, f) = (g.message(1), &g.f);
         g.write(|db| db.ops().delete_messages(&[m1], DeleteMode::ToTrash, 0));
@@ -1189,7 +1173,7 @@ mod tests {
         g.write(|db| db.ops().delete_messages(&[m2], DeleteMode::ToTrash, 0));
         let ops = g.replay_ops("Trash");
         g.write(|db| db.ops().moved(f["Trash"], 1, f["Trash"], &ops, None));
-        // Only the last change to INBOX is made, with the first along.
+        // Only the final `INBOX` removal replays, with the earlier add in `superseded`.
         assert_eq!(g.pending("Trash"), [(2, g.label("INBOX", false))]);
         assert_eq!(g.replay_ops("Trash")[0].settled().count(), 2);
     }

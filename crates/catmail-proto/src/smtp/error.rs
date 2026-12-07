@@ -12,7 +12,7 @@ pub enum Error {
     #[error("invalid server name `{0}`")]
     InvalidServerName(String),
 
-    /// The settings say TLS, and the server answered in plaintext.
+    /// Connection is configured for TLS, but the server replied in plaintext.
     #[error(
         "the server on port {port} doesn't start with TLS; choose STARTTLS for it, or port \
          {tls} for TLS",
@@ -32,7 +32,7 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     AuthFailed(String),
 
-    /// The server answered with an error reply. The connection is still usable.
+    /// Server rejected the command with an error reply; the connection stays usable.
     #[error("{command} refused: {code} {text}")]
     Reply {
         command: &'static str,
@@ -43,7 +43,7 @@ pub enum Error {
     #[error("message is {size} bytes, more than the server accepts ({limit} bytes)")]
     TooLarge { size: usize, limit: u64 },
 
-    /// Detected before anything was sent.
+    /// Invalid address detected before sending any network data.
     #[error("invalid address `{0}`")]
     InvalidAddress(String),
 
@@ -52,8 +52,8 @@ pub enum Error {
 }
 
 impl Error {
-    /// A refusal is [`ErrorKind::Refused`] whether or not it is
-    /// [permanent](Self::is_permanent).
+    /// Maps all server rejections (`Reply` and `TooLarge`) to [`ErrorKind::Refused`], whether
+    /// temporary or permanent.
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Io(_) | Self::Timeout | Self::Closed | Self::Protocol(_) => ErrorKind::Network,
@@ -66,8 +66,8 @@ impl Error {
         }
     }
 
-    /// Whether trying again later can't help: the server refused for good (5xx), or the
-    /// message or settings are wrong. Network trouble and 4xx replies are temporary.
+    /// Returns `true` if retrying later cannot succeed (5xx replies, configuration errors, or
+    /// invalid messages). Network errors and 4xx replies are transient.
     pub fn is_permanent(&self) -> bool {
         match self {
             Self::Reply { code, .. } => *code >= 500,
@@ -81,7 +81,7 @@ impl Error {
         }
     }
 
-    /// Whether the connection can no longer be used.
+    /// Returns `true` if the connection must be closed and discarded.
     pub fn is_fatal(&self) -> bool {
         matches!(
             self,

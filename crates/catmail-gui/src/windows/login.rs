@@ -1,10 +1,13 @@
-//! The login forms: the sign-in page, which takes the window's place while there is no
-//! account (and from Settings › Accounts' "Add account"), the form for another address
-//! an account sends as, in a dialog over Settings, and the dialogs that sign an account in
-//! again: to its provider, or with a password given again. The page first asks how: with
-//! Google or Microsoft in the browser (docs/architecture/oauth.md), or with a password in
-//! the IMAP and SMTP form. All try the login before anything is stored; their steps,
-//! fields and wording are `catmail_frontend::login`'s.
+//! Account sign-in, identity, and reauthorization forms.
+//!
+//! All forms verify credentials against the server before saving changes, using the step
+//! machine, validation, and copy from `catmail_frontend::login`:
+//!
+//! - [`sign_in_page`]: Full-window setup or "Add account" flow supporting browser OAuth
+//!   (`docs/architecture/oauth.md`) and manual IMAP/SMTP credentials.
+//! - [`identity_dialog`]: Modal dialog over Settings to add another sending address.
+//! - [`sign_in_again_dialog`]: Modal OAuth reauthorization flow in the browser.
+//! - [`enter_password`]: Modal password prompt when an account or identity needs a new password.
 
 use std::rc::Rc;
 
@@ -58,7 +61,7 @@ impl LoginFields {
         }
     }
 
-    /// The fields; Enter in any of them submits the form.
+    /// Renders credential inputs; pressing Enter in any field invokes `submit`.
     fn view(self, submit: Rc<dyn Fn()>) -> View {
         let input = move |value: Signal<String>| {
             let submit = submit.clone();
@@ -94,7 +97,7 @@ impl LoginFields {
     }
 }
 
-/// The fields of one server, IMAP or SMTP.
+/// Input fields for one mail server (IMAP or SMTP).
 #[derive(Clone, Copy)]
 struct ServerFields {
     title_key: &'static str,
@@ -166,7 +169,7 @@ impl ServerFields {
                         field(
                             i18n::key("login.port"),
                             None,
-                            // The new mode's usual port, when it changes.
+                            // Update the port placeholder to the default for the selected security mode.
                             input(self.port)
                                 .placeholder(move || default_port(security.get()).to_string()),
                         )
@@ -206,8 +209,7 @@ impl ServerFields {
     }
 }
 
-/// One of a choice's options: a dot, filled while `on` (checked, to screen readers), and
-/// its label.
+/// Renders a radio option with its label and screen-reader checked state.
 fn radio(
     label: impl Label,
     on: impl Fn() -> bool + Copy + 'static,
@@ -220,7 +222,7 @@ fn radio(
         .gap(px(6.0))
         .role(AccessibilityRole::Radio)
         .label(label.clone())
-        // Which is chosen, for screen readers too, not only the dot.
+        // Expose selection state to screen readers in addition to the visual indicator.
         .accessibility_state(move || AccessibilityState {
             checked: Some(if on() { Checked::True } else { Checked::False }),
             ..AccessibilityState::default()
@@ -247,8 +249,7 @@ fn radio(
         .into_element()
 }
 
-/// The sign-in page in the window's place: `Some(cancellable)`, false for the first
-/// account (there is nothing to go back to).
+/// Tracks whether the full-window sign-in page is shown (`Some(cancellable)`).
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct SignIn(pub Option<bool>);
 
@@ -260,18 +261,16 @@ fn leave_sign_in_page(w: Window) {
     w.local::<SignIn>().set(SignIn(None));
 }
 
-/// Signing in with a provider, from the page: its model, and the work it runs.
+/// Coordinates OAuth sign-in state and background tasks on the sign-in page.
 #[derive(Clone, Copy)]
 struct Flow {
     w: Window,
     page: Signal<SignInPage>,
-    /// The browser waited for, or the account being added.
+    /// Active browser OAuth or account-creation task.
     running: Stored<Option<Spawned<()>>>,
-    /// What signing in handed out, while the address to send as is chosen.
+    /// OAuth grant held while the user selects a sending address.
     grant: Stored<Option<OAuthGrant>>,
-    /// The page's, which the work runs in: leaving the page stops it (the engine stops
-    /// waiting for the browser), while a step's buttons, which go with the step they
-    /// change, don't.
+    /// Page-level scope so async tasks survive step transitions and cancel when leaving the page.
     scope: Scope,
 }
 
@@ -290,8 +289,8 @@ impl Flow {
         self.page
     }
 
-    /// Opens `provider`'s page in the browser and waits for it to come back; then the
-    /// address to send as, unless there is only one, and the account added.
+    /// Starts browser OAuth for `provider`, prompts for a sending address if multiple exist,
+    /// and adds the account.
     fn sign_in_with(self, provider: OAuthProvider) {
         self.run(async move {
             let signed_in = async {
@@ -317,7 +316,7 @@ impl Flow {
         });
     }
 
-    /// The address chosen, `other` if it is another: the account added with it.
+    /// Completes OAuth account creation using the selected address or custom `other` input.
     fn address_chosen(self, other: &str) {
         let Some(address) = change(self.page, |p| p.address_chosen(other)) else {
             return;
@@ -333,13 +332,13 @@ impl Flow {
             .add_oauth_account(grant, Some(address), Verify::Login)
             .await
         {
-            // Background sync syncs it, as one added with a password.
+            // Background sync populates folders and messages via engine events.
             Ok(_) => leave_sign_in_page(self.w),
             Err(e) => self.failed(e),
         }
     }
 
-    /// Back to the choice, what was going on stopped.
+    /// Cancels active OAuth work and returns to the provider selection step.
     fn back(self) {
         self.stop();
         self.page.update(SignInPage::back);
@@ -364,7 +363,7 @@ impl Flow {
     }
 }
 
-/// Opens the provider's page in the browser, and waits for it to come back.
+/// Launches `sign_in` in the system browser and awaits the resulting OAuth grant.
 async fn in_the_browser(sign_in: &catmail_core::SignIn) -> Result<OAuthGrant, String> {
     if !open_url(sign_in.url().to_owned()).await {
         return Err(i18n::t_now("error.open_browser"));
@@ -372,28 +371,25 @@ async fn in_the_browser(sign_in: &catmail_core::SignIn) -> Result<OAuthGrant, St
     sign_in.finish().await.map_err(|e| e.to_string())
 }
 
-/// Where the button in the page's top left corner goes, at the step the page is at.
+/// Destination of the sign-in page's top-left back button.
 #[derive(Clone, Copy, PartialEq)]
 enum Out {
-    /// Back to the choice of how to sign in.
+    /// Returns to the previous sign-in step.
     Back,
-    /// Off the page, back to the mailbox: an account added from Settings. The first
-    /// account's page has nothing to go back to (the window's own button closes it).
+    /// Closes the sign-in page and returns to the mailbox (only available when cancellable).
     Leave,
 }
 
 pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
     let flow = Flow::new(w);
     let page = flow.page();
-    // A step's view is built again only when the step changes, not when the address
-    // chosen does, say.
+    // Rebuild the step subtree only when the active step variant changes.
     let step = computed(move || page.with(|p| std::mem::discriminant(p.step())));
-    // The password form's, which the corner's button waits for: the request is the
-    // engine's (`form::submit`).
+    // Shared submission state so the top-left back button disables while `form::submit` runs.
     let submission = signal(Submission::new("error.sign_in"));
     let has_choice = page.with_untracked(SignInPage::has_choice);
     let first = cancellable.then_some(Out::Leave);
-    // None while the account is added, which can't be stopped.
+    // Hide navigation while the engine verifies and saves the new account.
     let out = computed(move || {
         page.with(|p| match p.step() {
             Step::Choose => first,
@@ -402,7 +398,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
             Step::Adding => None,
         })
     });
-    // Where signing in starts, while there is no account: a backup has them.
+    // Offer backup restore on initial setup screens when no accounts exist yet.
     let restores = computed(move || {
         !cancellable
             && page.with(|p| match p.step() {
@@ -432,8 +428,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
             corner,
         )))
         .child(
-            // In the middle of the window: as tall as what it shows, scrolling once that is
-            // taller than the window.
+            // Vertically center the form when it fits, and scroll when the window is shorter.
             view().flex_1().min_h(px(0.0)).justify_center().child(
                 scroll().flex_shrink(1.0).child(
                     view().items_center().child(
@@ -452,8 +447,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
                                     Step::Address(choice) => {
                                         address_choice(flow, choice).into_element()
                                     }
-                                    // The account's login checked before it is stored, as with
-                                    // a password.
+                                    // Show progress while verifying the OAuth account with the mail servers.
                                     Step::Adding => view()
                                         .items_center()
                                         .child(busy_note(i18n::key("login.signing_in_servers")))
@@ -481,8 +475,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
         )
 }
 
-/// The ways to sign in, one button each, the same width; why the last try failed over
-/// them.
+/// Renders provider OAuth buttons, the password option, and any prior sign-in error.
 fn ways(flow: Flow) -> impl IntoElement {
     let page = flow.page();
     view()
@@ -509,8 +502,7 @@ fn ways(flow: Flow) -> impl IntoElement {
         ))
 }
 
-/// A way to sign in: a wide button, round as the forms' buttons are, its icon (the
-/// provider's logo, in its own colors) and its label together in the middle.
+/// Full-width pill button displaying an icon and label for a sign-in method.
 fn way_button(icon_of: Icon, label: impl Label, press: impl Fn() + 'static) -> impl IntoElement {
     let label = label.into_label();
     view()
@@ -520,7 +512,7 @@ fn way_button(icon_of: Icon, label: impl Label, press: impl Fn() + 'static) -> i
         .gap(px(8.0))
         .h(px(40.0))
         .px(px(16.0))
-        // Half its height, as `form::form_button`'s.
+        // Match `form::form_button` pill radius (half the 40 px height).
         .rounded(px(20.0))
         .border_1()
         .border_color(move || theme().border)
@@ -538,8 +530,7 @@ fn way_button(icon_of: Icon, label: impl Label, press: impl Fn() + 'static) -> i
         )
 }
 
-/// While the provider's page at `url` is in the browser: it can be opened again (closed
-/// by mistake, say); the corner's button gives the sign-in up.
+/// Waiting view shown while OAuth runs in the browser, with a button to reopen `url`.
 fn in_browser(provider: OAuthProvider, url: String) -> impl IntoElement {
     view()
         .items_center()
@@ -555,7 +546,7 @@ fn in_browser(provider: OAuthProvider, url: String) -> impl IntoElement {
         ))
 }
 
-/// The addresses the account was found to send as, one to choose, or another to type.
+/// Lets the user choose a discovered sending address or enter a custom one.
 fn address_choice(flow: Flow, choice: AddressChoice) -> impl IntoElement {
     let page = flow.page();
     let chosen = move || {
@@ -630,8 +621,7 @@ fn page_error(page: Signal<SignInPage>) -> impl IntoElement {
     error_text(move || page.with(|p| p.error().map(i18n::text)))
 }
 
-/// Why the page's last try failed, while `message` says: in its middle, as its other
-/// text.
+/// Displays a centered, selectable error message while `message` returns `Some`.
 fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
     let message = computed(message);
     when(
@@ -646,12 +636,12 @@ fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoElemen
     )
 }
 
-/// A step's button, in the middle under it.
+/// Centers a primary action button horizontally beneath a sign-in step.
 fn main_button(button: impl IntoElement) -> View {
     view().items_center().child(button)
 }
 
-/// The IMAP and SMTP form; `submission` its request.
+/// Renders the manual IMAP/SMTP credential form driven by `submission`.
 fn password_form(w: Window, submission: Signal<Submission>) -> impl IntoElement {
     let login = LoginFields::new(None);
     let imap = ServerFields::new(
@@ -676,8 +666,7 @@ fn password_form(w: Window, submission: Signal<Submission>) -> impl IntoElement 
             Box::pin(async move { client().add_account(new, password, Verify::Login).await })
                 as futures_util::future::LocalBoxFuture<'static, _>
         });
-        // Background sync syncs it: its folders and messages appear through the engine's
-        // events, and how that goes in its status.
+        // Background sync populates folders and messages via engine events.
         form::submit(w, submission, request, move |_| leave_sign_in_page(w));
     });
     let submit = sign_in.clone();
@@ -695,7 +684,7 @@ fn password_form(w: Window, submission: Signal<Submission>) -> impl IntoElement 
         ))
 }
 
-/// The form for another address of the account, while it is open.
+/// Account ID for which the add-identity modal dialog is currently open.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct AddIdentity(Option<AccountId>);
 
@@ -707,9 +696,7 @@ fn close_identity_form(w: Window) {
     w.local::<AddIdentity>().set(AddIdentity(None));
 }
 
-/// The form, over Settings, while it is open. The login is tried before the address is
-/// stored, as for an account; once it is, the form closes and the address is listed with
-/// the account when the sidebar reads it again.
+/// Modal dialog over Settings for adding and verifying a new sending identity.
 pub fn identity_dialog(w: Window) -> impl IntoElement {
     dynamic(move || {
         let Some(account) = w.local::<AddIdentity>().get().0 else {
@@ -780,12 +767,11 @@ fn identity_form(w: Window, account: AccountId, entry: AccountEntry) -> impl Int
     )
 }
 
-/// The dialog that signs an account in to its provider again, while it is open.
+/// Account ID for which the OAuth reauthorization dialog is currently open.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct SignInAgain(Option<AccountId>);
 
-/// Signs `account` in to its provider again, in the browser, from a dialog that waits
-/// for it: its sign-in ended (`ServerProblem::needs_sign_in`).
+/// Opens the browser OAuth reauthorization dialog for `account`.
 pub fn sign_in_again(w: Window, account: AccountId) {
     w.local::<SignInAgain>().set(SignInAgain(Some(account)));
 }
@@ -811,8 +797,7 @@ pub fn sign_in_again_dialog(w: Window) -> impl IntoElement {
     })
 }
 
-/// Opens the provider's page at once, and waits; failing, says why and can try again.
-/// Cancel, closing the dialog, stops waiting: the work is the dialog's.
+/// Launches OAuth reauthorization immediately on open and cancels waiting if the user closes the dialog.
 fn again_form(
     w: Window,
     account: AccountId,
@@ -863,10 +848,9 @@ fn again_form(
     )
 }
 
-/// Asks for a password again, of an account or of an address with a login of its own:
-/// the server rejects the one stored, none is, or the user changed it at the provider.
-/// The login is tried with what is typed before it is stored: the dialog stays open
-/// until the server took it, and says why if it didn't.
+/// Prompts for a new password for an account or identity and verifies it against the server.
+///
+/// Keeps the dialog open on authentication failure so the user can see the error and retry.
 pub fn enter_password(w: Window, of: PasswordOf) {
     let email = with_account(w, of.account(), |entry| {
         let email = of.email(&entry.account, &entry.identities);

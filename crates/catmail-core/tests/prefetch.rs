@@ -1,4 +1,4 @@
-//! Fetching bodies in the background against the fake IMAP server.
+//! Tests background body prefetching against the fake IMAP server.
 
 use std::time::Duration;
 

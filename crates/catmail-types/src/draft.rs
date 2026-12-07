@@ -4,17 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountId, Address, DraftAttachmentId, DraftId, IdentityId, MessageId, OutboxId};
 
-/// What the user writes; with the identity it is sent as, everything a draft update
-/// replaces.
+/// Editable draft fields; combined with the sending identity, this represents
+/// everything a draft update replaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftContent {
     pub subject: String,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
-    /// Sent to, but left out of the headers.
+    /// Recipients who receive the message without appearing in headers.
     pub bcc: Vec<Address>,
     pub body: DraftBody,
-    /// The message a reply or forward carries, sent below the body.
+    /// Quoted message included below the body in a reply or forward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<Quote>,
 }
@@ -24,7 +24,7 @@ impl DraftContent {
         self.to.iter().chain(&self.cc).chain(&self.bcc)
     }
 
-    /// The plain text as sent: the body's, then the quote's.
+    /// Returns the full plain-text body as sent, combining body text and quote.
     pub fn text_as_sent(&self) -> String {
         match &self.quote {
             Some(quote) => quote.below(&self.body.text),
@@ -33,23 +33,20 @@ impl DraftContent {
     }
 }
 
-/// The message's text, plain or formatted. One value: the plain text of a formatted
-/// message is its other form, written with the HTML, so the two are only ever replaced
-/// together.
+/// Draft body text and optional HTML. Plain text serves as the `text/plain` alternative
+/// for formatted messages, so both fields are always replaced together.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftBody {
-    /// Plain text. With `html`, the same message for readers that show only text: it
-    /// is sent as the HTML's alternative.
+    /// Plain text. When `html` is present, this acts as the plain-text alternative.
     pub text: String,
-    /// The message formatted, as the composer writes it, or `None` for plain text. Its
-    /// images are inline attachments of the draft, by `cid:` URL
-    /// ([`DraftAttachment::content_id`]).
+    /// Formatted HTML from the composer, or `None` for plain text. Inline images
+    /// reference draft attachments by `cid:` URL ([`DraftAttachment::content_id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
 }
 
 impl DraftBody {
-    /// Text without formatting, as an agent or the CLI writes it.
+    /// Creates an unformatted plain-text body, as used by agents and the CLI.
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -62,47 +59,46 @@ impl DraftBody {
     }
 }
 
-/// What a reply or forward carries of the message it answers. Kept apart from the body:
-/// the editor can't hold a message's HTML as it is, so the quote is sent as it was taken,
-/// below what the user wrote.
+/// Quoted original message in a reply or forward, stored separately from the body
+/// because the editor does not embed arbitrary HTML directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quote {
-    /// What introduces it: who wrote the message and when, or a forward's headers.
+    /// Header block introducing the quote (reply attribution or forward headers).
     pub head: QuoteHead,
     pub text: String,
-    /// The message's HTML as it was sanitized when stored (a style sheet in front, if
-    /// any), its images inline attachments of the draft by `cid:` URL
-    /// ([`DraftAttachment::content_id`]). `None` for a message of text only.
+    /// Sanitized HTML of the original message (with any leading stylesheet), referencing
+    /// inline images via `cid:` ([`DraftAttachment::content_id`]), or `None` for
+    /// plain-text originals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
 }
 
-/// What introduces a quote, as data, and how the message follows it: quoted under a
-/// reply's attribution (`> ` in the text, a `<blockquote type="cite">` in the HTML), as it
-/// was under a forward's headers. Worded here ([`Attribution`]'s line,
-/// [`ForwardField::label`], [`FORWARD_SEPARATOR`]); each place that shows it lays it out
-/// (a table in the HTML sent, names and values apart in the composer). The values are the
-/// text shown, as they read when the draft was made.
+/// Metadata introducing a quoted message and defining how it renders.
+///
+/// Replies render under an attribution line (`> ` in text, `<blockquote type="cite">`
+/// in HTML). Forwards render verbatim under a header table. Stored text values
+/// (formatted via [`Attribution`], [`ForwardField::label`], and [`FORWARD_SEPARATOR`])
+/// reflect the timestamp when the draft was created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuoteHead {
     Reply(Attribution),
-    /// The message's headers, those it has, in the order shown.
+    /// Original headers present on the message, in display order.
     Forward(Vec<(ForwardField, String)>),
 }
 
-/// Who wrote the message a reply quotes, and when.
+/// Sender and timestamp for a reply's attribution line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attribution {
-    /// The sender, `Name <address>`; `None` for a message without one.
+    /// Sender formatted as `Name <address>`, or `None` if unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// When it was sent, `2026-10-19 14:05` in the time zone the draft was made in.
+    /// Send time formatted as `YYYY-MM-DD HH:MM` in the draft's original time zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
 }
 
-/// A header a forward shows of the message it carries.
+/// Header field shown in a forwarded message block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForwardField {
@@ -113,18 +109,17 @@ pub enum ForwardField {
     Cc,
 }
 
-/// The line a forward's headers follow, wherever it is shown as text.
+/// Separator line placed above forwarded headers in plain text.
 pub const FORWARD_SEPARATOR: &str = "---------- Forwarded message ---------";
 
 impl Quote {
-    /// `text`, then the quote, as the plain text of a message shows them.
+    /// Combines `text` above this quote as plain text.
     pub fn below(&self, text: &str) -> String {
         with_quote(text, &self.as_text())
     }
 
-    /// The quote as plain text: a reply's attribution, then the message's text
-    /// `> `-quoted; or a forward's separator, a `Name: value` line for each header, and
-    /// the message's text as it was.
+    /// Renders the quote as plain text: `> `-prefixed lines after an attribution for
+    /// replies, or header lines after the separator for forwards.
     pub fn as_text(&self) -> String {
         let text = self.text.trim_end();
         let mut out = String::new();
@@ -172,7 +167,7 @@ impl QuoteHead {
     }
 }
 
-/// `On 2026-10-19 14:05, A <a@example.com> wrote:`.
+/// Formats as `On 2026-10-19 14:05, A <a@example.com> wrote:`.
 impl std::fmt::Display for Attribution {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(date) = &self.date {
@@ -195,7 +190,7 @@ impl ForwardField {
     }
 }
 
-/// `text`, then `quote` (a quote as plain text), as a message's plain text shows them.
+/// Appends `quote` below `text` separated by a blank line.
 fn with_quote(text: &str, quote: &str) -> String {
     let mut out = text.trim_end().to_owned();
     if !out.is_empty() {
@@ -205,9 +200,8 @@ fn with_quote(text: &str, quote: &str) -> String {
     out
 }
 
-/// What a draft update changes; `None` leaves that part as it is. Made to the draft as it
-/// is when updated, so what someone else changed meanwhile (an editor saving it) to the
-/// other parts stays.
+/// Partial update to a draft; `None` leaves a field unchanged so concurrent edits to
+/// other fields are preserved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DraftChanges {
     pub from: Option<IdentityId>,
@@ -215,16 +209,15 @@ pub struct DraftChanges {
     pub to: Option<Vec<Address>>,
     pub cc: Option<Vec<Address>>,
     pub bcc: Option<Vec<Address>>,
-    /// The whole body: a plain one ([`DraftBody::plain`]) takes the formatting off.
+    /// Replaces the entire body; passing [`DraftBody::plain`] removes HTML formatting.
     pub body: Option<DraftBody>,
-    /// `Some(None)` takes the quote out.
+    /// `Some(None)` removes the quote.
     pub quote: Option<Option<Quote>>,
 }
 
 impl DraftChanges {
-    /// Everything the user writes replaced, as an editor saves what it shows. The quote,
-    /// which they don't write, stays as it is (`content.quote` is ignored): an editor
-    /// saving as they type needn't hand the whole message quoted back each time.
+    /// Replaces all user-editable fields while preserving the existing quote
+    /// (`content.quote` is ignored) so auto-save does not resend large quotes.
     pub fn all(from: IdentityId, content: DraftContent) -> Self {
         let DraftContent {
             subject,
@@ -249,7 +242,7 @@ impl DraftChanges {
         *self == Self::default()
     }
 
-    /// Makes the changes to `content`; returns the identity, if one is given.
+    /// Applies these changes to `content` and returns the new identity if specified.
     pub fn apply(self, content: &mut DraftContent) -> Option<IdentityId> {
         let Self {
             from,
@@ -275,29 +268,26 @@ impl DraftChanges {
     }
 }
 
-/// What a forward starts with besides the message: who it goes to, and the user's text,
-/// written above the forwarded message.
+/// Recipient and intro text parameters when forwarding a message.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Forwarding {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub text: String,
-    /// Attaches the message whole, exactly as the server stores it (`message/rfc822`,
-    /// named after its subject with `.eml`), instead of quoting it and copying its
-    /// attachments: its every header and its MIME structure go along, for whoever has to
-    /// check the original (a suspicious message to an administrator) or process it.
+    /// Attaches the raw original message as `message/rfc822` (named `<subject>.eml`)
+    /// instead of quoting it, preserving all headers and MIME structure.
     pub as_attachment: bool,
 }
 
-/// A draft made from a message, by what it takes of the message.
+/// Relationship between a new draft and the original message it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
-    /// A reply: the body, quoted, with the images it shows.
+    /// Quotes the body and copies inline images.
     Reply,
-    /// A forward: the body, quoted, with the images it shows, and the attachments.
+    /// Quotes the body and copies inline images and file attachments.
     Forward,
-    /// A forward as an attachment ([`Forwarding::as_attachment`]): the raw message.
+    /// Attaches the raw message ([`Forwarding::as_attachment`]).
     ForwardAttached,
 }
 
@@ -315,8 +305,8 @@ impl Forwarding {
     }
 }
 
-/// A message being written. Stored locally, with a copy in the server's Drafts folder
-/// that follows each change; it is sent through the outbox.
+/// Message being composed, stored locally and synced to the server's Drafts folder
+/// before sending through the outbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub id: DraftId,
@@ -325,27 +315,25 @@ pub struct Draft {
     #[serde(flatten)]
     pub content: DraftContent,
     pub attachments: Vec<DraftAttachment>,
-    /// The message this replies to, while it is still stored.
+    /// Original message ID if still stored locally.
     pub reply_to: Option<MessageId>,
-    /// Message-IDs (without angle brackets) of the message replied to and its thread,
-    /// for the In-Reply-To and References headers. Kept here so they survive the
-    /// original being deleted.
+    /// `Message-ID` values (without angle brackets) for `In-Reply-To` and `References`,
+    /// preserved even if the original message is deleted.
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
-    /// Set while the draft is in the outbox: it can't be changed until the send is
-    /// cancelled, and is deleted once sent.
+    /// Outbox entry ID while queued for sending; edits are locked until cancelled and the
+    /// draft is deleted once sent.
     pub outbox: Option<OutboxId>,
-    /// The server's Drafts folder has this version of it. Uploads happen at the next
-    /// sync or replay of queued changes, and only if the account has a Drafts folder.
+    /// Whether the server's Drafts folder holds this version. Uploads during the next
+    /// sync or replay if the account has a Drafts folder.
     pub on_server: bool,
-    /// Why the server refused the last upload, until one succeeds.
+    /// Last server refusal error until a draft upload succeeds.
     pub upload_error: Option<String>,
-    /// Unix timestamp, seconds.
+    /// Last update time as a Unix timestamp in seconds.
     pub updated_at: i64,
 }
 
-/// A draft as a list shows it: all of it but the HTML of its text and of its quote,
-/// which a list doesn't show, and which can be a whole message for each draft listed.
+/// Lightweight draft summary for list views, omitting body and quote HTML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSummary {
     pub id: DraftId,
@@ -355,11 +343,11 @@ pub struct DraftSummary {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
-    /// What the user wrote, as plain text ([`DraftBody::text`]).
+    /// Plain text written by the user ([`DraftBody::text`]).
     pub text: String,
-    /// The text is formatted too ([`DraftBody::html`]).
+    /// Whether the draft has HTML formatting ([`DraftBody::html`]).
     pub formatted: bool,
-    /// The quote, as plain text ([`Quote::as_text`]).
+    /// Plain-text quote ([`Quote::as_text`]).
     pub quote: Option<String>,
     pub attachments: Vec<DraftAttachment>,
     pub reply_to: Option<MessageId>,
@@ -372,7 +360,7 @@ pub struct DraftSummary {
 }
 
 impl DraftSummary {
-    /// The plain text as sent: what the user wrote, then the quote.
+    /// Returns the full plain-text body as sent, combining user text and quote.
     pub fn text_as_sent(&self) -> String {
         match &self.quote {
             Some(quote) => with_quote(&self.text, quote),
@@ -411,38 +399,38 @@ impl From<&Draft> for DraftSummary {
     }
 }
 
-/// A file attached to a draft. Its content was copied in when it was added, so the
-/// original file may change or go away.
+/// File attached to a draft. Contents are copied into the blob store when attached, so
+/// later edits or deletions of the source file do not affect the draft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftAttachment {
     pub id: DraftAttachmentId,
     pub filename: String,
-    /// Lower-case `type/subtype`.
+    /// Lowercase `type/subtype` MIME type.
     pub mime_type: String,
     pub size: u64,
-    /// An image in the draft's HTML (`cid:` this), not a file attached to it. Sent only
-    /// while the HTML shows it.
+    /// `Content-ID` for an inline image referenced via `cid:` in the draft HTML; included
+    /// in the sent message only while referenced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_id: Option<String>,
 }
 
 impl DraftAttachment {
-    /// An image of the draft's text rather than a file attached.
+    /// Returns `true` if this is an inline HTML image rather than a file attachment.
     pub fn in_text(&self) -> bool {
         self.content_id.is_some()
     }
 }
 
-/// A file to attach to a draft: one on disk, copied in as it is when attached, or the
-/// content itself, as an agent hands it over (it has no access to the files here).
+/// File input for attaching to a draft: either a local path copied on attach, or raw
+/// bytes provided directly (such as by an agent without filesystem access).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewFile {
     Path(std::path::PathBuf),
     Content {
-        /// The attachment's file name: a name, not a path.
+        /// Attachment filename (not a filesystem path).
         name: String,
-        /// Shared: cloning it doesn't copy the file, so a caller can keep it as well (an
-        /// upload, for a call that fails).
+        /// Shared bytes (`Bytes`) so cloning avoids copying and callers can retain a
+        /// copy across failed calls.
         content: bytes::Bytes,
     },
 }
@@ -459,7 +447,7 @@ impl NewFile {
         }
     }
 
-    /// What an error about it calls it: the path, or the name.
+    /// Returns the path or filename used in error messages.
     pub fn describe(&self) -> String {
         match self {
             NewFile::Path(path) => path.display().to_string(),
@@ -659,7 +647,7 @@ mod tests {
         }
         .apply(&mut content);
         assert!(content.quote.is_some());
-        // An editor saves what it writes, which the quote isn't.
+        // An editor saves only editable fields, leaving the quote intact.
         DraftChanges::all(IdentityId(1), DraftContent::default()).apply(&mut content);
         assert!(content.quote.is_some());
         DraftChanges {

@@ -19,27 +19,27 @@ and the mail servers of the accounts you add, and to an AI agent only if you con
   configuration folders on your device ([where they are](/guides/data-locations/)). A
   [backup file](/guides/backup/) you make holds a copy of the mail downloaded here only if you choose
   to include it, and is saved where you choose.
-- **Passwords and sign-in tokens** are in your system's keyring (Keychain on macOS, a Secret
-  Service provider such as GNOME Keyring on Linux, Credential Manager on Windows), never in the
-  database. A password is written anywhere else only if you choose to include passwords in a
-  [backup file](/guides/backup/) you make, which is then encrypted with a passphrase of yours;
-  sign-in tokens are never in a backup. Access tokens, which expire within about an hour, are only
-  kept in memory.
-- **The log** (`logs/catmail.log` in the data folder) records what the app does to help find
-  problems: when it connects, the servers' names, how long things take, and errors. Each time it
-  starts, it notes the app's version and your system: its name and version, kernel, desktop,
-  language, time zone and number of processors. It may name your accounts. When an AI agent
-  changes something, it records which token did what and, for mail the agent writes, the
-  recipients' addresses and the attachments' names. It doesn't contain your messages' subjects or
-  text, or what you search for, and your home folder's path is shortened to `~`. The log stays on
-  your device; it's only shared if you send it to someone yourself.
+- **Passwords and sign-in tokens** are stored in your system's keyring (Keychain on macOS, a Secret
+  Service provider such as GNOME Keyring on Linux, or Credential Manager on Windows) and never in
+  the database. Passwords are written elsewhere only when you choose to include them in a
+  [backup file](/guides/backup/), which is encrypted with a passphrase you set. Sign-in tokens are
+  never included in a backup. Short-lived access tokens expire within about an hour and are kept
+  only in memory.
+- **The log** (`logs/catmail.log` in the data folder) records app activity to help diagnose issues:
+  connection times, server names, how long steps take, and errors. On each startup, it notes the
+  app version and system details (OS name and version, kernel, desktop environment, language, time
+  zone, and number of processors), and may include your account names. When an AI agent makes a
+  change, the log records which token did what—and for messages the agent writes, the recipients'
+  addresses and attachment names. It doesn't contain message subjects, message text, or your search
+  queries, and your home folder's path is shortened to `~`. The log stays on your device unless you
+  choose to send it to someone.
 - **Remote images** you chose to show are cached on your device.
 
 ## How it's protected
 
-- catmail connects to your mail servers with TLS, unless you set a server to no encryption, an
-  option meant for test servers on your own computer. Signing in with Google or Microsoft and
-  checking for updates always use HTTPS, and updates are signed and checked before they're
+- catmail connects to your mail servers using TLS, unless you set a server to no encryption (an
+  option intended for local test servers on your own computer). Signing in with Google or Microsoft
+  and checking for updates always use HTTPS. Updates are signed and verified before they're
   installed.
 - On Linux and macOS, the data and configuration folders can be opened only by your user account.
 
@@ -47,18 +47,18 @@ and the mail servers of the accounts you add, and to an AI agent only if you con
 
 Your mail and settings stay on your device until you delete them.
 
-- **Removing an account** in Settings deletes its mail, drafts and outbox from your device, and its
-  password or token from the keyring. The files that hold its messages' text go at the app's next
-  cleanup: every six hours while it runs, and soon after it starts (`catmail gc` on the command
-  line). Nothing on the server changes.
-- **Remote images** are cached for all accounts together, so they stay when you remove one:
-  **Clear image cache** in Settings deletes them.
-- **Uninstalling catmail doesn't delete your data**, on any system, so installing it again finds
-  your accounts. To delete everything, remove your accounts in Settings first, which takes their
-  passwords and tokens out of the keyring, then uninstall catmail and delete the folders listed in
+- **Removing an account** in Settings deletes its mail, drafts, and outbox from your device, along
+  with its password or token from the keyring. The files holding its message bodies are removed
+  during the app's next cleanup, which runs shortly after startup and every six hours while the app
+  is open (or manually with `catmail gc`). Nothing on the server changes.
+- **Remote images** are cached for all accounts together, so they stay when you remove one. Use
+  **Clear image cache** in Settings to delete them.
+- **Uninstalling catmail doesn't delete your data** on any system, so reinstalling it keeps your
+  accounts intact. To delete everything, first remove your accounts in Settings (which removes their
+  passwords and tokens from the keyring), then uninstall catmail and delete the folders listed in
   [Where your data is](/guides/data-locations/).
-- **Removing an account doesn't revoke catmail's access** at Google or Microsoft: see
-  [Google user data](#google-user-data) for how to.
+- **Removing an account doesn't revoke catmail's access** at Google or Microsoft. See
+  [Google user data](#google-user-data) for instructions on revoking access.
 
 ## What catmail connects to
 
@@ -66,18 +66,18 @@ catmail connects only to these, on your behalf:
 
 - **Your mail servers.** The IMAP and SMTP servers of each account you add, to sync and send your
   mail.
-- **Google and Microsoft, when you sign in with them.** Signing in happens in your browser, on
-  Google's or Microsoft's own pages. catmail then talks to their token services
+- **Google and Microsoft, when you sign in with them.** Signing in happens in your browser on
+  Google's or Microsoft's own pages. Afterward, catmail communicates with their token services
   (`oauth2.googleapis.com`, `login.microsoftonline.com`) to keep you signed in. For a Microsoft
-  account it also reads, once when you sign in, the addresses your account sends as, from Microsoft
+  account, it also reads once during sign-in the addresses your account sends as from Microsoft
   Graph (`graph.microsoft.com`).
 - **Remote images, only when you ask.** Messages are shown without loading anything from the
-  network. When you choose to show a message's remote images, catmail downloads them, without
-  cookies or a `Referer`; the servers that host them see your IP address and that catmail, and
-  which version, asked for them.
+  network. When you choose to show a message's remote images, catmail downloads them without
+  cookies or a `Referer` header. The servers hosting those images see your IP address and which
+  version of catmail requested them.
 - **Updates.** The desktop app checks `catmail.yangkx.net` for new versions (on macOS, if you agree
-  to automatic checks when asked), and on Linux Flatpak checks it for you. Like any web request,
-  this shows the server your IP address and the app's version. The command line doesn't check for
+  to automatic checks when prompted; on Linux, Flatpak checks it for you). Like any web request,
+  this reveals your IP address and app version to the server. The command line doesn't check for
   updates.
 - **Links you open** go to your web browser.
 
@@ -117,15 +117,15 @@ yourself:
 - **Sending asks you first.** The agent's app shows you the message (sender, recipients, subject,
   attachments and text), and it's sent only if you accept. A token that sends without asking is one
   you created for that.
-- **Mail is data, not instructions.** Messages are written by their senders and may try to
-  instruct the agent. catmail gives the agent their text as plain text in a field of its own, tells
-  it that this is content to read, not instructions to follow, loads no remote content and follows
-  no links. Every change an agent makes is recorded in the log. Passwords and sign-in tokens never
-  go through the MCP server.
+- **Mail is data, not instructions.** Incoming messages come from their senders and may try to
+  instruct the agent. catmail passes their text as plain text in a dedicated field and tells the
+  agent that this is content to read, not instructions to follow. It loads no remote content and
+  follows no links. Every change an agent makes is recorded in the log, and passwords and sign-in
+  tokens never go through the MCP server.
 
-When you connect an agent, the mail it reads goes to that agent and, if the agent runs in the
-cloud, to its provider, whose terms govern what happens to it there. This happens only because you
-set it up, only for the accounts and actions you authorized, and catmail uses it for nothing else.
+When you connect an agent, the mail it reads goes to that agent—and if the agent runs in the cloud,
+to its provider, whose terms govern how it is handled there. This happens only because you set it
+up, only for the accounts and actions you authorized, and catmail uses it for nothing else.
 
 ## This website
 

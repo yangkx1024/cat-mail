@@ -1,6 +1,6 @@
 # catmail 架构
 
-跨平台邮件客户端（Linux、macOS、Windows；Windows 的图形界面还没有安装包）。核心是一个与 UI 无关的邮件引擎，对外只暴露
+跨平台邮件客户端（Linux、macOS、Windows）。核心是一个与 UI 无关的邮件引擎，对外只暴露
 `MailClient` 门面；CLI 与 GUI 是平级的两个前端。
 
 本文只讲整体结构和贯穿各子系统的设计决定，实现细节见[子系统文档](#子系统)。项目简介见 [README](../README.md)（[中文](../README.zh-CN.md)）。
@@ -9,9 +9,9 @@
 
 | 层 | crate | 内容 |
 |---|---|---|
-| Frontends | `catmail-cli`、`catmail-gui` | 命令行（clap）；图形界面（Native Shell：Linux 上 GTK 4 与 WebKitGTK，macOS 上 AppKit 与 WKWebView） |
+| Frontends | `catmail-cli`、`catmail-gui` | 命令行（clap）；图形界面（Native Shell：Linux 用 GTK 4 与 WebKitGTK，macOS 用 AppKit 与 WKWebView，Windows 用 Win32 与 WebView2） |
 | MCP | `catmail-mcp` | 给 AI agent 的工具、令牌与本机的 Streamable HTTP 服务（rmcp、hyper），由持有引擎的前端托管：`catmail serve` 和 GUI（见 [MCP](architecture/mcp.md)） |
-| Desktop 逻辑 | `catmail-frontend` | 桌面前端里与 UI 库无关的部分：设置文件、主题、单实例、侧栏的文件夹与模型、引擎事件的重读规则、列表的行、对邮件的命令、写信窗口的模型、规则的表单与措辞、发件箱的选择、登录表单、显示格式、读信区的头部与 HTML 策略、托盘（菜单、未读数的样子）、新邮件通知的措辞、关窗常驻、开机启动、托管给 GUI 的 MCP 服务线程 |
+| Desktop 逻辑 | `catmail-frontend` | 桌面前端里不依赖 UI 库的部分：配置与主题、视图模型与消息操作（侧栏、列表、读信、写信、规则、发件箱、登录表单、显示格式）、事件驱动刷新规则，以及系统集成（单实例、托盘与未读角标、通知文案、关窗常驻、开机启动、GUI 托管的 MCP 服务线程） |
 | Facade | `catmail-core` | `MailClient`：async 方法 + 事件订阅，前端唯一依赖 |
 | Services / Engine | `catmail-core` | 同步、后台同步（IDLE）、操作队列回放、按需下载与后台预取正文、Outbox；每账户状态；运行时桥接；凭据 |
 | Storage | `catmail-store` | SQLite schema 与迁移、事务化 Repository、FTS5、内容寻址 `BlobStore`；全部同步 API |
@@ -41,9 +41,8 @@ catmail-gui ─▶ catmail-frontend ─▶ catmail-mcp
 ### 每个数据目录一个引擎
 
 `MailClient::open` 对 `<data>/lock` 加独占文件锁并持有到引擎关闭，已被占用时返回
-`Error::AlreadyRunning`。前端也可以先自己加锁（`Config::prepare_data_dir` 建好数据目录，再 `Config::lock`）再交给引擎
-（`MailClient::builder_locked`）。`Config::lock` 只开锁文件、试一次锁，重试它不会每次都建目录、打警告：
-GUI 这样在打开引擎之前就知道自己是这个数据目录的实例（见[后台运行](architecture/background.md#单实例与唤起)）。同一个数据目录只有一个引擎在同步、发信、发事件，因此不需要跨进程的
+`Error::AlreadyRunning`。前端也可以先自己建目录并加锁（先调用 `Config::prepare_data_dir`，再调用 `Config::lock`），然后把锁交给引擎
+（`MailClient::builder_locked`）。`Config::lock` 只负责打开锁文件并尝试加锁，因此重复重试时不会反复创建目录或打印警告；GUI 借此能在打开引擎之前先判断自己是不是该数据目录的实例（见[后台运行](architecture/background.md#单实例与唤起)）。同一个数据目录只有一个引擎在同步、发信、发事件，因此不需要跨进程的
 任务领取、租约或变更通知。
 
 代价是 GUI 运行时 CLI 不能打开同一个数据目录。以后让其他前端通过 IPC 连接正在运行的引擎，
@@ -59,11 +58,7 @@ tokio reactor。`MailClient` 持有
 
 - `Runtime` 与 `Engine` 分放在两个 `Arc` 里，后台任务只持有 `Engine`，不会在 runtime 自己的
   线程上 drop 最后一个 runtime 引用。
-- `MailClient` 的各个克隆共享一份引擎，全部 drop 时关闭；`MailClient::shut_down` 不等它们 drop
-  就关：各克隆之后的调用都得到 `Error::Closed`，自建 runtime 随即 `shutdown_background()`，进行中的
-  调用同样得到 `Error::Closed`。给不能指望每个句柄都被 drop 的前端用（GUI 退出时，句柄可能还在视图、
-全局状态和等结果的任务里）。它从槽里取出的引擎交给
-  一个单独的线程 drop：没有别人持有时关闭就发生在那里，关数据库可能做 WAL checkpoint，不该占着 UI 线程。
+- `MailClient` 的各个克隆共享一份引擎，全部 drop 时关闭。如果前端无法保证退出前释放所有句柄（例如 GUI 退出时，句柄可能还留在视图、窗口状态或等待结果的任务里），可以调用 `MailClient::shut_down` 主动关闭：之后各克隆的调用和进行中的调用都会返回 `Error::Closed`，自建 runtime 随即执行 `shutdown_background()`。`shut_down` 会从槽中取出引擎引用并交给独立线程 drop，这样当最后一个引用释放时，可能触发 WAL checkpoint 的数据库关闭操作不会阻塞 UI 线程。
 - 自建 runtime drop 时 `shutdown_background()`，不等待任务：状态都已落 SQLite。借用的 runtime 不会
   被关掉，所以只持 `Weak<Engine>` 的后台任务（发信、GC）还 select 引擎的关闭信号（`Engine::closing`，
   随引擎 drop），客户端一没就结束，不等下一次定时器；每账户的后台同步靠账户的取消信号，同样随引擎 drop。
@@ -89,26 +84,16 @@ store / IMAP / SMTP 错误包在不透明的 `StoreError` / `ImapError` / `SmtpE
   （账户状态）、`FolderSyncReport.error` 和 `ReplayReport.error`。登录被拒绝就是 `kind == Auth`；OAuth 账户的
   登录失效、要用户重新登录是 `kind == Reauthorize`（`ServerProblem::needs_sign_in`，见
   [OAuth 登录](architecture/oauth.md#登录被拒与重新授权)），两者都算 `login_rejected()`，没有单独的布尔位；`transient` 是 `is_transient()` 的结果，因为单看种类分不出 SMTP 的 421 和 554。
-- **超出服务器的下载限额**（`OverLimit`）：服务器没有响应码，只能按文字认（proto 的
-  `imap::Error::over_limit`：Gmail 的 `Account exceeded command or bandwidth limits`，网易的
-  `Fetch volume limit exceed` / "flow over limit"）。IMAP 错误提升为 core 错误时最先认它，不论它出现在登录
-  （否则是 `AuthFailed`，会让用户去改密码）、BYE 还是某条命令的 NO 上（否则是 `Refused`）；它也不算
-  `is_refusal()`，proto 的 `is_fatal()` 也算它：同一连接上的下一条命令不会更好，同步就此停下，不再逐个文件夹
-  去碰，操作回放也不把它记成服务器拒绝（那是永久失败，会撤销用户的改动），留在队列里等限额解除。
+- **超出服务器的下载限额**（`OverLimit`）：服务器通常没有专用响应码，只能按错误文本识别（详见[正文 / 后台预取](architecture/bodies.md#后台预取)与[同步 / 后台同步](architecture/sync.md#后台同步与-idle)）。在将 IMAP 错误提升为 core 错误时最先匹配它，避免误判为需要改密码的 `AuthFailed` 或普通的 `Refused`。由于同一连接后续命令也会失败，引擎把它视为致命连接错误并立即停下本次同步；操作回放也不会将其记为永久拒绝而撤销用户改动，而是留在队列中等待限额解除。
 - `ErrorKind` 故意不加 `#[non_exhaustive]`：以后加种类时，前端的 `match` 会编译失败，提醒每处都处理。
 
 ### 规则在引擎，措辞在前端
 
-前端要预先知道引擎会怎么做（按钮是否可用、要不要先确认），这些判断由 types / core 给出，前端不自己
-推导，否则引擎的规则一变，前端就静默偏离（以后的 IPC 前端还会再抄一遍）：
+前端常需要提前判断引擎会如何处理（例如按钮是否可用、操作前要不要确认）。这些规则统一由 `types` 和 `core` 给出，前端不自行推导，以免规则变动后出现偏差（将来增加 IPC 前端时也不用重复实现）：
 
-- 特殊文件夹：`special_folder`（某角色用哪个文件夹：可选中、id 最小）、`DeleteOutcome`（移到 Trash /
-  已在任一 Trash 中永久删除 / 没有 Trash）、`MovePlan`（移动、归档改变位置还是标签），都作用于账户的文件夹列表。store 的
-  `by_role`、`delete_messages`、`archive_messages` 调用的是同样这几个函数，规则只写一处。
-- outbox：`OutboxStatus::went_out / needs_user / can_retry / can_mark_sent / can_cancel /
-  retry_may_duplicate`，store 的状态转换也用它们判断。
-- `FolderRole::label / counts_unread`，以及 `catmail_core::display`（大小、日期、"姓名否则邮箱"、
-  地址列表、"(no subject)"）。
+- **文件夹与操作规则**：由共享函数根据账户文件夹列表统一判定（store 内部也调用同一套逻辑，规则只写一处）：给定角色应选哪个特殊文件夹（`special_folder`）、删除是移入废纸篓还是永久删除（`DeleteOutcome`），以及移动或归档应改变位置还是增删标签（`MovePlan`）。
+- **发件箱状态规则**：由 `OutboxStatus` 统一判断条目是否已发出、是否需要用户介入，以及当前能否重试、标为已发或取消（包括重试是否可能重复发信）；store 的状态转换也依据同一套判断。
+- **展示文本与角色语义**：文件夹角色的显示名称及是否计入未读数由 `FolderRole` 决定；大小、日期、联系人与空主题等通用文本统一由 `catmail_core::display` 格式化。
 
 措辞、图标、布局留在各前端。
 
@@ -162,8 +147,9 @@ UID 只在一个 UIDVALIDITY 内有意义。凡是持久化的、指向远端 UI
 引擎为每个账户保留一份 `AccountState`：同步锁（同步、操作回放与后台同步的每一步串行；完整同步按文件夹拿锁，等着的同步在文件夹之间插进来）、发送锁
 （同一条 outbox 不会被同时处理）、按需下载用的小连接池、唤醒后台同步的信号、"已删除"标记，以及
 最近几次连接服务器的结果（`MailClient::account_status`：同步、发信各自是否连续失败、是否登录被拒绝，
-变化时发 `AccountStatusChanged`）。这份状态只由对账户的实际工作创建：前端查询一个不存在的 id
-（`account_status`）不会留下条目，没有后台同步时也不记录草稿的编辑时间。连接和登录失败属于账户，不算在某封信或某次操作头上。删除账户时先置标记、清空连接池，进行中
+变化时发 `AccountStatusChanged`）。引擎只在实际对账户执行操作时才创建 `AccountState`：前端调用
+`account_status` 查询不存在的账户 ID 时不会留下记录；同样，未开启后台同步（无需延迟上传草稿）时也不会记录草稿编辑时间。
+连接和登录失败归在账户名下，不算在单封信或单次操作头上。删除账户时先置标记、清空连接池，进行中
 的同步和下载立即返回 `Error::Cancelled`，不用等网络超时，然后才删除数据；这份状态作为墓碑
 保留（账户 id 不复用），之后对它的任何操作立即取消。
 
@@ -173,18 +159,13 @@ UID 只在一个 UIDVALIDITY 内有意义。凡是持久化的、指向远端 UI
 全部连接、经 mpsc 接收命令的 actor：门面的方法已经按锁串行，按需下载有连接池，都经一个 actor 转发
 不增加任何保证，反而让打开邮件排在同步后面。
 
-`catmail-core` 内部分三层。最下面是不认识引擎的部分：停止信号与小工具（`task`），以及引擎持有的东西，都在
-`engine/` 里：构建时的设置（`settings`），替每个账户持有的状态（空闲连接 `pool`、搜索连接 `search_slot`、正文的
-认领 `downloading`、连接服务器的结果 `status`），存下的东西（`storage`，和数据目录在哪 `config`、密码
-`secrets`、远程图片的缓存 `image_cache`）。中间是 `Engine`（`engine/mod.rs`）：组合这些，管每账户状态，字段都
-不外露；同在 `engine/` 里、用着它的是借出连接的规则（`connection`）、提交后发的事件（`events`）、工作跑在哪个
-runtime 上（`runtime`）和自己发现睡眠（`sleep`）。上面是各项工作，拿 `&Arc<Engine>` 做事，按领域分目录：正文
-（`body/`：存成什么 `content`、后台预取 `prefetch`、重建 `rebuild`、远程图片 `images`、回收 `gc`、附件的文件名
-`filename`）、草稿（`drafts/`：服务器上的副本 `draft_sync`、地址 `addresses`、回复与转发的开头 `answer`）、同步
-（`sync/`：操作队列 `ops`、后台同步 `watch`、文件夹的增删改 `folders`），以及发信（`send`）、问服务器的搜索
-（`search`）、账户（`accounts`）；最上面是门面 `MailClient`（`client/`）。引擎持有的类型，所在的模块不 import
-`engine` 的 `Engine`：否则它和用它的工作模块绕成一个环，改一处要读一圈。工作模块之间也只向下依赖。新出现的
-模块循环会让 CI 的结构检查（`scripts/deslop.sh`）失败。
+`catmail-core` 内部按三层组织，依赖严格向下：
+
+1. **底层基础设施与状态**（`engine/`）：与具体业务流程解耦的组件（配置、存储、凭据、连接池、事件广播、运行时桥接与账户状态等）。
+2. **核心聚合层**（`Engine`，`engine/mod.rs`）：持有并管理上述资源与每账户状态，字段不对外暴露。
+3. **上层业务与门面**：各领域工作模块（`sync/`、`body/`、`drafts/`、`send`、`search`、`accounts`）通过 `&Arc<Engine>` 协作，最外层由 `MailClient`（`client/`）暴露统一异步接口。
+
+底层模块禁止反向引入 `Engine`，工作模块之间也只向下依赖，避免出现模块环状依赖（CI 会通过 `scripts/deslop.sh` 检查）。
 
 ### 安全边界
 
@@ -212,14 +193,14 @@ runtime 上（`runtime`）和自己发现睡眠（`sleep`）。上面是各项�
 | [IMAP / SMTP 连接](architecture/protocol.md) | IMAP 库（改用 imap-proto 的决定）、连接层的严格解析、连接池、认证、TLS |
 | [OAuth 登录](architecture/oauth.md) | Microsoft 与 Google 账户的 XOAUTH2、应用注册与审核、浏览器授权与本机回调、token 的存放与刷新、重新授权、发件地址、登录页与 CLI |
 | [存储](architecture/storage.md) | SQLite 约定、计数、跨账户约束、全文搜索、BlobStore 与 GC、凭据 |
-| [备份与恢复](architecture/backup.md) | 已实现重新输入密码、设置备份（`catmail backup` / `restore`、Settings › General、登录页）、口令加密带密码（age 格式）和完整备份（带邮件，有进度、可取消）；自动备份是设计：备份什么、文件格式、凭据、暂存再换入的恢复、发件箱恢复后扣下 |
+| [备份与恢复](architecture/backup.md) | 设置备份与完整备份（可选口令加密带密码）、重新输入密码、恢复校验与暂存换入、发件箱恢复保护（自动备份待实现） |
 | [CLI](architecture/cli.md) | 命令的代码结构、`--json` 的结构与版本、退出码、添加账户前的登录检查、不覆盖文件 |
 | [GUI](architecture/gui.md) | 选型、外壳与线程、视图结构、事件刷新、正文在 WebView 里（断网、图片、深色）、写信窗口、发件箱、主题与设置、已知问题 |
 | [后台运行](architecture/background.md) | 关窗后常驻、单实例与唤起、睡眠唤醒、新邮件事件；通知、托盘、开机启动 |
 | [MCP](architecture/mcp.md) | 经 MCP 把能力交给 AI agent：GUI 或 `catmail serve` 托管、只听本机的 HTTP 加 Tailscale、令牌与权限层级、限额、草稿上传与发信确认 |
 | [日志](architecture/logging.md) | stderr 与数据目录里的日志文件、谁能写、记什么、轮转 |
 | [测试](architecture/testing.md) | 假 IMAP / SMTP 服务器、真实 Dovecot 与 mailpit、GUI 的测试 |
-| [打包](architecture/packaging.md) | Linux（CLI 的 tarball、图形界面的 Flatpak 打包与权限）、macOS（磁盘映像、签名与公证）、发布流程、项目网站 |
+| [打包](architecture/packaging.md) | Linux（CLI tarball、Flatpak 打包与权限）、macOS（磁盘映像、签名与公证）、Windows（Velopack 安装包与签名更新源）、发布流程、项目网站 |
 
 ## 数据目录
 
@@ -239,6 +220,5 @@ CLI 和 GUI 都可用 `CATMAIL_DATA_DIR` 覆盖，CLI 另有 `--data-dir`。
 
 权限与清理约定：
 
-- **目录所有权与权限**：新建数据目录时仅本用户可访问（Unix 上 `0700`）。已存在的目录不改权限（可能是用户指定的位置），宽于 `0700` 时打 warn；但必须属于当前用户，否则拒绝打开（`Error::DataDirNotOwned`），防止他人在共享位置预先放置符号链接（指向自己目录的符号链接照常可用）。
-- **内部文件收紧**：不依赖外层目录权限。`catmail.db` 及其 WAL 文件为 `0600`；`blobs/`、`blobs/tmp`、`handoff/`、`remote-images/` 为 `0700`（已存在时在打开阶段收紧），blob 与交接文件本身为 `0600`。Windows 上继承父目录 ACL。
-- **`handoff/` 清理**：`MailClient::open` 拿到锁后清空并重建 `handoff/`（持锁保证没有前端在写；不在关闭时清，因为外部程序可能还在读，macOS 退出时也不执行析构）。前端不直接写该目录，而是调 `MailClient::hand_off` 创建 `0600` 文件，并顺手删掉超过 10 分钟的旧文件。
+- **目录与文件权限**：新建数据目录、内部数据库、blob、远程图片缓存及交接文件均严格限制为仅当前用户可访问（Unix 上收紧文件权限，Windows 继承父目录 ACL）；已存在的数据目录必须归当前用户所有，否则拒绝打开，防止共享目录下的符号链接攻击。
+- **外部交接清理**：前端统一调用 `MailClient::hand_off` 在 `handoff/` 写入交接文件；引擎打开拿到锁时清空重建该目录，并在写入时顺带清理过期旧文件，避免在进程退出时误删外部程序仍在读取的文件。存储细节见[存储](architecture/storage.md)。

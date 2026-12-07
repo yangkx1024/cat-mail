@@ -1,15 +1,16 @@
-//! The login forms without their widgets: the sign-in page (an account) and the form for
-//! another sending address (an identity) take the same fields, read the same way, and
-//! submit the same way. The sign-in page first asks how to sign in: with a provider in
-//! the browser (OAuth, docs/architecture/oauth.md), or with a password in that form.
+//! Toolkit-independent models for account sign-in and custom sending-identity forms.
+//!
+//! Account sign-in starts by choosing either browser OAuth (see
+//! `docs/architecture/oauth.md`) or manual password entry. The password form and the
+//! extra-identity form share field definitions, validation, and submission state.
 
-/// Whose password is given again; the engine's, so that the CLI tells the same way.
+/// Re-exported from the engine so the GUI and CLI ask for passwords the same way.
 pub use catmail_core::PasswordOf;
 use catmail_core::{NewAccount, NewIdentity, OAuthProvider, SecretString, Security, ServerConfig};
 
 use crate::i18n::Text;
 
-/// Security choices, in the order the forms show them.
+/// Transport security options in display order.
 pub const SECURITIES: [Security; 3] = [Security::Tls, Security::StartTls, Security::Plain];
 
 pub fn security_label(security: Security) -> Text {
@@ -20,7 +21,7 @@ pub fn security_label(security: Security) -> Text {
     }
 }
 
-/// Who signs in, as typed.
+/// Credential and identity fields entered by the user.
 #[derive(Debug, Clone)]
 pub struct LoginValues {
     pub email: String,
@@ -31,8 +32,8 @@ pub struct LoginValues {
 }
 
 impl LoginValues {
-    /// The address, the display name if any, and the username: an empty one is the
-    /// address, as in the CLI.
+    /// Returns `(email, display_name, username)`, defaulting an empty username to `email`
+    /// to match the CLI.
     pub fn who(&self) -> (String, Option<String>, String) {
         let email = self.email.trim();
         let username = match self.username.trim() {
@@ -48,7 +49,7 @@ impl LoginValues {
     }
 }
 
-/// A server's part of a form, as typed.
+/// Server host, port, and security fields entered by the user.
 #[derive(Debug, Clone)]
 pub struct ServerValues {
     pub host: String,
@@ -57,8 +58,8 @@ pub struct ServerValues {
 }
 
 impl ServerValues {
-    /// An empty port means the usual one for the security mode, as in the CLI. The rest
-    /// (an empty host, say) is the engine's to reject.
+    /// Builds a [`ServerConfig`], using `default_port` when the port field is empty.
+    /// The engine validates remaining fields such as an empty host.
     pub fn config(&self, default_port: fn(Security) -> u16) -> Result<ServerConfig, Text> {
         let port = match self.port.trim() {
             "" => default_port(self.security),
@@ -72,7 +73,7 @@ impl ServerValues {
     }
 }
 
-/// The sign-in page, as typed.
+/// Sign-in form fields entered for a new account.
 #[derive(Debug, Clone)]
 pub struct AccountValues {
     pub login: LoginValues,
@@ -93,7 +94,7 @@ impl AccountValues {
     }
 }
 
-/// The form for another sending address, as typed.
+/// Form fields entered for an additional sending identity.
 #[derive(Debug, Clone)]
 pub struct IdentityValues {
     pub login: LoginValues,
@@ -112,7 +113,7 @@ impl IdentityValues {
     }
 }
 
-/// A port as typed: a server's in the login form, the MCP server's in Settings › Agents.
+/// Parses a non-zero TCP port number for server and MCP settings.
 pub fn parse_port(text: &str) -> Result<u16, Text> {
     text.trim()
         .parse::<u16>()
@@ -121,28 +122,27 @@ pub fn parse_port(text: &str) -> Result<u16, Text> {
         .ok_or(Text::key("login.port_invalid"))
 }
 
-/// A form's submission: whether one is running, and why the last one failed. The form
-/// runs the request; this says whether to, and what to show.
+/// Tracks whether a form submission is in flight and holds the last error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
     busy: bool,
     failed: Option<Failed>,
-    /// What a failed request says, its `%{error}` the request's error.
+    /// Translation key for failed requests, receiving `%{error}`.
     failure_key: &'static str,
 }
 
-/// Why the last submission didn't go through.
+/// Reason the previous submission failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Failed {
-    /// The values are wrong: this says how.
+    /// Validation failed on the entered values.
     Values(Text),
-    /// The request failed, for this.
+    /// Engine request failed with this message.
     Request(String),
 }
 
 impl Submission {
-    /// `failure_key` names what a failed request says (with `%{error}`): "Couldn't sign in:
-    /// %{error}".
+    /// Creates a submission tracker; `failure_key` formats request errors using
+    /// `%{error}` (e.g. `"Couldn't sign in: %{error}"`).
     pub fn new(failure_key: &'static str) -> Self {
         Self {
             busy: false,
@@ -151,8 +151,7 @@ impl Submission {
         }
     }
 
-    /// The request to run, unless one is already running. A problem with the values
-    /// (`Err`) shows as the error instead.
+    /// Starts a submission if none is running. Records `Err` validation failures instead.
     pub fn begin<R>(&mut self, request: Result<R, Text>) -> Option<R> {
         if self.busy {
             return None;
@@ -170,7 +169,7 @@ impl Submission {
         }
     }
 
-    /// The request ended: its value, or `None` with its failure shown.
+    /// Completes the active submission, recording `Err` failures and returning `Ok` values.
     pub fn ended<T, E: std::fmt::Display>(&mut self, result: Result<T, E>) -> Option<T> {
         self.busy = false;
         result
@@ -178,14 +177,13 @@ impl Submission {
             .ok()
     }
 
-    /// Whether a submission is running. Leaving the form then would only skip what
-    /// follows: the engine finishes the request whatever the window does (its task
-    /// isn't cancelled with the form's), so Cancel is off meanwhile.
+    /// Returns `true` while a submission is running. The engine completes in-flight
+    /// requests even if the window closes, so Cancel stays disabled while busy.
     pub fn busy(&self) -> bool {
         self.busy
     }
 
-    /// Why the last submission didn't go through, while it says.
+    /// Returns the error from the last failed submission, if any.
     pub fn error(&self) -> Option<Text> {
         self.failed.as_ref().map(|failed| match failed {
             Failed::Values(problem) => problem.clone(),
@@ -194,37 +192,38 @@ impl Submission {
     }
 }
 
-/// What the sign-in page shows, and where each step goes: the choice of how to sign in,
-/// then signing in with a provider in the browser, or the password form. The page runs
-/// the requests; this says which, and what to show meanwhile.
+/// State machine for the account sign-in flow: provider selection, browser OAuth,
+/// sending-address selection, or manual password entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInPage {
-    /// The providers this build signs in to, as buttons.
+    /// OAuth providers supported by this build, shown as buttons.
     providers: Vec<OAuthProvider>,
     step: Step,
-    /// Why the last sign-in failed, over the buttons.
+    /// Error from the last sign-in attempt, shown above the buttons.
     error: Option<Text>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// A button for each provider, and one for a password.
+    /// Initial step showing a button for each provider and one for password sign-in.
     Choose,
-    /// Signing in to the provider at `url`, in the browser, until it comes back.
+    /// Waiting for browser OAuth sign-in at `url` to finish.
     Browser {
         provider: OAuthProvider,
         url: String,
     },
-    /// Signed in, with the address to send as to choose: several were found, or none.
+    /// Waiting for the user to choose a sending address when zero or multiple addresses
+    /// were discovered.
     Address(AddressChoice),
-    /// Adding the account: its login checked, then stored.
+    /// Verifying login and storing the account in the engine.
     Adding,
-    /// The IMAP and SMTP form.
+    /// Manual IMAP and SMTP password form.
     Password,
 }
 
 impl SignInPage {
-    /// The choice, or the password form with no provider to sign in to.
+    /// Starts on provider selection, or goes straight to the password form when no OAuth
+    /// providers exist.
     pub fn new(providers: Vec<OAuthProvider>) -> Self {
         let step = if providers.is_empty() {
             Step::Password
@@ -250,7 +249,7 @@ impl SignInPage {
         self.error.as_ref()
     }
 
-    /// Whether the password form goes back to the choice: there was one.
+    /// Returns `true` if the password form can return to the provider selection step.
     pub fn has_choice(&self) -> bool {
         !self.providers.is_empty()
     }
@@ -259,21 +258,21 @@ impl SignInPage {
         self.go(Step::Password);
     }
 
-    /// Back to the choice, from the password form or from signing in with a provider
-    /// (cancelled): what was found is dropped.
+    /// Returns to provider selection from the password form or a cancelled OAuth attempt,
+    /// discarding discovered state.
     pub fn back(&mut self) {
         if self.has_choice() {
             self.go(Step::Choose);
         }
     }
 
-    /// Signing in to `provider` in the browser, at `url`, has begun.
+    /// Transitions to browser OAuth sign-in for `provider` at `url`.
     pub fn in_browser(&mut self, provider: OAuthProvider, url: String) {
         self.go(Step::Browser { provider, url });
     }
 
-    /// Signed in as `username`, who can send as `found`: the address to add the account
-    /// with, if there is only that one; else the choice of it.
+    /// Handles OAuth completion for `username` with discovered `found` addresses. Returns
+    /// the address immediately if only one exists; otherwise prompts the user to choose.
     pub fn signed_in(&mut self, username: &str, found: &[String]) -> Option<String> {
         if let [only] = found {
             self.go(Step::Adding);
@@ -287,15 +286,15 @@ impl SignInPage {
         None
     }
 
-    /// Chooses the `n`th address found, or (`None`) another, typed.
+    /// Selects the `n`th discovered address, or `None` to enter a custom address.
     pub fn choose_address(&mut self, n: Option<usize>) {
         if let Step::Address(choice) = &mut self.step {
             choice.chosen = n.filter(|&n| n < choice.found.len());
         }
     }
 
-    /// The address chosen, `other` if it is another, to add the account with; or `None`,
-    /// with why shown.
+    /// Confirms the selected address (or `other` when custom is chosen), or records a
+    /// validation error and returns `None`.
     pub fn address_chosen(&mut self, other: &str) -> Option<String> {
         let Step::Address(choice) = &self.step else {
             return None;
@@ -312,7 +311,7 @@ impl SignInPage {
         }
     }
 
-    /// Signing in or adding the account failed: the choice again, with why.
+    /// Records a sign-in or account-creation failure and returns to provider selection.
     pub fn failed(&mut self, e: impl std::fmt::Display) {
         self.step = Step::Choose;
         self.error = Some(Text::key("error.sign_in").arg("error", e.to_string()));
@@ -324,12 +323,12 @@ impl SignInPage {
     }
 }
 
-/// The addresses a signed-in account was found to send as, and the one chosen.
+/// Discovered sending addresses for a signed-in OAuth account and the current selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressChoice {
     username: String,
     found: Vec<String>,
-    /// The `n`th found; `None` for another, typed.
+    /// Index of the chosen address in `found`, or `None` for custom text input.
     chosen: Option<usize>,
 }
 
@@ -342,7 +341,7 @@ impl AddressChoice {
         self.chosen
     }
 
-    /// Over the choice: what it is for, or why there is none.
+    /// Instruction text shown above the address options.
     pub fn note(&self) -> Text {
         let username = &self.username;
         if self.found.is_empty() {
@@ -365,22 +364,22 @@ impl AddressChoice {
     }
 }
 
-/// A provider's button on the sign-in page.
+/// Label for an OAuth provider button on the sign-in page.
 pub fn sign_in_with(provider: OAuthProvider) -> Text {
     Text::key("login.sign_in_with").arg("provider", provider.name())
 }
 
-/// While the browser has the provider's page.
+/// Status text shown while browser OAuth is open.
 pub fn in_browser(provider: OAuthProvider) -> Text {
     Text::key("login.in_browser").arg("provider", provider.name())
 }
 
-/// The dialog that signs an account in again.
+/// Dialog title for re-authenticating an account.
 pub fn sign_in_again_title(email: &str) -> Text {
     Text::key("login.sign_in_again_title").arg("email", email)
 }
 
-/// The dialog that takes a password again.
+/// Dialog title for re-entering an account password.
 pub fn password_title(email: &str) -> Text {
     Text::key("login.password_title").arg("email", email)
 }

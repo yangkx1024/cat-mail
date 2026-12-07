@@ -1,6 +1,6 @@
-//! `catmail folder`: create, rename and delete an account's folders (on Gmail, its
-//! labels). Unlike changes to messages, these are made on the server at once, and fail
-//! without a connection.
+//! `catmail folder`: create, rename, and delete folders (labels on Gmail). Unlike
+//! message operations, folder changes execute immediately on the server and require a
+//! connection.
 
 use anyhow::Result;
 use catmail_core::{Folder, MailClient};
@@ -14,31 +14,31 @@ use crate::output::{outln, printable};
 pub(crate) enum FolderCommand {
     /// Create a folder (on Gmail, a label)
     Add {
-        /// Its name: one level, e.g. `2026`
+        /// Folder name (single level, e.g. `2026`)
         name: String,
-        /// The folder to create it in [default: at the top]
+        /// Parent folder name [default: top level]
         #[arg(long)]
         parent: Option<String>,
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// Rename a folder, staying where it is; the folders in it go along
+    /// Rename a folder in place (child folders move with it)
     Rename {
-        /// The folder, by name (e.g. `Archive/2026`)
+        /// Existing folder path (e.g. `Archive/2026`)
         folder: String,
-        /// Its new name: one level
+        /// New folder name (single level)
         name: String,
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// Delete a folder, the folders in it, and their messages, on the server too (on
-    /// Gmail, take a label off its messages); this can't be undone
+    /// Delete a folder, its subfolders, and their messages permanently on the server (on
+    /// Gmail, removes the label from messages)
     Rm {
-        /// The folder, by name
+        /// Folder name or path
         folder: String,
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
@@ -77,7 +77,7 @@ pub(crate) async fn folder(client: &MailClient, cmd: FolderCommand, json: bool) 
         }
         FolderCommand::Rm { folder, account } => {
             let account = one_account(client, account.as_deref()).await?;
-            // As it was: it is gone afterwards.
+            // Capture folder metadata before deletion for output.
             let folder = find_folder(client, account.id, &folder).await?;
             client.delete_folder(folder.id).await?;
             let line = format!("Deleted {}", printable(&folder.name));
@@ -86,7 +86,7 @@ pub(crate) async fn folder(client: &MailClient, cmd: FolderCommand, json: bool) 
     }
 }
 
-/// The folder for scripts, `line` for people.
+/// Prints `folder` as JSON when `json` is true, or `line` otherwise.
 fn print(folder: &Folder, line: &str, json: bool) -> Result<()> {
     if json {
         json::print_keyed("folder", &JsonFolder::from(folder))

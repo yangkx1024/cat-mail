@@ -1,4 +1,5 @@
-//! Shared setup for the integration tests against the fake IMAP and SMTP servers.
+//! Shared test fixtures and helpers for integration tests against fake IMAP and SMTP
+//! servers.
 
 use std::sync::Arc;
 use std::time::Duration;

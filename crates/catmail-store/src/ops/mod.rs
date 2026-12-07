@@ -1,18 +1,17 @@
-//! Local changes to messages and the queue that carries them to the server; see the
-//! `pending_ops` schema.
+//! Local message mutations and the queue that replays them to the server (see the
+//! `pending_ops` schema).
 //!
-//! Every change is made to the local rows at once and queued in the same transaction,
-//! one op per message. Replay asks for a folder's ops, makes them on the server, and
-//! reports back with [`applied`](PendingOps::applied), [`moved`](PendingOps::moved) or
-//! [`failed`](PendingOps::failed). The user may keep changing a message while its op is
-//! being replayed (moving a moved message on, say), so those only settle ops that are
-//! still as they were replayed, and point whatever else names the message's old place
-//! at its new one.
+//! Every mutation updates local rows and queues one operation per message inside the same
+//! transaction. Replay fetches a folder's pending operations, runs them on the server, and
+//! settles them via [`applied`](PendingOps::applied), [`moved`](PendingOps::moved), or
+//! [`failed`](PendingOps::failed). Because the user can keep modifying a message while its
+//! operation is in flight (such as moving an already moved message), settlement only updates
+//! operations that still match what was replayed and retargets other queued operations to
+//! the message's new server location.
 //!
-//! The changes and the ops they queue are in `local`, replay's side of the queue in
-//! `replay`; what both use, and listing and dismissing ops, here. The rules that make
-//! such changes to arriving mail on the user's behalf, and the blocked senders, are in
-//! `rules`.
+//! - `local`: local edits and queued operations
+//! - `replay`: replay queries and settlement
+//! - `rules`: mail filtering rules and blocked senders
 
 mod local;
 mod replay;
@@ -30,7 +29,7 @@ use crate::{Error, Result};
 
 pub use replay::{CopyCheckpoint, Moved, ReplayFolder, ReplayKind, ReplayOp};
 
-/// An op `o` of account `?1` (any account if NULL) that failed or conflicted.
+/// Matches a failed or conflicting operation `o` for account `?1` (or any account when `NULL`).
 const SETTLED: &str = "o.status <> 'pending' AND (?1 IS NULL OR o.account_id = ?1)";
 
 const COLUMNS: &str = "o.id, o.account_id, o.folder_id, o.message_id, o.kind, o.flags_add,
@@ -65,20 +64,20 @@ impl<'c> PendingOps<'c> {
         Ok(changed > 0)
     }
 
-    /// Records in `touched` the folders that show the message besides its location
-    /// ([`shown`]), before a change to it.
+    /// Records folders displaying `id` besides its location ([`shown`]) in `touched` before
+    /// modifying the message.
     fn touch_shown(&self, id: MessageId, flagged: bool, touched: &mut Touched) -> Result<()> {
         touched.shown.extend(shown(self.conn, id.0, flagged)?);
         Ok(())
     }
 
-    /// The account's queued changes: pending ones and those that failed or conflicted,
-    /// oldest first; every account's with `None`.
+    /// Lists queued operations (pending, failed, and conflicting) oldest first, for `account`
+    /// or all accounts if `None`.
     pub fn list(&self, account: Option<AccountId>) -> Result<Vec<PendingOp>> {
         self.select("?1 IS NULL OR o.account_id = ?1", account)
     }
 
-    /// The ops `o` matching `filter`, whose `?1` is `account`, oldest first.
+    /// Selects operations matching `filter` (`?1` binds `account`), oldest first.
     fn select(&self, filter: &str, account: Option<AccountId>) -> Result<Vec<PendingOp>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM pending_ops o LEFT JOIN messages m ON m.id = o.message_id
@@ -89,8 +88,8 @@ impl<'c> PendingOps<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Forgets a failed or conflicting op. Returns its account, or `None` if there is no
-    /// such op. A pending one can't be dismissed: its change is already made locally.
+    /// Deletes a failed or conflicting operation and returns its account ID, or `None` if
+    /// missing. Pending operations cannot be dismissed because their local change already ran.
     pub fn dismiss(&self, id: PendingOpId) -> Result<Option<AccountId>> {
         let found: Option<(i64, String)> = self
             .conn
@@ -113,7 +112,7 @@ impl<'c> PendingOps<'c> {
         }
     }
 
-    /// Whether the account (any account with `None`) has failed or conflicting ops.
+    /// Returns `true` if `account` (or any account when `None`) has failed or conflicting ops.
     pub fn has_settled(&self, account: Option<AccountId>) -> Result<bool> {
         let sql = format!("SELECT EXISTS (SELECT 1 FROM pending_ops o WHERE {SETTLED})");
         Ok(self
@@ -122,8 +121,8 @@ impl<'c> PendingOps<'c> {
             .query_row([account.map(|a| a.0)], |r| r.get(0))?)
     }
 
-    /// Forgets every failed or conflicting op of the account (of every account with
-    /// `None`), and returns them, oldest first.
+    /// Deletes and returns all failed or conflicting operations for `account` (or all accounts
+    /// when `None`), oldest first.
     pub fn dismiss_settled(&self, account: Option<AccountId>) -> Result<Vec<PendingOp>> {
         let settled = self.select(SETTLED, account)?;
         self.conn
@@ -210,7 +209,7 @@ mod fixtures {
         }
     }
 
-    /// INBOX with UIDs 1..=3 (1 is read), an empty Archive and Trash, all synced.
+    /// Fixture with `INBOX` (UIDs `1..=3`, with UID 1 seen) and empty `Archive` and `Trash` folders.
     pub(super) fn setup() -> Fixture {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
@@ -266,7 +265,7 @@ mod fixtures {
             test_util::message_id(&self.store, folder, uid)
         }
 
-        /// (folder, uid, flags) of the row, if it exists.
+        /// Returns `(folder_id, uid, flags)` for message `id` if it exists.
         pub(super) fn row(&self, id: MessageId) -> Option<(FolderId, Option<u32>, Flags)> {
             self.store
                 .read(|db| {
@@ -318,8 +317,8 @@ mod fixtures {
         }
     }
 
-    /// The Gmail account of [`test_util::gmail`], its folders named without `[Gmail]/`.
-    /// Message 1 is in All Mail, in INBOX and Important, message 2 in Trash.
+    /// Gmail fixture built from [`test_util::gmail`], with folder keys stripped of `[Gmail]/`.
+    /// Message 1 sits in `All Mail` (`INBOX`, `Important`); message 2 sits in `Trash`.
     pub(super) struct Gmail {
         pub(super) store: TestStore,
         pub(super) account: AccountId,
@@ -356,7 +355,7 @@ mod fixtures {
     }
 
     impl Gmail {
-        /// The folders named, as `Touched` holds them.
+        /// Converts folder names to a `(account, folder)` set matching [`Touched`].
         pub(super) fn set(&self, names: &[&str]) -> BTreeSet<(AccountId, FolderId)> {
             names
                 .iter()
@@ -380,7 +379,7 @@ mod fixtures {
                 .unwrap()
         }
 
-        /// The message's location and UID, and its labels by name.
+        /// Returns `(location_name, uid, sorted_label_names)` for message `id`.
         pub(super) fn state(
             &self,
             id: MessageId,
@@ -411,7 +410,7 @@ mod fixtures {
                 .unwrap()
         }
 
-        /// The folder's ops to replay: (UID, kind).
+        /// Returns `(uid, op_kind)` pairs for pending replay operations in `folder`.
         pub(super) fn pending(&self, folder: &str) -> Vec<(u32, OpKind)> {
             self.replay_ops(folder)
                 .into_iter()
@@ -426,7 +425,7 @@ mod fixtures {
             }
         }
 
-        /// What `Folders` counts for the label: (total, unread).
+        /// Returns `(total_count, unread_count)` for `name`.
         pub(super) fn count(&self, name: &str) -> (u32, u32) {
             let f = self
                 .store

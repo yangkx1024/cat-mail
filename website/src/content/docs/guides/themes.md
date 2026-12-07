@@ -20,8 +20,8 @@ foreground and the 16 terminal colors, so a scheme you already like works for yo
 1. In **Settings › Appearance**, click **Import theme** and choose the file.
 2. catmail shows the theme, or each theme if the file has several. Click **Import**.
 
-A single theme you import is put to use at once, for the light or dark appearance it fits. Imported
-themes are marked **Imported** in the lists.
+When you import a single theme, catmail applies it right away to the matching light or dark mode.
+Imported themes are marked **Imported** in the lists.
 
 catmail reads color schemes from Alacritty (`.toml`), kitty (`.conf`), Ghostty, WezTerm (`.toml`),
 Windows Terminal (`.json`), iTerm2 (`.itermcolors`), foot (`.ini`), Xresources, base16 and base24
@@ -31,5 +31,5 @@ the file is called.
 ## The themes folder
 
 Imported themes are saved as files in the `themes` folder inside catmail's
-[configuration folder](/guides/data-locations/). **Open themes folder** opens it. You can edit a
-theme there by hand, or delete it; catmail reads the folder when it starts.
+[configuration folder](/guides/data-locations/). Click **Open themes folder** to open it. You can
+edit a theme there by hand or delete it. catmail reads the folder when it starts.

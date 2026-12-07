@@ -1,5 +1,5 @@
-//! The facade's rules and blocked senders, and their work on the engine (see
-//! `docs/architecture/rules.md`). Sync runs the rules on arriving mail (`sync::rules`).
+//! Rules and blocked-sender management on [`MailClient`] (see
+//! `docs/architecture/rules.md`). Incoming mail runs rules during sync (`sync::rules`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -19,58 +19,61 @@ use crate::task::now;
 use crate::{Error, Result};
 
 impl MailClient {
-    /// Rule `id`, active or draft.
+    /// Returns rule `id` (active or draft).
     pub async fn rule(&self, id: RuleId) -> Result<Rule> {
         let engine = self.engine()?;
         self.shared.rt.run(get(engine, id)).await
     }
 
-    /// The account's rules (every account's with `None`): the active ones in the order
-    /// they run, then the drafts AI agents proposed, waiting for the user.
+    /// Lists rules for `account` (or all accounts when `None`): active rules in execution
+    /// order, followed by agent-proposed drafts awaiting user review.
     pub async fn rules(&self, account: Option<AccountId>) -> Result<Vec<Rule>> {
         let engine = self.engine()?;
         self.shared.rt.run(list(engine, account)).await
     }
 
-    /// A new rule of the account's, run after its others on mail arriving in its INBOX
-    /// from now on. Refused if the account can't have it ([`RuleSpec::check`]).
+    /// Creates an active rule at the end of `account`'s rule list for new mail arriving in
+    /// `INBOX`. Fails if `spec` is invalid for the account ([`RuleSpec::check`]).
     pub async fn create_rule(&self, account: AccountId, spec: RuleSpec) -> Result<Rule> {
         let engine = self.engine()?;
         self.shared.rt.run(create(engine, account, spec)).await
     }
 
-    /// Rewrites an active rule, keeping its place, whether it is enabled and its hits.
+    /// Updates an active rule's specification while preserving its position, enabled state,
+    /// and hit count.
     pub async fn update_rule(&self, id: RuleId, spec: RuleSpec) -> Result<Rule> {
         let engine = self.engine()?;
         self.shared.rt.run(update(engine, id, spec)).await
     }
 
-    /// Turns an active rule off (kept, not run) or on again.
+    /// Enables or disables an active rule without removing it.
     pub async fn set_rule_enabled(&self, id: RuleId, enabled: bool) -> Result<Rule> {
         let engine = self.engine()?;
         self.shared.rt.run(set_enabled(engine, id, enabled)).await
     }
 
-    /// Deletes a rule, active or draft, with the drafts that would replace it.
+    /// Deletes an active or draft rule, along with any drafts proposing to replace it.
     pub async fn delete_rule(&self, id: RuleId) -> Result<()> {
         let engine = self.engine()?;
         self.shared.rt.run(delete(engine, id)).await
     }
 
-    /// Puts the active rule `id` at `position` among its account's, from 0; last if that
-    /// is past the end. The place it is at. A draft has none until applied.
+    /// Moves active rule `id` to 0-based `position` (clamped to the end) and returns its
+    /// new index. Draft rules have no execution position until activated.
     pub async fn move_rule(&self, id: RuleId, position: usize) -> Result<usize> {
         let engine = self.engine()?;
         self.shared.rt.run(move_to(engine, id, position)).await
     }
 
-    /// The messages in the account's INBOX that `criteria` takes: the newest `limit`,
-    /// and how many. Conditions that take everything are refused. With `ask_servers` the
-    /// server is asked about words in bodies not downloaded, every message it finds
-    /// counting. Without an answer, words to have count only where stored, and a message
-    /// whose body isn't downloaded is never taken for lacking words not to have. Dropping
-    /// the future stops asking the servers after the command at hand, leaving the
-    /// connection to the next search, as with [`search_server`](Self::search_server).
+    /// Previews messages in `account`'s `INBOX` that match `criteria`, returning up to
+    /// `limit` newest messages and the total match count.
+    ///
+    /// Rejects criteria that would match every message. When `ask_servers` is true, asks
+    /// the server about words in undownloaded bodies; if the server does not answer,
+    /// positive body-word terms match only locally stored bodies, and messages without
+    /// downloaded bodies never match negative word terms. Dropping the returned future
+    /// stops server queries after the current command and yields the search connection, as
+    /// in [`search_server`](Self::search_server).
     pub async fn preview_rule(
         &self,
         account: AccountId,
@@ -94,21 +97,25 @@ impl MailClient {
             .await
     }
 
-    /// Does what an active rule does to the mail already in its account's INBOX that it
-    /// takes: INBOX as the server has it, synced first (queued changes made there first
-    /// too), not as this device last saw it. The server follows as with
-    /// [`set_flags`](Self::set_flags). Fails if the sync does, and with
-    /// [`Error::InvalidInput`](crate::Error::InvalidInput) if the rule can't do all it says in
-    /// the account now ([`RuleProblem::ActionGone`](catmail_types::RuleProblem::ActionGone)).
+    /// Applies an active rule to matching messages already in `account`'s `INBOX`.
+    ///
+    /// Syncs `INBOX` (replaying queued local changes first) so the rule acts on current
+    /// server state, then queues resulting changes for server replay as with
+    /// [`set_flags`](Self::set_flags). Fails if the prerequisite sync fails or if the rule
+    /// references a missing folder
+    /// ([`RuleProblem::ActionGone`](catmail_types::RuleProblem::ActionGone), reported as
+    /// [`Error::InvalidInput`](crate::Error::InvalidInput)).
     pub async fn apply_rule(&self, id: RuleId) -> Result<RuleApplied> {
         let engine = self.engine()?;
         self.shared.rt.run(apply(engine, id)).await
     }
 
-    /// A draft of a rule, proposed by the MCP token `proposed_by`: a new rule, or a
-    /// change to the active rule `replaces`. It never runs until the user activates it
-    /// ([`activate_rule`](Self::activate_rule)). Refused once `proposed_by` keeps
-    /// [`MAX_RULE_DRAFTS`](catmail_types::MAX_RULE_DRAFTS) in the account.
+    /// Creates a draft rule proposed by MCP token `proposed_by` (either new or replacing
+    /// active rule `replaces`).
+    ///
+    /// Draft rules never execute until activated via [`activate_rule`](Self::activate_rule).
+    /// Fails once `proposed_by` reaches [`MAX_RULE_DRAFTS`](catmail_types::MAX_RULE_DRAFTS)
+    /// pending drafts on the account.
     pub async fn draft_rule(
         &self,
         account: AccountId,
@@ -123,8 +130,9 @@ impl MailClient {
             .await
     }
 
-    /// Rewrites a draft `proposed_by` drafted, as a new revision. Any other rule is not
-    /// found.
+    /// Rewrites a rule draft created by `proposed_by`, bumping its revision. Returns
+    /// [`Error::RuleNotFound`](crate::Error::RuleNotFound) if the draft does not exist or
+    /// belongs to another proposer.
     pub async fn update_rule_draft(
         &self,
         id: RuleId,
@@ -138,8 +146,8 @@ impl MailClient {
             .await
     }
 
-    /// Deletes a draft `proposed_by` drafted. Any other rule is not found; the user
-    /// deletes any with [`delete_rule`](Self::delete_rule).
+    /// Deletes a rule draft created by `proposed_by`. To delete any rule regardless of
+    /// owner, use [`delete_rule`](Self::delete_rule).
     pub async fn discard_rule_draft(&self, id: RuleId, proposed_by: String) -> Result<()> {
         let engine = self.engine()?;
         self.shared
@@ -148,14 +156,13 @@ impl MailClient {
             .await
     }
 
-    /// Makes a draft active, as the user saw it: only if it is still at `revision`, else
-    /// [`Error::Conflict`](crate::Error::Conflict). `edited` is the rule as the user changed
-    /// it first, if they did. With `apply_to_inbox` it is applied to the mail in INBOX it
-    /// takes too ([`apply_rule`](Self::apply_rule)), INBOX synced before the draft is
-    /// activated: a sync that fails leaves it a draft.
+    /// Activates a draft rule at `revision`, optionally applying `edited` changes from the
+    /// user first. Fails with [`Error::Conflict`](crate::Error::Conflict) if the draft
+    /// changed since `revision`.
     ///
-    /// An error is only for a draft left as it was (or gone): once it is active, applying
-    /// it is a step after, and how that went is the second value, failed or not.
+    /// When `apply_to_inbox` is true, syncs `INBOX` before activating so a failed sync
+    /// leaves the draft untouched. Once activated, applying the rule runs as a second step
+    /// whose result (success or failure) is returned as the tuple's second element.
     pub async fn activate_rule(
         &self,
         id: RuleId,
@@ -170,28 +177,28 @@ impl MailClient {
             .await
     }
 
-    /// The senders whose mail goes to Junk, in every account.
+    /// Lists all blocked sender addresses and domains across every account.
     pub async fn blocked_senders(&self) -> Result<Vec<BlockedSender>> {
         let engine = self.engine()?;
         self.shared.rt.run(blocked(engine)).await
     }
 
-    /// Blocks an address, or `@domain` for all of a domain's. False if it was already.
-    /// Not one of the user's own (an account's, or an identity's), or their domain:
-    /// [`Error::InvalidInput`](crate::Error::InvalidInput).
+    /// Blocks an email address or `@domain` across accounts, returning `false` if already
+    /// blocked. Fails with [`Error::InvalidInput`](crate::Error::InvalidInput) if the
+    /// address or domain belongs to the user's own accounts or identities.
     pub async fn block_address(&self, address: String) -> Result<bool> {
         let engine = self.engine()?;
         self.shared.rt.run(block_address(engine, address)).await
     }
 
-    /// Unblocks an address or `@domain`. False if it wasn't blocked.
+    /// Unblocks an email address or `@domain`, returning `false` if it was not blocked.
     pub async fn unblock_address(&self, address: String) -> Result<bool> {
         let engine = self.engine()?;
         self.shared.rt.run(unblock(engine, address)).await
     }
 
-    /// Blocks the senders of the message and moves it to its account's Junk folder,
-    /// unless it is there already or there is none.
+    /// Blocks the senders of `message` and moves it to its account's Junk folder unless it
+    /// is already there or no Junk folder exists.
     pub async fn block_sender(&self, message: MessageId) -> Result<ChangeReport> {
         let engine = self.engine()?;
         self.shared.rt.run(block_sender(engine, message)).await
@@ -277,8 +284,8 @@ async fn discard_draft(engine: Arc<Engine>, id: RuleId, proposed_by: String) -> 
     Ok(())
 }
 
-/// Activates a draft the user saw at `revision`, as they `edited` it if they did, then
-/// applies it to the mail in INBOX if asked: failing that doesn't undo the first.
+/// Activates a draft rule at `revision` (applying optional `edited` changes) and optionally
+/// applies it to `INBOX`. A failed `apply_to_inbox` step does not roll back activation.
 async fn activate(
     engine: Arc<Engine>,
     id: RuleId,
@@ -304,9 +311,8 @@ async fn activate(
     Ok((rule, applied))
 }
 
-/// The messages in the account's INBOX that `criteria` takes, newest first: the first
-/// `limit`, and how many there are, as [`MailClient::preview_rule`] says; the servers
-/// asked until `abandoned`.
+/// Returns up to `limit` newest messages in `account`'s `INBOX` matching `criteria` and
+/// the total match count; see [`MailClient::preview_rule`].
 async fn preview(
     engine: Arc<Engine>,
     account: AccountId,
@@ -315,8 +321,7 @@ async fn preview(
     ask_servers: bool,
     abandoned: search::Abandoned,
 ) -> Result<RulePreview> {
-    // As a rule would be refused for them: matching takes nothing then, which isn't
-    // the answer.
+    // Reject overly broad criteria that would match every message.
     criteria
         .check()
         .map_err(|problem| Error::InvalidInput(problem.to_string()))?;
@@ -330,30 +335,25 @@ async fn preview(
     let mut messages = engine
         .read(move |db| db.messages().summaries(&page))
         .await?;
-    // Newest first, as matched.
+    // Restore the newest-first match order returned by `in_inbox`.
     messages.sort_by_key(|m| order.iter().position(|&id| id == m.id));
     Ok(RulePreview { messages, total })
 }
 
-/// Does what the active rule does to the mail in its account's INBOX that it takes, as
-/// [`MailClient::apply_rule`] says.
+/// Applies active rule `id` to matching messages in `INBOX`; see [`MailClient::apply_rule`].
 async fn apply(engine: Arc<Engine>, id: RuleId) -> Result<RuleApplied> {
     let rule = get(engine.clone(), id).await?;
     let account = rule.account_id;
-    // Before asking the server anything (Rules::apply checks it again, as it acts).
+    // Validate folder references before syncing (`Rules::apply` re-checks inside write).
     let folders = engine.read(move |db| db.folders().list(account)).await?;
     (rule.doable(&folders)).map_err(|p| Error::InvalidInput(p.to_string()))?;
     let replayed_first = sync_inbox(&engine, account).await?;
     apply_synced(engine, id, replayed_first).await
 }
 
-/// Syncs the account's INBOX, after making queued changes on the server (and then what
-/// rules did to the mail arriving), failing if it couldn't be, with what making those
-/// changes did, all the account's: so that a rule applied next acts on what is in INBOX
-/// there. In this device's view, a message may
-/// have left since (archived on a phone): on Gmail, All Mail keeps its UID, and the rule
-/// would move it from there; elsewhere, the search for words not to have would count it
-/// searched, its UID still stored, and not found, as if it lacked them.
+/// Syncs `account`'s `INBOX` after replaying queued operations so rules act on current
+/// server state rather than stale local state (for example, a message archived on another
+/// device would still retain its Gmail All Mail UID or match local UID sets otherwise).
 async fn sync_inbox(engine: &Arc<Engine>, account: AccountId) -> Result<ReplayCounts> {
     let inbox = engine
         .read(move |db| db.folders().by_role(account, FolderRole::Inbox))
@@ -361,8 +361,8 @@ async fn sync_inbox(engine: &Arc<Engine>, account: AccountId) -> Result<ReplayCo
     let Some((inbox, _)) = inbox else {
         return Ok(ReplayCounts::default());
     };
-    // The server refusing something about it (All Mail on Gmail) leaves the view as old
-    // as it was, without failing the sync of other folders: it fails this.
+    // Unlike full-account sync, a server refusal on `INBOX` (or Gmail All Mail) must fail
+    // this call rather than leaving stale `INBOX` state.
     let synced = sync::sync_one_replayed(engine.clone(), inbox, Duration::ZERO).await?;
     let Some((report, replayed)) = synced else {
         return Ok(ReplayCounts::default());
@@ -376,8 +376,8 @@ async fn sync_inbox(engine: &Arc<Engine>, account: AccountId) -> Result<ReplayCo
     }
 }
 
-/// [`apply`], INBOX synced (making queued changes on the server then did
-/// `replayed_first`): asking the server about words in bodies not downloaded.
+/// Applies rule `id` after `INBOX` sync (`replayed_first`), querying the server for
+/// words in undownloaded bodies.
 async fn apply_synced(
     engine: Arc<Engine>,
     id: RuleId,
@@ -406,9 +406,9 @@ async fn apply_synced(
     })
 }
 
-/// The account's INBOX and its messages that `criteria` takes, newest first; `None`
-/// without an INBOX. With `ask_servers`, they are asked until `abandoned`: what was asked
-/// after it goes as if the server hadn't answered.
+/// Returns `account`'s `INBOX` ID and matching message IDs newest first, or `None` if the
+/// account has no `INBOX`. When `ask_servers` is true, stops server queries once
+/// `abandoned` is set.
 async fn in_inbox(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -423,8 +423,7 @@ async fn in_inbox(
     let Some(inbox) = inbox else {
         return Ok(None);
     };
-    // Mail whose body isn't downloaded is taken for lacking the words not to have only
-    // if every search for them covered it: it may have one otherwise.
+    // Undownloaded messages match `not_words` only when every server search covered them.
     let mut found = WordsFound::default();
     if ask_servers {
         let has = SearchTerm::parse(&criteria.has_words);
@@ -435,7 +434,7 @@ async fn in_inbox(
             found.has = searched.found;
         }
         let mut covered: Option<HashSet<MessageId>> = None;
-        // A search for each word, one after another: abandoned, the next isn't asked.
+        // Search each excluded term sequentially; stop immediately if abandoned.
         for term in SearchTerm::parse(&criteria.not_words) {
             let term = std::slice::from_ref(&term);
             let searched = search::for_rule(engine, account, inbox, term, true, abandoned);
@@ -465,7 +464,7 @@ async fn blocked(engine: Arc<Engine>) -> Result<Vec<BlockedSender>> {
     engine.read(move |db| db.rules().blocked()).await
 }
 
-/// Blocks `address`. False if it was blocked already.
+/// Blocks `address`, returning `false` if it was already blocked.
 async fn block_address(engine: Arc<Engine>, address: String) -> Result<bool> {
     let added = engine
         .write(move |db| db.rules().block(&address, now()))
@@ -476,7 +475,7 @@ async fn block_address(engine: Arc<Engine>, address: String) -> Result<bool> {
     Ok(added)
 }
 
-/// Unblocks `address`. False if it wasn't blocked.
+/// Unblocks `address`, returning `false` if it was not blocked.
 async fn unblock(engine: Arc<Engine>, address: String) -> Result<bool> {
     let removed = engine.write(move |db| db.rules().unblock(&address)).await?;
     if removed {
@@ -485,10 +484,8 @@ async fn unblock(engine: Arc<Engine>, address: String) -> Result<bool> {
     Ok(removed)
 }
 
-/// Blocks the senders of the message, and moves it to its account's Junk folder unless
-/// it is there already or there is none. A From address that can't be blocked (no
-/// domain, as `root@localhost`), or that is the user's own, is left out; with none that
-/// can, nothing is done.
+/// Blocks valid non-own sender addresses of `message` and moves it to Junk if present and
+/// not already there; fails if no blockable sender exists.
 async fn block_sender(engine: Arc<Engine>, message: MessageId) -> Result<ChangeReport> {
     let (report, added) = ops::change_with(&engine, move |db| {
         let m = db
@@ -530,7 +527,7 @@ async fn block_sender(engine: Arc<Engine>, message: MessageId) -> Result<ChangeR
     Ok(report)
 }
 
-/// Fails unless the account exists.
+/// Fails with [`Error::AccountNotFound`] if `account` does not exist.
 async fn known(engine: &Arc<Engine>, account: AccountId) -> Result<()> {
     match engine.read(move |db| db.accounts().get(account)).await? {
         Some(_) => Ok(()),
@@ -538,12 +535,12 @@ async fn known(engine: &Arc<Engine>, account: AccountId) -> Result<()> {
     }
 }
 
-/// Tells that the account's rules changed.
+/// Emits [`Event::RulesChanged`] for `account`.
 fn rules_changed(engine: &Engine, account: AccountId) {
     engine.emit(Event::RulesChanged { account });
 }
 
-/// Tells about the change to `rule`, and passes it on.
+/// Emits [`Event::RulesChanged`] for `rule.account_id` and returns `rule`.
 fn changed(engine: &Engine, rule: Rule) -> Rule {
     rules_changed(engine, rule.account_id);
     rule

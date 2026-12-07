@@ -1,13 +1,11 @@
-//! The reading pane: the commands on the message, its header, its body in a web view and
-//! its attachments.
+//! Reading pane controller for loading and displaying a selected message.
 //!
-//! The body is a page in one web view (`catmail_frontend::html::BodyPages::page`): opening
-//! a message loads a new page into it. The view stays while messages are opened one after another, for WebKit
-//! starts a web process for each new view (100 MB, a sandbox to set up), and ends it when
-//! the last goes. The page's images are served as they come (`crate::web`): the
-//! inline parts as they load, and the remote images the engine has cached or the user
-//! asks for; the others wait, unanswered, and the page shows them once they come,
-//! without loading again.
+//! - View rendering and toolbar live in `view.rs`.
+//! - Renders message bodies into a single persistent WebView (`crate::web`) via
+//!   `catmail_frontend::html::BodyPages::page`, because WebKit starts a separate ~100 MB
+//!   sandboxed web process per WebView.
+//! - Serves inline and cached or user-requested remote images asynchronously through `crate::web`
+//!   so the page displays them as they arrive without reloading.
 
 mod view;
 
@@ -47,54 +45,48 @@ struct Reading {
     id: Option<MessageId>,
     state: State,
     header: Header,
-    /// The header shown isn't the message's: it is loading, and the list didn't have
-    /// it to say what it is.
+    /// Hides the header while loading when no summary metadata was available from the list.
     header_hidden: bool,
     attachments: Vec<Attachment>,
-    /// The HTML as sanitized, for "Open in browser".
+    /// Sanitized message HTML retained for "Open in browser".
     html: Option<Rc<str>>,
     page: Rc<str>,
-    /// The page (and the attachments) hidden while a message loads, past [`STAYS_SHOWN`]
-    /// (or with nothing before it to show): its header shows then, as the list has it,
-    /// over a spinner.
+    /// Hides the WebView and attachments behind a loading spinner once loading exceeds [`STAYS_SHOWN`] or when opening from empty state.
     hidden: bool,
-    /// Whether the page has the dark theme's colors: the web view's background, which
-    /// shows until the page paints, is the page's.
+    /// Whether the rendered HTML uses dark-theme styling (matched by the WebView background before first paint).
     page_dark: bool,
-    /// The remote images the HTML refers to that aren't shown yet: the cached ones show
-    /// at once, the others when the user asks.
+    /// Remote image URLs referenced by the HTML; cached images load automatically while others wait for user consent.
     remote: RemoteImages,
-    /// Replying to all writes to more than replying does.
+    /// Whether "Reply All" targets more recipients than "Reply".
     can_reply_all: bool,
 }
 
-/// How long the message before stays shown while the next loads.
+/// Grace period before replacing the previous message with a loading spinner.
 const STAYS_SHOWN: Duration = Duration::from_millis(250);
 
-/// A hidden page shows once it has loaded, or after this if it doesn't say so.
+/// Fallback timeout after which a hidden WebView is revealed even if no paint callback arrived.
 const SHOWN_ANYWAY: Duration = Duration::from_secs(1);
 
-/// The body's height in points, as the page reports it.
+/// Reported HTML document height in points.
 #[derive(Clone, Default)]
 struct BodyHeight(f32);
 
-/// Bumped by "Try again": the message opens again.
+/// Counter incremented by "Try again" to re-trigger loading.
 #[derive(Clone, Default)]
 struct Retry(u64);
 
-/// Every header in full, instead of the one-line summary.
+/// Toggles expanded header fields vs. the compact summary.
 #[derive(Clone, Default)]
 struct ShowDetails(bool);
 
-/// What the page shows besides itself, and the fetch of remote images; the pages are
-/// the view's ([`web`]). Not reactive.
+/// Non-reactive state for the scroll container, last rendered message ID, and active remote-image fetch ([`web`]).
 #[derive(Default)]
 struct Page {
-    /// The message's scroll view, taken back to the top for the next message.
+    /// Scroll view reset to top when switching to a different message.
     scroll: Option<ElementRef>,
-    /// The message whose page was made last.
+    /// ID of the message most recently rendered into the WebView.
     shown: Option<MessageId>,
-    /// Fetching the open message's remote images; dropped with the message.
+    /// In-flight remote image download task, cancelled when switching messages.
     fetch: Option<Spawned<()>>,
 }
 
@@ -105,11 +97,9 @@ fn page_state(w: Window) -> Rc<RefCell<Page>> {
     w.local::<PageState>().with_untracked(|p| p.0.clone())
 }
 
-/// Opens the message selected; anything else empties the pane (drafts and the outbox
-/// have panes of their own). Run in an effect: the task belongs to its run,
-/// so opening another message cancels what is still loading for the last one.
+/// Tracks the selected message and loads it into the reader (clearing to blank when no message is selected). Runs inside an effect so selecting a new message cancels the previous load.
 pub fn follow_selection(w: Window) {
-    // Read here so the page is made again when the appearance changes.
+    // Subscribe to theme changes so the page re-renders in the new appearance.
     let dark = dark();
     w.local::<Retry>().with(|r| r.0);
     let selected = listing::selected_id(w);
@@ -125,8 +115,7 @@ pub fn follow_selection(w: Window) {
         Some(id) => {
             spawn(open_message(w, id, dark));
         }
-        // A blank page in the web view, which stays: its web process is running when a
-        // message opens (it takes a moment to start).
+        // Load a blank page to keep the WebView and its web process warm for the next message.
         None => w.local::<Reading>().set(Reading {
             page: web::with_pages(w, |p| p.blank(&web::appearance(dark))).into(),
             page_dark: dark,
@@ -137,19 +126,16 @@ pub fn follow_selection(w: Window) {
 
 async fn open_message(w: Window, id: MessageId, dark: bool) {
     let reading = w.local::<Reading>();
-    // Open already, made again (in another appearance): its fetch of remote images, which
-    // only another message cancels, goes on.
+    // Re-rendering the already-open message (e.g., on theme change) preserves its ongoing remote-image fetch.
     let again = reading.with_untracked(|r| r.id == Some(id));
     if !again {
-        // The message before stays shown, and its page until this one's paints (WebKit
-        // keeps it), as a browser goes from page to page: emptied in between, the pane
-        // would show its own background where the message's was. Only if this one takes
-        // long does it go.
+        // Keep the previous message and painted page visible until the new one loads (or
+        // `STAYS_SHOWN` elapses) to avoid flashing an empty background.
         reading.update(|r| {
             r.id = Some(id);
             let was = std::mem::replace(&mut r.state, State::Loading);
             r.html = None;
-            // The pane was closed: nothing before it to show.
+            // Show the spinner immediately when opening from an empty pane.
             if was == State::Empty {
                 r.page_dark = dark;
                 show_loading(w, r, id);
@@ -178,13 +164,13 @@ async fn open_message(w: Window, id: MessageId, dark: bool) {
     if took >= STAYS_SHOWN {
         tracing::info!(message = %id, ?took, "opened a message that took a while");
     }
-    // Offered when unsure: it only adds recipients the user can remove.
+    // Default to offering Reply All on error; the user can remove extra recipients in the composer.
     let can_reply_all = client().can_reply_all(id).await.unwrap_or_else(|e| {
         tracing::warn!(message = %id, error = %e, "couldn't tell who replying to all writes to");
         true
     });
     let body = message.body.as_ref();
-    // For checking what the page may load: this file's HTML in place of the message's.
+    // Override message HTML from `CATMAIL_GUI_HTML` when testing page rendering.
     let probe = std::env::var_os("CATMAIL_GUI_HTML").and_then(|f| std::fs::read_to_string(f).ok());
     let html = probe.as_deref().or(body.and_then(|b| b.html.as_deref()));
     let (made, page_dark, remote) = {
@@ -192,7 +178,7 @@ async fn open_message(w: Window, id: MessageId, dark: bool) {
         let made = web::with_pages(w, |p| p.page(html, text, &web::appearance(dark)));
         let page = page_state(w);
         let mut page = page.borrow_mut();
-        // Another message (not this one again, in a new appearance): from its top.
+        // Scroll back to the top only when switching to a different message, not on theme re-renders.
         if page.shown.replace(id) != Some(id)
             && let Some(scroll) = page.scroll
         {
@@ -205,8 +191,7 @@ async fn open_message(w: Window, id: MessageId, dark: bool) {
         blocked = reading.with_untracked(|r| r.remote.clone());
     }
     blocked.again(remote.clone());
-    // Hidden (the first page, or one that took long): until the page has loaded, rather
-    // than show the web view before it paints, in WebKit's own background.
+    // If hidden (initial load or slow fetch), keep the overlay up until WebKit reports painting the full height.
     let hidden = reading.with_untracked(|r| r.hidden);
     if hidden {
         w.spawn(async move {
@@ -228,8 +213,7 @@ async fn open_message(w: Window, id: MessageId, dark: bool) {
         can_reply_all,
     });
     web::add_remote_images(Open(w, id), web::cached_remote_images(remote).await);
-    // Only HTML shows inline parts. One at a time; this task goes
-    // with the message.
+    // Fetch inline CID parts sequentially for HTML bodies; cancelled if the user selects another message.
     let Some(body) = body.filter(|b| b.html.is_some()) else {
         return;
     };
@@ -251,8 +235,7 @@ async fn open_message(w: Window, id: MessageId, dark: bool) {
     }
 }
 
-/// Message `id` is loading: its page and attachments are hidden (with a spinner in
-/// their place), and its header shows as the list has it.
+/// Hides the WebView/attachments behind a spinner and populates the header from list summary data while `id` loads.
 fn show_loading(w: Window, r: &mut Reading, id: MessageId) {
     r.hidden = true;
     match untracked(|| listing::message(w, id)) {
@@ -264,7 +247,7 @@ fn show_loading(w: Window, r: &mut Reading, id: MessageId) {
     }
 }
 
-/// Fetches the open message's remote images, because the user asked (`web`).
+/// Starts fetching blocked remote images for the open message after user confirmation (`web`).
 fn show_remote_images(w: Window) {
     let Some(id) = w.local::<Reading>().with_untracked(|r| r.id) else {
         return;
@@ -277,7 +260,7 @@ fn show_remote_images(w: Window) {
     }
 }
 
-/// The remote images of message `id`, while it is the one open in the window.
+/// Scoped [`web::RemoteImagesAt`] handle bound to message `id` while it remains open.
 #[derive(Clone, Copy)]
 struct Open(Window, MessageId);
 
@@ -302,9 +285,7 @@ impl web::RemoteImagesAt for Open {
     }
 }
 
-/// The page has painted with the web view `height` points tall: a hidden one shows
-/// once that is the page's own height. The first page grows the web view, and WebKit
-/// shows the part grown blank until it paints there.
+/// Reveals a hidden WebView once WebKit paints up to the reported `BodyHeight`, preventing blank flashes as the view grows.
 fn page_painted(w: Window, height: f32) {
     let page_height = w.local::<BodyHeight>().with_untracked(|h| h.0);
     if !catmail_frontend::html::tall_enough(height, page_height) {
@@ -316,7 +297,7 @@ fn page_painted(w: Window, height: f32) {
     }
 }
 
-/// Shows message `id`'s page if it is the one open and still hidden, logging `why`.
+/// Unhides the page for `id` if it is still the active open message and logs `why`.
 fn show_page(w: Window, id: MessageId, why: &'static str) {
     let reading = w.local::<Reading>();
     if reading.with_untracked(|r| r.hidden && r.state == State::Open && r.id == Some(id)) {
@@ -325,8 +306,7 @@ fn show_page(w: Window, id: MessageId, why: &'static str) {
     }
 }
 
-/// Asks where to save the attachment, then writes it there (downloading it first if it
-/// isn't stored yet).
+/// Prompts for a save location, fetches `attachment` bytes if needed, and writes the file off-thread.
 fn save_attachment(w: Window, attachment: Attachment) {
     let name = safe_filename(attachment.filename.as_deref(), "attachment");
     let dialog = SaveDialog::new()
@@ -368,8 +348,7 @@ fn save_attachment(w: Window, attachment: Attachment) {
     });
 }
 
-/// Writes the message as a standalone page and hands it to the system browser. The
-/// inline parts go in as loaded; remote images stay blocked there.
+/// Exports the sanitized HTML and loaded inline images as a standalone page (with remote images still blocked) and opens it in the system browser.
 fn open_in_browser(w: Window) {
     let Some((title, html)) = w.local::<Reading>().with_untracked(|r| {
         let html = r.html.clone()?;

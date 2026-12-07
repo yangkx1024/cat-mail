@@ -6,24 +6,24 @@ use crate::columns::{parse_opt_text, to_json};
 
 const COLUMNS: &str = "id, message_id, filename, mime_type, size, content_id, is_inline, blob_hash";
 
-/// An attachment or inline part of a body being stored.
+/// Attachment or inline part metadata for a message body being stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewAttachment {
-    /// IMAP body section, e.g. `2` or `1.2`.
+    /// IMAP body section, for example `2` or `1.2`.
     pub section: String,
-    /// Content-Transfer-Encoding, needed to decode the section when fetched later.
+    /// `Content-Transfer-Encoding` used to decode the section when fetched later.
     pub transfer_encoding: Option<String>,
     pub filename: Option<String>,
     pub mime_type: String,
-    /// Decoded size; an estimate if `blob` is `None`.
+    /// Decoded byte size (an estimate when `blob` is `None`).
     pub size: Option<u32>,
     pub content_id: Option<String>,
     pub inline: bool,
-    /// The decoded content, if it was downloaded with the body.
+    /// Decoded content hash, if downloaded together with the body.
     pub blob: Option<BlobHash>,
 }
 
-/// Where an attachment is in its message.
+/// Server fetch coordinates for an attachment.
 pub(crate) struct Part {
     pub message: MessageId,
     pub section: String,
@@ -40,7 +40,7 @@ impl<'c> Attachments<'c> {
         Self { conn }
     }
 
-    /// In MIME order.
+    /// Lists attachments for `message` in MIME part order.
     pub fn list(&self, message: MessageId) -> Result<Vec<Attachment>> {
         let sql = format!("SELECT {COLUMNS} FROM attachments WHERE message_id = ?1 ORDER BY id");
         let mut stmt = self.conn.prepare_cached(&sql)?;
@@ -67,8 +67,8 @@ impl<'c> Attachments<'c> {
             .optional()?)
     }
 
-    /// Records downloaded content and its exact size. Returns false if the attachment
-    /// is gone (its message was deleted meanwhile).
+    /// Records downloaded content and exact byte size for `id`. Returns `false` if the
+    /// attachment was already deleted.
     pub fn set_blob(&self, id: AttachmentId, blob: &BlobHash, size: u32) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE attachments SET blob_hash = ?2, size = ?3 WHERE id = ?1",
@@ -76,9 +76,8 @@ impl<'c> Attachments<'c> {
         )? > 0)
     }
 
-    /// Makes the message's attachments `attachments`, matched to the stored ones (if
-    /// any: a body stored again) by section: those matched keep their ids, and their
-    /// content where the new one has none; the others are added or removed.
+    /// Replaces `message`'s attachments with `attachments`, matching existing rows by
+    /// `part_section` so re-parsed bodies preserve attachment IDs and already-downloaded blobs.
     pub(crate) fn store(&self, message: MessageId, attachments: &[NewAttachment]) -> Result<()> {
         let mut upsert = self.conn.prepare_cached(
             "INSERT INTO attachments (message_id, part_section, transfer_encoding, filename,

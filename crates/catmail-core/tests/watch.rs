@@ -1,6 +1,6 @@
-//! Background sync (`MailClientBuilder::sync_in_background`) against the fake IMAP
-//! server: IDLE on INBOX, polling without it, the full sync schedule, queued changes
-//! made at once, reconnecting, and stopping with the account or the client.
+//! Tests background sync (`MailClientBuilder::sync_in_background`) against the fake
+//! IMAP server: `IDLE` on INBOX, interval polling, full-sync scheduling, immediate op
+//! replay, reconnection, and clean shutdown on account removal or client close.
 
 use std::time::Duration;
 
@@ -509,9 +509,9 @@ async fn polls_inbox_without_idle() {
     assert_eq!(env.fake.state().connections, 1);
 }
 
-/// Without IDLE the connection waits quietly between checks of INBOX, longer than some
-/// servers keep one (NetEase, a minute): NOOPs keep it open, rather than each check
-/// logging in again.
+/// Without `IDLE`, keepalive `NOOP`s keep the connection open across polling intervals
+/// longer than server idle timeouts (such as NetEase's 1-minute timeout) so polls do not
+/// re-authenticate every time.
 #[tokio::test(flavor = "multi_thread")]
 async fn keeps_the_connection_open_between_polls() {
     let mut state = state();
@@ -532,9 +532,8 @@ async fn keeps_the_connection_open_between_polls() {
     assert_eq!(env.fake.state().connections, 1);
 }
 
-/// Without IDLE, a change the server reports in answer to a keepalive NOOP ends the wait
-/// early rather than waiting out the poll interval; without CONDSTORE, only the flags
-/// NOOP reported changed are fetched.
+/// Without `IDLE`, an INBOX change returned in a keepalive `NOOP` wakes polling early;
+/// without `CONDSTORE`, only the changed UIDs reported by `NOOP` have their flags fetched.
 #[tokio::test(flavor = "multi_thread")]
 async fn keepalive_noop_wakes_poll_on_changes() {
     let mut state = state();
@@ -605,9 +604,9 @@ async fn keepalive_noop_does_not_cut_backoff_short() {
     assert_eq!(env.fake.state().received("IDLE"), 11);
 }
 
-/// A server whose NOOP reports a change (or a malformed line) every time must not sync
-/// INBOX on every keepalive forever: past `BUSY` early wakes in a row it falls back to
-/// the full `poll` interval until a NOOP is quiet.
+/// Prevents an infinite loop when a server's `NOOP` reports updates or unparsable lines
+/// on every call: after `BUSY` consecutive early wakeups, falls back to the full `poll`
+/// interval until a `NOOP` completes quietly.
 #[tokio::test(flavor = "multi_thread")]
 async fn noop_reporting_changes_every_time_slows_down() {
     let mut state = state();

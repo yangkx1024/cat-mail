@@ -27,49 +27,53 @@ mod text_search;
 
 pub use text_search::{TextSearch, needs_charset};
 
-/// How [`Session::login`] introduces us (ID, RFC 2971).
+/// Client name sent in the IMAP `ID` command (RFC 2971) during [`Session::login`].
 const CLIENT_NAME: &str = "catmail";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// An IMAP connection, from greeting to logout. Reading never changes the server:
-/// mailboxes are opened with EXAMINE, and bodies fetched with `BODY.PEEK`, which leaves
-/// `\Seen` alone. Changes take a mailbox opened with [`select`](Self::select) (flags,
-/// moves, deletions), or [`append`](Self::append).
+/// An IMAP connection, from greeting to logout.
+///
+/// Reading never changes server state: mailboxes are opened with `EXAMINE`, and bodies
+/// are fetched with `BODY.PEEK`, which leaves `\Seen` untouched. Writes require a
+/// mailbox opened with [`select`](Self::select) (for flags, moves, and deletions) or
+/// [`append`](Self::append).
 pub struct Session {
     conn: Connection,
     caps: Capabilities,
-    /// From a PREAUTH greeting, or after `login`.
+    /// Set from a `PREAUTH` greeting or after [`login`](Self::login).
     authenticated: bool,
     selected: Option<Opened>,
     opened: Instant,
-    /// How the greeting says to search text, unless the server turns out to be Gmail.
+    /// Text-search strategy chosen from the server greeting, unless the server is Gmail.
     greeted: TextSearch,
-    /// Whether the server was seen to read the text it is asked to search: it found
-    /// nothing for text no message has. `None` until asked.
+    /// Whether the server actually filters by the search string (confirmed when a probe
+    /// for nonexistent text returns no matches). `None` until probed.
     heeds_text: Option<bool>,
 }
 
 struct Opened {
-    /// As the server spells it.
+    /// Mailbox name as the server spells it.
     name: String,
-    /// What opening it found.
+    /// Mailbox status reported when opening it.
     status: MailboxStatus,
-    /// Opened with SELECT rather than EXAMINE.
+    /// `true` if opened with `SELECT` rather than `EXAMINE`.
     writable: bool,
 }
 
-/// Where a COPY or MOVE put the messages (COPYUID, RFC 4315).
+/// Destination UIDs produced by a `COPY` or `MOVE` command (`COPYUID`, RFC 4315).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyUid {
-    /// Of the target mailbox.
+    /// `UIDVALIDITY` of the target mailbox.
     pub uidvalidity: u32,
-    /// (old UID, new UID).
+    /// Pairs of `(source_uid, destination_uid)`.
     pub uids: Vec<(u32, u32)>,
 }
 
 impl Session {
-    /// Connects and secures the connection as `server.security` demands. With STARTTLS,
-    /// a server that doesn't offer it is an error; there is no silent downgrade.
+    /// Connects and secures the connection according to `server.security`.
+    ///
+    /// With `STARTTLS`, a server that does not advertise it fails with an error; the
+    /// connection never silently downgrades.
     pub async fn connect(
         server: &ServerConfig,
         tls: &TlsConfig,
@@ -79,8 +83,7 @@ impl Session {
         let (stream, server_name) = net::connect(server, tls, timeout).await?;
         let mut conn = Connection::new(stream, timeout);
         let greeting = conn.greeting().await?;
-        // Before STARTTLS it may have been tampered with: that changes only how text is
-        // searched.
+        // Before STARTTLS, the greeting may be tampered with; this only affects text-search selection.
         let greeted = TextSearch::of_greeting(&greeting.text);
         let mut caps = match greeting.code {
             Some(Code::Known(ResponseCode::Capabilities(caps))) => capabilities(&caps),
@@ -88,7 +91,7 @@ impl Session {
         };
         let authenticated = match greeting.status {
             Status::Ok => false,
-            // Already authenticated, so STARTTLS is no longer possible.
+            // Already authenticated, so STARTTLS is no longer allowed.
             Status::PreAuth if server.security == Security::StartTls => {
                 return Err(Error::Unsupported("STARTTLS (server sent PREAUTH)"));
             }
@@ -107,9 +110,9 @@ impl Session {
             }
             conn.execute(Command::new("STARTTLS")).await?;
             let tls_stream = net::start_tls(conn.into_stream(), &server_name, tls, timeout).await?;
-            // The TLS session has no greeting.
+            // The TLS stream does not send a new greeting.
             conn = Connection::new(Box::new(tls_stream), timeout);
-            // Anything learned before TLS may have been tampered with.
+            // Discard any capabilities learned before STARTTLS in case they were tampered with.
             caps = Capabilities::default();
         }
         if caps.is_empty() {
@@ -128,7 +131,7 @@ impl Session {
         Ok(session)
     }
 
-    /// When [`connect`](Self::connect) began.
+    /// Returns the instant when [`connect`](Self::connect) started.
     pub fn opened(&self) -> Instant {
         self.opened
     }
@@ -148,8 +151,8 @@ impl Session {
         self.caps = caps;
     }
 
-    /// Authenticates, unless the server already did so with a PREAUTH greeting, then
-    /// tells the server who we are.
+    /// Authenticates (unless the server already sent a `PREAUTH` greeting), then
+    /// identifies the client with `ID`.
     pub async fn login(&mut self, credentials: &Credentials) -> Result<()> {
         if !self.authenticated {
             self.authenticate(credentials).await?;
@@ -177,7 +180,7 @@ impl Session {
                 })?
             }
         };
-        // Capabilities usually change after login; servers often include them in the OK.
+        // Capabilities usually change after login, and servers often include them in the tagged OK.
         let caps = match capabilities_in(&response) {
             Some(caps) => caps,
             None => request_capabilities(&mut self.conn).await?,
@@ -187,10 +190,11 @@ impl Session {
         Ok(())
     }
 
-    /// Sends ID (RFC 2971) if the server takes it: NetEase (163, 126, yeah.net) refuses
-    /// to open any mailbox for a client that hasn't (`NO Unsafe Login`). Only the name
-    /// and version, nothing about the system. The answer doesn't matter, so neither does
-    /// a NO, BAD or reply we can't parse.
+    /// Sends `ID` (RFC 2971) if the server supports it.
+    ///
+    /// NetEase (163, 126, yeah.net) refuses to open any mailbox unless the client identifies
+    /// itself (`NO Unsafe Login`). Sends only the client name and version—nothing about the
+    /// host system—and ignores `NO`, `BAD`, or unparseable replies.
     async fn identify(&mut self) -> Result<()> {
         if !self.caps.has("ID") {
             return Ok(());
@@ -207,9 +211,10 @@ impl Session {
         }
     }
 
-    /// Every mailbox. A listing without INBOX is `Incomplete` if the user has one after
-    /// all: it was cut short or mangled, and the mailboxes it leaves out must not be
-    /// taken for deleted ones.
+    /// Lists every mailbox.
+    ///
+    /// Returns [`Error::Incomplete`] if `INBOX` is missing from the listing even though the
+    /// account has an `INBOX`, preventing a truncated listing from looking like deleted folders.
     pub async fn list(&mut self) -> Result<Vec<ListedMailbox>> {
         let response = self
             .conn
@@ -220,7 +225,7 @@ impl Session {
             let Data::MailboxData(MailboxDatum::List(list)) = data else {
                 continue;
             };
-            // INBOX is case-insensitive; the other names are as the server spells them.
+            // INBOX is case-insensitive; all other names keep the server's exact spelling.
             let raw_name = if list.name.eq_ignore_ascii_case("INBOX") {
                 "INBOX".to_owned()
             } else {
@@ -246,8 +251,10 @@ impl Session {
         Ok(mailboxes)
     }
 
-    /// RFC 3501 §6.3.8 lists INBOX unless the user has none, which is when selecting it
-    /// fails. Asks the server that way, read-only. Leaves no mailbox selected.
+    /// Checks read-only whether `INBOX` exists, leaving no mailbox selected.
+    ///
+    /// Per RFC 3501 §6.3.8, `LIST` always includes `INBOX` unless the user has none, in which
+    /// case `EXAMINE INBOX` fails.
     async fn has_inbox(&mut self) -> Result<bool> {
         self.deselect();
         match self
@@ -261,14 +268,15 @@ impl Session {
         }
     }
 
-    /// Opens `raw_name` read-only. With CONDSTORE, also enables MODSEQ reporting.
+    /// Opens `raw_name` read-only with `EXAMINE`, enabling `MODSEQ` reporting if `CONDSTORE` is supported.
     pub async fn examine(&mut self, raw_name: &str) -> Result<MailboxStatus> {
         self.open(raw_name, false).await
     }
 
-    /// Opens `raw_name` read-write, for [`uid_store`](Self::uid_store),
-    /// [`uid_move`](Self::uid_move) and [`uid_delete`](Self::uid_delete). Unlike
-    /// EXAMINE this may clear `\Recent`, which nothing here relies on.
+    /// Opens `raw_name` read-write with `SELECT` for [`uid_store`](Self::uid_store),
+    /// [`uid_move`](Self::uid_move), and [`uid_delete`](Self::uid_delete).
+    ///
+    /// Unlike `EXAMINE`, `SELECT` may clear `\Recent`, which this client does not rely on.
     pub async fn select(&mut self, raw_name: &str) -> Result<MailboxStatus> {
         self.open(raw_name, true).await
     }
@@ -293,8 +301,7 @@ impl Session {
                 _ => {}
             }
         }
-        // EXISTS decides whether messages were expunged; guessing 0 would empty the
-        // folder.
+        // EXISTS tells us whether messages were expunged; defaulting to 0 would wipe the folder.
         let exists = response
             .data
             .iter()
@@ -322,13 +329,14 @@ impl Session {
         Ok(status)
     }
 
-    /// The UIDVALIDITY [`examine`](Self::examine) found when it opened `raw_name`, if
-    /// that is the mailbox open now, read-only, and `uid` is below the UIDNEXT it found
-    /// (none is without one): a message that arrived since can't be fetched here until
-    /// the server reports it, Gmail answering with nothing. It holds for as long as the
-    /// mailbox stays open (RFC 3501 §2.3.1.1: a server that rebuilds it ends the
-    /// session, as Dovecot does), so reading it needs no EXAMINE again. What else opening
-    /// it found may be out of date, so it isn't offered.
+    /// Returns the `UIDVALIDITY` observed when [`examine`](Self::examine) opened `raw_name`,
+    /// if `raw_name` is still open read-only and `uid` is below its initial `UIDNEXT`.
+    ///
+    /// Returns `None` if `UIDNEXT` was absent. A message that arrived after `EXAMINE` cannot be
+    /// fetched on this connection until the server reports it (Gmail returns no data for it).
+    /// `UIDVALIDITY` stays valid while the mailbox remains open (RFC 3501 §2.3.1.1; servers that
+    /// rebuild it drop the session, as Dovecot does), so callers do not need to re-`EXAMINE`.
+    /// Other opening metadata may be stale, so it is omitted.
     pub fn examined(&self, raw_name: &str, uid: u32) -> Option<u32> {
         self.read_only()
             .filter(|o| o.name == raw_name)
@@ -336,12 +344,13 @@ impl Session {
             .map(|o| o.status.uidvalidity)
     }
 
-    /// The mailbox open now read-only, by raw name, and the UIDVALIDITY
-    /// [`examine`](Self::examine) found when it opened it: what holds of it for as long as
-    /// it stays open (see [`examined`](Self::examined)). Messages that arrived since are
-    /// in it once the server has reported them (EXISTS), which it may do in answer to any
-    /// command. Not one the server last said is empty: commands on it aren't sent (there
-    /// is nothing to ask about), so nothing would ever report mail that arrived since.
+    /// Returns the raw name and `UIDVALIDITY` of the mailbox currently open read-only.
+    ///
+    /// `UIDVALIDITY` holds as long as the mailbox stays open (see [`examined`](Self::examined)).
+    /// Messages that arrived after opening are visible once the server reports `EXISTS`, which
+    /// it can send in response to any command. Returns `None` if the server last reported the
+    /// mailbox as empty: we send no commands for an empty mailbox, so the server never reports
+    /// mail that arrives later.
     pub fn examined_mailbox(&self) -> Option<(&str, u32)> {
         self.read_only()
             .filter(|_| self.conn.exists() > 0)
@@ -352,38 +361,40 @@ impl Session {
         self.selected.as_ref().filter(|o| !o.writable)
     }
 
-    /// Keeps a quiet connection from being closed and tells whether it still works
-    /// (NOOP). Doesn't inspect change reports in the answer; use [`poll`](Self::poll) to
-    /// check the selected mailbox.
+    /// Sends `NOOP` to keep an idle connection alive and verify it still responds.
+    ///
+    /// Ignores mailbox change notifications in the response; use [`poll`](Self::poll) to
+    /// inspect the selected mailbox.
     pub async fn noop(&mut self) -> Result<()> {
         // Only the tagged answer matters.
         self.conn.execute_lossy(Command::new("NOOP")).await?;
         Ok(())
     }
 
-    /// Asks the server for news of the selected mailbox (NOOP, RFC 3501 §6.1.2), the
-    /// non-IDLE counterpart to [`idle`](Self::idle). Returns, as `idle` does, the
-    /// messages whose flags changed if the server has reported a change since the mailbox
-    /// was opened (in this answer or an earlier one). Fails, as `idle` does, if no mailbox
-    /// is selected.
+    /// Polls the selected mailbox for changes using `NOOP` (RFC 3501 §6.1.2), the non-`IDLE`
+    /// counterpart to [`idle`](Self::idle).
+    ///
+    /// Returns `Some(ChangedFlags)` if the server reported any change (in this response or an
+    /// earlier one) since the mailbox was opened, or `None` if nothing changed. Fails if no
+    /// mailbox is selected.
     pub async fn poll(&mut self) -> Result<Option<ChangedFlags>> {
         self.selected_status()?;
         let changed = self.conn.noop().await?;
         self.changes(changed).await
     }
 
-    /// Whether [`idle`](Self::idle) is available (IDLE, RFC 2177).
+    /// Returns whether the server supports `IDLE` (RFC 2177) for [`idle`](Self::idle).
     pub fn can_idle(&self) -> bool {
         self.caps.has("IDLE")
     }
 
-    /// Waits for the selected mailbox to change on the server (IDLE; see
-    /// [`can_idle`](Self::can_idle)), for `stop` to resolve, or for `max` to pass,
-    /// whichever comes first. Returns, if the server reported a change (new or expunged
-    /// messages, or changed flags), the messages whose flags changed. Changes it already
-    /// reported in answers to earlier commands since the mailbox was opened count too
-    /// (and return at once): a server says so only once, so they would otherwise go
-    /// unnoticed until the next one. Changes this session made count as well.
+    /// Waits on the selected mailbox for a server change (`IDLE`; see
+    /// [`can_idle`](Self::can_idle)), until `stop` resolves, or until `max` elapses.
+    ///
+    /// Returns `Some(ChangedFlags)` if the server reported new mail, expunges, or flag changes,
+    /// including changes already reported during earlier commands since the mailbox was opened.
+    /// Including prior notices ensures one-shot server updates are not missed. Changes made by
+    /// this session count too.
     pub async fn idle(
         &mut self,
         stop: impl Future<Output = ()>,
@@ -397,13 +408,15 @@ impl Session {
         self.changes(changed).await
     }
 
-    /// What [`idle`](Self::idle) or [`poll`](Self::poll) returns: if the mailbox
-    /// `changed`, the messages the server reported flags changed on in them since the
-    /// last one. Only those say so: outside them, a FETCH is usually the answer to our
-    /// own. Always `Unknown` for a change with CONDSTORE, where what changed is found by
-    /// MODSEQ instead.
+    /// Converts connection change flags into the return value for [`idle`](Self::idle) or
+    /// [`poll`](Self::poll).
+    ///
+    /// Only flag updates received inside `idle` or `poll` are treated as external changes;
+    /// `FETCH` responses outside them usually answer our own commands. Always returns
+    /// [`ChangedFlags::Unknown`] when `CONDSTORE` is active, because changes are tracked via
+    /// `MODSEQ` instead.
     async fn changes(&mut self, changed: bool) -> Result<Option<ChangedFlags>> {
-        // Taken either way: what comes after counts from here.
+        // Always drain tracked sequences so future updates start from a clean slate.
         let seqs = self.conn.take_changed_flags();
         if !changed {
             return Ok(None);
@@ -411,9 +424,10 @@ impl Session {
         Ok(Some(self.changed_flags(seqs).await?))
     }
 
-    /// The messages by UID of those the connection saw flags change on, `seqs`, by
-    /// sequence number, which the next EXPUNGE may change and the next command may bring
-    /// one: but not a FETCH by sequence number (RFC 3501 §7.4.1).
+    /// Resolves sequence numbers from unsolicited `FETCH (FLAGS)` updates (`seqs`) to UIDs.
+    ///
+    /// Runs immediately before the next `EXPUNGE` or command can invalidate those sequence
+    /// numbers; `FETCH` by sequence number does not trigger `EXPUNGE` (RFC 3501 §7.4.1).
     async fn changed_flags(&mut self, seqs: Option<Vec<u32>>) -> Result<ChangedFlags> {
         let seqs = match seqs {
             Some(seqs) if seqs.is_empty() => return Ok(ChangedFlags::default()),
@@ -436,8 +450,8 @@ impl Session {
         }
     }
 
-    /// Sets `add` and clears `remove` on messages of the selected mailbox, leaving their
-    /// other flags alone. UIDs the mailbox doesn't have are skipped, as IMAP does.
+    /// Sets `add` flags and clears `remove` flags on `uids` in the selected mailbox, leaving
+    /// all other flags untouched. Missing UIDs are skipped, as IMAP specifies.
     pub async fn uid_store(&mut self, uids: &[u32], add: Flags, remove: Flags) -> Result<()> {
         for (kind, flags) in [("+FLAGS.SILENT", add), ("-FLAGS.SILENT", remove)] {
             if flags.is_empty() {
@@ -452,8 +466,8 @@ impl Session {
         Ok(())
     }
 
-    /// Whether the server has Gmail's extensions (X-GM-EXT-1): [`Items::Gmail`],
-    /// [`uid_store_labels`](Self::uid_store_labels) and
+    /// Returns whether the server advertises Gmail extensions (`X-GM-EXT-1`), enabling
+    /// [`Items::Gmail`], [`uid_store_labels`](Self::uid_store_labels), and
     /// [`uid_search_gm_msgid`](Self::uid_search_gm_msgid).
     pub fn is_gmail(&self) -> bool {
         self.caps.has("X-GM-EXT-1")
@@ -466,9 +480,10 @@ impl Session {
         Ok(())
     }
 
-    /// Adds `add` to and removes `remove` from the Gmail labels of messages of the
-    /// selected mailbox, leaving their other labels alone (never a replace: labels hidden
-    /// from IMAP stay). Starred is `\Flagged`, set with [`uid_store`](Self::uid_store).
+    /// Adds `add` and removes `remove` Gmail labels on `uids` in the selected mailbox, leaving
+    /// other labels (including those hidden from IMAP) untouched.
+    ///
+    /// To toggle the Starred state, set or clear `\Flagged` with [`uid_store`](Self::uid_store).
     pub async fn uid_store_labels(
         &mut self,
         uids: &[u32],
@@ -500,14 +515,15 @@ impl Session {
         Ok(())
     }
 
-    /// Whether [`uid_move`](Self::uid_move) is available (MOVE, RFC 6851).
+    /// Returns whether the server supports `MOVE` (RFC 6851) for [`uid_move`](Self::uid_move).
     pub fn can_move(&self) -> bool {
         self.caps.has("MOVE")
     }
 
-    /// UIDVALIDITY and UIDNEXT of `raw_name`, without opening it (STATUS); not for the
-    /// selected mailbox. Items the server leaves out are `None`, for the caller to make
-    /// do without.
+    /// Fetches `UIDVALIDITY` and `UIDNEXT` for `raw_name` via `STATUS` without opening it.
+    ///
+    /// Do not call on the currently selected mailbox. Fields omitted by the server are `None`,
+    /// and the caller must handle missing values.
     pub async fn status(&mut self, raw_name: &str) -> Result<UidStatus> {
         let command = Command::new("STATUS")
             .astring(raw_name.as_bytes())?
@@ -529,9 +545,11 @@ impl Session {
         Ok(found)
     }
 
-    /// Moves messages of the selected mailbox to `to` (MOVE, RFC 6851; see
-    /// [`can_move`](Self::can_move)). Returns where they went if the server says (UIDPLUS). UIDs the
-    /// mailbox doesn't have are skipped, so a move is safe to repeat.
+    /// Moves `uids` from the selected mailbox to `to` using `UID MOVE` (RFC 6851; see
+    /// [`can_move`](Self::can_move)).
+    ///
+    /// Returns destination UID mappings if the server provides `COPYUID` (`UIDPLUS`). Missing
+    /// UIDs are skipped, making `uid_move` safe to retry.
     pub async fn uid_move(&mut self, uids: &[u32], to: &str) -> Result<Option<CopyUid>> {
         if !self.can_move() {
             return Err(Error::Unsupported("MOVE"));
@@ -539,9 +557,11 @@ impl Session {
         self.copy_or_move(uids, to, "UID MOVE").await
     }
 
-    /// Copies messages of the selected mailbox to `to`; with [`uid_delete`](Self::uid_delete)
-    /// a move for servers without MOVE. Unlike a move, a copy repeated after its answer
-    /// was lost makes a second one. Returns where they went if the server says (UIDPLUS).
+    /// Copies `uids` from the selected mailbox to `to` (paired with [`uid_delete`](Self::uid_delete)
+    /// to emulate a move when `MOVE` is unsupported).
+    ///
+    /// Unlike `MOVE`, retrying a copy after a lost response creates duplicate messages. Returns
+    /// destination UID mappings if the server provides `COPYUID` (`UIDPLUS`).
     pub async fn uid_copy(&mut self, uids: &[u32], to: &str) -> Result<Option<CopyUid>> {
         self.copy_or_move(uids, to, "UID COPY").await
     }
@@ -561,18 +581,18 @@ impl Session {
         Ok(copy_uids(&answers, uids.len()))
     }
 
-    /// Deletes messages of the selected mailbox for good: `\Deleted`, then UID EXPUNGE
-    /// (UIDPLUS). A server without UIDPLUS only has the plain EXPUNGE, which also removes
-    /// any other message someone marked `\Deleted` in this mailbox; as in every client,
-    /// that is what the mark asks for. Not when the mailbox has none of `uids` any more
-    /// (a delete made again, of messages that went the first time): then nothing is
-    /// expunged, which would be the others' messages only.
+    /// Permanently deletes `uids` from the selected mailbox by setting `\Deleted` and expunging.
+    ///
+    /// Uses `UID EXPUNGE` when `UIDPLUS` is supported. Servers without `UIDPLUS` only offer
+    /// plain `EXPUNGE`, which removes every message marked `\Deleted` in the mailbox. If none
+    /// of `uids` still exist (e.g., on a retried delete), skips expunging so other messages
+    /// marked `\Deleted` are not removed.
     pub async fn uid_delete(&mut self, uids: &[u32]) -> Result<()> {
         if uids.iter().all(|&uid| uid == 0) {
             return Ok(());
         }
-        // Asked rather than read off the STORE's answers: whether a server tells of a
-        // message that had the flag already isn't something to delete others' mail on.
+        // Search explicitly rather than trusting STORE responses: servers may not echo a flag
+        // that was already set, which is unsafe to rely on before plain EXPUNGE.
         if !self.caps.has("UIDPLUS") && self.uid_search_uids(uids).await?.is_empty() {
             return Ok(());
         }
@@ -581,28 +601,29 @@ impl Session {
             self.change_uids(uids, false, |set| Ok(Command::new("UID EXPUNGE").raw(set)))
                 .await?;
         } else {
-            // Never stops at a limit (RFC 9738 §3.1).
+            // Plain EXPUNGE ignores message limits (RFC 9738 §3.1).
             self.change(Command::new("EXPUNGE")).await?;
         }
         Ok(())
     }
 
-    /// Runs a command that changes the messages of the selected mailbox with these UIDs
-    /// (see [`change`](Self::change)), which `command` makes for a UID set; returns each
-    /// answer. A server with a limit on messages in one command (RFC 9738) is sent them a
-    /// part at a time:
+    /// Runs a mutating command across `uids` in the selected mailbox (see [`change`](Self::change)),
+    /// building each batch with `command`, and returns all responses.
     ///
-    /// - as many as it says it takes (`MESSAGELIMIT=<n>`, for a COPY also `SAVELIMIT=<n>`),
-    ///   highest first, as it would make them;
-    /// - fewer, if it refuses the command for naming too many (`NO [MESSAGELIMIT <n>]`,
-    ///   as it does a COPY): then nothing was done;
-    /// - those below where it stopped, if it made it for some of them only (`OK
-    ///   [MESSAGELIMIT <n> <LastUID>]`, from the highest UID down). One that doesn't say
-    ///   where, or doesn't get further down, fails it with [`Error::Truncated`].
+    /// If the server enforces a per-command message limit (RFC 9738), batches are sent from the
+    /// highest UID down:
+    /// - Initial batch size comes from the advertised limit (`MESSAGELIMIT=<n>`, or
+    ///   `SAVELIMIT=<n>` for `COPY`).
+    /// - If the server rejects a batch as too large (`NO [MESSAGELIMIT <n>]`), retries with
+    ///   smaller batches because nothing was applied.
+    /// - If the server processes only a prefix from the highest UID down (`OK [MESSAGELIMIT <n>
+    ///   <LastUID>]`), continues with UIDs below `<LastUID>`. Fails with [`Error::Truncated`]
+    ///   if the server omits `<LastUID>` or makes no downward progress.
     ///
-    /// UIDs the mailbox doesn't have count as messages, so a part never has more than it
-    /// takes. Parts made before one fails stay made; for a COPY, whose refusal otherwise
-    /// means nothing was copied, the error is then [`Error::Truncated`].
+    /// Nonexistent UIDs still count toward the server limit, so a batch never exceeds it. If a
+    /// later batch fails after earlier batches succeeded, those earlier changes persist; for
+    /// `COPY`, which is atomic per command, returns [`Error::Truncated`] so callers do not
+    /// assume nothing was copied.
     async fn change_uids(
         &mut self,
         uids: &[u32],
@@ -630,15 +651,15 @@ impl Session {
                     size = limit as usize;
                     continue;
                 }
-                // A refused COPY copies nothing, but the parts before it were copied: the
-                // caller can't take it for a refusal of the whole.
+                // A rejected COPY copies nothing, but earlier batches already succeeded; do not
+                // let the caller treat the whole operation as failed.
                 Err(e) if copy && !answers.is_empty() && !e.is_fatal() => {
                     tracing::debug!(error = %e, "COPY refused after some parts were copied");
                     return Err(Error::Truncated(name));
                 }
                 Err(e) => return Err(e),
             };
-            // Those of the part it didn't get to.
+            // Remaining UIDs in this batch that the server did not process.
             let kept = match response.message_limit() {
                 None => 0,
                 Some(Some(last)) if part.last().is_some_and(|&highest| last <= highest) => {
@@ -652,9 +673,10 @@ impl Session {
         Ok(answers)
     }
 
-    /// Runs a command that changes the selected mailbox. Its answer only matters for
-    /// the status and COPYUID, so an unparsable response (an unsolicited FETCH, say)
-    /// doesn't fail it: that would make a change that happened look refused.
+    /// Executes a command that modifies the selected mailbox.
+    ///
+    /// Only the tagged status and `COPYUID` matter, so unparseable untagged responses (such as
+    /// unsolicited `FETCH` items) are ignored instead of failing a command that already succeeded.
     async fn change(&mut self, command: Command) -> Result<Response> {
         if !self.selected.as_ref().is_some_and(|o| o.writable) {
             return Err(Error::Protocol(format!(
@@ -665,9 +687,11 @@ impl Session {
         self.conn.execute_lossy(command).await
     }
 
-    /// Adds `message` to the mailbox `raw_name`. Returns its UIDVALIDITY and UID if the
-    /// server says (UIDPLUS). A server that refuses it before taking the message ends the
-    /// command all the same: that is a refusal like any other.
+    /// Appends `message` to `raw_name` with `flags`.
+    ///
+    /// Returns `(UIDVALIDITY, UID)` if the server sends `APPENDUID` (`UIDPLUS`). If the server
+    /// rejects the command before accepting the literal, the command still ends cleanly with a
+    /// normal error.
     pub async fn append(
         &mut self,
         raw_name: &str,
@@ -688,8 +712,7 @@ impl Session {
         }))
     }
 
-    /// UIDs of messages in the selected mailbox with this Message-ID (without angle
-    /// brackets), ascending.
+    /// Returns ascending UIDs in the selected mailbox matching `message_id` (without brackets).
     pub async fn uid_search_message_id(&mut self, message_id: &str) -> Result<Vec<u32>> {
         let search = Command::new("UID SEARCH")
             .raw("HEADER Message-ID")
@@ -698,21 +721,22 @@ impl Session {
         self.uid_search(search).await
     }
 
-    /// UIDs of the message with this X-GM-MSGID in the selected mailbox (at most one),
-    /// on Gmail.
+    /// Returns UIDs in the selected mailbox matching `X-GM-MSGID` (at most one), on Gmail.
     pub async fn uid_search_gm_msgid(&mut self, msgid: u64) -> Result<Vec<u32>> {
         self.require_gmail()?;
         let search = Command::new("UID SEARCH").raw(&format!("X-GM-MSGID {msgid}"));
         self.uid_search(search).await
     }
 
-    /// Every UID in the selected mailbox, ascending.
+    /// Returns all UIDs in the selected mailbox in ascending order.
     pub async fn uid_search_all(&mut self) -> Result<Vec<u32>> {
         self.uid_search(Command::new("UID SEARCH").raw("ALL")).await
     }
 
-    /// UIDs from `first` on, ascending. (`first:*` also matches the highest UID when that
-    /// is below `first`; such a UID is not returned.)
+    /// Returns ascending UIDs `>= first` in the selected mailbox.
+    ///
+    /// Filters out the highest UID when it is below `first`, because `UID <first>:*` still
+    /// matches `*` in IMAP.
     pub async fn uid_search_from(&mut self, first: u32) -> Result<Vec<u32>> {
         if first == 0 {
             return self.uid_search_all().await;
@@ -723,8 +747,9 @@ impl Session {
         Ok(uids)
     }
 
-    /// The highest UID in the selected mailbox, `None` if it is empty: where its UIDNEXT
-    /// is at least, for a server that doesn't say.
+    /// Returns the highest UID in the selected mailbox, or `None` if the mailbox is empty.
+    ///
+    /// Gives a lower bound for `UIDNEXT` when a server does not advertise it.
     pub async fn last_uid(&mut self) -> Result<Option<u32>> {
         let uids = self
             .uid_search(Command::new("UID SEARCH").raw("UID *"))
@@ -732,7 +757,7 @@ impl Session {
         Ok(uids.into_iter().max())
     }
 
-    /// Those of `uids` the selected mailbox has, ascending.
+    /// Returns the subset of `uids` that exist in the selected mailbox, in ascending order.
     pub async fn uid_search_uids(&mut self, uids: &[u32]) -> Result<Vec<u32>> {
         let Some(set) = uid_set(uids) else {
             return Ok(Vec::new());
@@ -741,16 +766,18 @@ impl Session {
             .await
     }
 
-    /// A server that stops at its limit on messages in one command (RFC 9738) searches
-    /// from the highest UID down and says where it stopped; it is asked again for the
-    /// messages below that, until it doesn't stop. A server that doesn't say where, or
-    /// doesn't get further down, makes the result [`Error::Truncated`]: part of the
-    /// mailbox missing from it would read as deleted.
+    /// Executes `UID SEARCH` and paginates downward if the server stops at a message limit
+    /// (RFC 9738).
+    ///
+    /// When a limited server searches from the highest UID down and reports where it stopped,
+    /// repeats the search for UIDs below that point until the whole range completes. Fails with
+    /// [`Error::Truncated`] if the server omits the stop UID or makes no downward progress,
+    /// because missing UIDs would look like deleted messages.
     async fn uid_search(&mut self, search: Command) -> Result<Vec<u32>> {
         if self.selected_exists()? == 0 {
             return Ok(Vec::new());
         }
-        // Search keys are ANDed: below where it stopped is the same search with a UID key.
+        // Search keys are ANDed, so narrowing the search adds a UID range key below the stop point.
         let every_uid = 1..=u32::MAX;
         let response = self
             .execute_below(
@@ -775,10 +802,11 @@ impl Session {
         Ok(uids)
     }
 
-    /// Whom the latest `count` of the examined mailbox's `exists` messages (by number) are
-    /// from, the latest first: their UIDs, then just their From headers, peeked. Neither
-    /// reads more of the mailbox than that. Messages without a From, or whose answer
-    /// couldn't be parsed, are left out.
+    /// Returns `From` addresses for the latest `count` messages in an examined mailbox with
+    /// `exists` messages, newest first.
+    ///
+    /// Fetches UIDs by sequence range, then peeks only `HEADER.FIELDS (FROM)` so nothing else is
+    /// read or marked `\Seen`. Skips messages without a `From` header or with unparseable data.
     pub async fn latest_senders(&mut self, exists: u32, count: u32) -> Result<Vec<Address>> {
         if exists == 0 || count == 0 {
             return Ok(Vec::new());
@@ -813,21 +841,21 @@ impl Session {
         Ok(senders.into_iter().flat_map(|(_, from)| from).collect())
     }
 
-    /// Flags, dates, size, summary headers and attachment presence for `uids`, and what
-    /// `items` adds; the caller batches long lists. Messages the server no longer has, or
-    /// whose answer couldn't be parsed, are simply absent; responses for UIDs that
-    /// weren't asked for are ignored.
+    /// Fetches flags, dates, sizes, summary headers, attachment presence, and optional
+    /// [`Items`] for `uids`.
+    ///
+    /// Callers batch large UID lists. Missing UIDs and unparseable responses are omitted, and
+    /// responses for unrequested UIDs are ignored.
     pub async fn fetch_summaries(
         &mut self,
         uids: &[u32],
         items: Items,
     ) -> Result<Vec<FetchedMessage>> {
         let (mut fetched, skipped) = self.fetch_summaries_once(uids, true, items).await?;
-        // An optional item the parser rejects (BODYSTRUCTURE, say) loses the message's
-        // answer, whole or just that item. Without asking for it again, such a message is
-        // never stored and the folder never gets a complete sync. Attachment presence and
-        // the preview are then unknown until the body is downloaded, which doesn't
-        // depend on them.
+        // If the parser rejects an optional item (such as BODYSTRUCTURE), the whole response or
+        // that item is dropped. Retry missing UIDs without optional items so those messages can
+        // still be stored and the folder sync can finish; attachment presence and preview then
+        // wait until the full body is downloaded.
         if skipped > 0 {
             let got: HashSet<u32> = fetched.iter().map(|m| m.state.uid).collect();
             let missing: Vec<u32> = uids.iter().copied().filter(|u| !got.contains(u)).collect();
@@ -836,9 +864,10 @@ impl Session {
         Ok(fetched)
     }
 
-    /// The summaries, and how many responses or BODYSTRUCTUREs couldn't be parsed. With
-    /// `optional`, also what a message can be stored without and the parser may reject:
-    /// BODYSTRUCTURE and the server's preview.
+    /// Fetches summaries and counts how many responses or `BODYSTRUCTURE` items failed to parse.
+    ///
+    /// When `optional` is `true`, also requests `BODYSTRUCTURE` and `PREVIEW (LAZY)`, which are
+    /// helpful metadata but may be rejected by the parser.
     async fn fetch_summaries_once(
         &mut self,
         uids: &[u32],
@@ -856,9 +885,9 @@ impl Session {
         if optional {
             asked.push_str(" BODYSTRUCTURE");
         }
-        // Lazily: the server sends only previews it has at hand, instead of reading each
-        // message to make one (Dovecot has none of a message until one is asked for
-        // without LAZY). The others are asked for with `fetch_previews`.
+        // Request PREVIEW (LAZY) so the server only returns previews it already has cached,
+        // instead of scanning messages on the fly (Dovecot computes none until asked without
+        // LAZY). Remaining previews are fetched later with `fetch_previews`.
         if optional && self.supports_preview() {
             asked.push_str(" PREVIEW (LAZY)");
         }
@@ -868,8 +897,7 @@ impl Session {
         if items == Items::Gmail {
             asked.push_str(" X-GM-MSGID X-GM-THRID X-GM-LABELS");
         }
-        // Lossy: a message whose answer can't be parsed is just missing, and the caller
-        // notices the gap.
+        // Lossy fetch: unparseable responses are skipped so the caller sees which UIDs are missing.
         let response = self
             .uid_fetch_all(&ranges, true, |set| uid_fetch(set, &asked))
             .await?;
@@ -879,8 +907,8 @@ impl Session {
         let fetched = merge_fetches(response, |uid| wanted.contains(&uid))
             .into_iter()
             .filter_map(|(uid, m)| {
-                // Asked for, so missing only if it couldn't be parsed (imap-proto reads a
-                // malformed item as one it doesn't know).
+                // We always ask for BODYSTRUCTURE when `optional` is true, so `None` means
+                // imap-proto failed to parse it and treated it as an unknown item.
                 let has_attachments = match m.has_attachments {
                     Some(has) => has,
                     None if optional => {
@@ -889,9 +917,8 @@ impl Session {
                     }
                     None => false,
                 };
-                // Without FLAGS, the headers or Gmail's items asked for, the message would
-                // be stored wrongly; leave it out so the caller sees the gap.
-                // INTERNALDATE and RFC822.SIZE may go without.
+                // Skip messages missing FLAGS, summary headers, or required Gmail items so we do
+                // not store incomplete state; INTERNALDATE and RFC822.SIZE are optional.
                 let state = m.state(uid, items)?;
                 let (gm_msgid, gm_thrid) = match items {
                     Items::Standard => (None, None),
@@ -912,16 +939,16 @@ impl Session {
         Ok((fetched, skipped))
     }
 
-    /// Whether the server makes previews of messages' text (RFC 8970 PREVIEW).
+    /// Returns whether the server supports `PREVIEW` (RFC 8970).
     pub fn supports_preview(&self) -> bool {
         self.caps.has("PREVIEW")
     }
 
-    /// The snippets of the server's previews of the text of the messages at `uids` (RFC
-    /// 8970 PREVIEW, see [`FetchedMessage::preview`]), made now where it has none at
-    /// hand: `None` for a message it can't make one of. Messages the server no longer
-    /// has, or whose answer couldn't be parsed, are simply absent. Only with
-    /// [`supports_preview`](Self::supports_preview).
+    /// Fetches text preview snippets for `uids` (RFC 8970 `PREVIEW`; see
+    /// [`FetchedMessage::preview`]), computing them on demand where none are cached.
+    ///
+    /// Maps each UID to `None` when the server cannot generate a preview, and omits missing
+    /// UIDs or unparseable responses. Requires [`supports_preview`](Self::supports_preview).
     pub async fn fetch_previews(&mut self, uids: &[u32]) -> Result<BTreeMap<u32, Option<String>>> {
         let ranges = uid_ranges(uids);
         if ranges.is_empty() {
@@ -937,9 +964,10 @@ impl Session {
             .collect())
     }
 
-    /// Current flags of messages with UIDs in these ranges, or with CONDSTORE only of
-    /// those changed since `changed_since`; with [`Items::Gmail`] their labels too (a
-    /// change of labels alone raises the MODSEQ).
+    /// Fetches current flags for `uids` (or only those changed since `changed_since` when
+    /// `CONDSTORE` is enabled).
+    ///
+    /// With [`Items::Gmail`], also fetches Gmail labels (a label change alone increments `MODSEQ`).
     pub async fn fetch_flags(
         &mut self,
         uids: &[RangeInclusive<u32>],
@@ -966,26 +994,24 @@ impl Session {
                 None => command,
             }
         };
-        // Strict: a lost line, or messages left out, would hide a flag change for good
-        // once the caller stores the new HIGHESTMODSEQ.
+        // Strict fetch: a dropped line or omitted message would permanently hide a flag change
+        // once the caller saves the new HIGHESTMODSEQ.
         let response = self.uid_fetch_all(&uids, false, command).await?;
 
-        // Some servers answer a range above the highest UID with that one, as for `n:*`.
+        // Some servers clamp a range past the highest UID and return the highest UID, like `n:*`.
         let wanted = |uid| {
             let i = uids.partition_point(|r| *r.end() < uid);
             uids.get(i).is_some_and(|r| r.contains(&uid))
         };
-        // Every message answered for has its FLAGS (and labels): missing, they couldn't be
-        // parsed, and a lost change would stay lost once the caller stores the new
-        // HIGHESTMODSEQ.
+        // Require FLAGS (and labels for Gmail) on every returned message; otherwise a parse
+        // failure would silently lose a flag change once the caller saves HIGHESTMODSEQ.
         merge_fetches(response, wanted)
             .into_iter()
             .map(|(uid, m)| m.state(uid, items).ok_or(INCOMPLETE_FETCH))
             .collect()
     }
 
-    /// RFC822.SIZE of the messages of the selected mailbox with these UIDs; ones it
-    /// doesn't have are absent.
+    /// Fetches `RFC822.SIZE` for `uids` in the selected mailbox, omitting missing UIDs.
     pub async fn fetch_sizes(&mut self, uids: &[u32]) -> Result<HashMap<u32, u32>> {
         let ranges = uid_ranges(uids);
         if ranges.is_empty() {
@@ -1001,8 +1027,7 @@ impl Session {
             .collect()
     }
 
-    /// The whole raw message, or `None` if the selected mailbox has no message with
-    /// this UID (any more).
+    /// Fetches the complete raw message for `uid`, or `None` if the mailbox has no such UID.
     pub async fn fetch_raw(&mut self, uid: u32) -> Result<Option<Vec<u8>>> {
         let items = self.fetch_one(uid, "BODY.PEEK[]").await?;
         let data = requested(items, |item| match item {
@@ -1016,7 +1041,7 @@ impl Session {
         Ok(data.flatten().map(|d| d.into_owned()))
     }
 
-    /// The message's MIME structure, or `None` if there is no message with this UID.
+    /// Fetches the MIME structure for `uid`, or `None` if the mailbox has no such UID.
     pub async fn fetch_structure(&mut self, uid: u32) -> Result<Option<MimeNode>> {
         let items = self.fetch_one(uid, "BODYSTRUCTURE").await?;
         requested(items, |item| match item {
@@ -1025,9 +1050,11 @@ impl Session {
         })
     }
 
-    /// Body parts by section (`1.2`), still transfer-encoded, or `None` if there is no
-    /// message with this UID. A section the server returns no content for is absent. With
-    /// no sections, nothing is sent and nothing is found.
+    /// Fetches transfer-encoded body parts by section (e.g. `1.2`) for `uid`, or `None` if no
+    /// such message exists.
+    ///
+    /// Omits sections that return no data. If `sections` is empty, sends no command and returns
+    /// an empty map.
     pub async fn fetch_sections(
         &mut self,
         uid: u32,
@@ -1036,9 +1063,10 @@ impl Session {
         self.fetch_parts(uid, sections, false).await
     }
 
-    /// The MIME headers of body parts by section (`BODY.PEEK[1.2.MIME]`), as the sender
-    /// wrote them, or `None` if there is no message with this UID. A section the server
-    /// returns nothing for is absent.
+    /// Fetches raw MIME headers by section (`BODY.PEEK[1.2.MIME]`) for `uid`, or `None` if no
+    /// such message exists.
+    ///
+    /// Omits sections that return no data.
     pub async fn fetch_mime_headers(
         &mut self,
         uid: u32,
@@ -1047,15 +1075,15 @@ impl Session {
         self.fetch_parts(uid, sections, true).await
     }
 
-    /// `BODY.PEEK[<section>]` for each of `sections`, or with `mime`
-    /// `BODY.PEEK[<section>.MIME]`.
+    /// Fetches `BODY.PEEK[<section>]` (or `BODY.PEEK[<section>.MIME]` when `mime` is `true`)
+    /// for each section in `sections`.
     async fn fetch_parts(
         &mut self,
         uid: u32,
         sections: &[String],
         mime: bool,
     ) -> Result<Option<HashMap<String, Vec<u8>>>> {
-        // A FETCH must ask for something.
+        // IMAP FETCH requires a non-empty item list.
         if sections.is_empty() {
             return Ok(Some(HashMap::new()));
         }
@@ -1086,7 +1114,7 @@ impl Session {
                 found.insert(section, data);
             }
         }
-        // Each one asked for is in the answer, if only as NIL; else it couldn't be parsed.
+        // Every requested section must appear in the response (even as NIL); otherwise parsing failed.
         if sections.iter().any(|s| !found.contains_key(s)) {
             return Err(INCOMPLETE_FETCH);
         }
@@ -1098,8 +1126,8 @@ impl Session {
         ))
     }
 
-    /// A UID FETCH of the messages in `ranges` (as [`merge_ranges`] leaves them), which
-    /// `command` makes for a UID set; see [`execute_below`](Self::execute_below).
+    /// Runs a `UID FETCH` across `ranges` (normalized by [`merge_ranges`]), building commands
+    /// with `command` (see [`execute_below`](Self::execute_below)).
     async fn uid_fetch_all(
         &mut self,
         ranges: &[RangeInclusive<u32>],
@@ -1115,13 +1143,13 @@ impl Session {
         }
     }
 
-    /// Runs `first`, a command on the messages with UIDs in `ranges`, and merges the
-    /// answers; with `lossy`, answered as [`Connection::execute_lossy`] does, else as
-    /// [`Connection::execute`] does. A server that stops at its limit on messages in one
-    /// command (RFC 9738) goes from the highest UID down and says where it stopped: `next`
-    /// makes the command again for the UID set below that, until it doesn't stop. One
-    /// that doesn't say where, or doesn't get further down, makes the answer
-    /// [`Error::Truncated`].
+    /// Runs `first` across `ranges` and merges all responses.
+    ///
+    /// Uses [`Connection::execute_lossy`] when `lossy` is `true` and [`Connection::execute`]
+    /// semantics otherwise. If a limited server stops partway (RFC 9738), it processes from the
+    /// highest UID down and reports where it stopped; `next` builds the follow-up command for
+    /// UIDs below that limit until all ranges finish. Fails with [`Error::Truncated`] if the
+    /// server omits the stop UID or makes no downward progress.
     async fn execute_below(
         &mut self,
         first: Command,
@@ -1154,8 +1182,10 @@ impl Session {
         }
     }
 
-    /// Items about one message, merged across FETCH responses; `None` if the server sent
-    /// nothing about it. Strict: a body part that couldn't be parsed fails the command.
+    /// Fetches items for one message and merges them across `FETCH` responses.
+    ///
+    /// Returns `None` if the server sent no data for `uid`. Fails strictly if any body part fails
+    /// to parse.
     async fn fetch_one(
         &mut self,
         uid: u32,
@@ -1169,9 +1199,8 @@ impl Session {
         Ok(group_fetches(response, |u| u == uid).remove(&uid))
     }
 
-    /// Creates the mailbox `raw_name` (in its wire form, see [`utf7`]) and subscribes to
-    /// it, for clients that show only subscribed mailboxes. The server makes the levels
-    /// above it it doesn't have.
+    /// Creates mailbox `raw_name` (wire format; see [`utf7`]) and subscribes to it for clients
+    /// that filter by subscriptions. The server creates any missing parent levels.
     pub async fn create(&mut self, raw_name: &str) -> Result<()> {
         self.conn
             .execute(Command::new("CREATE").astring(raw_name.as_bytes())?)
@@ -1179,8 +1208,8 @@ impl Session {
         self.subscribe(raw_name, true).await
     }
 
-    /// Renames the mailbox `from` to `to`, and the mailboxes under it with it (RFC 3501
-    /// §6.3.5); the subscription goes along.
+    /// Renames `from` to `to` along with its child mailboxes (RFC 3501 §6.3.5), updating
+    /// subscriptions to match.
     pub async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         self.leave(from).await?;
         let command = Command::new("RENAME")
@@ -1191,9 +1220,10 @@ impl Session {
         self.subscribe(to, true).await
     }
 
-    /// Deletes the mailbox `raw_name` and the messages in it, and unsubscribes from it.
-    /// One with mailboxes under it is left as a level that holds none (`\Noselect`), or
-    /// refused if it is one already (RFC 3501 §6.3.4).
+    /// Deletes mailbox `raw_name`, its messages, and its subscription.
+    ///
+    /// If child mailboxes exist, leaves the mailbox as a `\Noselect` container, or fails if it is
+    /// already `\Noselect` (RFC 3501 §6.3.4).
     pub async fn delete(&mut self, raw_name: &str) -> Result<()> {
         self.leave(raw_name).await?;
         self.conn
@@ -1202,8 +1232,8 @@ impl Session {
         self.subscribe(raw_name, false).await
     }
 
-    /// SUBSCRIBE or UNSUBSCRIBE: a courtesy to other clients, so a server refusing it
-    /// doesn't fail what it follows.
+    /// Sends `SUBSCRIBE` or `UNSUBSCRIBE` as a courtesy to other clients; ignores command errors
+    /// if the server refuses.
     async fn subscribe(&mut self, raw_name: &str, on: bool) -> Result<()> {
         let command = if on { "SUBSCRIBE" } else { "UNSUBSCRIBE" };
         match self
@@ -1220,9 +1250,11 @@ impl Session {
         }
     }
 
-    /// Leaves the selected mailbox for INBOX if it is `raw_name` or may be under it, before
-    /// that is renamed or deleted: not every server lets a session do that to the mailbox
-    /// it has open, nor tells what became of it. EXAMINE, as CLOSE would expunge.
+    /// Switches away from the selected mailbox to `INBOX` if it matches or lies under
+    /// `raw_name` before renaming or deleting it.
+    ///
+    /// Not all servers allow renaming or deleting the currently open mailbox, or report what
+    /// happened to it afterward. Uses `EXAMINE`, because `CLOSE` would expunge `\Deleted` mail.
     async fn leave(&mut self, raw_name: &str) -> Result<()> {
         if self
             .selected
@@ -1234,17 +1266,17 @@ impl Session {
         Ok(())
     }
 
-    /// Ends the session politely. Errors are not interesting at this point.
+    /// Sends `LOGOUT` to close the session cleanly, ignoring errors.
     pub async fn logout(mut self) {
         match self.conn.execute(Command::new("LOGOUT")).await {
-            // The BYE that LOGOUT asks for.
+            // Server sends BYE in response to LOGOUT.
             Ok(_) | Err(Error::Bye(_)) => {}
             Err(e) => tracing::debug!(error = %e, "LOGOUT failed"),
         }
     }
 
-    /// Forgets the selected mailbox, before opening another: if that fails, the server
-    /// has none selected either.
+    /// Clears the tracked selected mailbox before opening another; if opening fails, the server
+    /// leaves no mailbox selected either.
     fn deselect(&mut self) {
         self.selected = None;
     }
@@ -1266,8 +1298,8 @@ impl Session {
             .ok_or_else(|| Error::Protocol("no mailbox selected".into()))
     }
 
-    /// Messages in the selected mailbox, as of the server's last word: searches skip a
-    /// mailbox that is empty.
+    /// Returns the server's last reported `EXISTS` count for the selected mailbox so searches can
+    /// skip empty mailboxes.
     fn selected_exists(&self) -> Result<u32> {
         self.selected_status()?;
         Ok(self.conn.exists())
@@ -1282,7 +1314,7 @@ fn below(ranges: &[RangeInclusive<u32>], uid: u32) -> Vec<RangeInclusive<u32>> {
         .collect()
 }
 
-/// `\Seen \Flagged`, for a flag list.
+/// Formats `flags` as a space-separated list such as `\Seen \Flagged`.
 fn system_flags(flags: Flags) -> String {
     SYSTEM_FLAGS
         .into_iter()
@@ -1292,8 +1324,9 @@ fn system_flags(flags: Flags) -> String {
         .join(" ")
 }
 
-/// The UIDs a UID set from the server names, in its order. A range covers the UIDs
-/// between its ends, whichever comes first (imap-proto puts the smaller first).
+/// Expands a server UID set into individual UIDs in server order.
+///
+/// Ranges iterate between their endpoints (`imap-proto` normalizes the smaller endpoint first).
 fn expand(set: &[UidSetMember]) -> impl Iterator<Item = u32> + '_ {
     set.iter().flat_map(|member| match member {
         UidSetMember::Uid(uid) => *uid..=*uid,
@@ -1301,9 +1334,11 @@ fn expand(set: &[UidSetMember]) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-/// The COPYUIDs in the answers to the parts of one COPY or MOVE (see
-/// [`Session::change_uids`]), together. `None` if one has none, they don't name the same
-/// mailbox, or together they name more than the `requested` UIDs.
+/// Merges `COPYUID` responses across batches of one `COPY` or `MOVE` (see
+/// [`Session::change_uids`]).
+///
+/// Returns `None` if any batch lacked `COPYUID`, target `UIDVALIDITY` values differ, or the
+/// total mapped UIDs exceed `requested`.
 fn copy_uids(answers: &[Response], requested: usize) -> Option<CopyUid> {
     let mut parts = answers.iter().map(|a| copy_uid(a, requested));
     let mut whole = parts.next()??;
@@ -1317,15 +1352,17 @@ fn copy_uids(answers: &[Response], requested: usize) -> Option<CopyUid> {
     (whole.uids.len() <= requested).then_some(whole)
 }
 
-/// The COPYUID in an answer to COPY or MOVE (MOVE sends it untagged). `None` if there is
-/// none, its UID sets don't pair up, or they name more than the `requested` UIDs.
+/// Extracts `COPYUID` from a `COPY` or `MOVE` response (`MOVE` sends it untagged).
+///
+/// Returns `None` if absent, if source and destination set counts differ, or if mapped UIDs
+/// exceed `requested`.
 fn copy_uid(response: &Response, requested: usize) -> Option<CopyUid> {
     response.codes.iter().find_map(|code| {
         let Code::Known(ResponseCode::CopyUid(uidvalidity, source, destination)) = code else {
             return None;
         };
-        // The ends come from the server: count before expanding, or `1:4294967295`
-        // asks for gigabytes. The copies can't outnumber the UIDs asked for.
+        // Endpoints come from the server: count without expanding so `1:4294967295` does not
+        // allocate gigabytes. Copied UIDs cannot exceed `requested`.
         let count = |set: &[UidSetMember]| {
             set.iter()
                 .map(|member| match member {
@@ -1335,7 +1372,7 @@ fn copy_uid(response: &Response, requested: usize) -> Option<CopyUid> {
                 .sum::<u64>()
         };
         let n = count(source);
-        // RFC 4315: both sets list the UIDs in the same order.
+        // RFC 4315: source and destination UID sets list UIDs in matching order.
         (n == count(destination) && n <= requested as u64).then(|| CopyUid {
             uidvalidity: *uidvalidity,
             uids: expand(source).zip(expand(destination)).collect(),
@@ -1343,7 +1380,7 @@ fn copy_uid(response: &Response, requested: usize) -> Option<CopyUid> {
     })
 }
 
-/// `1.2`, checked to be a part specifier.
+/// Validates and returns a dot-separated body part specifier such as `1.2`.
 fn part(section: &str) -> Result<&str> {
     let valid = section
         .split('.')
@@ -1354,12 +1391,15 @@ fn part(section: &str) -> Result<&str> {
     Ok(section)
 }
 
-/// A FETCH answered OK without an item it asked for: imap-proto reads a malformed item as
-/// one it doesn't know, so this is how an item that couldn't be parsed shows.
+/// Sentinel error used when an `OK` `FETCH` response omits a requested item.
+///
+/// `imap-proto` turns malformed items into unknown items, so a missing item signals a parse failure.
 const INCOMPLETE_FETCH: Error = Error::Incomplete("UID FETCH");
 
-/// The item `pick` takes from the answer about one message (see [`Session::fetch_one`]):
-/// `None` if there was no answer, [`INCOMPLETE_FETCH`] if the item is missing from it.
+/// Extracts the requested item `pick` from a single-message fetch (see [`Session::fetch_one`]).
+///
+/// Returns `Ok(None)` if no response arrived for the message, or `Err(INCOMPLETE_FETCH)` if the
+/// expected item is missing.
 fn requested<T>(
     items: Option<Vec<AttributeValue<'static>>>,
     pick: impl FnMut(AttributeValue<'static>) -> Option<T>,
@@ -1374,7 +1414,7 @@ fn requested<T>(
     }
 }
 
-/// `UID FETCH <set> (<items>)`.
+/// Builds a `UID FETCH <set> (<items>)` command.
 fn uid_fetch(set: &str, items: &str) -> Command {
     Command::new("UID FETCH")
         .raw(set)
@@ -1410,29 +1450,29 @@ fn capabilities(caps: &[Capability<'_>]) -> Capabilities {
         .collect()
 }
 
-/// What the FETCH responses for one UID said, combined. A server may split one
-/// message's items across several responses (RFC 9051 §7.5.2), and repeat them; later
-/// values win.
+/// Combined `FETCH` attributes for one UID.
+///
+/// A server may split a message's attributes across multiple responses (RFC 9051 §7.5.2) or
+/// repeat them; later values overwrite earlier ones.
 #[derive(Default)]
 struct MergedFetch {
     flags: Option<(Flags, Vec<String>)>,
     modseq: Option<u64>,
     internal_date: Option<i64>,
     size: Option<u32>,
-    /// Boxed: flag-only fetches cover the whole mailbox and never set it.
+    /// Boxed because flag-only fetches cover the whole mailbox and leave this `None`.
     headers: Option<Box<Headers>>,
-    /// From BODYSTRUCTURE, if the server sent one.
+    /// Derived from `BODYSTRUCTURE`, if returned.
     has_attachments: Option<bool>,
     gm_msgid: Option<u64>,
     gm_thrid: Option<u64>,
     labels: Option<Vec<GmailLabel>>,
-    /// `None` also for `PREVIEW NIL`, which says there is none at hand yet.
+    /// Also `None` when the server returns `PREVIEW NIL` (no cached preview yet).
     preview: Option<String>,
 }
 
 impl MergedFetch {
-    /// `None` if the server never sent FLAGS for the message, or X-GM-LABELS with
-    /// [`Items::Gmail`].
+    /// Returns `None` if the server omitted `FLAGS`, or omitted `X-GM-LABELS` for [`Items::Gmail`].
     fn state(&self, uid: u32, items: Items) -> Option<FlagState> {
         let (flags, keywords) = self.flags.clone()?;
         let labels = match items {
@@ -1449,14 +1489,15 @@ impl MergedFetch {
     }
 }
 
-/// Groups FETCH responses by UID, for the UIDs `wanted` accepts. Responses without a UID
-/// are unsolicited updates about some other message and are ignored.
+/// Merges `FETCH` responses by UID for UIDs matched by `wanted`.
+///
+/// Responses without a UID are unsolicited updates for other messages and are ignored.
 fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u32, MergedFetch> {
     group_fetches(response, wanted)
         .into_iter()
         .map(|(uid, items)| {
             let mut m = MergedFetch::default();
-            // Parsed once the structure, whose text charsets they may need, is known.
+            // Parse headers after BODYSTRUCTURE so text charsets are available as hints.
             let mut headers = None;
             let mut structure = None;
             for item in items {
@@ -1481,7 +1522,7 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
             m.has_attachments = structure.as_ref().map(MimeNode::has_attachments);
             if let Some(data) = headers {
                 let raw = data.as_deref().unwrap_or_default();
-                // Only a header that isn't UTF-8 needs them.
+                // Only non-UTF-8 headers need charset hints.
                 let hints = match &structure {
                     Some(structure) if std::str::from_utf8(raw).is_err() => {
                         structure.text_charsets()
@@ -1495,10 +1536,11 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
         .collect()
 }
 
-/// FETCH items by UID, for the UIDs `wanted` accepts, in response order. A server may
-/// split one message's items across several responses (RFC 9051 §7.5.2) and repeat
-/// them; later values come later. Responses without a UID are unsolicited updates about
-/// some other message and are ignored.
+/// Groups `FETCH` attributes by UID for UIDs matched by `wanted`, preserving response order.
+///
+/// A server may split a message's attributes across multiple responses (RFC 9051 §7.5.2) or
+/// repeat them, so later values follow earlier ones. Responses without a UID are unsolicited
+/// updates for other messages and are ignored.
 fn group_fetches(
     response: Response,
     wanted: impl Fn(u32) -> bool,
@@ -1521,7 +1563,7 @@ fn group_fetches(
     grouped
 }
 
-/// False for `\Noselect` / `\NonExistent` hierarchy nodes.
+/// Returns `false` for `\Noselect` or `\NonExistent` hierarchy nodes.
 fn selectable(attributes: &[NameAttribute<'_>]) -> bool {
     !attributes.iter().any(|a| match a {
         NameAttribute::NoSelect => true,
@@ -1530,8 +1572,7 @@ fn selectable(attributes: &[NameAttribute<'_>]) -> bool {
     })
 }
 
-/// The role a SPECIAL-USE attribute (RFC 6154, and `\Important` from RFC 8457) gives a
-/// mailbox.
+/// Maps a `SPECIAL-USE` attribute (RFC 6154, plus `\Important` from RFC 8457) to a [`FolderRole`].
 fn special_use(attribute: &NameAttribute<'_>) -> Option<FolderRole> {
     Some(match attribute {
         NameAttribute::All => FolderRole::All,
@@ -1548,7 +1589,7 @@ fn special_use(attribute: &NameAttribute<'_>) -> Option<FolderRole> {
     })
 }
 
-/// Gmail's system labels in X-GM-LABELS, by the role of their mailbox.
+/// Maps mailbox roles to Gmail system label names in `X-GM-LABELS`.
 const SYSTEM_LABELS: [(FolderRole, &str); 4] = [
     (FolderRole::Inbox, "\\Inbox"),
     (FolderRole::Sent, "\\Sent"),
@@ -1563,9 +1604,11 @@ fn system_label(role: FolderRole) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// A label as X-GM-LABELS names it: a system label starts with a backslash (sent as a
-/// quoted string, `"\\Inbox"`), a user label is the mailbox name. `\Starred` is left
-/// out, being `\Flagged`, as are system labels without a mailbox role.
+/// Converts a Gmail `X-GM-LABELS` entry to a [`GmailLabel`].
+///
+/// System labels start with a backslash (sent as quoted strings such as `"\\Inbox"`), while
+/// user labels use the mailbox name. Ignores `\Starred` (represented by `\Flagged`) and
+/// system labels without a mailbox role.
 fn gmail_label(label: &str) -> Option<GmailLabel> {
     if !label.starts_with('\\') {
         let name = utf7::decode(label).unwrap_or_else(|| label.to_owned());
@@ -1594,7 +1637,7 @@ fn convert_flags<S: AsRef<str>>(flags: &[S]) -> (Flags, Vec<String>) {
     let mut keywords = Vec::new();
     for flag in flags {
         let flag = flag.as_ref();
-        // \Recent is per-session and meaningless to store.
+        // \Recent is per-session and meaningless to persist.
         if flag.eq_ignore_ascii_case("\\Recent") {
             continue;
         }
@@ -1611,26 +1654,27 @@ fn convert_flags<S: AsRef<str>>(flags: &[S]) -> (Flags, Vec<String>) {
     (out, keywords)
 }
 
-/// INTERNALDATE (`17-Jul-1996 02:44:25 -0700`) as unix seconds. The day may come
-/// space-padded (` 2-Jul`), zero-padded (`02-Jul`) or, as QQ Mail sends it against
-/// RFC 3501, bare (`2-Jul`).
+/// Parses `INTERNALDATE` (`17-Jul-1996 02:44:25 -0700`) into Unix seconds.
+///
+/// Accepts space-padded (` 2-Jul`), zero-padded (`02-Jul`), and bare (`2-Jul`, sent by QQ
+/// Mail in violation of RFC 3501) day numbers.
 fn internal_date(value: &str) -> Option<i64> {
     let time = jiff::fmt::strtime::parse("%d-%b-%Y %H:%M:%S %z", value).ok()?;
     Some(time.to_timestamp().ok()?.as_second())
 }
 
-/// Compresses UIDs into ranges: `[1, 2, 3, 7]` → `1:3,7`.
+/// Formats UIDs as a compact IMAP sequence set, such as `[1, 2, 3, 7]` -> `1:3,7`.
 fn uid_set(uids: &[u32]) -> Option<String> {
     sequence_set(&uid_ranges(uids))
 }
 
-/// UIDs as ranges, as [`merge_ranges`] leaves them: `[1, 2, 3, 7]` → `1..=3, 7..=7`.
+/// Normalizes UIDs into sorted, merged ranges, such as `[1, 2, 3, 7]` -> `1..=3, 7..=7`.
 fn uid_ranges(uids: &[u32]) -> Vec<RangeInclusive<u32>> {
     merge_ranges(uids.iter().map(|&uid| uid..=uid))
 }
 
-/// The ranges sorted, overlapping and adjacent ones joined; 0, which no UID or sequence
-/// number is, left out.
+/// Sorts `ranges`, merges overlapping or adjacent ranges, and drops `0` (invalid for UIDs and
+/// sequence numbers).
 fn merge_ranges(ranges: impl IntoIterator<Item = RangeInclusive<u32>>) -> Vec<RangeInclusive<u32>> {
     let mut ranges: Vec<_> = ranges
         .into_iter()
@@ -1650,7 +1694,7 @@ fn merge_ranges(ranges: impl IntoIterator<Item = RangeInclusive<u32>>) -> Vec<Ra
     merged
 }
 
-/// The sequence set of ranges as [`merge_ranges`] leaves them; `None` for none.
+/// Formats normalized ranges (from [`merge_ranges`]) as an IMAP sequence set, or `None` if empty.
 fn sequence_set(ranges: &[RangeInclusive<u32>]) -> Option<String> {
     let set: Vec<String> = ranges
         .iter()

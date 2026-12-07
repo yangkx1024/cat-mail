@@ -1,23 +1,22 @@
-//! Schema migrations, counted in `PRAGMA user_version`: the number of migrations the
-//! database has had, as `rusqlite_migration` counted them, so the two stay interchangeable.
-//! Once released, a migration is never renumbered, reordered or removed.
+//! Schema migrations tracked via `PRAGMA user_version` (matching `rusqlite_migration`'s
+//! numbering so both remain compatible). Released migrations are never renumbered,
+//! reordered, or removed.
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{Error, Result};
 
-/// Brings the database to the last of `migrations`: runs the ones it hasn't had, in order,
-/// in one transaction with the new `user_version`, so a failure leaves it as it was. Refuses
-/// a database that has had more migrations than there are (a newer catmail's): this one
-/// doesn't know its schema.
+/// Applies any unapplied migrations in `migrations` inside a single transaction and updates
+/// `user_version`. Fails without modifying the database if `user_version` exceeds
+/// `migrations.len()` (meaning the database came from a newer version of catmail).
 ///
-/// `PRAGMA foreign_keys` is a no-op inside a transaction: a migration that rebuilds a table
-/// can't turn foreign keys off, and what it may break is caught by the check before commit.
+/// Because `PRAGMA foreign_keys` is a no-op inside transactions, migrations that rebuild
+/// tables cannot disable it; instead, `PRAGMA foreign_key_check` runs before commit.
 pub(crate) fn to_latest(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     let known = migrations.len();
-    // IMMEDIATE takes the write lock up front instead of failing on upgrade later.
+    // Acquire the write lock up front with `IMMEDIATE` instead of failing on lock upgrade.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // A negative version is out of range for u32: an error, as it should be.
+    // Negative versions are out of range for `u32` and fail as expected.
     let found: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let found = found as usize;
     if found > known {
@@ -83,7 +82,7 @@ mod tests {
     #[test]
     fn a_migrated_database_is_left_alone() {
         let mut conn = conn();
-        // Run again, CREATE TABLE would fail: the second call must not run it.
+        // Re-running `CREATE TABLE` would fail, so the second call must be a no-op.
         to_latest(&mut conn, &["CREATE TABLE a (x)"]).unwrap();
         to_latest(&mut conn, &["CREATE TABLE a (x)"]).unwrap();
         assert_eq!(version(&conn), 1);
@@ -91,7 +90,7 @@ mod tests {
 
     #[test]
     fn only_the_migrations_a_database_has_not_had_run() {
-        // As `rusqlite_migration` left a database after its first migration.
+        // Simulate a database left at version 1 by `rusqlite_migration`.
         let mut conn = conn();
         conn.execute_batch("CREATE TABLE a (x); PRAGMA user_version = 1;")
             .unwrap();
@@ -130,8 +129,8 @@ mod tests {
 
     #[test]
     fn a_migration_that_breaks_a_foreign_key_is_rolled_back() {
-        // Foreign keys off, as around a table rebuild: nothing stops the orphan but the check.
-        // (The bundled SQLite turns them on by default.)
+        // Simulate foreign keys disabled during a table rebuild: only `foreign_key_check`
+        // catches the orphaned row. (Bundled SQLite enables foreign keys by default.)
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", false).unwrap();
         let err = to_latest(

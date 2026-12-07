@@ -1,5 +1,5 @@
-//! The bodies being fetched for someone waiting on them: held by the engine, so that
-//! fetches of the same body by [`body`](crate::body) and the background prefetch don't race.
+//! Tracks active on-demand body fetches held by the engine so [`body`](crate::body) and
+//! background prefetch do not race to download the same message.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -9,31 +9,31 @@ use tokio::sync::watch;
 
 use crate::task::lock;
 
-/// Bodies being fetched for someone waiting on them (a message opened, new mail fetched
-/// as it arrives), so that another fetch of the same body waits for that one rather than
-/// fetching it too, on another connection. Not the background prefetch's, which stores
-/// a batch at a time: it leaves these out instead.
+/// Tracks bodies currently being fetched on demand (for an opened message or newly arrived
+/// mail). Another caller requesting the same body waits for the active fetch instead of
+/// opening a second download. Background prefetch stores batches at a time and skips
+/// claimed messages instead.
 #[derive(Default)]
 pub(crate) struct Downloading(Claims);
 
-/// The bodies claimed, each with what ends when its claim is released.
+/// Map of claimed message IDs to completion receivers.
 type Claims = Arc<Mutex<HashMap<MessageId, watch::Receiver<()>>>>;
 
-/// Whose fetch of a body it is, as [`Downloading::claim`] says.
+/// Ownership result returned by [`Downloading::claim`].
 pub(crate) enum Claim {
-    /// This caller's, until the claim is dropped: once the body is stored, or the fetch
-    /// failed or was given up on.
+    /// This caller owns the fetch until it drops the guard after storing the body,
+    /// failing, or cancelling.
     Mine(Claimed),
-    /// Another's, released (the body stored, or not after all) once this sees a change,
-    /// which is never sent: the sender is dropped.
+    /// Another caller owns the fetch; this receiver resolves when that claim drops and
+    /// closes the sender.
     Theirs(watch::Receiver<()>),
 }
 
-/// A body claimed for fetching (see [`Downloading`]); released when dropped.
+/// Guard for a claimed body fetch (see [`Downloading`]); releases the claim on drop.
 pub(crate) struct Claimed {
     set: Claims,
     id: MessageId,
-    /// Dropped after the claim is released: those waiting wake to find it gone.
+    /// Dropped after `Drop` removes the entry from `set`, waking waiters to see it gone.
     _done: watch::Sender<()>,
 }
 
@@ -44,7 +44,7 @@ impl Drop for Claimed {
 }
 
 impl Downloading {
-    /// Claims the body of `id` for fetching, unless another fetch has it.
+    /// Claims the body fetch for `id` unless another caller already claimed it.
     pub fn claim(&self, id: MessageId) -> Claim {
         let mut set = lock(&self.0);
         if let Some(theirs) = set.get(&id) {
@@ -59,7 +59,7 @@ impl Downloading {
         })
     }
 
-    /// Whether some fetch has the body of `id` claimed.
+    /// Returns whether an active fetch currently claims the body of `id`.
     pub fn claimed(&self, id: MessageId) -> bool {
         lock(&self.0).contains_key(&id)
     }

@@ -1,4 +1,4 @@
-//! `catmail sync`: folders and message headers from the server, once.
+//! `catmail sync`: one-shot sync of folders, message headers, and queued changes.
 
 use anyhow::{Result, bail};
 use catmail_core::{MailClient, SyncReport};
@@ -34,7 +34,7 @@ pub(crate) async fn sync(client: &MailClient, selector: Option<&str>, json: bool
                 }
             }
         }
-        // As the sync found the server.
+        // Re-read the account so server capabilities discovered during sync are reflected.
         let account = client
             .get_account(account.id)
             .await?
@@ -48,8 +48,8 @@ pub(crate) async fn sync(client: &MailClient, selector: Option<&str>, json: bool
     if json {
         json::print_keyed("accounts", &synced)?;
     }
-    // What the server refused stays refused when the sync runs again, and a script that
-    // relied on `sync` to make its queued changes must hear of it, as from `ops flush`.
+    // Surface server refusals as a non-zero exit so scripts relying on `sync` to flush
+    // queued changes notice failures, matching `ops flush`.
     let mut errors = Vec::new();
     let failed = accounts.len() - reports.len();
     if failed > 0 {
@@ -95,7 +95,8 @@ mod tests {
         assert!(err.to_string().contains(needle), "{err}");
     }
 
-    /// Each thing the server refused fails the sync, though the account synced.
+    /// Any server refusal (pending change, draft upload, or folder error) fails `sync`
+    /// even when the account connection itself succeeded.
     #[tokio::test(flavor = "multi_thread")]
     async fn refusals_fail_the_sync() {
         let mut state = ServerState::new("alice", "pw");
@@ -109,7 +110,7 @@ mod tests {
         let sync = async || sync(&client, None, true).await;
         sync().await.unwrap();
 
-        // A change the server refuses, undone.
+        // Pending message change refused by the server and reverted.
         let inbox = client.find_folder(account, "INBOX").await.unwrap().unwrap();
         let one = client
             .list_messages(inbox.id, ListQuery::new(10))
@@ -125,7 +126,7 @@ mod tests {
         fake.state().faults.refuse_changes = None;
         sync().await.unwrap();
 
-        // A draft the server refuses to store.
+        // Draft upload rejected by the server.
         let content = DraftContent {
             subject: "draft".into(),
             to: vec![Address {
@@ -143,10 +144,10 @@ mod tests {
         fails_with(sync().await, "store 1 draft(s)");
         sync().await.unwrap();
 
-        // A folder the server answers about in a way no parser accepts.
+        // Unparseable server response for a folder.
         {
             let mut state = fake.state();
-            state.inbox().append_simple("two"); // so the sync asks
+            state.inbox().append_simple("two"); // ensures the sync queries the folder
             state.faults.garble = Some(" EXISTS".into());
         }
         fails_with(sync().await, "1 folder(s) failed");

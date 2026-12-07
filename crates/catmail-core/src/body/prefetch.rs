@@ -1,37 +1,23 @@
-//! Fetching bodies in the background, so that mail never opened is found by its text too
+//! Background body prefetching so full-text local search covers unopened messages
 //! ([`MailClientBuilder::prefetch_bodies`](crate::MailClientBuilder::prefetch_bodies)).
 //!
-//! One task per account, started with background sync, on a connection of its own: the
-//! pooled ones stay free for opening messages, which never wait for it. It starts once
-//! every folder of the account was synced (and after the computer slept, once they were
-//! again), fetches the newest bodies first, and waits for news of the account when none
-//! is left. Messages in Trash and Junk come after all the others: least looked for, but
-//! a search asks the server about any folder with bodies missing.
-//!
-//! A small message is fetched whole, as when it is opened; a larger one only its text,
-//! its attachments left on the server until opened (see [`body`]). What is fetched counts
-//! towards a daily budget per account, kept in the database, smaller for servers whose
-//! limits aren't known: going over a server's limit locks the account out of IMAP for up
-//! to a day, sync and opening mail included. Should the server still say the account went
-//! over (Gmail and NetEase say so in words), the prefetch stops for a day, also across
-//! restarts. Bodies are stored and announced a batch at a time.
-//!
-//! A message the server won't hand out is recorded and tried again only after a while,
-//! so that it doesn't hold up the rest; several in a row stop the task for a while, as the
-//! server is likely refusing more than those. Other failures (the connection, the login)
-//! are the account's, and only retried.
-//!
-//! Like background sync, the task holds the engine weakly: dropping the last client ends
-//! it, and with it its connection.
-//!
-//! New mail is not left to the task, which would log in for it ([`Arrivals`]): the sync
-//! that announces it fetches its bodies on its own connection, within the same budget.
-//! Neither sees what the other is fetching until it is stored, so together they may go a
-//! batch over the budget: well within the margin to the server's limit, and only once, as
-//! the next batch or sync reads what was used.
-//!
-//! What the rules read is fetched earlier still ([`ahead`]): before the arriving mail is
-//! stored, to be stored with it, whether the engine prefetches or not.
+//! Architecture and scheduling:
+//! - One task per account runs on a dedicated connection so pooled connections remain free
+//!   for user-opened messages. It starts once all folders sync (and re-sync after sleep),
+//!   fetches newest messages first (deferring Trash and Junk until last), and idles until
+//!   new account events arrive.
+//! - Small messages download whole; larger ones fetch only text parts (deferring
+//!   attachments until opened; see [`body`]).
+//! - Each account tracks daily downloaded bytes in SQLite against a budget (stricter when
+//!   server limits are unknown). If the server reports an over-limit error (such as Gmail
+//!   or NetEase), prefetch pauses for 24 hours across restarts.
+//! - Individual message refusals are backed off per message; [`REFUSED_IN_A_ROW`]
+//!   consecutive refusals pause the task for [`IDLE`]. Like background sync, the task
+//!   holds only a weak engine reference so dropping the last client stops it cleanly.
+//! - Newly synced mail uses [`Arrivals`] on sync's own connection (within the same daily
+//!   budget), and rule evaluation fetches needed bodies even earlier via [`ahead`].
+//!   Concurrent prefetch and sync passes may overshoot the daily budget by at most one
+//!   batch before the next check reads the updated total.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -55,19 +41,18 @@ use crate::{Error, Result, engine::connection};
 
 const MAX_RETRY: Duration = Duration::from_secs(30 * 60);
 
-/// With nothing to fetch, how long to wait without news of the account before looking
-/// again: messages that failed come due again.
+/// Idle wait duration before retrying previously refused messages when no account events
+/// arrive.
 const IDLE: Duration = Duration::from_secs(60 * 60);
 
-/// Messages in a row the server may refuse before the task stops for [`IDLE`].
+/// Consecutive server refusals before pausing prefetch for [`IDLE`].
 const REFUSED_IN_A_ROW: u32 = 3;
 
-/// How long to stop once the server said the account went over its download limit: the
-/// longest Gmail and NetEase say they keep an account locked out.
+/// Pause duration after an over-limit alert, matching Gmail and NetEase lockout windows.
 const OVER_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Starts fetching `account`'s bodies in the background, if the engine does. Call from
-/// inside the engine runtime.
+/// Spawns the background prefetch task for `account` if enabled; must run on the engine
+/// runtime.
 pub(crate) fn spawn(engine: &Arc<Engine>, account: AccountId) {
     if let Some(settings) = engine.settings().prefetch {
         tokio::spawn(task(engine, account, settings));
@@ -82,29 +67,28 @@ pub(crate) fn task(
     run(Arc::downgrade(engine), account, settings)
 }
 
-/// What to do after a look.
+/// Next scheduling action after a prefetch iteration.
 enum Next {
     Now,
-    /// Look again once a sync of every folder finished, or on news of the account.
+    /// Wait until a full-account sync completes or an account event arrives.
     Synced,
-    /// Look again on news of the account, or after this long.
+    /// Wait for an account event or until the timeout elapses.
     News(Duration),
     Sleep(Duration),
 }
 
-/// How a batch ended.
+/// Outcome of a single prefetch batch.
 enum Batch {
-    /// There may be more to fetch.
+    /// More eligible messages may remain.
     More,
     Done,
-    /// The day's budget is used up.
+    /// Daily download budget exhausted.
     Spent,
-    /// Nothing is fetched for this long: the server refused message after message, or said
-    /// the account went over its download limit (now or before).
+    /// Paused after repeated refusals or a server download-limit alert.
     Paused(Duration),
 }
 
-/// Fetches one account's bodies until it is removed or the engine is gone.
+/// Runs the background body prefetch loop for `account` until removed or engine shutdown.
 async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
     let Some((mut events, synced, mut cancellation, mut closing)) = engine.upgrade().map(|e| {
         (
@@ -117,21 +101,20 @@ async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
         return;
     };
     let mut session = None;
-    // Folders with a new UIDVALIDITY on the server, left out until there is news of the
-    // account: a sync starts them over.
+    // Folders whose `UIDVALIDITY` changed; skipped until the next sync rebuilds them.
     let mut skip = HashSet::new();
-    // Not until a sync of every folder finished after this: the login was rejected then.
+    // Timestamp of the last rejected login; waits for a full sync after this time.
     let mut rejected_at = None;
     let mut failures = 0;
-    // Messages the server refused in a row, across batches.
+    // Consecutive message refusals tracked across batches.
     let mut refused = 0;
-    // Bodies were fetched since nothing was left last: the next time nothing is, it says so.
+    // Tracks whether any body was fetched since last reporting completion.
     let mut busy = false;
     tracing::info!(%account, whole_limit = settings.whole_limit,
         gmail_daily_budget = settings.gmail_daily_budget,
         daily_budget = settings.daily_budget, "prefetching bodies in the background");
     loop {
-        // What happened until now, the look below sees.
+        // Drain pending events so we only react to events emitted after this check.
         while !matches!(
             events.try_recv(),
             Err(TryRecvError::Empty | TryRecvError::Closed)
@@ -161,7 +144,7 @@ async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
             )
             .await;
             if !matches!(result, Ok(Batch::More)) {
-                // Not kept open while there is nothing to do with it.
+                // Close the dedicated connection while idle or paused.
                 session = None;
             }
             if result.is_ok() {
@@ -181,7 +164,7 @@ async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
                 Ok(Batch::Spent) => Next::News(until_tomorrow()),
                 Ok(Batch::Paused(wait)) => Next::Sleep(wait),
                 Err(Error::AccountNotFound(_) | Error::Cancelled) => return,
-                // Each try is another rejected login: wait for one that works.
+                // Stop retrying rejected credentials until a sync succeeds.
                 Err(e) if e.login_rejected() => {
                     tracing::warn!(%account, error = %e,
                         "login rejected; prefetch waits for a sync that gets through");
@@ -200,8 +183,8 @@ async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
         drop(strong);
         let (wait, news, waiting_for_sync) = match next {
             Next::Now => continue,
-            // News too: a sync that finishes after a rejected login signals before it
-            // reports the login working again, which `may_start` waits for.
+            // Also wake on status events: after a rejected login, sync emits a status
+            // update when login succeeds before `synced` fires.
             Next::Synced => (IDLE, true, true),
             Next::News(wait) => (wait, true, false),
             Next::Sleep(wait) => (wait, false, false),
@@ -213,15 +196,13 @@ async fn run(engine: Weak<Engine>, account: AccountId, settings: BodyPrefetch) {
             () = news_of(&mut events, account), if news => {}
             () = &mut synced, if waiting_for_sync => {}
         }
-        // A sync may have started them over.
+        // Retry skipped folders after waking, as sync may have refreshed them.
         skip.clear();
     }
 }
 
-/// Whether every folder of the account was synced since the computer last woke (see
-/// [`Engine::synced`]), after `rejected_at` if the login was rejected then, and the
-/// server neither rejects it now nor told sync the account is over its limit (prefetching
-/// would only add to it; a sync getting through again is news).
+/// Returns `true` if `account` finished a full sync since wake (and after `rejected_at`)
+/// and is not waiting out a rejected login or rate limit.
 fn may_start(engine: &Engine, account: AccountId, rejected_at: Option<Instant>) -> bool {
     !engine.waits_out(account)
         && engine
@@ -229,8 +210,7 @@ fn may_start(engine: &Engine, account: AccountId, rejected_at: Option<Instant>) 
             .is_some_and(|at| rejected_at.is_none_or(|rejected| at > rejected))
 }
 
-/// Returns once messages of the account changed or its status did, or the engine is gone.
-/// Falling behind counts as news.
+/// Waits for a message or status event on `account`, or returns immediately on lag/close.
 async fn news_of(events: &mut broadcast::Receiver<Event>, account: AccountId) {
     loop {
         match events.recv().await {
@@ -244,44 +224,43 @@ async fn news_of(events: &mut broadcast::Receiver<Event>, account: AccountId) {
     }
 }
 
-/// What was fetched in a batch, to be stored together.
+/// Batch fetch accumulator committed together.
 #[derive(Default)]
 struct Fetched {
     bodies: Vec<(MessageId, FolderId, NewBody)>,
     failed: Vec<MessageId>,
     bytes: u64,
-    /// The server said the account went over its download limit.
+    /// True if the server reported an over-limit alert during this batch.
     over_limit: bool,
 }
 
-/// What came of one message.
+/// Outcome of fetching a single message.
 enum One {
     Body {
         folder: FolderId,
         body: NewBody,
         bytes: u64,
     },
-    /// Downloaded meanwhile, or gone.
+    /// Already downloaded concurrently, claimed, or deleted.
     Skipped,
-    /// Its folder has a new UIDVALIDITY on the server.
+    /// Folder `UIDVALIDITY` changed on the server.
     Rebuilt(FolderId),
-    /// The server won't hand it out.
+    /// Server refused to return this message.
     Refused(Error),
-    /// The server said the account went over its download limit.
+    /// Server reported the account exceeded its download limit.
     OverLimit(Error),
 }
 
-/// What the account may fetch today.
+/// Daily prefetch allowance state for an account.
 enum Allowance {
-    /// Nothing for this long: the server said the account went over its download limit.
+    /// Paused until the recorded lockout expires.
     Paused(Duration),
-    /// Until `used` reaches `budget`.
+    /// Active until `used` reaches `budget`.
     Open { used: u64, budget: u64, gmail: bool },
 }
 
 impl Allowance {
-    /// What `settings` allow as of `now`, with `usage` the day's so far, on a Gmail server
-    /// or not.
+    /// Computes today's [`Allowance`] from `settings`, `usage`, and `gmail` at `now`.
     fn of(settings: &BodyPrefetch, usage: &Usage, gmail: bool, now: i64) -> Self {
         if let Some(until) = usage.paused_until.filter(|&until| until > now) {
             return Self::Paused(Duration::from_secs((until - now) as u64));
@@ -299,8 +278,8 @@ impl Allowance {
     }
 }
 
-/// How much of a message the prefetch fetches: whole up to its own limit, and its text
-/// up to the limit for a message the user opens.
+/// Returns prefetch [`Limits`], capping whole-message downloads at `settings.whole_limit`
+/// and text parts at the engine's interactive `whole_message_limit`.
 fn limits(settings: &BodyPrefetch, engine: &Engine) -> Limits {
     Limits {
         whole: settings.whole_limit,
@@ -308,10 +287,10 @@ fn limits(settings: &BodyPrefetch, engine: &Engine) -> Limits {
     }
 }
 
-/// Fetches the next batch of bodies on `session` (connecting if it is empty) and stores
-/// them, leaving out the folders in `skip` and adding those found rebuilt, and counting
-/// the messages the server refused in a row in `refused`. Stores what it fetched also if
-/// it then fails.
+/// Fetches the next batch of missing bodies on `session` and commits them.
+///
+/// Skips folders in `skip`, records rebuilt folders into `skip`, updates consecutive
+/// `refused` counts, and still persists partial progress if a later fetch errors.
 async fn batch(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -345,13 +324,14 @@ async fn batch(
         }
         Allowance::Open { used, budget, .. } => (used, budget),
     };
-    // Being fetched for the user, or as they arrived: stored as they come, they are news
-    // when they are. Else a batch of only those would be fetched again and again.
+    // Skip messages currently claimed by on-demand open or arrival fetch so the batch
+    // does not spin on them repeatedly.
     next.retain(|&(id, _)| !engine.body_claimed(id));
     if next.is_empty() {
         return Ok(Batch::Done);
     }
-    // Newest first, but a folder at a time within the batch: each switch opens a folder.
+    // Group the batch by folder to minimize `EXAMINE` switches while keeping newest-first
+    // selection.
     next.sort_by_key(|&(_, folder)| folder);
     if used >= budget {
         tracing::debug!(%account, used, budget, "today's budget for prefetching is used up");
@@ -430,8 +410,7 @@ fn over_limit(account: AccountId, id: MessageId, e: &Error, used: u64, budget: u
         "the server says the account went over its download limit; prefetch paused");
 }
 
-/// Fetches and parses one body. A failure that isn't the message's is returned as an
-/// error; a connection it leaves unusable is dropped.
+/// Fetches and parses a single body, dropping `session` if an error breaks the connection.
 async fn one(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -443,7 +422,7 @@ async fn one(
     let Some(location) = engine.read(move |db| db.messages().location(id)).await? else {
         return Ok(One::Skipped);
     };
-    // Claimed since the batch was read: stored as it comes, not with this batch.
+    // Skip if downloaded or claimed while building the batch.
     if location.downloaded || engine.body_claimed(id) {
         return Ok(One::Skipped);
     }
@@ -463,8 +442,8 @@ async fn one(
     outcome(engine, account, id, folder, result).await
 }
 
-/// What came of fetching message `id`'s body in `folder`: the body parsed, or the failure
-/// sorted. A failure that isn't the message's is returned as an error.
+/// Parses a fetched payload into [`One`], separating per-message errors from account or
+/// connection failures.
 async fn outcome(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -489,7 +468,7 @@ async fn outcome(
         Err(e @ Error::OverLimit(_)) => Ok(One::OverLimit(e)),
         Err(e) if body::folder_rebuilt(&e) => Ok(One::Rebuilt(folder)),
         Err(Error::OutOfSync(_) | Error::MessageNotFound(_)) => Ok(One::Skipped),
-        // Refused, or left out of the answer while the server has it.
+        // Server refused the message or omitted its body despite reporting it present.
         Err(e) if e.is_refusal() || matches!(e.imap(), Some(imap::Error::Protocol(_))) => {
             Ok(One::Refused(e))
         }
@@ -497,16 +476,12 @@ async fn outcome(
     }
 }
 
-/// New mail sync is announcing (`Event::NewMail`), whose bodies it fetches on its own
-/// connection once the headers are stored ([`fetch`](Self::fetch)): before the
-/// background task would (it logs in anew for each, as it keeps no connection while
-/// idle), so that the message opens at once from its notification.
+/// Claims newly arrived messages (`Event::NewMail`) so sync can fetch their bodies
+/// immediately on its already-open connection via [`fetch`](Self::fetch) instead of
+/// waiting for the background task to connect.
 ///
-/// Claimed (see [`Downloading`](crate::engine::downloading::Downloading)) as they are announced, before
-/// the background task hears of them: opening one waits for this fetch rather than make
-/// its own, and the background task leaves them out. At most a batch, the first
-/// announced first: the rest of a burst is the background task's. None unless the engine
-/// prefetches.
+/// Claims up to one batch (newest first) before emitting notifications, so user opens
+/// wait on this fetch and background prefetch skips them. Empty when prefetch is disabled.
 pub(crate) struct Arrivals {
     claimed: Vec<(MessageId, Claimed)>,
     room: usize,
@@ -523,7 +498,7 @@ impl Arrivals {
         }
     }
 
-    /// Claims those of `messages` there is room for. Call before announcing them.
+    /// Claims up to `self.room` messages before they are announced.
     pub fn claim(&mut self, engine: &Engine, messages: &[MessageId]) {
         for &id in messages {
             if self.claimed.len() >= self.room {
@@ -535,12 +510,8 @@ impl Arrivals {
         }
     }
 
-    /// Fetches and stores the bodies claimed on `session`, which has their folder open
-    /// (saving a login and an EXAMINE), each stored as it comes and released then. Within
-    /// the prefetch's budget, and recording refusals as it does.
-    ///
-    /// Fails only for what leaves the connection unusable: sync goes on with it
-    /// otherwise, and the rest is the background task's.
+    /// Fetches and stores claimed bodies on sync's open `session` within the daily
+    /// prefetch budget, returning an error only if the connection becomes unusable.
     pub async fn fetch(
         self,
         engine: &Arc<Engine>,
@@ -587,7 +558,7 @@ impl Arrivals {
             let folder = location.folder;
             let result = body::fetch_body(engine, session, &location, limits).await;
             let mut fetched = Fetched::default();
-            // What leaves the connection unusable, which sync is to hear of.
+            // Return connection-breaking errors so sync tears down the session.
             let broke = match outcome(engine, account, id, folder, result).await {
                 Ok(One::Body {
                     folder,
@@ -633,24 +604,25 @@ impl Arrivals {
     }
 }
 
-/// Bodies of mail arriving in the folder sync has open, fetched before it is stored
-/// ([`ahead`]) for the rules to read: stored with it ([`store`](Self::store)), in the
-/// transaction the rules run in.
+/// Arriving message bodies pre-fetched by [`ahead`] so sync rules can inspect body text
+/// when committing headers via [`store`](Self::store).
 #[derive(Default)]
 pub(crate) struct Ahead {
     bodies: Vec<(u32, NewBody)>,
     bytes: u64,
-    /// The server said the account went over its download limit.
+    /// True if the server reported an over-limit alert.
     over_limit: bool,
-    /// What left the connection unusable: sync stores what it has, then fails with it.
+    /// Connection-breaking error encountered after partial fetches; sync commits stored
+    /// bodies first, then returns this error.
     pub broke: Option<Error>,
 }
 
-/// Fetches the bodies of the messages `wanted` (UID and RFC822.SIZE) in the folder open
-/// on `session`, sync's, as the prefetch would, within its budget: the usual one if the
-/// engine doesn't prefetch, as the server's limit is there all the same. One the server
-/// won't hand out, or past the budget, goes without. Fails only for what the database
-/// does; what leaves the connection unusable ends the fetching, in [`Ahead::broke`].
+/// Fetches bodies for `wanted` `(uid, RFC822.SIZE)` messages on sync's open `session`
+/// within the daily budget (using default limits even if background prefetch is off so
+/// server download limits are still respected).
+///
+/// Skips refused or over-budget messages; stores any connection-breaking error in
+/// [`Ahead::broke`] and propagates only database failures.
 pub(crate) async fn ahead(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -699,7 +671,7 @@ pub(crate) async fn ahead(
                 ahead.bodies.push((uid, body));
                 (ahead.bytes, used) = (ahead.bytes + bytes, used + bytes);
             }
-            // Expunged since: not stored either.
+            // Expunged before fetch; header sync skips it as well.
             Ok(None) => {}
             Err(e @ Error::OverLimit(_)) => {
                 tracing::warn!(%account, uid, error = %e, wait = ?OVER_LIMIT,
@@ -725,9 +697,8 @@ pub(crate) async fn ahead(
 }
 
 impl Ahead {
-    /// Stores the bodies with the messages at their UIDs in location `folder` of the
-    /// account, stored by `messages` just before, in the same transaction; and what they
-    /// used of the day's budget.
+    /// Stores pre-fetched bodies alongside newly inserted message rows in `folder` and
+    /// records daily budget usage in the same transaction.
     pub fn store(
         &self,
         db: &Db<'_>,
@@ -755,7 +726,7 @@ impl Ahead {
     }
 }
 
-/// Stores a batch in one transaction, then announces the folders whose messages changed.
+/// Commits a batch in one write transaction and emits folder change events.
 async fn store(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -771,12 +742,12 @@ async fn store(
             let messages = db.messages();
             let mut changed = BTreeSet::new();
             for (id, folder, body) in &fetched.bodies {
-                // Not if it was opened meanwhile, or is gone.
+                // Skip if opened concurrently or deleted.
                 if messages.store_body(*id, body)? {
                     changed.insert(*folder);
                 }
             }
-            // On Gmail, the labels (and Starred) showing them.
+            // Include Gmail labels (and Starred) that display these messages.
             changed.extend(messages.touched_labels());
             for &id in &fetched.failed {
                 db.prefetch().failed(id, now)?;
@@ -790,7 +761,7 @@ async fn store(
         })
         .await?;
     for folder in changed {
-        // Snippets and attachment markers changed.
+        // Snippets and attachment flags updated.
         engine.emit(Event::MessagesChanged { account, folder });
     }
     Ok(())
@@ -798,12 +769,12 @@ async fn store(
 
 const DAY: i64 = 24 * 60 * 60;
 
-/// Today, in UTC days since the epoch.
+/// Returns the current UTC day number since the Unix epoch.
 fn today() -> i64 {
     now().div_euclid(DAY)
 }
 
-/// How long until the next UTC day.
+/// Returns the duration remaining until the next UTC midnight.
 fn until_tomorrow() -> Duration {
     Duration::from_secs((DAY - now().rem_euclid(DAY)) as u64)
 }

@@ -1,5 +1,5 @@
-//! Sending: `send` and `outbox`. The command line doesn't send in the background, so
-//! each of these works through the outbox there and then.
+//! Outbound mail: `send` and `outbox`. The CLI has no background sender, so these
+//! commands flush the outbox synchronously.
 
 use std::collections::BTreeMap;
 
@@ -16,27 +16,25 @@ use crate::output::{Login, errln, login_hint, outln, print_outbox, printable};
 
 #[derive(Subcommand)]
 pub(crate) enum OutboxCommand {
-    /// List messages that are not sent and saved yet
+    /// List outgoing messages not yet sent and saved
     List,
-    /// Send what is queued and save what was sent to Sent, now
+    /// Send queued messages and save sent copies to Sent now
     Flush,
-    /// Try a failed or unknown send again (an unknown one may arrive twice), or saving
-    /// a sent one to Sent
+    /// Retry a failed or unknown send (note: unknown sends may duplicate delivery), or
+    /// retry saving an already-sent message to Sent
     Retry { id: i64 },
-    /// Confirm that a message with an unknown outcome arrived; it is then only saved
-    /// to Sent
+    /// Confirm that an unknown-outcome message was delivered and proceed to saving to Sent
     MarkSent { id: i64 },
-    /// Remove an entry. A message that wasn't sent goes back to the drafts
+    /// Cancel an outbox entry (unsent messages return to drafts)
     Cancel { id: i64 },
 }
 
-/// Queues the draft and works through its account's outbox, reporting how this
-/// message fared.
+/// Queues `id` in the outbox, flushes its account's outbox, and reports the result.
 pub(crate) async fn send(client: &MailClient, id: DraftId, json: bool) -> Result<()> {
     let queued = client.send_draft(id).await?;
     let account = queued.account_id;
     flush_and_report(client, queued, json).await?;
-    // The draft's copy on the server goes now that it is sent.
+    // Remove the server-side draft copy now that the message has been sent.
     save_to_server(client, account).await;
     Ok(())
 }
@@ -55,7 +53,7 @@ async fn flush_and_report(client: &MailClient, entry: OutboxEntry, json: bool) -
     report(&entry, blocked, hint, json)
 }
 
-/// What gets the login the entry is sent with working again, if `error` is about that.
+/// Returns the CLI command to fix the identity's credentials when `error` is auth-related.
 async fn sending_hint(
     client: &MailClient,
     entry: &OutboxEntry,
@@ -70,9 +68,8 @@ async fn sending_hint(
     login_hint(error.kind, login)
 }
 
-/// Whether why the flush couldn't send as an identity at all means trying again unchanged
-/// won't help: its SMTP server rejected the login, or can't be used as it is set up. Its
-/// queued messages are postponed then, as for a server that is down.
+/// Returns true if an identity-level flush error is permanent (e.g., rejected credentials
+/// or invalid server config), meaning retries will fail until the user fixes it.
 fn blocks(error: &ReportedError) -> bool {
     !error.transient
 }
@@ -88,13 +85,13 @@ pub(crate) async fn outbox(client: &MailClient, cmd: OutboxCommand, json: bool) 
             }
         }
         OutboxCommand::Flush => {
-            // All at once: one unreachable server shouldn't hold up the other accounts.
+            // Flush all accounts concurrently so one unreachable server doesn't stall others.
             let mut flushes = tokio::task::JoinSet::new();
             for account in client.list_accounts().await? {
                 let client = client.clone();
                 flushes.spawn(async move { (account.id, client.flush_outbox(account.id).await) });
             }
-            // One account failing doesn't hide what happened to the others' mail.
+            // Collect per-account errors without hiding outcomes from other accounts.
             let (mut results, mut errors) = (Vec::new(), Vec::new());
             let mut cant_send = BTreeMap::new();
             for (account, flushed) in flushes.join_all().await {
@@ -121,7 +118,7 @@ pub(crate) async fn outbox(client: &MailClient, cmd: OutboxCommand, json: bool) 
             } else if errors.is_empty() {
                 outln!("Nothing to send.")?;
             }
-            // Like `catmail send`: an error unless everything went out.
+            // Match `catmail send`: fail unless every message finished sending/saving.
             let failed = (!errors.is_empty()).then_some(Outcome::Failed);
             let unsent = results
                 .iter()
@@ -158,22 +155,21 @@ pub(crate) async fn outbox(client: &MailClient, cmd: OutboxCommand, json: bool) 
     Ok(())
 }
 
-/// How a command ends for a message whose send ended in `status`, sent as an identity
-/// that [`blocks`] or not; `None` if it went out.
+/// Maps an unsent entry's `status` (and whether its identity [`blocks`]) to an exit
+/// [`Outcome`]; returns `None` if already sent.
 fn unsent(status: OutboxStatus, blocked: bool) -> Option<Outcome> {
     Some(match status {
         _ if status.went_out() => return None,
         OutboxStatus::Failed => Outcome::Failed,
         OutboxStatus::Unknown => Outcome::Unknown,
-        // Still to be sent, but not before the identity is fixed.
+        // Queued locally, but requires user action on the identity before it can send.
         _ if blocked => Outcome::Failed,
         _ => Outcome::Queued,
     })
 }
 
-/// Tells the user how a send went and what they can do; an error unless it went out.
-/// `blocked` is why its identity can't send, if that [`blocks`], and `hint` what the user
-/// does about it.
+/// Prints the send outcome and actionable next steps; returns an [`Exit`] error unless
+/// the message went out. `blocked` and `hint` explain non-transient identity failures.
 fn report(
     entry: &OutboxEntry,
     blocked: Option<&ReportedError>,
@@ -279,7 +275,7 @@ mod tests {
         let err = send_to("b@example.com").await.unwrap_err();
         assert_eq!(outcome(&err), Outcome::Queued, "{err:#}");
 
-        // A flush tries only the queued one: the others wait for the user.
+        // Flush retries only `Queued` entries; `Failed` and `Unknown` wait for user action.
         let err = outbox(&client, OutboxCommand::Flush, false)
             .await
             .unwrap_err();
@@ -287,8 +283,8 @@ mod tests {
         smtp.state().faults.unavailable = 0;
         outbox(&client, OutboxCommand::Flush, false).await.unwrap();
 
-        // A login the server rejects postpones the message too, but trying again won't
-        // help until the account is fixed.
+        // A rejected login leaves the message queued, but returns `Failed` because
+        // retrying unchanged cannot succeed.
         smtp.state().faults.reject_login = true;
         let err = send_to("b@example.com").await.unwrap_err();
         assert_eq!(outcome(&err), Outcome::Failed, "{err:#}");
@@ -329,8 +325,8 @@ mod tests {
             }
         };
 
-        // The service rejects the login, then the account's own server is down for now:
-        // trying again unchanged won't send everything.
+        // One identity has rejected credentials while the other server is temporarily down:
+        // flush reports `Outcome::Failed` because retrying as-is won't clear all mail.
         service.state().faults.reject_login = true;
         smtp.state().faults.unavailable = 100;
         queue(Some(identity.id)).await;

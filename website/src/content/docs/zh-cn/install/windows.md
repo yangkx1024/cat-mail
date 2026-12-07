@@ -10,9 +10,9 @@ sidebar:
 ## 桌面应用
 
 1. 从 [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) 下载安装程序：常见电脑选 `catmail-<版本>-x86_64-setup.exe`，ARM64 电脑选 `catmail-<版本>-aarch64-setup.exe`。
-2. 双击运行。只安装到当前用户，不需要管理员权限；如果 Windows 10 缺少 WebView2，安装程序会自动补装。
+2. 双击运行。安装程序只安装到当前用户，不需要管理员权限。如果 Windows 10 缺少 WebView2（用于渲染邮件正文的 Microsoft 网页组件），安装程序会自动补装。
 
-安装包目前还没有代码签名，Windows 可能会弹出提示：点“更多信息”，再点“仍要运行”。
+由于安装程序目前尚未进行代码签名（使用 Windows 开发者证书签名），Windows SmartScreen 可能会弹出警告：点“更多信息”，再点“仍要运行”。
 
 ### 更新
 

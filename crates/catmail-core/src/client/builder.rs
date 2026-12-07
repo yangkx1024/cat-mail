@@ -1,6 +1,5 @@
-//! Opening the engine: [`MailClientBuilder`], and the background work started once it is
-//! open. The files handed off to other programs are looked after here too, as opening
-//! clears them.
+//! Client construction via [`MailClientBuilder`] and startup cleanup of leftover
+//! temporary files.
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,7 +30,7 @@ use crate::{
 
 pub struct MailClientBuilder {
     config: Config,
-    /// Taken before the builder, by [`MailClient::builder_locked`].
+    /// Pre-acquired lock passed in by [`MailClient::builder_locked`].
     lock: Option<DataDirLock>,
     runtime: Option<Handle>,
     secrets: Option<Arc<dyn SecretStore>>,
@@ -42,91 +41,95 @@ pub struct MailClientBuilder {
     oauth: HashMap<OAuthProvider, OAuthSetup>,
 }
 
-/// What [`MailClientBuilder::open_engine`] opened, for [`MailClient::start`]. Background
-/// sync is the engine's to know: it starts for accounts added later too.
+/// Engine state returned by [`MailClientBuilder::open_engine`] for [`MailClient::start`].
 struct Opened {
     engine: Engine,
-    /// The accounts to keep in sync, and fetch bodies of, in the background.
+    /// Accounts that start background sync and body prefetch on open.
     watched: Vec<Account>,
     config: Config,
     send_in_background: bool,
     collect_garbage_every: Option<Duration>,
-    /// A backup took the data directory's place as it was opened.
+    /// True if opening replaced the data directory from a staged backup.
     restored: bool,
 }
 
 impl MailClientBuilder {
-    /// Run engine work on an existing tokio runtime instead of creating one.
-    /// Use this when the caller already lives inside tokio (e.g. the CLI).
+    /// Runs engine work on an existing Tokio runtime instead of spawning one.
+    ///
+    /// Use this when the caller already runs inside Tokio (such as the CLI).
     pub fn runtime(mut self, handle: Handle) -> Self {
         self.runtime = Some(handle);
         self
     }
 
-    /// Replace the OS keyring, e.g. with [`crate::MemorySecrets`] in tests.
+    /// Overrides the OS keyring backend (for example, [`crate::MemorySecrets`] in tests).
     pub fn secrets(mut self, secrets: Arc<dyn SecretStore>) -> Self {
         self.secrets = Some(secrets);
         self
     }
 
-    /// How server certificates are verified [default: the platform verifier].
+    /// Configures server TLS certificate verification (defaults to the platform verifier).
     pub fn tls(mut self, tls: TlsConfig) -> Self {
         self.tls = Some(tls);
         self
     }
 
-    /// Send queued messages in the background as they come due, retrying with backoff,
-    /// for as long as the client exists [default: off]. For long-running frontends
-    /// (the GUI); a short-lived one calls [`MailClient::flush_outbox`] instead, so that
-    /// nothing is sent behind the user's back by an unrelated command.
+    /// Sends queued outbox entries automatically with backoff while the client stays open
+    /// (disabled by default).
+    ///
+    /// Intended for long-lived frontends like the GUI. Short-lived processes like the CLI
+    /// should call [`MailClient::flush_outbox`] explicitly so unrelated commands do not
+    /// send mail unexpectedly.
     pub fn send_in_background(mut self, on: bool) -> Self {
         self.send_in_background = on;
         self
     }
 
-    /// Keep every account in sync in the background for as long as the client exists
-    /// [default: off]: all folders now and then, INBOX as it changes (pushed by the
-    /// server with IDLE, else checked often), and changes to messages made on the server
-    /// as soon as they are queued. For long-running frontends; a short-lived one calls
-    /// [`MailClient::sync_account`] and [`MailClient::replay_pending`] instead. The
-    /// [`SyncSchedule`] says how often, `SyncSchedule::default()` for the usual.
+    /// Keeps all accounts synced in the background while the client stays open (disabled
+    /// by default).
+    ///
+    /// Periodically syncs all folders, watches `INBOX` via `IDLE` or polling, and replays
+    /// queued local changes promptly. Intended for long-lived frontends; short-lived
+    /// callers use [`MailClient::sync_account`] and [`MailClient::replay_pending`]. Pass
+    /// `Some(SyncSchedule::default())` for standard intervals.
     pub fn sync_in_background(mut self, schedule: Option<SyncSchedule>) -> Self {
         self.settings.sync_in_background = schedule;
         self
     }
 
-    /// Fetch bodies in the background for as long as the client exists, so that search
-    /// finds messages never opened by their text too [default: off]: the newest first,
-    /// each account on a connection of its own, starting once its folders were synced,
-    /// within a daily budget. For long-running frontends. The [`BodyPrefetch`] says how,
-    /// `BodyPrefetch::default()` for the usual.
+    /// Downloads message bodies in the background so local search indexes body text
+    /// (disabled by default).
+    ///
+    /// Fetches newest messages first on a dedicated connection per account after initial
+    /// folder sync, within a daily byte budget. Intended for long-lived frontends; pass
+    /// `Some(BodyPrefetch::default())` for standard settings.
     pub fn prefetch_bodies(mut self, prefetch: Option<BodyPrefetch>) -> Self {
         self.settings.prefetch = prefetch;
         self
     }
 
-    /// Delete stored bodies and attachments nothing refers to any more (see
-    /// [`MailClient::collect_garbage`]) this often, for as long as the client exists,
-    /// starting a few minutes after it opens [default: never]. For long-running
-    /// frontends: while one has the data directory, nothing else can do it.
+    /// Periodically deletes unreferenced message and attachment blobs on `every` interval
+    /// (disabled by default); see [`MailClient::collect_garbage`].
+    ///
+    /// Starts a few minutes after opening. Intended for long-lived frontends, which hold
+    /// exclusive access to the data directory.
     pub fn collect_garbage_every(mut self, every: Option<Duration>) -> Self {
         self.collect_garbage_every = every;
         self
     }
 
-    /// How long background sync waits after a draft last changed before copying it to
-    /// the server's Drafts folder [default: 15 seconds],
-    /// so that a frontend saving as the user types doesn't replace the copy with each
-    /// save. Uploads asked for ([`MailClient::replay_pending`],
-    /// [`MailClient::sync_account`]) don't wait.
+    /// Sets the debounce delay before background sync uploads a modified draft to `Drafts`
+    /// (defaults to 15 seconds).
+    ///
+    /// Prevents typing auto-saves from thrashing the server. Explicit uploads via
+    /// [`MailClient::replay_pending`] or [`MailClient::sync_account`] run immediately.
     pub fn draft_upload_delay(mut self, delay: Duration) -> Self {
         self.settings.draft_upload_delay = delay;
         self
     }
 
-    /// Everything a frontend that stays up does in the background: syncs, prefetches
-    /// bodies, sends and collects garbage, as usual. The app's, and `catmail serve`'s:
-    /// one engine on a data directory behaves the same whichever of them holds it.
+    /// Enables all standard background tasks for resident frontends (the GUI and
+    /// `catmail serve`): background sync, body prefetch, outbox sending, and periodic GC.
     pub fn resident(self) -> Self {
         self.sync_in_background(Some(SyncSchedule::default()))
             .prefetch_bodies(Some(BodyPrefetch::default()))
@@ -134,8 +137,8 @@ impl MailClientBuilder {
             .collect_garbage_every(Some(crate::body::gc::DEFAULT_GC_INTERVAL))
     }
 
-    /// Signs in to `provider` as `setup` says rather than as built in: fake endpoints
-    /// and servers, in tests.
+    /// Overrides built-in OAuth endpoints and ports for `provider` (used with fake test
+    /// servers).
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn oauth_setup(mut self, provider: OAuthProvider, setup: OAuthSetup) -> Self {
@@ -143,21 +146,21 @@ impl MailClientBuilder {
         self
     }
 
-    /// Batch sizes, the whole-message limit and the keepalive of idle connections
-    /// [default: `EngineTuning::default()`].
-    /// Batch sizes below 1 count as 1.
+    /// Configures batch sizes, message size limits, and connection keepalives (defaults to
+    /// `EngineTuning::default()`; batch sizes below `1` clamp to `1`).
     pub fn tuning(mut self, tuning: EngineTuning) -> Self {
         self.settings.tuning = tuning.checked();
         self
     }
 
-    /// Locks the data directory, empties [`Config::handoff_dir`], then opens the database
-    /// (migrating it if needed) and the blob store. Blocks the calling thread meanwhile,
-    /// which a migration can make take a while: a frontend with a UI thread uses
-    /// [`open_async`](Self::open_async). Fails with [`Error::AlreadyRunning`] if another
-    /// engine, in this or another process, has the directory open, and with
-    /// [`Error::DataDirNotOwned`] if it belongs to another user. Sends a previous engine
-    /// left unfinished before the end of the message go back to the queue.
+    /// Locks the data directory, clears [`Config::handoff_dir`], and opens the database
+    /// (running any pending migrations) and blob store.
+    ///
+    /// Blocks the calling thread, which may take a moment during migrations; UI threads
+    /// should prefer [`open_async`](Self::open_async). Returns [`Error::AlreadyRunning`]
+    /// if another engine holds the directory lock, or [`Error::DataDirNotOwned`] if
+    /// another user owns the directory. Any outbox sends interrupted before the final dot
+    /// return to `queued`.
     ///
     /// [`Error::AlreadyRunning`]: crate::Error::AlreadyRunning
     /// [`Error::DataDirNotOwned`]: crate::Error::DataDirNotOwned
@@ -167,8 +170,8 @@ impl MailClientBuilder {
         Ok(MailClient::start(rt, opened))
     }
 
-    /// [`open`](Self::open), on the engine runtime's blocking pool. Like the client's
-    /// methods, the future can be polled by any executor.
+    /// Asynchronous version of [`open`](Self::open) that runs on the engine runtime's
+    /// blocking pool and can be awaited from any executor.
     pub async fn open_async(mut self) -> Result<MailClient> {
         let rt = self.take_runtime()?;
         let opened = rt.run_blocking(move || self.open_engine()).await?;
@@ -182,35 +185,32 @@ impl MailClientBuilder {
         }
     }
 
-    /// A builder on the same data directory and keyring, without this one's lock: for a
-    /// frontend to restore a backup with ([`stage_restore`](Self::stage_restore)) if this
-    /// one can't open what the directory holds. Opening takes the builder.
+    /// Returns a builder sharing this data directory and secret store without acquiring the
+    /// lock, for staging a restore with [`stage_restore`](Self::stage_restore) if opening
+    /// the engine fails.
     pub fn restorer(&self) -> MailClientBuilder {
         let mut builder = MailClient::builder(self.config.clone());
         builder.secrets = self.secrets.clone();
         builder
     }
 
-    /// Instead of opening the engine: replaces what the data directory holds with the
-    /// backup `file`, for a frontend without an engine (the CLI). Works on a data
-    /// directory whose database can't be opened any more (damaged, or a later catmail's),
-    /// which is one reason to restore. Blocks. Fails with [`Error::AlreadyRunning`] if an
-    /// engine has the directory open (it restores with [`MailClient::stage_restore`]), and
-    /// with [`Error::Backup`] if the file can't be restored: nothing was changed then.
+    /// Replaces the data directory in place with the backup at `file` without opening the
+    /// engine (used by the CLI), blocking until complete.
     ///
-    /// The backup's files of the config directory are the caller's to put back
-    /// ([`StagedRestore::write_config`]).
+    /// Works even when the existing database is unreadable or from a newer catmail version.
+    /// Restored passwords are written to the keyring, and config-directory files are
+    /// returned in [`StagedRestore::write_config`] for the caller to apply.
+    ///
+    /// - Pass `key` from [`backup::unlock`] if [`backup::is_encrypted`] reports
+    ///   encryption.
+    /// - Pass `job` to track progress or cancel before staging finishes
+    ///   ([`Error::Cancelled`], leaving existing data untouched).
+    /// - Fails with [`Error::AlreadyRunning`] if an engine already holds the directory
+    ///   (use [`MailClient::stage_restore`] instead), or [`Error::Backup`] if the archive
+    ///   is invalid (leaving existing data untouched).
     ///
     /// [`Error::AlreadyRunning`]: crate::Error::AlreadyRunning
     /// [`Error::Backup`]: crate::Error::Backup
-    ///
-    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes the key the
-    /// passphrase opened it with ([`backup::unlock`]); the passwords in it go into the
-    /// keyring.
-    ///
-    /// `job` follows the reading of the file, and stops it ([`Error::Cancelled`], nothing
-    /// changed) until the file is read and checked.
-    ///
     /// [`Error::Cancelled`]: crate::Error::Cancelled
     pub fn restore(
         mut self,
@@ -225,11 +225,12 @@ impl MailClientBuilder {
         Ok(staged)
     }
 
-    /// The first half of [`restore`](Self::restore), as [`MailClient::stage_restore`]
-    /// does it with an engine: the backup is read, checked and left for the next opening
-    /// to put in place, which then says so ([`MailClient::restored`]). For a frontend
-    /// whose engine couldn't be opened, and that starts again as it does after restoring
-    /// with one. Blocks, and fails as `restore` does.
+    /// Runs the staging half of [`restore`](Self::restore): reads, verifies, and prepares
+    /// `file` for swap-in on the next engine open (which then sets
+    /// [`MailClient::restored`]).
+    ///
+    /// Blocks and shares the same error behavior as [`restore`](Self::restore). Intended
+    /// for frontends that cannot open the existing engine and will restart afterward.
     pub fn stage_restore(
         mut self,
         file: &Path,
@@ -241,7 +242,7 @@ impl MailClientBuilder {
         self.stage(file, key, job, &*secrets)
     }
 
-    /// Under the data directory's lock.
+    /// Stages a restore while holding the data directory lock.
     fn stage(
         &self,
         file: &Path,
@@ -268,19 +269,18 @@ impl MailClientBuilder {
         }
     }
 
-    /// Blocking.
+    /// Opens the storage and builds the engine (blocking).
     fn open_engine(mut self) -> Result<Opened> {
         let data_dir_lock = self.take_lock()?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
-        // Before the database is opened: a backup staged by an earlier engine takes its
-        // place now.
+        // Swap in any staged backup before opening the database.
         let restored = backup::swap_in(&self.config, &*secrets)?;
         clear_dir(&self.config.backup_work_dir());
         let handoff_dir = self.config.handoff_dir();
         clear_dir(&handoff_dir);
         catmail_store::create_private_dir(&handoff_dir)?;
         let store = Store::open(&self.config.db_path())?;
-        // The lock means no engine is sending; see Outbox::recover_interrupted.
+        // The directory lock guarantees no other engine is actively sending.
         let interrupted = store.write(|db| db.outbox().recover_interrupted(None, now()))?;
         if interrupted > 0 {
             tracing::info!(
@@ -288,7 +288,7 @@ impl MailClientBuilder {
                 "requeued sends interrupted before the message ended"
             );
         }
-        // Read now: no account can be added before the client exists.
+        // Query initial watched accounts before returning the client.
         let settings = self.settings;
         let watched = if settings.sync_in_background.is_some() || settings.prefetch.is_some() {
             store.read(|db| db.accounts().list())?
@@ -335,15 +335,15 @@ impl MailClient {
         }
     }
 
-    /// [`builder`](Self::builder) for a data directory already locked, e.g. by a frontend
-    /// that has to know it is the one for it before the engine is opened.
+    /// Creates a builder from an already-acquired [`DataDirLock`], for frontends that
+    /// verify exclusive access before opening the engine.
     pub fn builder_locked(lock: DataDirLock) -> MailClientBuilder {
         let mut builder = Self::builder(lock.config().clone());
         builder.lock = Some(lock);
         builder
     }
 
-    /// Starts the background work asked for on the engine just opened.
+    /// Spawns configured background workers for the newly opened engine.
     fn start(rt: Runtime, opened: Opened) -> Self {
         let engine = Arc::new(opened.engine);
         if opened.send_in_background {
@@ -367,7 +367,7 @@ impl MailClient {
             engine.settings().tuning.rebuild_delay,
             engine.closing(),
         ));
-        // As `accounts::spawn_background`, from outside the runtime.
+        // Spawn per-account tasks directly on `rt` since we are outside the runtime here.
         for account in opened.watched {
             if let Some(schedule) = engine.settings().sync_in_background {
                 let task = watch::task(&engine, account.id, schedule);
@@ -390,19 +390,16 @@ impl MailClient {
     }
 }
 
-/// How long a handed-off file is kept within a session. The other program reads it as
-/// soon as it opens it; after that it is only a copy of a message lying on disk, and a
-/// GUI left open for days would otherwise keep days of them.
+/// Retention window for handed-off temp files within a session so long-running GUIs do
+/// not accumulate copies after the external program reads them.
 pub(super) const KEEP_HANDED_OFF: Duration = Duration::from_secs(10 * 60);
 
 fn default_secrets() -> Arc<dyn SecretStore> {
     Arc::new(KeyringSecrets::default())
 }
 
-/// The keyring entries the data directory's database names and where it sends their
-/// secrets: for a restore to keep the entries the backup uses the same, and delete the
-/// others. `None` if the database can't be read: no entry is kept for the backup's rows
-/// then, nor deleted.
+/// Returns keyring entries referenced by the existing database so restore can preserve
+/// entries still used by the backup and delete stale ones, or `None` if unreadable.
 fn secret_uses(config: &Config) -> Option<SecretUses> {
     if !config.db_path().is_file() {
         return Some(SecretUses::default());
@@ -424,11 +421,11 @@ fn secret_uses(config: &Config) -> Option<SecretUses> {
         .ok()
 }
 
-/// Empties a directory of files earlier sessions left: those handed to other programs,
-/// which hold whole messages, and an interrupted backup's snapshot. The lock just taken
-/// means no frontend is writing them any more. Cleared at start rather than on close:
-/// another program may still be reading a handed-off file then, and destructors don't
-/// always run (macOS terminates the app). Failing only costs disk space.
+/// Deletes leftover temp files (handed-off messages and interrupted backup snapshots)
+/// from `dir`.
+///
+/// Runs at startup under the directory lock rather than on shutdown because external
+/// programs may still read handed-off files and destructors may not run on termination.
 fn clear_dir(dir: &Path) {
     match fs::remove_dir_all(dir) {
         Ok(()) => {}
@@ -439,8 +436,8 @@ fn clear_dir(dir: &Path) {
     }
 }
 
-/// Deletes the files in `dir` last written more than `age` ago. Failing only costs disk
-/// space (Windows refuses while another program still has the file open).
+/// Removes files in `dir` older than `age`, ignoring errors (such as Windows locks while
+/// another program still holds a file open).
 pub(super) fn remove_old_files(dir: &Path, age: Duration) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -480,8 +477,7 @@ mod tests {
             .open()
             .unwrap();
         assert_eq!(metrics.num_alive_tasks(), before + 4);
-        // Waiting: the outbox is empty, the first collection and the rebuild of stale
-        // bodies are minutes away, and the clocks are compared every half minute.
+        // Workers sit idle here (empty outbox, minutes before GC/rebuild, 30s sleep check).
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         drop(client);
@@ -545,7 +541,7 @@ mod tests {
             .open();
         assert!(matches!(second, Err(Error::AlreadyRunning(_))));
 
-        // A clone shares the engine; dropping every handle releases the lock.
+        // Cloning shares the engine; dropping all clones releases the directory lock.
         let clone = first.clone();
         drop(first);
         drop(clone);
@@ -593,7 +589,7 @@ mod tests {
         let page = handoff.join("message.html");
         fs::write(&page, "<p>hi</p>").unwrap();
 
-        // An engine that can't take the lock leaves them alone.
+        // Failing to acquire the lock must leave existing handoff files untouched.
         let second = MailClient::builder(Config::with_data_dir(dir.path()))
             .runtime(Handle::current())
             .secrets(secrets.clone())
@@ -639,9 +635,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn data_dir_of_another_user_is_refused() {
         if rustix::process::geteuid().is_root() {
-            return; // Root owns the directory below.
+            return; // Root owns `/`, used in the symlink check below.
         }
-        // As if someone planted a link to a directory of theirs in a shared location.
+        // Simulate a symlink inside a shared directory pointing to another user's dir.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("catmail");
         std::os::unix::fs::symlink("/", &data).unwrap();
@@ -651,7 +647,7 @@ mod tests {
             .open();
         assert!(matches!(opened, Err(Error::DataDirNotOwned(_))));
 
-        // A link to a directory of the user's own is fine.
+        // A symlink to a directory owned by the current user is allowed.
         let own = dir.path().join("own");
         fs::create_dir(&own).unwrap();
         fs::remove_file(&data).unwrap();

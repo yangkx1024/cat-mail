@@ -1,14 +1,13 @@
-//! What the app asks before a change that can't be undone: deleting messages or a folder
-//! for good, removing an account, sending again what may have arrived. Every view asks it
-//! the same way.
+//! Confirmation prompts for irreversible actions (permanently deleting messages or
+//! folders, removing an account, or resending an ambiguous message).
 
 use crate::i18n::Text;
 
-/// What asking about a change that can't be undone says.
+/// Prompt copy for confirming an irreversible action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirm {
     pub title: Text,
     pub description: Text,
-    /// The button that goes on: "Delete", "Remove".
+    /// Confirm button label, such as "Delete" or "Remove".
     pub action: Text,
 }

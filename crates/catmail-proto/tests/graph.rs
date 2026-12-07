@@ -1,4 +1,4 @@
-//! Reading a Microsoft account's addresses from a fake Microsoft Graph.
+//! Tests reading Microsoft account addresses from a fake Microsoft Graph endpoint.
 
 use catmail_proto::TlsConfig;
 use catmail_proto::graph::{Error, Graph, Me};

@@ -1,9 +1,9 @@
-//! Reading terminal color schemes, and GPUI Kit's own theme files.
+//! Imports terminal color schemes and GPUI Kit theme JSON files.
 //!
-//! The format is sniffed from the content, since scheme files are passed around with
-//! any name (Ghostty's have no extension at all); the extension only breaks ties. Every
-//! format but GPUI Kit's gives a [`TerminalPalette`], which [`derive`](mod@derive) turns into a
-//! theme.
+//! Detects format from file content first because scheme files use varied extensions
+//! (Ghostty files have none); the file extension only breaks ties. All formats except
+//! GPUI Kit theme JSON produce a [`TerminalPalette`], which `derive` converts into a
+//! [`ThemeConfig`].
 
 mod lines;
 mod structured;
@@ -20,7 +20,7 @@ use crate::i18n::Text;
 use lines::{base16, foot, ghostty, is_base16_key, kitty, xresource_name, xresources};
 use structured::{iterm2, json, strip_json_comments, toml_scheme};
 
-/// Where a theme came from, for the import dialog.
+/// Source format detected during import, displayed in the confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeFormat {
     Alacritty,
@@ -54,11 +54,11 @@ impl ThemeFormat {
     }
 }
 
-/// A theme read from a file, ready to be saved to the themes folder.
+/// Theme parsed from an import file, ready to install into the themes directory.
 #[derive(Debug, Clone)]
 pub struct ImportedTheme {
     pub format: ThemeFormat,
-    /// What the theme was derived from; `None` for a GPUI Kit theme, taken as it is.
+    /// Source terminal palette, or `None` for GPUI Kit theme JSON files imported directly.
     pub palette: Option<TerminalPalette>,
     pub config: ThemeConfig,
 }
@@ -73,7 +73,7 @@ impl ImportedTheme {
     }
 }
 
-/// Why a file couldn't be imported, worded for the person who picked it.
+/// User-facing reason an import file failed to parse.
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ImportError {
     #[error("This isn't a color scheme catmail can read.")]
@@ -84,7 +84,7 @@ pub enum ImportError {
     MissingBackground,
     #[error("It has no foreground color.")]
     MissingForeground,
-    /// The ANSI colors (0 to 7) it sets neither the normal nor the bright one of.
+    /// ANSI slots (0–7) missing both normal and bright definitions.
     #[error("It doesn't set ANSI colors {0:?}.")]
     MissingAnsi(Vec<usize>),
     #[error("“{0}” isn't a color.")]
@@ -124,8 +124,8 @@ impl ImportError {
 
 type Result<T> = std::result::Result<T, ImportError>;
 
-/// Reads every theme in the file: usually one, several for a Windows Terminal settings
-/// file or a GPUI Kit theme set.
+/// Parses all themes in a file (usually one, or multiple for Windows Terminal settings
+/// and GPUI Kit theme JSON sets).
 pub fn import(file_name: &str, contents: &str) -> Result<Vec<ImportedTheme>> {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let stem = display_name(file_name);
@@ -139,7 +139,7 @@ pub fn import(file_name: &str, contents: &str) -> Result<Vec<ImportedTheme>> {
     let palettes = if trimmed.starts_with('<') {
         vec![(iterm2(contents, &stem)?, ThemeFormat::ITerm2)]
     } else if strip_json_comments(trimmed).trim_start().starts_with('{') {
-        // Windows Terminal's settings file starts with a comment.
+        // Windows Terminal settings files often start with a comment.
         return json(contents);
     } else if looks_like_toml(contents) {
         vec![toml_scheme(contents, &stem)?]
@@ -178,7 +178,7 @@ fn from_palette(palette: TerminalPalette, format: ThemeFormat) -> ImportedTheme 
     }
 }
 
-/// The lines that say what a line-based scheme is: no blank lines or comments.
+/// Returns non-empty, non-comment lines for format detection.
 fn significant_lines(contents: &str) -> Vec<&str> {
     contents
         .lines()
@@ -187,8 +187,8 @@ fn significant_lines(contents: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Alacritty's and WezTerm's TOML, recognized by their tables; foot's ini isn't TOML
-/// (bare hex).
+/// Returns `true` for Alacritty or WezTerm TOML tables, excluding foot INI files (which
+/// use bare hex).
 fn looks_like_toml(contents: &str) -> bool {
     let lines = significant_lines(contents);
     let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
@@ -196,7 +196,7 @@ fn looks_like_toml(contents: &str) -> bool {
         || any(&|l| l.starts_with("[colors]")) && any(&|l| l.starts_with("ansi"))
 }
 
-/// The format of a line-based scheme other than TOML, from what its lines look like.
+/// Sniffs non-TOML line-based scheme formats from their syntax.
 fn sniff_text(contents: &str, extension: &str) -> Option<ThemeFormat> {
     let lines = significant_lines(contents);
     let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
@@ -235,21 +235,21 @@ fn sniff_text(contents: &str, extension: &str) -> Option<ThemeFormat> {
     }
 }
 
-/// `key` of a `key <sep> value` line.
+/// Extracts a whitespace-free key before `separator`.
 fn key_of(line: &str, separator: char) -> Option<&str> {
     let (key, _) = line.split_once(separator)?;
     let key = key.trim();
     (!key.is_empty() && !key.contains(char::is_whitespace)).then_some(key)
 }
 
-/// `n` from `color0`..`color15` (or another prefix).
+/// Parses an ANSI color index `0..16` after `prefix`.
 fn ansi_index(key: &str, prefix: &str) -> Option<usize> {
     let n: usize = key.strip_prefix(prefix)?.parse().ok()?;
     (n < 16).then_some(n)
 }
 
-/// The scheme's name from its file name: `tokyo_night.conf` → "Tokyo Night". A name
-/// that already has capitals (Ghostty's `Catppuccin Mocha`) is kept.
+/// Derives a display name from `file_name` (e.g. `tokyo_night.conf` → `"Tokyo Night"`),
+/// preserving names that already contain capitals.
 fn display_name(file_name: &str) -> String {
     let path = Path::new(file_name);
     let stem = path
@@ -273,7 +273,8 @@ fn display_name(file_name: &str) -> String {
         .join(" ")
 }
 
-/// The colors found so far; [`Slots::finish`] fills gaps between normal and bright.
+/// Accumulates parsed palette slots and fills missing normal/bright pairs in
+/// [`Slots::finish`].
 #[derive(Default)]
 struct Slots {
     background: Option<Rgb>,
@@ -292,7 +293,7 @@ impl Slots {
             (Some(_), None) => return Err(ImportError::MissingForeground),
         };
         let mut ansi = self.ansi;
-        // Some schemes define only the normal or only the bright colors.
+        // Fill missing normal/bright slots when a scheme defines only one set.
         for n in 0..8 {
             ansi[n] = ansi[n].or(ansi[n + 8]);
             ansi[n + 8] = ansi[n + 8].or(ansi[n]);
@@ -312,12 +313,12 @@ impl Slots {
     }
 }
 
-/// The ANSI colors' names as color schemes write them, by number.
+/// ANSI color names in slot order (0–7).
 const ANSI_NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
-/// The ANSI colors' names as the user reads them, by number: their translation keys.
+/// Translation keys for ANSI color names in slot order (0–7).
 const ANSI_COLOR_KEYS: [&str; 8] = [
     "theme.color.black",
     "theme.color.red",
@@ -334,8 +335,8 @@ fn color(value: &str) -> Result<Rgb> {
     Rgb::parse(value).ok_or_else(|| ImportError::BadColor(value.to_owned()))
 }
 
-/// For optional colors (cursor, selection) that some formats also allow as keywords
-/// such as `CellForeground` or `none`: those are skipped, not an error.
+/// Parses optional colors (`cursor`, `selection`), ignoring non-color keywords such as
+/// `CellForeground` or `none`.
 fn optional_color(value: &str) -> Option<Rgb> {
     Rgb::parse(value.trim().trim_matches(['"', '\'']))
 }

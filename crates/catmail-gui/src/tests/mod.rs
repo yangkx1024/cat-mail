@@ -1,12 +1,9 @@
-//! The app's windows driven as a user would, headless (nsh-testing's `Headless` running
-//! the app's root: `shell/headless.rs`), against the fake IMAP and SMTP servers (and the
-//! fake token endpoint and Graph, signing in with a provider): reading, writing, signing
-//! in, the settings, the rules and the folders. A window's selectors are scoped to it
-//! ([`TestWindow::at`]) where another window could match them too.
+//! Headless end-to-end GUI tests driving the real app windows via `nsh-testing` (`shell/headless.rs`).
 //!
-//! Each test runs the whole app on a client of its own, one test at a time (the engine
-//! and the settings are the process's). The client syncs and sends in the background, as
-//! the app does: what the window changes reaches the servers on its own.
+//! - Runs against `catmail-testkit` fake IMAP, SMTP, OAuth, and Graph servers.
+//! - Tests run serially because the engine and settings are process-wide; each test uses its
+//!   own client and temp data directory.
+//! - Scopes selectors with [`TestWindow::at`] when multiple windows are open.
 
 mod backup;
 mod folders;
@@ -30,14 +27,14 @@ use nsh_testing::Headless;
 
 use crate::shell::headless::{Desktop, TestWindow, Turn, WAIT, poll_until};
 
-/// INBOX, oldest first: (subject, text), from Bob to the account.
+/// Seed INBOX messages (oldest first) as `(subject, body)` pairs from Bob.
 const INBOX: &[(&str, &str)] = &[
     ("Lunch on Friday", "Shall we try the new place?\r\n"),
     ("Quarterly report", "The numbers are in.\r\n"),
     ("Weekend plans", "Hiking, if the weather holds.\r\n"),
 ];
 
-/// The server's folders besides INBOX, with their special-use attributes.
+/// Additional server mailboxes beside INBOX with their IMAP special-use attributes.
 const FOLDERS: &[(&str, &str)] = &[
     ("Archive", "\\Archive"),
     ("Drafts", "\\Drafts"),
@@ -45,36 +42,33 @@ const FOLDERS: &[(&str, &str)] = &[
     ("Trash", "\\Trash"),
 ];
 
-/// The fake servers, a client and, unless [`TestMail::without_account`], an account on
-/// them that it has synced.
+/// Test harness owning fake IMAP/SMTP/OAuth servers, a [`MailClient`], and (except in [`TestMail::without_account`]) a synced account.
 pub struct TestMail {
     client: MailClient,
     account: Option<AccountId>,
     pub imap: FakeImap,
     pub smtp: FakeSmtp,
-    /// Signing in with [`TestMail::signing_in_with`]'s provider.
+    /// Fake OAuth/Graph servers when started via [`TestMail::signing_in_with`].
     pub provider: Option<OAuthFakes>,
     dir: tempfile::TempDir,
-    // The fake servers' only; the client runs its own runtime, as in the app.
+    // Runtime for fake servers only; `MailClient` manages its own runtime.
     servers: tokio::runtime::Runtime,
-    // Taken first and let go of last: a test waiting for its turn holds no servers or
-    // client yet.
+    // Acquired first and dropped last so queued tests do not hold servers or clients.
     turn: Turn,
 }
 
 impl TestMail {
-    /// alice@example.com (password "pw"), with [`INBOX`] and [`FOLDERS`], synced.
+    /// Starts the harness with `alice@example.com` (password `"pw"`), [`INBOX`], and [`FOLDERS`] synced.
     pub fn start() -> Self {
         Self::start_with_older(0)
     }
 
-    /// [`start`](Self::start), with `older` more messages in the INBOX ([`older_subject`]),
-    /// a day before the others: a list longer than the window.
+    /// Like [`start`](Self::start), adding `older` earlier INBOX messages ([`older_subject`]) to force a scrollable list.
     pub fn start_with_older(older: usize) -> Self {
         Self::start_with(older, &[])
     }
 
-    /// [`start`](Self::start), with these messages in the INBOX too, after the others.
+    /// Like [`start`](Self::start), appending `raw` RFC 822 messages to INBOX.
     pub fn start_with_messages(raw: &[&str]) -> Self {
         Self::start_with(0, raw)
     }
@@ -88,14 +82,12 @@ impl TestMail {
         mail
     }
 
-    /// The servers of [`start`](Self::start), and a client with no account yet.
+    /// Starts the fake servers and an unconfigured client with no accounts.
     pub fn without_account() -> Self {
         Self::without_account_with(0, &[], None)
     }
 
-    /// [`without_account`](Self::without_account), the servers taking alice@example.com
-    /// signed in with `provider`, and the client signing in to it against [`OAuthFakes`].
-    /// Other providers are the build's.
+    /// Like [`without_account`](Self::without_account), configuring fake OAuth and Graph endpoints for `provider`.
     pub fn signing_in_with(provider: OAuthProvider) -> Self {
         Self::without_account_with(0, &[], Some(provider))
     }
@@ -157,7 +149,7 @@ impl TestMail {
         }
     }
 
-    /// The subjects in the server's mailbox `name`, in UID order.
+    /// Returns message subjects currently in server mailbox `name`, in UID order.
     pub fn on_server(&self, name: &str) -> Vec<String> {
         let state = self.imap.state();
         let Some(mailbox) = state.mailboxes.iter().find(|m| m.name == name) else {
@@ -170,7 +162,7 @@ impl TestMail {
             .collect()
     }
 
-    /// The INBOX's message with subject `subject`, as the client has it.
+    /// Looks up `(AccountId, MessageId)` in INBOX by `subject` from the local client.
     pub fn inbox_message(&self, subject: &str) -> (AccountId, MessageId) {
         let account = self.account.expect("an account");
         let messages = pollster::block_on(
@@ -185,12 +177,12 @@ impl TestMail {
         (account, message.id)
     }
 
-    /// Whether the server has a mailbox `name`.
+    /// Returns `true` if the IMAP server currently contains mailbox `name`.
     pub fn has_folder(&self, name: &str) -> bool {
         self.imap.state().mailbox_names().iter().any(|n| n == name)
     }
 
-    /// The messages the SMTP server delivered, in order.
+    /// Returns raw message payloads received by the fake SMTP server in delivery order.
     pub fn delivered(&self) -> Vec<Vec<u8>> {
         self.smtp
             .state()
@@ -200,12 +192,12 @@ impl TestMail {
             .collect()
     }
 
-    /// The app on this client, and its main window once it lists the INBOX.
+    /// Launches the headless app and waits until the main window renders INBOX.
     pub fn open(&self) -> (Desktop, TestWindow) {
         self.open_with_locale(None)
     }
 
-    /// [`open`](Self::open), simulating the OS language `locale` when given.
+    /// Launches the headless app with an optional simulated OS `locale` and waits for INBOX.
     pub fn open_with_locale(&self, locale: Option<&str>) -> (Desktop, TestWindow) {
         let (mut desktop, main) = self.open_window_with_locale(locale);
         let last = INBOX.last().unwrap().0;
@@ -216,7 +208,7 @@ impl TestMail {
         (desktop, main)
     }
 
-    /// The app on this client, and its main window as it opens.
+    /// Launches the headless app and returns its main window immediately without waiting for INBOX.
     pub fn open_window(&self) -> (Desktop, TestWindow) {
         self.open_window_with_locale(None)
     }
@@ -227,7 +219,7 @@ impl TestMail {
         (desktop, main)
     }
 
-    /// The provider's page that `open` opens in the browser.
+    /// Runs `open` and returns the browser URL launched for OAuth sign-in.
     pub fn provider_page(&self, app: &mut Headless, open: impl FnOnce(&mut Headless)) -> String {
         let before = app.screen().opened_urls().len();
         open(app);
@@ -238,21 +230,20 @@ impl TestMail {
         app.screen().opened_urls()[before].clone()
     }
 
-    /// Signs in on the provider's page at `url`, the browser going back to the app.
+    /// Approves OAuth sign-in at `url` so the fake provider redirects back to the app.
     pub fn sign_in_in_the_browser(&self, url: &str) {
         let provider = self.provider.as_ref().expect("a provider");
         let approved = provider.endpoint.approve_in_the_browser(url);
         self.servers.block_on(approved);
     }
 
-    /// The accounts' addresses, as the client has them.
+    /// Returns the email addresses of all configured accounts.
     pub fn account_emails(&self) -> Vec<String> {
         let accounts = pollster::block_on(self.client.list_accounts()).unwrap();
         accounts.into_iter().map(|a| a.email).collect()
     }
 
-    /// The account's drafts, read by a client opened again on the data directory once
-    /// the app has quit.
+    /// Reopens the data directory in a fresh client after quit and returns saved drafts.
     pub fn drafts_after_quitting(&self) -> Vec<DraftSummary> {
         let client = open_client(self.dir.path(), |b| b);
         let account = self.account.expect("an account");
@@ -260,7 +251,7 @@ impl TestMail {
     }
 }
 
-/// A runtime for fake servers: the client runs its own, as in the app.
+/// Creates a single-worker Tokio runtime for fake test servers.
 pub fn servers_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -269,13 +260,12 @@ pub fn servers_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// The subject of the `n`th of [`TestMail::start_with_older`]'s messages.
+/// Returns the subject string for the `n`th seeded older message.
 pub fn older_subject(n: usize) -> String {
     format!("Older note {n}")
 }
 
-/// The main window and what a notification's press does; nothing outside the windows
-/// follows the engine.
+/// Builds headless `crate::shell::Parts` wiring the main window and notification clicks.
 fn parts() -> crate::shell::Parts {
     crate::shell::Parts {
         main_window: |w| nsh_core::prelude::IntoElement::into_element(crate::mailbox::window(w)),
@@ -286,9 +276,7 @@ fn parts() -> crate::shell::Parts {
     }
 }
 
-/// The app on the data directory `dir`, opening its engine as the app does its own, and
-/// its main window: for mail data that can't be opened. The turn comes first, to be let
-/// go of last.
+/// Starts the app directly on `dir` without pre-opening the client, for testing corrupted-store recovery.
 pub fn open_app_on(dir: &std::path::Path) -> (Turn, Desktop, TestWindow) {
     let turn = Turn::take();
     let builder =
@@ -298,8 +286,7 @@ pub fn open_app_on(dir: &std::path::Path) -> (Turn, Desktop, TestWindow) {
     (turn, desktop, main)
 }
 
-/// A client on `dir` that syncs and sends in the background on its own runtime, as the
-/// app's does, built by `build`.
+/// Opens a [`MailClient`] on `dir` with background sync and send enabled.
 fn open_client(
     dir: &std::path::Path,
     build: impl FnOnce(MailClientBuilder) -> MailClientBuilder,
@@ -315,20 +302,19 @@ pub fn parse(raw: &[u8]) -> Message<'_> {
     MessageParser::new().parse(raw).expect("a message")
 }
 
-/// Waits for `done` to hold, for what a step started outside the window (on the
-/// servers).
+/// Polls `done` until it returns `true` or times out after [`WAIT`].
 pub fn wait_until(what: &str, done: impl FnMut() -> bool) {
     assert!(poll_until(WAIT, done), "timed out: {what}");
 }
 
-/// Opens the message `subject` from the list, and waits for the reader to show it.
+/// Clicks `subject` in the list and waits for the reading pane to display it.
 pub fn open_message(app: &mut Headless, subject: &str) {
     app.press(subject).unwrap();
     app.wait_for_within(&format!("id:reader >> text:{subject}"), WAIT)
         .unwrap();
 }
 
-/// A new message's composer, opened from the main window.
+/// Opens a new composer window from the main window's Compose button.
 pub fn compose(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
     desktop.app.press(&main.at("Compose")).unwrap();
     let composer = desktop.window("New message");
@@ -339,7 +325,7 @@ pub fn compose(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
     composer
 }
 
-/// A reply to "Lunch on Friday", opened from the reader.
+/// Opens "Lunch on Friday" and launches a reply composer from the reader toolbar.
 pub fn reply(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
     open_message(&mut desktop.app, "Lunch on Friday");
     desktop.app.press(&main.at("label:Reply")).unwrap();
@@ -351,7 +337,7 @@ pub fn reply(desktop: &mut Desktop, main: &TestWindow) -> TestWindow {
     composer
 }
 
-/// `composer` closed, and its draft `subject` opened again from Drafts.
+/// Closes `composer`, selects Drafts, and reopens `subject` in a new composer window.
 pub fn reopen_draft(
     desktop: &mut Desktop,
     main: &TestWindow,
@@ -364,7 +350,7 @@ pub fn reopen_draft(
     app.press(&main.at("Drafts")).unwrap();
     app.wait_for_within(&main.at(subject), WAIT).unwrap();
     app.press(&main.at(subject)).unwrap();
-    // The draft's pane slides in as the selection changes, not at once.
+    // Wait for the draft detail pane slide-in animation to reveal Edit.
     app.wait_for_within(&main.at("label:Edit"), WAIT).unwrap();
     app.press(&main.at("Edit")).unwrap();
     let again = desktop.window(subject);

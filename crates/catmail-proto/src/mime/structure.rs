@@ -4,20 +4,22 @@ use mail_parser::{Message, MessageParser};
 
 use super::content::{Content, extract, sections};
 
-/// A message's MIME structure as IMAP BODYSTRUCTURE describes it. Strings are bytes as
-/// the server sent them; parameter values may still be RFC 2047 or RFC 2231 encoded.
+/// Message MIME tree derived from IMAP `BODYSTRUCTURE`.
+///
+/// Raw byte strings preserve server values; parameter values may still be RFC 2047 or RFC 2231
+/// encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MimeNode {
     Multipart {
         subtype: Vec<u8>,
         children: Vec<MimeNode>,
     },
-    /// A single part. An attached message (`message/rfc822`) is one leaf; its own parts
-    /// are not described.
+    /// Single leaf part. Embedded `message/rfc822` parts are single leaves; their inner parts are
+    /// not expanded.
     Leaf(Leaf),
 }
 
-/// MIME parameters (`charset`, `name`, …) as name/value pairs.
+/// MIME parameters (`charset`, `name`, etc.) as `(name, value)` byte pairs.
 pub type Params = Vec<(Vec<u8>, Vec<u8>)>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,9 +29,9 @@ pub struct Leaf {
     pub params: Params,
     pub content_id: Option<Vec<u8>>,
     pub encoding: Vec<u8>,
-    /// Encoded size in octets.
+    /// Transfer-encoded size in octets.
     pub size: u32,
-    /// Disposition type and its parameters.
+    /// `Content-Disposition` type and parameters.
     pub disposition: Option<(Vec<u8>, Params)>,
 }
 
@@ -39,13 +41,13 @@ impl Leaf {
             && self.subtype.eq_ignore_ascii_case(subtype.as_bytes())
     }
 
-    /// The Content-Type parameters, then the Content-Disposition ones.
+    /// Iterates over `Content-Type` parameters followed by `Content-Disposition` parameters.
     fn all_params(&self) -> impl Iterator<Item = &(Vec<u8>, Vec<u8>)> {
         let disposition = self.disposition.iter().flat_map(|(_, params)| params);
         self.params.iter().chain(disposition)
     }
 
-    /// Decoded size, roughly: base64 carries 57 bytes per 78-octet line.
+    /// Estimates decoded byte size (base64 carries ~57 bytes per 78-octet line).
     fn estimated_size(&self) -> u32 {
         if self.encoding.eq_ignore_ascii_case(b"base64") {
             (u64::from(self.size) * 57 / 78) as u32
@@ -56,9 +58,9 @@ impl Leaf {
 }
 
 impl MimeNode {
-    /// Whether any part is an attachment, judged from the structure alone (for message
-    /// lists, before the body is downloaded): an explicit `attachment` disposition, an
-    /// attached message, or a named part that isn't text and isn't marked inline.
+    /// Returns `true` if `BODYSTRUCTURE` indicates any attachment (for message lists before
+    /// downloading the body): an `attachment` disposition, an embedded `message/rfc822`, or a
+    /// named non-text part without an `inline` disposition.
     pub fn has_attachments(&self) -> bool {
         self.leaves().values().any(|leaf| {
             match leaf
@@ -80,9 +82,10 @@ impl MimeNode {
         })
     }
 
-    /// Sections of the parts that will be shown as the body, up to `max_size` octets
-    /// each. Decided on the stand-in message with nothing fetched, so what is fetched and
-    /// what [`content`](Self::content) shows follow the same rule.
+    /// Returns IMAP section numbers for body parts up to `max_size` octets each.
+    ///
+    /// Evaluates the skeleton message before fetching parts so selection matches
+    /// [`content`](Self::content).
     pub fn text_sections(&self, max_size: u32) -> Vec<String> {
         let raw = self.stand_in(&HashMap::new());
         let Some(message) = MessageParser::new().parse(&raw) else {
@@ -99,15 +102,14 @@ impl MimeNode {
         wanted
     }
 
-    /// The content of the message, from its structure and the parts in `fetched` (by
-    /// section, still transfer-encoded). Parts that weren't fetched have no data; body
-    /// text that wasn't fetched (too large) is listed with the attachments, so it can
-    /// still be fetched on its own. `headers` are the MIME headers of the
-    /// [`garbled_sections`](Self::garbled_sections), by section.
+    /// Extracts [`Content`] from `BODYSTRUCTURE` and transfer-encoded `fetched` parts by section.
     ///
-    /// Builds a stand-in message with the same structure, the fetched parts in place and
-    /// the others empty, and parses that the same way as a whole raw message, so both
-    /// ways of downloading choose the same body parts and decode them the same way.
+    /// Unfetched parts have `data: None`; oversized text parts omitted from `fetched` appear in
+    /// `parts` so callers can download them separately. `headers` maps
+    /// [`garbled_sections`](Self::garbled_sections) to their raw MIME headers.
+    ///
+    /// Builds a stand-in RFC 5322 message containing the fetched parts and empty placeholders for
+    /// unfetched ones, then runs the standard parser so both fetch paths use identical logic.
     pub fn content(
         &self,
         fetched: &HashMap<String, Vec<u8>>,
@@ -127,8 +129,7 @@ impl MimeNode {
         let mut content = extract(&message, &sections, &unfetched, headers);
         for part in &mut content.parts {
             let Some(leaf) = leaves.get(&part.section) else {
-                // The stand-in didn't parse like the structure; whatever this is, it
-                // wasn't downloaded.
+                // Stand-in structure did not align with the parser output; treat this part as unfetched.
                 part.data = None;
                 continue;
             };
@@ -143,10 +144,11 @@ impl MimeNode {
         content
     }
 
-    /// Sections of the parts with a parameter, in practice the file name, that lost bytes:
-    /// a server sends one in raw 8-bit bytes if the sender wrote it so, and the bytes that
-    /// aren't UTF-8 arrive as U+FFFD. With their MIME headers, [`content`](Self::content)
-    /// reads it again as a whole message would be.
+    /// Returns sections whose parameter values (typically filenames) contain U+FFFD from raw
+    /// 8-bit non-UTF-8 server strings.
+    ///
+    /// Fetching their `.MIME` headers lets [`content`](Self::content) decode them just like a
+    /// full message.
     pub fn garbled_sections(&self) -> Vec<String> {
         self.leaves_in_order()
             .into_iter()
@@ -173,9 +175,8 @@ impl MimeNode {
         raw
     }
 
-    /// The charsets of the text parts, in MIME order: hints for header fields in raw
-    /// 8-bit bytes (see [`parse_headers`](super::parse_headers)), which most likely share
-    /// the text's.
+    /// Returns `text/*` part charsets in MIME order as hints for raw 8-bit header decoding (see
+    /// [`parse_headers`](super::parse_headers)).
     pub(crate) fn text_charsets(&self) -> Vec<&str> {
         let charsets = self
             .leaves_in_order()
@@ -187,7 +188,7 @@ impl MimeNode {
         charsets.collect()
     }
 
-    /// Leaves by section; a lone leaf at the top is section `1`.
+    /// Maps section numbers to leaves; a top-level single part uses section `1`.
     fn leaves(&self) -> HashMap<String, &Leaf> {
         self.leaves_in_order().into_iter().collect()
     }
@@ -234,8 +235,8 @@ impl MimeNode {
                 out.extend_from_slice(format!("--{boundary_here}--\r\n").as_bytes());
             }
             MimeNode::Leaf(leaf) => {
-                // A leaf must stay a leaf: written as multipart (with a boundary the server
-                // chose) it would swallow the parts after it and shift their sections.
+                // Keep leaf parts non-multipart; emitting `multipart/*` with a server boundary
+                // could swallow following parts and shift section numbers.
                 let mut media_type = token(&leaf.media_type, b"application");
                 if media_type.eq_ignore_ascii_case(b"multipart") {
                     media_type = b"application".to_vec();
@@ -253,8 +254,7 @@ impl MimeNode {
                 write_params(out, &params);
                 out.extend_from_slice(b"\r\n");
                 let body = fetched.get(section);
-                // A part that wasn't fetched is an empty base64 body, which mail-parser
-                // never tries to read as an attached message.
+                // Emit unfetched parts as empty base64 so `mail-parser` never parses them as embedded messages.
                 out.extend_from_slice(b"Content-Transfer-Encoding: ");
                 match body {
                     Some(_) => out.extend_from_slice(&token(&leaf.encoding, b"7bit")),
@@ -281,9 +281,8 @@ impl MimeNode {
     }
 }
 
-/// The plain text and HTML parts that `message`, the stand-in for the structure with
-/// these `leaves`, shows as its body: mail-parser part id, section and leaf. May repeat
-/// a part. `sections` are those of `message`.
+/// Returns `(part_id, section, leaf)` for plain-text and HTML body parts in `message` (parts may
+/// repeat). `sections` maps part IDs in `message` to IMAP sections.
 fn body_text<'a>(
     message: &Message<'_>,
     sections: &HashMap<u32, String>,
@@ -302,8 +301,8 @@ fn body_text<'a>(
         .collect()
 }
 
-/// A boundary that occurs in none of the fetched parts: one `_` longer than the longest
-/// run of them that follows it in one, found reading each part once.
+/// Chooses a multipart boundary absent from all `fetched` bodies by appending one more `_` than
+/// the longest existing run after `BASE`.
 fn boundary(fetched: &HashMap<String, Vec<u8>>) -> String {
     const BASE: &str = "=_catmail_skeleton";
     let longest = fetched
@@ -324,8 +323,8 @@ fn boundary(fetched: &HashMap<String, Vec<u8>>) -> String {
     }
 }
 
-/// `; name="value"` for each parameter. RFC 2231 extended values (`name*=utf-8''…`)
-/// are written bare, as they must be.
+/// Appends MIME parameters as `; name="value"`, keeping RFC 2231 extended parameters
+/// (`name*=utf-8''…`) unquoted.
 fn write_params(out: &mut Vec<u8>, params: &[(Vec<u8>, Vec<u8>)]) {
     for (name, value) in params {
         let name = token(name, b"");
@@ -351,7 +350,7 @@ fn write_params(out: &mut Vec<u8>, params: &[(Vec<u8>, Vec<u8>)]) {
     }
 }
 
-/// `value` reduced to header token characters, or `default` if nothing is left.
+/// Strips non-token bytes from `value`, returning `default` if empty.
 fn token(value: &[u8], default: &[u8]) -> Vec<u8> {
     let token: Vec<u8> = value
         .iter()
@@ -365,7 +364,7 @@ fn token(value: &[u8], default: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Line breaks would end the header (or forge new ones).
+/// Replaces CR and LF with spaces so parameter values cannot break headers.
 fn single_line(value: &[u8]) -> Vec<u8> {
     value
         .iter()
@@ -373,8 +372,7 @@ fn single_line(value: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The section of the `index`-th (0-based) child of the multipart at `parent` (`""` for
-/// the top level).
+/// Formats the 1-based section string for the `index`-th child of `parent` (`""` at root).
 fn child_section(parent: &str, index: usize) -> String {
     let n = index + 1;
     if parent.is_empty() {
@@ -406,7 +404,8 @@ mod tests {
             .collect()
     }
 
-    /// multipart/mixed (alternative (plain, html), pdf, related-image, attached message)
+    /// Sample structure: `multipart/mixed` (`multipart/alternative` (plain, html), pdf, inline
+    /// image, embedded message, text attachment).
     fn tree() -> MimeNode {
         let mut plain = leaf("TEXT", "PLAIN", "BASE64", 12);
         plain.params = params(&[("CHARSET", b"gbk")]);
@@ -520,7 +519,7 @@ mod tests {
 
     #[test]
     fn text_too_large_to_fetch_is_offered_as_an_attachment() {
-        // Listed as not fetched and not inline.
+        // All listed parts should be unfetched and non-inline.
         fn parts(content: &Content) -> Vec<(&str, &str, Option<&str>, Option<u32>)> {
             assert!(content.parts.iter().all(|p| !p.inline && p.data.is_none()));
             content
@@ -533,7 +532,7 @@ mod tests {
                 .collect()
         }
 
-        // The HTML alternative is too large; the plain text is shown.
+        // HTML alternative exceeds limit; display plain text and list HTML as attachment.
         let alternative = MimeNode::Multipart {
             subtype: b"alternative".to_vec(),
             children: vec![
@@ -551,7 +550,7 @@ mod tests {
             [("2", "text/html", Some("quoted-printable"), Some(3_000_000))]
         );
 
-        // The only text is too large: nothing to show, but it is listed, in MIME order.
+        // Single text part exceeds limit; list it as an attachment in MIME order.
         let mut pdf = leaf("application", "pdf", "base64", 78);
         pdf.params = params(&[("name", b"a.pdf")]);
         let mixed = MimeNode::Multipart {
@@ -575,7 +574,7 @@ mod tests {
 
     #[test]
     fn matches_parsing_the_whole_message() {
-        // The same message, once whole and once rebuilt from its structure.
+        // Compare whole-message parsing against `BODYSTRUCTURE` + fetched-part reconstruction.
         let raw = b"Content-Type: multipart/mixed; boundary=m\r\n\r\n\
             --m\r\n\
             Content-Type: text/plain; charset=utf-8\r\n\r\n\
@@ -606,7 +605,7 @@ mod tests {
 
     #[test]
     fn names_that_lost_bytes_are_read_from_their_mime_headers() {
-        // As imap-proto reads the structure from a server sending 报告 in raw GBK bytes.
+        // Simulates `imap-proto` reading raw GBK bytes for "报告" as U+FFFD.
         let lost = "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}.pdf";
         let mut text = leaf("text", "plain", "7bit", 2);
         text.params = params(&[("charset", b"gbk")]);
@@ -641,7 +640,7 @@ mod tests {
             .iter()
             .map(|p| p.filename.as_deref())
             .collect();
-        // The server sent no header for the second.
+        // Second part had no `.MIME` header provided.
         assert_eq!(names, [Some("报告.pdf"), Some(lost)]);
     }
 
@@ -655,7 +654,7 @@ mod tests {
         assert_eq!(content.text.as_deref(), Some("body!"));
         assert_eq!(content.html, None);
 
-        // Garbage where a token belongs makes an unknown type, nothing more.
+        // Invalid token bytes are stripped rather than injecting headers.
         let garbage = MimeNode::Leaf(leaf("text\r\nX-Evil: 1", "plain", "7bit", 5));
         let content = garbage.content(&fetched, &HashMap::new());
         assert_eq!(content.text, None);
@@ -664,8 +663,7 @@ mod tests {
 
     #[test]
     fn a_leaf_claiming_to_be_multipart_stays_one_part() {
-        // A hostile structure: a leaf of type MULTIPART whose boundary is the
-        // stand-in's own.
+        // Hostile `multipart/*` leaf declaring the stand-in's own boundary.
         let mut fake = leaf("MULTIPART", "MIXED", "7BIT", 10);
         fake.params = params(&[("BOUNDARY", b"=_catmail_skeleton-1")]);
         let mut pdf = leaf("application", "pdf", "base64", 100);

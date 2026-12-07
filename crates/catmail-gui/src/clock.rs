@@ -1,5 +1,5 @@
-//! The user's clock, as the system's locale settings have it, and the calendar it puts
-//! the list's days on.
+//! System clock and calendar tracking for formatting message dates in the user's locale
+//! and time zone.
 
 use std::time::Duration;
 
@@ -7,20 +7,20 @@ use crate::shell::Window;
 use catmail_frontend::format::{self, Calendar, Clock, Hours};
 use nsh_core::prelude::*;
 
-/// The time zone and 12- or 24-hour time. Reading it subscribes, so the times shown follow
-/// the settings when the user changes them, or travels.
+/// Returns the user's time zone and 12/24-hour clock setting. Subscribes to system
+/// locale changes so displayed times update when settings or time zones change.
 pub fn clock(w: Window) -> Clock {
     clocks(w).clock.get()
 }
 
-/// Today in the user's zone. Reading it subscribes, so the days follow the zone and the
-/// date.
+/// Returns today's date in the user's time zone. Subscribes to date rollovers and time zone
+/// changes.
 pub fn calendar(w: Window) -> Calendar {
     clocks(w).calendar.get()
 }
 
-/// The window's clock and calendar, made the first time they are read: one look at the
-/// locale settings and the tz database for every time shown.
+/// Per-window cached clock and calendar memos, initialized lazily to avoid repeated locale
+/// and tzdb lookups.
 #[derive(Clone, Copy)]
 struct Clocks {
     clock: Memo<Clock>,
@@ -30,15 +30,15 @@ struct Clocks {
 #[derive(Clone, Copy, Default)]
 struct Shared(Option<Clocks>);
 
-/// How long the calendar goes at most without a look: a timer doesn't count the time the
-/// computer sleeps, which can take it past midnight.
+/// Maximum interval between calendar checks. Timers pause during system sleep, which can
+/// skip past midnight without firing.
 const DAY_CHECK: Duration = Duration::from_secs(10 * 60);
 
 fn clocks(w: Window) -> Clocks {
     if let Some(clocks) = w.local::<Shared>().with_untracked(|s| s.0) {
         return clocks;
     }
-    // The window's, as its other state: not the reader's that reads them first.
+    // Bind memos to the window scope rather than the first caller's reactive scope.
     let clocks = w.run(|| {
         let clock = computed(|| {
             let settings = locale_settings();

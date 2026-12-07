@@ -1,18 +1,21 @@
-//! The outbox: queueing drafts, sending them over SMTP, saving them to Sent.
+//! Outbox processing: queueing drafts, sending over SMTP, and saving copies to Sent.
 //!
-//! Queueing builds the whole message once and stores it as a blob; every attempt sends
-//! exactly those bytes. An entry is worked on under the account's send permit, one
-//! step at a time, each step committed before the next starts:
+//! Queueing builds the complete MIME message once and stores it as a blob so every retry
+//! sends the exact same bytes. Each entry advances under the account's send permit,
+//! committing each state transition before starting the next step:
 //!
-//! - `queued` → `sending` (counted as an attempt) → MAIL / RCPT / DATA and the message
-//!   body. A failure here can't have delivered anything: back to `queued` with backoff,
-//!   or `failed` if the server refused for good or this was the [`MAX_ATTEMPTS`]th.
-//! - `unknown` is committed *before* the final dot. The server's 250 makes it
-//!   `accepted`; a refusal makes it `queued` or `failed`; anything else (lost
-//!   connection, timeout, crash) leaves it `unknown`, and only the user resends it.
-//! - `accepted` → APPEND to the Sent folder (at once, then retried with backoff),
-//!   checking first whether an earlier APPEND arrived after all → done: the entry and
-//!   its draft go. `unsaved` after [`MAX_ATTEMPTS`] failures, for the user. Gmail saves what its own SMTP server sends to Sent itself: no APPEND.
+//! - `queued` → `sending` (counts as one attempt) → `MAIL` / `RCPT` / `DATA` and body.
+//!   Failures here cannot have delivered the message: transient errors return the entry
+//!   to `queued` with backoff, while permanent refusals or the [`MAX_ATTEMPTS`]th failure
+//!   mark it `failed`.
+//! - `unknown` is durably committed *before* sending the final `.` of `DATA`. A `250`
+//!   reply transitions the entry to `accepted`; an explicit SMTP refusal returns it to
+//!   `queued` or `failed`; a lost connection, timeout, or crash leaves it `unknown` so
+//!   only the user can decide whether to resend.
+//! - `accepted` → `APPEND` to Sent (immediately, then retried with backoff up to
+//!   [`MAX_ATTEMPTS`] failures before marking `unsaved`). Before appending on a retry,
+//!   the engine checks whether an earlier attempt already landed in Sent. Gmail's SMTP
+//!   server saves sent mail automatically, so `APPEND` is skipped there.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -35,34 +38,35 @@ use crate::engine::{Engine, Permit};
 use crate::task::{Closing, blocking, now};
 use crate::{Error, Result, body, drafts, drafts::addresses, engine::events, sync};
 
-/// First retry after this long, doubling up to [`MAX_BACKOFF`].
+/// Initial retry delay, doubled on consecutive failures up to [`MAX_BACKOFF`].
 const FIRST_BACKOFF: i64 = 30;
 const MAX_BACKOFF: i64 = 30 * 60;
-/// Attempts at a step (sending, saving to Sent) before the user is told it failed,
-/// instead of retrying for as long as the failure lasts: one that fails three times in
-/// a row is seldom about to work, and the user can try again once it might.
+/// Maximum automatic attempts per step (sending or saving to Sent) before requiring
+/// user intervention, since three consecutive failures rarely self-recover immediately.
 const MAX_ATTEMPTS: u32 = 3;
-/// After the computer woke, the first retry of a server that can't be reached is this
-/// much later (see [`Failures::retry_in`](crate::engine::status::Failures::retry_in)).
+/// Delay before the first retry of an unreachable server after system wake (see
+/// [`Failures::retry_in`](crate::engine::status::Failures::retry_in)).
 const RETRY_AFTER_WAKE: i64 = 2;
 
-/// A draft as queueing it now would send it, for the user to confirm before someone
-/// other than its editor (an agent) sends it: see
-/// [`MailClient::preview_send`](crate::MailClient::preview_send).
+/// Snapshot of a draft as queueing would send it, returned by
+/// [`MailClient::preview_send`](crate::MailClient::preview_send) so the user can confirm
+/// before another caller (such as an AI agent) sends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendPreview {
     pub draft: Draft,
     pub from: Address,
-    /// What [`MailClient::send_previewed`](crate::MailClient::send_previewed) takes back.
+    /// Revision token passed back to
+    /// [`MailClient::send_previewed`](crate::MailClient::send_previewed).
     pub revision: DraftRevision,
 }
 
-/// A version of a draft: changing what it says, its attachments or the identity it is
-/// sent as makes a new one.
+/// Revision token for a draft; editing its content, attachments, or sending identity
+/// produces a new revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DraftRevision(i64);
 
-/// The draft as it would be sent, failing where queueing it not as its editor would.
+/// Returns a preview of `id` as it would be sent, failing if it is not sendable or is
+/// open in an editor.
 pub(crate) async fn preview(engine: &Arc<Engine>, id: DraftId) -> Result<SendPreview> {
     let (snapshot, sender) = sending(engine, id).await?;
     sendable(id, &snapshot, &sender)?;
@@ -74,7 +78,7 @@ pub(crate) async fn preview(engine: &Arc<Engine>, id: DraftId) -> Result<SendPre
     })
 }
 
-/// The draft with what building its message needs, and the address it is sent from.
+/// Loads the draft snapshot and its resolved sender address.
 async fn sending(engine: &Arc<Engine>, id: DraftId) -> Result<(DraftSnapshot, Address)> {
     engine
         .read(move |db| connection::draft_sender(db, id))
@@ -82,14 +86,15 @@ async fn sending(engine: &Arc<Engine>, id: DraftId) -> Result<(DraftSnapshot, Ad
         .ok_or(Error::DraftNotFound(id))
 }
 
-/// The draft's envelope recipients, if it can be queued.
+/// Validates that `snapshot` can be queued and returns its deduplicated envelope
+/// recipients.
 fn sendable(id: DraftId, snapshot: &DraftSnapshot, sender: &Address) -> Result<Vec<String>> {
     if let Some(outbox) = snapshot.draft.outbox {
         return Err(Error::Conflict(format!(
             "draft {id} is already in the outbox (entry {outbox})"
         )));
     }
-    // The sender's address goes into MAIL FROM and the Message-ID.
+    // Validate sender because it goes into `MAIL FROM` and the `Message-ID` domain.
     addresses::check_address(&sender.email)?;
     let content = &snapshot.draft.content;
     addresses::validate(content)?;
@@ -100,11 +105,12 @@ fn sendable(id: DraftId, snapshot: &DraftSnapshot, sender: &Address) -> Result<V
     Ok(recipients)
 }
 
-/// Freezes the draft into an outbox entry: the message is built and stored now, with
-/// its Message-ID and Date, and the draft is locked until the entry is done or
-/// cancelled. Refused while an editor other than `editor` (the draft it edits) has it
-/// open, and with `previewed`, unless the draft is still that revision: what was
-/// confirmed is what is sent. Both are checked in the transaction that queues it.
+/// Freezes `id` into an outbox entry with a built MIME message (`Message-ID` and `Date`),
+/// locking the draft until the entry finishes or is cancelled.
+///
+/// Rejects the request if another editor (besides `editor`) holds the draft open, or if
+/// `previewed` does not match the current draft revision. Both checks repeat inside the
+/// queueing transaction.
 pub(crate) async fn queue_draft(
     engine: &Arc<Engine>,
     id: DraftId,
@@ -120,7 +126,7 @@ pub(crate) async fn queue_draft(
     }
     let recipients = sendable(id, &snapshot, &sender)?;
     let editing = engine.editing();
-    // Before building the message as well: it reads every attachment.
+    // Check edit locks before reading attachments to build the message.
     drafts::not_open_elsewhere(&editing, id, editor)?;
 
     let message_id = drafts::new_message_id(&sender.email);
@@ -158,7 +164,7 @@ pub(crate) async fn queue_draft(
         })
         .await?
         .expect("just queued");
-    // Nothing more for background sync to hold back: the outbox has it now.
+    // Release any draft-sync debounce; the outbox now owns the draft.
     engine.draft_gone(account_id, id);
     engine.emit(Event::DraftsChanged {
         account: account_id,
@@ -170,11 +176,12 @@ pub(crate) async fn queue_draft(
     Ok(entry)
 }
 
-/// Works through the account's outbox: sends what is queued, saving each message to
-/// Sent as soon as it is accepted, then saves what an earlier pass couldn't. With
-/// `due_only`, only entries whose backoff has run out. Not reaching the SMTP server
-/// postpones the queued entries and is in the report, not returned: the caller still
-/// learns what became of them.
+/// Flushes `account`'s outbox: sends queued entries, saves each accepted message to Sent,
+/// and retries earlier pending saves.
+///
+/// When `due_only` is true, processes only entries whose backoff has elapsed. Unreachable
+/// SMTP servers postpone entries and record errors in the returned report rather than
+/// failing the call.
 pub(crate) async fn flush(
     engine: Arc<Engine>,
     account: AccountId,
@@ -187,14 +194,14 @@ pub(crate) async fn flush(
 async fn run(engine: &Arc<Engine>, account: AccountId, due_only: bool) -> Result<FlushReport> {
     let mut report = FlushReport::default();
     let outcome = pass(engine, account, due_only, &mut report).await;
-    // What changed before a failure too.
+    // Emit an event even on error if any entries changed earlier in the pass.
     if !report.entries.is_empty() || outcome.is_err() {
         engine.emit(Event::OutboxChanged { account });
     }
     outcome.map(|()| report)
 }
 
-/// [`run`], filling in `report` as it goes.
+/// Executes one flush pass and populates `report` as entries progress.
 async fn pass(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -205,8 +212,8 @@ async fn pass(
         let due = due_only.then(now);
         engine.read(move |db| db.outbox().pending(account, status, due))
     };
-    // Each login's messages on their own, all at once: a server that doesn't answer
-    // holds up only what goes through it.
+    // Send each SMTP login's entries concurrently so one unreachable server does not block
+    // the others.
     let routes = routes(engine, account, pending(OutboxStatus::Queued).await?).await?;
     let sent = join_all(routes.into_iter().map(|route| async move {
         let mut report = FlushReport::default();
@@ -223,7 +230,7 @@ async fn pass(
     report.entries.sort_by_key(|e| e.id);
     outcome?;
 
-    // Saves that failed in an earlier pass; this pass's were tried already.
+    // Retry Sent saves from earlier passes; entries accepted in this pass were already tried.
     for (id, _) in pending(OutboxStatus::Accepted).await? {
         if report.entries.iter().any(|e| e.id == id) {
             continue;
@@ -239,14 +246,14 @@ async fn pass(
     Ok(())
 }
 
-/// Queued entries that go out over one SMTP login, oldest first.
+/// Queued entries grouped under one SMTP login, ordered oldest first.
 struct Route {
-    /// Why there is none, for the identity that has no login.
+    /// SMTP login configuration, or the identity and error explaining why it is missing.
     login: std::result::Result<SmtpLogin, (SendAs, Error)>,
     entries: Vec<OutboxId>,
 }
 
-/// The queued entries, by the login they go out over.
+/// Groups queued entries by the SMTP login that sends them.
 async fn routes(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -276,7 +283,7 @@ async fn routes(
     Ok(routes)
 }
 
-/// Sends a route's entries over one connection, reused from message to message.
+/// Sends all entries in `route`, reusing one SMTP connection across messages.
 async fn send_route(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -298,8 +305,8 @@ async fn send_route(
     let mut smtp = Smtp::None;
     for id in route.entries {
         if let Smtp::None = smtp {
-            // Before the entry counts an attempt: failing to connect or log in is the
-            // sender's trouble, not this message's.
+            // Connect before incrementing attempts: connection or login errors belong to the
+            // sender configuration, not this message.
             let session = login.connect(engine).await;
             smtp = connected(engine, account, &identities, session, report)?;
         }
@@ -312,7 +319,7 @@ async fn send_route(
             Smtp::None => unreachable!("connected above"),
         };
         let Some(job) = engine.write(move |db| db.outbox().begin_send(id)).await? else {
-            continue; // Cancelled meanwhile.
+            continue; // Entry was cancelled concurrently.
         };
         let (entry, usable) = send_one(engine, session, job).await?;
         report.entries.extend(entry);
@@ -326,8 +333,8 @@ async fn send_route(
     Ok(())
 }
 
-/// Records for each of `identities` how connecting for them ended, and returns the
-/// connection they now have.
+/// Records the connection outcome for each of `identities` and returns the resulting
+/// [`Smtp`] state.
 fn connected(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -335,8 +342,7 @@ fn connected(
     connected: Result<smtp::Session>,
     report: &mut FlushReport,
 ) -> Result<Smtp> {
-    // A login shared since its last failure waits as long as the most failed of its
-    // identities.
+    // Shared logins inherit the longest backoff among their identities.
     let secs = |s: i64| Duration::from_secs(s as u64);
     let retry_in = identities
         .iter()
@@ -368,10 +374,11 @@ fn connected(
     }
 }
 
-/// The account's send permit, with nothing in the middle of being sent. An entry that
-/// is still `sending` once the permit is ours belongs to an attempt that ended without
-/// recording how (a failed write, a cancelled flush). It never got to the end of its
-/// message, which would have made it `unknown`, so it goes back to the queue.
+/// Acquires `account`'s send permit and recovers any interrupted `sending` entries.
+///
+/// Any entry still marked `sending` once the permit is held crashed or was cancelled
+/// before reaching the final dot (which would have transitioned it to `unknown`), so it
+/// safely returns to `queued`.
 async fn idle_outbox(engine: &Arc<Engine>, account: AccountId) -> Result<Permit> {
     let permit = engine.send_permit(account).await;
     let requeued = engine
@@ -384,23 +391,23 @@ async fn idle_outbox(engine: &Arc<Engine>, account: AccountId) -> Result<Permit>
     Ok(permit)
 }
 
-/// The SMTP connection of a route in one pass over the outbox.
+/// SMTP connection state for a route during a single flush pass.
 enum Smtp {
-    /// Not connected (yet, or again after a failure made the connection unusable).
+    /// Not yet connected, or reset after a fatal connection error.
     None,
     Up(smtp::Session),
-    /// Connecting failed, which ends the route's part of the pass.
+    /// Connection failed; remaining entries on this route are postponed.
     Down(Down),
 }
 
-/// Why connecting failed, and when to try again.
+/// Recorded connection failure and next retry timestamp.
 struct Down {
     error: String,
     next: i64,
 }
 
 impl Down {
-    /// Everything the route sends waits as long as the sender's backoff says.
+    /// Postpones `id` using the shared failure backoff and appends it to `report`.
     async fn postpone(
         &self,
         engine: &Arc<Engine>,
@@ -414,19 +421,19 @@ impl Down {
     }
 }
 
-/// How an attempt at sending ended.
+/// Result of a single SMTP send attempt.
 enum Outcome {
-    /// With the message, for saving it to Sent.
+    /// Server accepted the message; carries the raw bytes so Sent save can reuse them.
     Accepted(Vec<u8>),
-    /// Nothing can have been delivered: try again later, or give up for good.
+    /// Failure occurred before delivery was possible; entry may be retried or failed.
     NotSent(Error),
-    /// Lost after the end of the message was sent.
+    /// Failure occurred after sending the final dot; delivery outcome is unknown.
     Unknown(Error),
-    /// The entry went away (its account is being removed); nothing to record.
+    /// Outbox entry disappeared (account removed); nothing left to record.
     Gone,
 }
 
-/// Applies a transition and returns the entry as it is now stored, `None` if it is gone.
+/// Runs `transition` and returns the updated entry, or `None` if the entry was removed.
 async fn record(
     engine: &Arc<Engine>,
     id: OutboxId,
@@ -440,9 +447,8 @@ async fn record(
         .await
 }
 
-/// The entry as the attempt left it; one the server accepted is saved to Sent right
-/// away, with the message still at hand. Also returns whether `session` can be used
-/// again.
+/// Executes one send attempt, immediately saving to Sent if accepted, and returns the
+/// resulting entry alongside whether `session` remains usable.
 async fn send_one(
     engine: &Arc<Engine>,
     session: &mut smtp::Session,
@@ -453,7 +459,8 @@ async fn send_one(
     let (outcome, usable) = attempt_send(engine, session, &job).await;
     let entry = match outcome {
         Outcome::Accepted(raw) => {
-            // Durable like every count of an attempt to save: see `attempt_save`.
+            // Durably record acceptance and increment the Sent-save attempt counter; see
+            // `attempt_save`.
             let (save, replied) = engine
                 .write_durable(move |db| {
                     let replied = db.mark_outbox_accepted(id, now)?.unwrap_or_default();
@@ -494,7 +501,8 @@ async fn send_one(
     Ok((entry?, usable))
 }
 
-/// One attempt on the pass's connection. Also returns whether it can be used again.
+/// Reads the queued blob and runs one SMTP transaction, returning the outcome and
+/// whether `session` remains usable.
 async fn attempt_send(
     engine: &Arc<Engine>,
     session: &mut smtp::Session,
@@ -506,7 +514,7 @@ async fn attempt_send(
     }
 }
 
-/// One SMTP transaction. Also returns whether the connection can be used again.
+/// Runs one SMTP transaction, returning the outcome and whether `session` remains usable.
 async fn transact(
     engine: &Arc<Engine>,
     session: &mut smtp::Session,
@@ -523,30 +531,30 @@ async fn transact(
         let usable = !e.is_fatal();
         return (Outcome::NotSent(e.into()), usable);
     }
-    // From here on the server may accept the message at any moment.
+    // Past this point the server may accept the message as soon as the final dot arrives.
     let id = job.entry.id;
-    // On disk before the end marker goes out: a commit lost to a power cut would leave
-    // the entry `sending`, which is sent again.
+    // Commit `unknown` durably before sending the final dot so a power loss cannot leave
+    // the entry in `sending` and cause a duplicate send.
     match engine
         .write_durable(move |db| db.outbox().mark_unknown(id, None))
         .await
     {
         Ok(true) => {}
-        // The server discards the message once the connection drops without the end
-        // marker.
+        // Dropping the connection before the final dot causes the server to discard the
+        // incomplete message.
         Ok(false) => return (Outcome::Gone, false),
         Err(e) => return (Outcome::NotSent(e), false),
     }
     match session.end_message().await {
         Ok(()) => (Outcome::Accepted(raw), true),
-        // A reply, even a refusal, is a verdict: the server has dropped the message.
+        // Any explicit SMTP reply (including rejection) is a definitive verdict.
         Err(e @ smtp::Error::Reply { .. }) => (Outcome::NotSent(e.into()), true),
         Err(e) => (Outcome::Unknown(e.into()), false),
     }
 }
 
-/// `raw` is the message if the caller has it at hand. Returns the entry as it ended
-/// up, `None` if it is gone.
+/// Attempts to save an accepted message to Sent (reusing `raw` if available) and returns
+/// the updated entry, or `None` if removed.
 async fn save_one(
     engine: &Arc<Engine>,
     job: OutboxJob,
@@ -560,7 +568,7 @@ async fn save_one(
                 return Ok(None);
             }
             tracing::info!(%id, "saved to Sent");
-            // The draft is gone, and its copy on the server goes next.
+            // Delete the server-side draft copy now that the local draft is gone.
             drafts::changed(engine, job.entry.account_id);
             Ok(Some(OutboxEntry {
                 status: OutboxStatus::Done,
@@ -585,9 +593,8 @@ async fn save_one(
     }
 }
 
-/// APPENDs the message to the account's Sent folder, unless an earlier attempt that
-/// went unanswered put it there already, or the server put it there itself. Without a
-/// Sent folder there is nothing to do.
+/// Appends the message to the account's Sent folder unless the server already saves sent
+/// mail or an earlier attempt succeeded. Does nothing if the account has no Sent folder.
 async fn attempt_save(
     engine: &Arc<Engine>,
     job: &OutboxJob,
@@ -607,8 +614,8 @@ async fn attempt_save(
     if server_saves_sent(&sender) {
         return Ok(());
     }
-    // Attempts are counted before they are made, so past the first one (or after a
-    // retry on a new connection within this one) an APPEND may have gone through.
+    // Check Sent first after the first attempt or after reconnecting within `with_session`,
+    // since an earlier `APPEND` may have succeeded before the error.
     let mut may_be_there = job.entry.attempts > 1;
     let (engine2, hash, message_id) = (
         engine.clone(),
@@ -616,8 +623,7 @@ async fn attempt_save(
         job.entry.message_id.clone(),
     );
     let saved = with_session(engine, account, async move |session| {
-        // As connecting recorded it: an account added without logging in to it may not
-        // have been connected to before.
+        // Refresh the Gmail flag from the live session for accounts added with `Verify::Skip`.
         if let Some((account, _)) = &mut sender {
             account.gmail_server = session.is_gmail();
         }
@@ -633,15 +639,15 @@ async fn attempt_save(
             return Ok(false);
         };
         if check_first {
-            // Searched as it is now: a copy under an earlier UIDVALIDITY is there all the
-            // same, so there is nothing to compare.
+            // Search by `Message-ID` regardless of `UIDVALIDITY`; a copy under a prior
+            // `UIDVALIDITY` is still present in Sent.
             session.examine(&sent).await?;
             if !session.uid_search_message_id(&message_id).await?.is_empty() {
                 tracing::debug!(%message_id, "already in Sent");
                 return Ok(true);
             }
         }
-        // Read only now that it is needed, and kept for a retry on a new connection.
+        // Load the raw message lazily and retain it across connection retries.
         let raw = match &mut raw {
             Some(raw) => raw,
             slot @ None => slot.insert(read_raw(&engine2, hash.clone()).await?),
@@ -656,7 +662,7 @@ async fn attempt_save(
     Ok(())
 }
 
-/// Whether the identity's server saves what it sends to the account's Sent itself (see
+/// Returns `true` if `identity`'s outgoing server saves sent mail automatically (see
 /// [`Identity::server_saves_sent`]).
 fn server_saves_sent(sender: &Option<(Account, Identity)>) -> bool {
     let Some((account, identity)) = sender else {
@@ -669,7 +675,7 @@ fn server_saves_sent(sender: &Option<(Account, Identity)>) -> bool {
     saves
 }
 
-/// The Sent folder by the server's say, for an account that hasn't been synced.
+/// Finds the server's Sent folder name for an unsynced account.
 pub(crate) async fn find_sent(session: &mut Session) -> Result<Option<String>> {
     let listed = session.list().await?;
     let roles = sync::roles(&listed, sync::mode_of(session, &listed));
@@ -680,7 +686,7 @@ pub(crate) async fn find_sent(session: &mut Session) -> Result<Option<String>> {
         .map(|(m, _)| m.raw_name))
 }
 
-/// The message as it was queued.
+/// Loads the queued message blob.
 async fn read_raw(engine: &Arc<Engine>, hash: BlobHash) -> Result<Vec<u8>> {
     body::read_blob(engine, hash).await?.ok_or_else(|| {
         Error::Conflict(
@@ -689,10 +695,8 @@ async fn read_raw(engine: &Arc<Engine>, hash: BlobHash) -> Result<Vec<u8>> {
     })
 }
 
-/// Trying again can't help: the server refused the message for good, or the message is
-/// wrong, or the stored message is missing (a conflict). Network trouble and 4xx replies
-/// are temporary, and so is trouble on this machine. (What the account's settings get
-/// wrong fails logging in, before any attempt.)
+/// Returns `true` for permanent failures (permanent server refusals, invalid input, or
+/// missing blobs) where retrying cannot succeed.
 fn is_permanent(e: &Error) -> bool {
     matches!(
         e.kind(),
@@ -700,19 +704,19 @@ fn is_permanent(e: &Error) -> bool {
     ) && !e.is_transient()
 }
 
-/// When to try a step again after its `attempts`-th attempt failed for now, or `None`
-/// once that was the last: the user is told instead.
+/// Returns the next retry timestamp after `attempts` failures, or `None` once
+/// [`MAX_ATTEMPTS`] is reached.
 fn next_attempt(now: i64, attempts: u32) -> Option<i64> {
     (attempts < MAX_ATTEMPTS).then(|| now + backoff(attempts))
 }
 
-/// Seconds to wait after the `attempts`-th failed attempt.
+/// Computes retry delay in seconds after `attempts` failures.
 fn backoff(attempts: u32) -> i64 {
     let secs = |s: i64| Duration::from_secs(s as u64);
     crate::task::backoff(secs(FIRST_BACKOFF), attempts, secs(MAX_BACKOFF)).as_secs() as i64
 }
 
-/// Every address once (ignoring case), in order.
+/// Deduplicates recipient addresses case-insensitively while preserving order.
 fn envelope_recipients<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     addresses
@@ -722,7 +726,7 @@ fn envelope_recipients<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> 
         .collect()
 }
 
-/// The user asks for another attempt now.
+/// Schedules an immediate retry for an entry as requested by the user.
 pub(crate) async fn retry(engine: &Arc<Engine>, id: OutboxId) -> Result<OutboxEntry> {
     let entry = user_decision(engine, id, move |db| {
         Ok(db.outbox().retry(id, now())?.map(|e| (e, Touched::new())))
@@ -732,17 +736,17 @@ pub(crate) async fn retry(engine: &Arc<Engine>, id: OutboxId) -> Result<OutboxEn
     Ok(entry)
 }
 
-/// The user confirmed that a message with an unknown outcome was delivered.
+/// Records the user's confirmation that an `unknown` outbox entry was delivered.
 pub(crate) async fn mark_sent(engine: &Arc<Engine>, id: OutboxId) -> Result<OutboxEntry> {
     let entry = user_decision(engine, id, move |db| db.mark_outbox_sent(id, now())).await?;
     engine.kick_outbox();
     Ok(entry)
 }
 
-/// Returns the entry as it was before it was removed.
+/// Cancels an outbox entry and returns its state prior to removal.
 pub(crate) async fn cancel(engine: &Arc<Engine>, id: OutboxId) -> Result<OutboxEntry> {
-    // Waiting its turn, it goes at once, not after whatever the pass sends before it:
-    // by then the pass would have sent it too.
+    // Withdraw queued entries immediately instead of waiting behind earlier sends in an
+    // active pass.
     let entry = match engine.write(move |db| db.withdraw_outbox(id)).await? {
         Some(entry) => {
             engine.emit(Event::OutboxChanged {
@@ -757,13 +761,13 @@ pub(crate) async fn cancel(engine: &Arc<Engine>, id: OutboxId) -> Result<OutboxE
             .await?
         }
     };
-    // Editable again, and maybe changed since its copy on the server was made.
+    // The draft is editable again and may differ from its server copy.
     drafts::changed(engine, entry.account_id);
     Ok(entry)
 }
 
-/// Applies what the user decided about an entry, once no attempt is working on it.
-/// `decide` also returns the messages it changed (marking a reply's original answered).
+/// Applies a user decision to an outbox entry once no send attempt is active, emitting
+/// outbox and message change events.
 async fn user_decision(
     engine: &Arc<Engine>,
     id: OutboxId,
@@ -783,9 +787,8 @@ async fn user_decision(
     Ok(entry)
 }
 
-/// Waits for work on the entry's outbox to pause. A user's decision applies to where an
-/// attempt left the entry: an `unknown` one may well be accepted the next moment, and
-/// changing it meanwhile would leave the attempt unable to record that.
+/// Waits for active outbox work on the entry's account to finish so an in-flight attempt
+/// (such as an `unknown` send finishing) is not overwritten mid-decision.
 async fn decision_permit(engine: &Arc<Engine>, id: OutboxId) -> Result<Permit> {
     let account = engine
         .read(move |db| db.outbox().get(id))
@@ -795,8 +798,8 @@ async fn decision_permit(engine: &Arc<Engine>, id: OutboxId) -> Result<Permit> {
     idle_outbox(engine, account).await
 }
 
-/// Sends whatever comes due, for as long as the engine exists. Holds the engine only
-/// while working, so it never keeps the data directory locked on its own.
+/// Runs the background outbox loop while the engine lives, holding only a weak engine
+/// reference while idle so it does not keep the data directory lock open.
 pub(crate) async fn worker(engine: Weak<Engine>, kick: Arc<Notify>, mut closing: Closing) {
     loop {
         let Some(strong) = engine.upgrade() else {
@@ -820,14 +823,14 @@ pub(crate) async fn worker(engine: Weak<Engine>, kick: Arc<Notify>, mut closing:
     }
 }
 
-/// Works on every account with something due, all at once: one unreachable server
-/// doesn't hold up the others. Returns when the next entry is due.
+/// Flushes all accounts with due entries concurrently so one unreachable server does not
+/// delay others, and returns the next due timestamp.
 async fn work_due(engine: &Arc<Engine>) -> Result<Option<i64>> {
-    // Every wait is a `backoff`, so none is longer than MAX_BACKOFF.
+    // Clamp retry timestamps if the system clock jumped backward; every backoff is at most
+    // `MAX_BACKOFF`.
     let (brought_forward, accounts) = engine
         .write(move |db| {
-            // Read holding the write connection: a wait committed before was set from
-            // this time or an earlier one, so only a clock set back puts it further ahead.
+            // Read while holding the write lock so concurrent scheduling uses `<= due`.
             let due = now();
             let outbox = db.outbox();
             Ok((
@@ -900,8 +903,8 @@ mod tests {
         for _ in 0..2 {
             entries.push(queue_one(&client, account).await.id);
         }
-        // The process dies sending both: the first before the end of the message, the
-        // second after.
+        // Simulate a crash while both sends are in flight: the first before the final dot,
+        // the second after.
         client
             .engine()
             .unwrap()
@@ -937,7 +940,7 @@ mod tests {
         let secrets = Arc::new(MemorySecrets::default());
         let (client, account) = client_with_account(dir.path(), secrets, "a@example.com").await;
         let entry = queue_one(&client, account).await;
-        // An attempt that couldn't record how it ended, e.g. a failed write.
+        // Simulate an attempt that failed to record its outcome (such as a DB write failure).
         client
             .engine()
             .unwrap()
@@ -950,7 +953,7 @@ mod tests {
         assert!(client.list_outbox(None).await.unwrap().is_empty());
     }
 
-    /// Like a Secret Service whose collection is locked: works once unlocked.
+    /// Simulates a locked Secret Service collection that succeeds once unlocked.
     #[derive(Default)]
     struct LockableSecrets {
         inner: MemorySecrets,
@@ -983,7 +986,7 @@ mod tests {
             .locked
             .store(true, std::sync::atomic::Ordering::SeqCst);
 
-        // Fails before any connection is made, so the fake host doesn't matter.
+        // Fails before connecting, so the placeholder SMTP host does not matter.
         let flushed = client.flush_outbox(account).await.unwrap();
         assert_eq!(flushed.entries.len(), 1);
         assert_eq!(
@@ -1015,7 +1018,7 @@ mod tests {
         let shown = client.preview_send(draft.id).await.unwrap();
         assert_eq!(shown.from.email, "a@example.com");
 
-        // Changed after it was shown: what was confirmed isn't what would go out.
+        // Refuse sending if the draft changed after previewing.
         let changes = catmail_types::DraftChanges {
             subject: Some("changed".into()),
             ..Default::default()
@@ -1024,7 +1027,7 @@ mod tests {
         let queued = client.send_previewed(draft.id, shown.revision).await;
         assert!(matches!(queued, Err(Error::Conflict(_))), "{queued:?}");
 
-        // Open in an editor, where the user may be changing it.
+        // Refuse previewing or sending while an editor holds the draft open.
         let shown = client.preview_send(draft.id).await.unwrap();
         let (_editor, mark, _) = client.edit_draft(draft.id).await.unwrap();
         let queued = client.send_previewed(draft.id, shown.revision).await;

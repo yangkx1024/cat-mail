@@ -1,4 +1,4 @@
-//! Remote images of a message's HTML, for a reader the user told to show them.
+//! On-demand remote image fetching for HTML message bodies when requested by the user.
 
 use std::sync::Arc;
 
@@ -12,31 +12,31 @@ use crate::engine::storage::Storage;
 use crate::task::blocking;
 use crate::{Error, Result};
 
-/// Images fetched at once, as a browser does per server: a newsletter refers to dozens.
+/// Maximum concurrent HTTP image fetches per stream, matching browser per-host limits.
 const CONCURRENT_FETCHES: usize = 6;
 
-/// The remote images [`MailClient::fetch_remote_images`](crate::MailClient::fetch_remote_images)
-/// fetches, each as it comes. Dropping it stops the fetches still going.
+/// Stream of remote images returned by
+/// [`MailClient::fetch_remote_images`](crate::MailClient::fetch_remote_images); dropping
+/// it cancels pending requests.
 pub struct RemoteImageStream {
     fetched: mpsc::Receiver<(String, Result<RemoteImage>)>,
 }
 
 impl RemoteImageStream {
-    /// The next image fetched, or why it couldn't be, in the order they finish; `None`
-    /// once every one has.
+    /// Returns the next completed image or fetch error, or `None` once all URLs finish.
     pub async fn next(&mut self) -> Option<(String, Result<RemoteImage>)> {
         self.fetched.recv().await
     }
 
-    /// The next one if it has already finished, without waiting: for taking in the images
-    /// that come together at once.
+    /// Returns an already-completed image without waiting, useful for draining cached hits
+    /// together.
     pub fn next_ready(&mut self) -> Option<(String, Result<RemoteImage>)> {
         self.fetched.try_recv().ok()
     }
 }
 
-/// Holds `storage` until done, and each write to the cache, which is in the data
-/// directory, until that is done.
+/// Spawns image fetches on `rt`, retaining `storage` until all requests and cache trimming
+/// complete.
 pub(crate) fn fetch(
     rt: &Runtime,
     fetcher: ImageFetcher,
@@ -46,7 +46,7 @@ pub(crate) fn fetch(
     let (sender, fetched) = mpsc::channel(CONCURRENT_FETCHES);
     rt.spawn(async move {
         let mut urls: Vec<String> = urls.into_iter().take(MAX_REMOTE_IMAGES).collect();
-        // Cached ones first: they come at once, and nothing is fetched for them.
+        // Yield cached images first without issuing network requests.
         let cached = {
             let (storage, urls) = (storage.clone(), urls.clone());
             blocking(move || Ok(storage.cached_images(&urls)))
@@ -75,7 +75,7 @@ pub(crate) fn fetch(
         }
         let mut stored = false;
         loop {
-            // Nobody waits any more: dropping the set aborts the fetches still going.
+            // Stop and abort remaining fetches once the receiver is dropped.
             let done = tokio::select! {
                 done = fetches.join_next() => done,
                 () = sender.closed() => break,
@@ -108,8 +108,7 @@ pub(crate) fn fetch(
     RemoteImageStream { fetched }
 }
 
-/// Caches `image` for `url`, and hands it back. Not being able to keep it is no reason not
-/// to show it.
+/// Stores `image` under `url` in the cache, logging and ignoring cache write errors.
 async fn keep(storage: Storage, url: String, image: RemoteImage) -> Result<RemoteImage> {
     blocking(move || {
         if let Err(e) = storage.cache_image(&url, &image) {

@@ -1,28 +1,18 @@
-//! The application around the views: nsh's `run_app` runs it ([`run`]), its root
-//! ([`app`]) declares the windows (the main window, the composers), runs on with none,
-//! quits, opens and shuts down the engine, and hosts the MCP server for AI agents, which
-//! runs while the engine does. Every window renders from that one nsh engine, on its
-//! thread; what a window keeps for itself is its [`Window`]'s.
+//! Application shell and window host built around nsh's `run_app` ([`run`]).
 //!
-//! The parts outside the windows that only the toolkit has run on its main thread, the
-//! platform's UI thread, whose loop runs `run_app` (wakes, updates): what they start runs
-//! there ([`spawn`]), and what they ask of the app goes to the engine's ([`show_at`]).
-//! The tray and the notifications are nsh's (on Linux, GLib's notifications), and run in
-//! the app's root ([`chose`], [`Parts::notification_pressed`]). What only the toolkit has and
-//! nsh hasn't is the toolkit's (`gtk.rs`, `appkit.rs`, `win32.rs`); in tests the main
-//! thread is a thread of the test's (`headless.rs`).
-//!
-//! The shell runs what the app's windows show without knowing it: the main window's view
-//! and the parts outside the windows come from `main.rs` ([`Parts`]); a composer window's
-//! view comes from the mailbox that opens it ([`opened`]).
-//!
-//! Beside it, what every window and view runs with: where the work a view starts runs
-//! ([`tasks`]), the settings' themes as nsh draws them ([`theme`]), and what a window has
-//! at its top ([`chrome`]).
+//! - Root lifecycle ([`app`]): owns window creation, background residency, quitting, engine
+//!   startup/shutdown, and the local MCP server host. Each window has its own [`Window`]
+//!   local state.
+//! - Platform UI thread ([`spawn`], [`show_at`]): runs toolkit-specific integrations (`gtk.rs`,
+//!   `appkit.rs`, `win32.rs`, or `headless.rs` in tests), tray, and notifications
+//!   ([`chose`], [`Parts::notification_pressed`]).
+//! - View decoupling: receives main-window and lifecycle hooks from `main.rs` ([`Parts`]);
+//!   receives composer views when opened ([`opened`]).
+//! - Shared utilities: background worker helpers ([`tasks`]), theme mapping ([`theme`]),
+//!   and window title-bar chrome ([`chrome`]).
 
 mod app;
-// In a test build the platform's toolkit is built all the same, for its own tests and so
-// that `--all-targets` checks it, but the app runs headless, for the tests to drive.
+// Compile every platform toolkit module so `--all-targets` checks them; tests run headless.
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod appkit;
@@ -79,42 +69,36 @@ use nsh_core::prelude::AnyElement;
 use crate::engine;
 use crate::nsh_platform::Appearance;
 
-/// What the app runs besides the shell: `main.rs`'s to say.
+/// Application hooks provided by `main.rs` outside the shell crate.
 #[derive(Clone, Copy)]
 pub struct Parts {
-    /// The main window's view.
+    /// Builds the main window's root view.
     pub main_window: fn(Window) -> AnyElement,
-    /// On the main thread, once the toolkit's application runs.
+    /// Runs once on the main thread after the toolkit event loop starts.
     pub started: fn(),
-    /// On the main thread, once the engine is open: what follows it outside the windows.
+    /// Runs once on the main thread after the engine finishes opening.
     pub engine_opened: fn(),
-    /// In the app's root, once the engine is open: what follows it there, until the app
-    /// quits (the tray, which is nsh's, and the notifications).
+    /// Runs once in the app root after the engine opens (tray and notifications).
     pub engine_opened_in_app: fn(),
-    /// The user pressed the notification called `id`, one the toolkit doesn't take (on
-    /// macOS the update's reminder): in the app's root, or on the main thread.
+    /// Handles a notification activation (`id`) not claimed by the platform toolkit (such
+    /// as macOS update reminders), invoked from the app root or main thread.
     pub notification_pressed: fn(&str),
 }
 
 pub use catmail_frontend::APP_ID;
 
-/// The app's name: the main window's title, the tray's tool tip's.
+/// Application display name used for the main window title and tray tooltip.
 pub const APP_NAME: &str = "catmail";
 
-//
-// Process-wide: the windows and the parts outside them read them, and the settings dialog
-// changes them.
-
-/// The settings in effect, and the views following them.
+/// Process-wide active settings watched by windows and background components.
 static SETTINGS: LazyLock<Watched<Settings>> = LazyLock::new(|| Watched::new(Settings::default()));
 
-/// Where the settings are written, and the themes folder next to them; `None` without a
-/// config directory, and they stay in memory.
+/// Backing settings file and adjacent themes folder; `None` runs with in-memory settings.
 static FILE: OnceLock<Option<Arc<SettingsFile>>> = OnceLock::new();
 
 static THEMES: LazyLock<Mutex<Themes>> = LazyLock::new(Mutex::default);
 
-/// `mutex`, locked; one a panic left behind is as good as any.
+/// Acquires `mutex`, recovering the inner value if a previous holder panicked.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -123,11 +107,11 @@ pub fn settings() -> Settings {
     SETTINGS.get()
 }
 
-/// Changes the settings, from any view: they are written out in the background and take
-/// effect in every window (the app follows them, [`follow_settings`]).
+/// Updates settings from any view, queues a background disk write, and notifies watchers
+/// (such as [`follow_settings`]).
 pub fn update_settings(change: impl FnOnce(&mut Settings)) {
     let file = FILE.get().cloned().flatten();
-    // Queued in order with the changes, so that the newest queued is the newest.
+    // Queue serialized snapshots in mutation order so the latest snapshot always wins.
     let queue = |settings: &Settings| {
         if let Some(file) = &file {
             file.queue(settings.clone());
@@ -137,28 +121,26 @@ pub fn update_settings(change: impl FnOnce(&mut Settings)) {
         return;
     }
     if let Some(file) = file {
-        // Writes take the newest settings queued, whichever thread finishes first.
+        // Each write flushes the latest queued snapshot regardless of thread scheduling.
         std::thread::spawn(move || file.write_pending());
     }
 }
 
-/// Stops writing the settings for the rest of this run: a backup's are about to be put in
-/// the config directory, for the app to take up when it starts again. Blocks while a
-/// write is under way.
+/// Halts further settings writes for this run before restoring a backup into the config
+/// directory. Blocks until any in-flight write completes.
 pub fn stop_saving_settings() {
     if let Some(file) = FILE.get().cloned().flatten() {
         file.stop_saving();
     }
 }
 
-/// The settings now, and each time they change, for a view to follow (its appearance,
-/// the dialog that shows them).
+/// Returns the current settings and a stream of subsequent updates.
 pub fn follow_settings() -> (Settings, mpsc::UnboundedReceiver<Settings>) {
     SETTINGS.follow()
 }
 
-/// The folder the settings are in, where the app keeps what is its own: what a part of
-/// the app must keep there is given this folder, as [`tokens`] and [`themes_dir`] are.
+/// Returns the app configuration directory used to store state such as [`tokens`] and
+/// [`themes_dir`].
 pub fn config_dir() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(dir) = lock(&TEST_CONFIG_DIR).clone() {
@@ -167,7 +149,7 @@ pub fn config_dir() -> Option<PathBuf> {
     FILE.get()?.as_ref().map(|file| file.dir().to_owned())
 }
 
-/// A test's config directory: its app has no settings file, and so none of its own.
+/// Overrides [`config_dir`] in tests because test runs have no settings file.
 #[cfg(test)]
 pub static TEST_CONFIG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -175,18 +157,18 @@ pub fn themes_dir() -> Option<PathBuf> {
     FILE.get()?.as_ref().map(|file| file.themes_dir())
 }
 
-/// The themes on offer, to read or to import into. A change to them takes effect in every
-/// window with [`themes_changed`].
+/// Calls `f` with mutable access to loaded themes; call [`themes_changed`] afterward to
+/// refresh windows.
 pub fn with_themes<R>(f: impl FnOnce(&mut Themes) -> R) -> R {
     f(&mut lock(&THEMES))
 }
 
-/// The themes changed: the settings' ones may be new.
+/// Reapplies themes across all open windows after the theme list changes.
 pub fn themes_changed() {
     in_app(app::restyle);
 }
 
-/// The settings' light and dark themes as a theme file of shadcn's, for nsh's tokens.
+/// Builds the shadcn-format theme CSS variables JSON for the configured light and dark themes.
 fn theme_file(settings: &Settings) -> Option<String> {
     let themes = lock(&THEMES);
     let light = themes.pick(&settings.light_theme, DEFAULT_LIGHT)?;
@@ -194,14 +176,14 @@ fn theme_file(settings: &Settings) -> Option<String> {
     Some(crate::shell::theme::css_vars(&light.config, &dark.config))
 }
 
-/// The settings in `file` and the themes next to it, or without one the defaults.
+/// Loads settings and themes from `file`, falling back to defaults when `file` is `None`.
 fn load_settings(file: Option<&SettingsFile>) {
     SETTINGS.set(file.map(SettingsFile::load).unwrap_or_default());
     *lock(&THEMES) = Themes::load(file.map(SettingsFile::themes_dir).as_deref());
 }
 
-/// The settings' appearance; `CATMAIL_GUI_APPEARANCE` (`dark`, `light`) overrides it, for
-/// screenshots that leave the settings alone.
+/// Resolves the active appearance from `settings`, honoring `CATMAIL_GUI_APPEARANCE`
+/// (`dark` or `light`) for automated screenshots.
 pub(super) fn appearance(settings: &Settings) -> Appearance {
     match std::env::var("CATMAIL_GUI_APPEARANCE").as_deref() {
         Ok("dark") => return Appearance::Dark,
@@ -215,24 +197,21 @@ pub(super) fn appearance(settings: &Settings) -> Appearance {
     }
 }
 
-//
-// It runs on a thread of its own (`catmail_frontend::settings::mcp::Host`), from the engine's
-// opening until the app quits, as the settings say.
-
-/// The server's host, once the engine is open.
+/// Dedicated MCP server host (`catmail_frontend::settings::mcp::Host`) running on its own
+/// thread from engine startup until application shutdown when enabled by settings.
 static MCP: Mutex<Option<mcp::Host>> = Mutex::new(None);
 
-/// Where the server is, as it last said, and the views following it.
+/// Latest status reported by the MCP server host, watched by views.
 static MCP_STATUS: Watched<mcp::Status> = Watched::new(mcp::Status::Off);
 
-/// The tokens agents present, in the config directory; `None` without one.
+/// Returns the MCP bearer-token store in the config directory, or `None` if unavailable.
 pub fn tokens() -> Option<mcp::Tokens> {
     FILE.get()?
         .as_ref()
         .map(|file| mcp::Tokens::new(file.dir()))
 }
 
-/// Where the server is now, and each time that changes, for a view to follow.
+/// Returns the current MCP status and a stream of status updates.
 pub fn follow_mcp() -> (mcp::Status, mpsc::UnboundedReceiver<mcp::Status>) {
     MCP_STATUS.follow()
 }
@@ -245,8 +224,8 @@ fn mcp_settings() -> McpSettings {
     SETTINGS.with(|s| s.mcp)
 }
 
-/// The engine is open: the server starts if the settings say so, and follows them, on
-/// the main thread's loop.
+/// Starts the MCP server host once the engine opens and keeps it synced with settings on
+/// the main thread's event loop.
 fn serve_agents(client: MailClient) {
     let Some(tokens) = tokens() else {
         mcp_said(mcp::Status::Failed(Text::key(
@@ -254,7 +233,7 @@ fn serve_agents(client: MailClient) {
         )));
         return;
     };
-    // Before reading them: a change while the host starts isn't missed.
+    // Subscribe before reading settings so changes during startup are not missed.
     let (_, mut changes) = follow_settings();
     match mcp::Host::start(client, tokens, mcp_said) {
         Ok(host) => {
@@ -270,8 +249,8 @@ fn serve_agents(client: MailClient) {
     }
     spawn(async move {
         while changes.next().await.is_some() {
-            // The settings in effect, not those of the change: two changes on two
-            // threads may arrive in either order. The host ignores what it has.
+            // Read current settings rather than the event payload so out-of-order updates
+            // converge to the latest state; the host ignores duplicate configs.
             if let Some(host) = &*lock(&MCP) {
                 host.want(&mcp_settings());
             }
@@ -279,7 +258,7 @@ fn serve_agents(client: MailClient) {
     });
 }
 
-/// The server stops, before the engine: the requests being answered end with an answer.
+/// Stops the MCP server before shutting down the engine so in-flight requests finish cleanly.
 fn stop_serving_agents() {
     let host = lock(&MCP).take();
     if let Some(host) = host {
@@ -287,26 +266,24 @@ fn stop_serving_agents() {
     }
 }
 
-/// What the tray and the notifications ask of the main window's mailbox, and where the
-/// last one was.
+/// Pending UI requests from the tray or notifications, plus the last viewed mailbox location.
 static ASKS: Mutex<Asks> = Mutex::new(Asks::new());
 
 fn ask(ask: Ask) {
     lock(&ASKS).ask(ask);
 }
 
-/// For the main window's mailbox, as it opens: what was asked of it while there was none,
-/// and what is asked from now on ([`Asks::follow`]).
+/// Drains requests queued while the main window was closed and streams new ones ([`Asks::follow`]).
 pub fn follow_asks() -> (Vec<Ask>, mpsc::UnboundedReceiver<Ask>) {
     lock(&ASKS).follow()
 }
 
-/// The main window's mailbox shows `place`: the next opens there.
+/// Records the main window's current `place` so the next open restores it.
 pub fn left_at(place: Option<Place>) {
     lock(&ASKS).left_at(place);
 }
 
-/// Shows the main window (opened if there is none), taken to `to`, from any thread.
+/// Opens or focuses the main window and optionally navigates to `to`. Callable from any thread.
 pub fn show_at(to: Option<Destination>) {
     if let Some(to) = to {
         ask(Ask::GoTo(to));
@@ -314,8 +291,8 @@ pub fn show_at(to: Option<Destination>) {
     in_app(|| app::show(None));
 }
 
-/// What the tray's menu or its icon chose, in the app's root. On Wayland the window takes
-/// the focus with the token the tray gave nsh.
+/// Dispatches a tray icon or tray menu command on the app root. On Wayland, window activation
+/// uses the token provided by the tray to nsh.
 pub fn chose(command: Command) {
     match command {
         Command::Open => app::show(None),
@@ -323,8 +300,7 @@ pub fn chose(command: Command) {
             ask(Ask::Compose);
             app::show(None);
         }
-        // The engine's background sync does it, window or not: progress and failures show
-        // as the accounts' status.
+        // Background sync reports progress and failures via account status, even without a window.
         Command::Sync => {
             if let Some(client) = engine::open() {
                 in_root(async move {
@@ -338,21 +314,20 @@ pub fn chose(command: Command) {
     }
 }
 
-/// Ctrl+Q, where the toolkit hears it itself (Win32), from the main thread.
+/// Triggers Ctrl+Q shutdown from the main thread when intercepted by the toolkit (Win32).
 #[cfg(windows)]
 fn quit_on_shortcut() {
     in_app(|| app::quit(QuitReason::Shortcut));
 }
 
-/// A signal (SIGHUP, SIGINT, SIGTERM; Ctrl+C in a console on Windows), from the main
-/// thread or the signal's: quits as Ctrl+Q does, a second at once.
+/// Handles a termination signal (`SIGHUP`, `SIGINT`, `SIGTERM`, or console Ctrl+C on Windows).
+/// A second signal forces immediate exit.
 fn signalled(signal: &'static str) {
     in_app(move || app::signalled(signal));
 }
 
-/// Ctrl+C and the like (`ctrlc`'s handler thread: SIGINT, SIGTERM and SIGHUP on macOS,
-/// Ctrl+C and Ctrl+Break in a console on Windows). On Linux GLib's loop hears the signals
-/// itself.
+/// Registers a `ctrlc` handler for `signals` on macOS and Windows. On Linux, GLib handles
+/// Unix signals directly on its loop.
 #[cfg(any(target_os = "macos", windows))]
 fn quit_on_ctrlc(signals: &'static str) {
     let handled = ctrlc::set_handler(move || signalled(signals));
@@ -361,14 +336,13 @@ fn quit_on_ctrlc(signals: &'static str) {
     }
 }
 
-/// What runs on the engine's thread, for the app: asked from any thread.
+/// Closure queued from any thread to execute on the nsh engine thread.
 type Job = Box<dyn FnOnce() + Send>;
 
-/// The app's jobs: asked for here, and run by its root from the moment it starts
-/// ([`app_jobs`]); those asked before then wait for it.
+/// Cross-thread job queue drained by the app root once started (`app_jobs`).
 struct Jobs {
     ask: mpsc::UnboundedSender<Job>,
-    /// Until the root takes them.
+    /// Receiver taken once by the app root when it starts.
     asked: Option<mpsc::UnboundedReceiver<Job>>,
 }
 
@@ -386,16 +360,15 @@ fn with_jobs<R>(f: impl FnOnce(&mut Jobs) -> R) -> R {
     f(jobs)
 }
 
-/// Runs `f` on the engine's thread, in the app, from any thread. Once the app has
-/// stopped, never.
+/// Queues `f` to run on the nsh engine thread from any thread; no-ops after the app stops.
 pub(crate) fn in_app(f: impl FnOnce() + Send + 'static) {
     with_jobs(|jobs| {
         let _ = jobs.ask.unbounded_send(Box::new(f));
     });
 }
 
-/// [`in_app`], for what `f` gives: `None` if it never ran (the app has stopped). For what
-/// only the app has, such as its text in the language shown (`i18n::text_now`).
+/// Runs `f` on the nsh engine thread and awaits its result, returning `None` if the app
+/// stopped first. Used for app-thread-only state such as localized text (`i18n::text_now`).
 #[cfg(target_os = "linux")]
 pub(crate) async fn from_app<R: Send + 'static>(
     f: impl FnOnce() -> R + Send + 'static,
@@ -403,7 +376,7 @@ pub(crate) async fn from_app<R: Send + 'static>(
     asked(in_app, f).await
 }
 
-/// Has `run` run `f` (on its thread), and waits for what it gives: `None` if it never ran.
+/// Dispatches `f` via `run` and awaits its result, returning `None` if the sender drops.
 async fn asked<R: Send + 'static>(
     run: impl FnOnce(Job),
     f: impl FnOnce() -> R + Send + 'static,
@@ -415,25 +388,22 @@ async fn asked<R: Send + 'static>(
     answer.await.ok()
 }
 
-/// The app's jobs, for its root to run: once.
+/// Takes the job receiver for the app root's worker task; returns `None` after the first call.
 fn app_jobs() -> Option<mpsc::UnboundedReceiver<Job>> {
     with_jobs(|jobs| jobs.asked.take())
 }
 
-/// Runs `f` on the main thread and waits for it: `None` if it never ran (the app has
-/// stopped).
+/// Runs `f` on the platform toolkit's main thread and awaits its result (`None` if stopped).
 ///
-/// Not nsh's `run_on_main_thread`, on purpose: that one is called only from nsh's engine
-/// thread (a view or the root) and runs after the turn's batches, and where the host has no
-/// main thread of its own it runs on the engine's thread, as nsh-testing's does. This is
-/// the toolkit's queue ([`toolkit::invoke`]): from any thread, and in tests on the test's
-/// main thread, where what `f` starts with [`spawn`] has to run.
+/// Uses [`toolkit::invoke`] rather than nsh's `run_on_main_thread` because `run_on_main_thread`
+/// only accepts calls from nsh's engine thread, runs after the turn's batches, and in
+/// `nsh-testing` runs on the engine thread itself instead of the test's main thread.
 async fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
     asked(toolkit::invoke, f).await
 }
 
-/// What a test's app starts with, as a launch with no settings file: what the previous
-/// test left in the process's state is gone.
+/// Resets process-wide shell state between tests so each test starts cleanly without a
+/// settings file.
 #[cfg(test)]
 fn reset() {
     load_settings(None);

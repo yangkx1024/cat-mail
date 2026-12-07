@@ -1,22 +1,23 @@
-//! What one token may use: tool calls a minute, and downloads from the mail servers a
-//! day. A busy agent shouldn't get the account locked: servers cap what an account
-//! downloads a day (Gmail, `OverLimit`), and the app shares that cap. Kept in memory, by
-//! token name: restarting the host starts every token afresh.
+//! Per-token rate and daily download limits.
+//!
+//! Prevents a busy agent from exhausting server quotas (such as Gmail's daily IMAP
+//! download cap) shared with the app. Tracked in memory by token name, so restarting
+//! the host resets all counters.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long a download budget lasts, from the first download it pays for.
+/// Duration of each token's download budget window, starting from its first download.
 const BUDGET_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// What each token may use. The same for every token.
+/// Per-token rate and download limits (applied uniformly to every token).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenLimits {
-    /// Tool calls a minute, which may come all at once.
+    /// Maximum tool calls per minute (burst capacity of the token bucket).
     pub calls_per_minute: u32,
-    /// Bytes downloaded from the mail servers for a token's calls (message bodies and
-    /// attachments not downloaded yet), over 24 hours from the first.
+    /// Maximum bytes downloaded from mail servers per 24-hour window (for uncached
+    /// message bodies and attachments).
     pub download_per_day: u64,
 }
 
@@ -24,13 +25,13 @@ impl Default for TokenLimits {
     fn default() -> Self {
         Self {
             calls_per_minute: 60,
-            // A tenth of what Gmail lets an account download over IMAP a day.
+            // One-tenth of Gmail's daily IMAP download limit per account.
             download_per_day: 250 * 1024 * 1024,
         }
     }
 }
 
-/// What a token was refused, and when it can have it.
+/// Reason a token request was rate-limited and when it can retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OverLimit {
     Calls { wait: Duration },
@@ -63,10 +64,10 @@ pub(crate) struct Limits {
 }
 
 struct Used {
-    /// Calls it may make at once now, refilled as time passes.
+    /// Remaining call tokens in the bucket, refilled continuously over time.
     calls: f64,
     calls_at: Instant,
-    /// Since `budget_from`, if that was under [`BUDGET_PERIOD`] ago.
+    /// Bytes downloaded since `budget_from`, if within [`BUDGET_PERIOD`].
     downloaded: u64,
     budget_from: Option<Instant>,
 }
@@ -90,7 +91,7 @@ impl Limits {
         f(used)
     }
 
-    /// Counts a call of `token`'s, unless it has made too many.
+    /// Consumes one call from `token`'s rate limit, or returns `OverLimit::Calls`.
     pub fn call(&self, token: &str, now: Instant) -> Result<(), OverLimit> {
         let most = f64::from(self.limits.calls_per_minute);
         let per_second = most / 60.0;
@@ -113,8 +114,7 @@ impl Limits {
         })
     }
 
-    /// Takes `bytes` out of `token`'s download budget, unless they don't fit in what is
-    /// left of it.
+    /// Charges `bytes` against `token`'s daily download budget, or returns `OverLimit::Downloads`.
     pub fn download(&self, token: &str, bytes: u64, now: Instant) -> Result<(), OverLimit> {
         let budget = self.limits.download_per_day;
         self.with(token, now, |used| {
@@ -137,7 +137,7 @@ impl Limits {
         })
     }
 
-    /// Gives back what [`download`](Self::download) took for a download that failed.
+    /// Refunds `bytes` previously charged by [`download`](Self::download) after a failed download.
     pub fn refund(&self, token: &str, bytes: u64, now: Instant) {
         self.with(token, now, |used| {
             used.downloaded = used.downloaded.saturating_sub(bytes);
@@ -167,13 +167,13 @@ mod tests {
             panic!("a 61st call at once");
         };
         assert_eq!(wait, Duration::from_secs(1));
-        // Another token has its own.
+        // Separate tokens have independent limits.
         limits.call("b", start).unwrap();
 
         let later = start + Duration::from_millis(1500);
         limits.call("a", later).unwrap();
         assert!(limits.call("a", later).is_err());
-        // Never more than the limit at once, however long it waited.
+        // Bucket never exceeds `calls_per_minute`, regardless of elapsed time.
         let much_later = start + Duration::from_secs(3600);
         for _ in 0..60 {
             limits.call("a", much_later).unwrap();
@@ -196,7 +196,7 @@ mod tests {
         limits.download("b", 100, start + hour).unwrap();
         assert!(limits.download("a", 1, start + 23 * hour).is_err());
 
-        // A day after the first, a new budget.
+        // Budget window resets 24 hours after the first download.
         limits.download("a", 100, start + 24 * hour).unwrap();
         assert!(limits.download("a", 1, start + 25 * hour).is_err());
         limits.refund("a", 30, start + 25 * hour);

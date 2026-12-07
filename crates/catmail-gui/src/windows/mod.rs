@@ -1,7 +1,10 @@
-//! What the main window opens over it or shows in its place: a composer's window, the
-//! settings dialog, the rules that sort arriving mail with their dialog, and the login
-//! forms (the sign-in page while there is no account, and another address an account
-//! sends as); and backing up and restoring, which Settings and the sign-in page start.
+//! Secondary windows, dialogs, and full-window flows for the application:
+//!
+//! - [`backup`]: Back up and restore local mail data and settings.
+//! - [`composer`]: Compose, reply to, and forward messages in dedicated windows.
+//! - [`login`]: Sign in to accounts, reauthorize providers, and add sending addresses.
+//! - [`rules`]: Manage mail sorting rules, blocked senders, and rule review dialogs.
+//! - [`settings`]: Configure general, appearance, account, reading, rule, and agent preferences.
 
 pub(crate) mod backup;
 pub(crate) mod composer;

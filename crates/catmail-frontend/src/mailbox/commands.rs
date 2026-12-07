@@ -1,7 +1,7 @@
-//! The commands on messages, the same wherever they show (over the message open, by the
-//! list's heading for the messages checked, on a row while hovered): what they do to the
-//! messages, what they are called, which changes ask first, what to say when one fails
-//! and when the server refuses one.
+//! Message commands shared across the reader toolbar, list header, and row hover actions.
+//!
+//! Defines available commands, label computation, applicability, confirmation prompts, and
+//! failure messages for message operations.
 
 use std::collections::HashSet;
 
@@ -25,11 +25,12 @@ pub enum MessageCommand {
 }
 
 impl MessageCommand {
-    /// Those about where the messages are, in a toolbar's order.
+    /// Commands that move or delete messages, in toolbar order.
     pub const PLACE: [MessageCommand; 3] = [Self::Archive, Self::Delete, Self::Move];
     pub const MARKS: [MessageCommand; 2] = [Self::ToggleRead, Self::ToggleFlag];
 
-    /// Its name, for messages that all have `flags`: a toggle says what it does to them.
+    /// Returns the button label for this command given the messages' common `flags`.
+    /// Toggle commands show the action they will perform next.
     pub fn label(self, flags: Flags) -> Text {
         Text::key(match self {
             Self::Archive => "command.archive",
@@ -43,8 +44,8 @@ impl MessageCommand {
     }
 }
 
-/// The flags the messages all have: what a toggle takes off them all; one any of them
-/// lacks it sets on all.
+/// Returns the flags shared by every message in `messages`.
+/// Toggles clear a flag when all messages have it, and set it otherwise.
 pub fn common_flags<'a>(messages: impl IntoIterator<Item = &'a MessageSummary>) -> Flags {
     messages
         .into_iter()
@@ -53,8 +54,8 @@ pub fn common_flags<'a>(messages: impl IntoIterator<Item = &'a MessageSummary>) 
         .unwrap_or_default()
 }
 
-/// The account the messages are all of: "Move to" lists its folders. None if there are
-/// none, or they are of more than one.
+/// Returns the single account ID shared by all `messages`, or `None` if empty or mixed.
+/// Used to populate the "Move to" folder picker.
 pub fn one_account<'a>(
     messages: impl IntoIterator<Item = &'a MessageSummary>,
 ) -> Option<AccountId> {
@@ -63,14 +64,14 @@ pub fn one_account<'a>(
     messages.all(|m| m.account_id == account).then_some(account)
 }
 
-/// What the commands do to some messages, which their buttons show.
+/// Applicability of message commands to a selection, used to enable toolbar buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applies {
-    /// The flags they all have: the toggles take those off.
+    /// Flags present on every selected message; toggles clear these flags.
     flags: Flags,
-    /// Archive changes one of them at least.
+    /// True if archiving changes at least one selected message.
     archive: bool,
-    /// They are of one account, whose folders "Move to" lists.
+    /// True if all selected messages belong to one known account (enables "Move to").
     move_to: bool,
 }
 
@@ -91,12 +92,12 @@ impl Applies {
         }
     }
 
-    /// The flags the messages all have, which the toggles' names and icons follow.
+    /// Returns the flags common to all messages so toggles can pick labels and icons.
     pub fn flags(&self) -> Flags {
         self.flags
     }
 
-    /// Whether `command` does anything to the messages: its button is disabled if not.
+    /// Returns whether `command` applies to the selection (buttons disable when false).
     pub fn enables(&self, command: MessageCommand) -> bool {
         match command {
             MessageCommand::Archive => self.archive,
@@ -112,11 +113,11 @@ fn can_archive(accounts: &[AccountEntry], message: &MessageSummary) -> bool {
     AccountEntry::find(accounts, message.account_id).is_some_and(|e| e.folders.can_archive(message))
 }
 
-/// What a change asks of the engine.
+/// Engine operation requested by a [`Change`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Archive,
-    /// To `to`, from the folder they are looked at in ([`Source::shown_in`]).
+    /// Move to `to` from the viewed folder ([`Source::shown_in`]).
     Move {
         shown_in: Option<FolderId>,
         to: FolderId,
@@ -130,12 +131,11 @@ pub enum Op {
         add: Vec<FolderId>,
         remove: Vec<FolderId>,
     },
-    /// The message's senders blocked, and it moved to Junk.
+    /// Block the message's senders and move it to Junk.
     Block,
 }
 
-/// A change to some messages: which, what it asks of the engine, and what it does, for
-/// its failure.
+/// Pending engine operation on a batch of messages, paired with its failure message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub ids: Vec<MessageId>,
@@ -161,14 +161,15 @@ impl Change {
         Text::key(self.failure_key)
     }
 
-    /// Whether the messages may leave the list: all but a change of flags (off the label
-    /// listed, a label change takes one away).
+    /// Returns whether this operation can remove messages from the current list.
+    /// True for all operations except flag changes (removing a viewed Gmail label removes
+    /// the message from that label's list).
     pub fn may_remove(&self) -> bool {
         !matches!(self.op, Op::Flags { .. })
     }
 
-    /// Whether the messages are dealt with, and no longer checked, even if still listed
-    /// (on Gmail, one moved to a label from All Mail): archived, moved or deleted.
+    /// Returns whether completing this operation clears the selection checkboxes, even if
+    /// the message stays visible (for example, adding a label in Gmail All Mail).
     pub fn unchecks(&self) -> bool {
         matches!(
             self.op,
@@ -196,8 +197,7 @@ impl Change {
     }
 }
 
-/// What toggling `flag` on the messages does: it comes off if they all have it, or else
-/// goes on them all.
+/// Builds a flag toggle change: clears `flag` if all `messages` have it, or sets it on all.
 pub fn toggled(messages: &[MessageSummary], flag: Flags) -> Change {
     let (add, remove) = if common_flags(messages).contains(flag) {
         (Flags::empty(), flag)
@@ -209,7 +209,7 @@ pub fn toggled(messages: &[MessageSummary], flag: Flags) -> Change {
     Change::new(ids, op, "error.change_message", "error.change_messages")
 }
 
-/// Marking a message read, as opening it does.
+/// Builds a change that marks a single message as read when opened.
 pub fn mark_read(id: MessageId) -> Change {
     let op = Op::Flags {
         add: Flags::SEEN,
@@ -222,7 +222,7 @@ pub fn mark_read(id: MessageId) -> Change {
     }
 }
 
-/// Blocking the senders of a message, which moves it to its account's Junk folder.
+/// Builds a change that blocks a message's senders and moves it to Junk.
 pub fn block_sender(id: MessageId) -> Change {
     Change {
         ids: vec![id],
@@ -231,8 +231,8 @@ pub fn block_sender(id: MessageId) -> Change {
     }
 }
 
-/// Those of the messages Archive does anything to: their account has an Archive folder
-/// they aren't in, or on Gmail they are in INBOX and All Mail.
+/// Collects the subset of `messages` that Archive can change (messages outside Archive,
+/// or on Gmail, messages in INBOX).
 pub fn archivable(messages: &[MessageSummary], accounts: &[AccountEntry]) -> Change {
     let ids = messages
         .iter()
@@ -247,8 +247,7 @@ pub fn archivable(messages: &[MessageSummary], accounts: &[AccountEntry]) -> Cha
     )
 }
 
-/// The account the messages are all of, among `accounts`, and the folder they are looked
-/// at in, listed in `source`.
+/// Resolves the shared account for `messages` and its viewed folder in `source`.
 fn moving<'a>(
     messages: &[MessageSummary],
     accounts: &'a [AccountEntry],
@@ -258,8 +257,8 @@ fn moving<'a>(
     Some((entry, source.and_then(|s| s.shown_in(entry))))
 }
 
-/// Those of the messages, all of one account and listed in `source`, that moving to `to`
-/// changes; none if they are of more than one.
+/// Collects the subset of `messages` (from a single account) that moving to `to` changes.
+/// Returns an empty change if `messages` span multiple accounts.
 pub fn movable(
     messages: &[MessageSummary],
     accounts: &[AccountEntry],
@@ -281,10 +280,9 @@ pub fn movable(
     Change::new(ids, op, "error.move_message", "error.move_messages")
 }
 
-/// The folders "Move to" offers for the messages, all of one account and listed in
-/// `source`: those moving any of them to changes, by
-/// [`AccountFolders::paths`](crate::mailbox::folders::AccountFolders::paths). None if the messages
-/// are of more than one account, or one not among `accounts`.
+/// Returns destination folders for "Move to" in
+/// [`AccountFolders::paths`](crate::mailbox::folders::AccountFolders::paths) order.
+/// Returns `None` if `messages` span multiple accounts or belong to an unknown account.
 pub fn move_targets(
     messages: &[MessageSummary],
     accounts: &[AccountEntry],
@@ -292,8 +290,7 @@ pub fn move_targets(
 ) -> Option<Vec<(FolderId, Text)>> {
     let (entry, shown_in) = moving(messages, accounts, source)?;
     let folders = &entry.folders;
-    // Whether a move changes a message depends on its folder only: each once, not each
-    // message once ("Select all").
+    // Deduplicate source folders so "Select all" only checks each unique folder once.
     let from: HashSet<FolderId> = messages.iter().map(|m| m.folder_id).collect();
     let targets = folders
         .paths()
@@ -307,7 +304,7 @@ pub fn move_targets(
     Some(targets)
 }
 
-/// What picking `label` in "Labels" does to the message, as it has the label now.
+/// Builds a change that toggles `label` on `message`.
 pub fn label_change(message: &MessageSummary, label: FolderId) -> Change {
     let (add, remove) = if message.labels.contains(&label) {
         (Vec::new(), vec![label])
@@ -322,14 +319,14 @@ pub fn label_change(message: &MessageSummary, label: FolderId) -> Change {
     }
 }
 
-/// Which of a folder picker's entries, by name, show for what is typed.
+/// Returns a case-insensitive substring predicate for filtering folder picker rows.
 pub fn picker_filter(query: &str) -> impl Fn(&str) -> bool + use<> {
     let query = query.trim().to_lowercase();
     move |name| name.to_lowercase().contains(&query)
 }
 
-/// What a folder picker says when it lists nothing: "Labels" (`labels`) or "Move to",
-/// with `any` entries before filtering.
+/// Returns the empty-state message for a folder or label picker (`any` indicates whether
+/// items exist before filtering).
 pub fn picker_empty_text(labels: bool, any: bool) -> Text {
     Text::key(match (labels, any) {
         (true, false) => "picker.no_labels",
@@ -338,22 +335,19 @@ pub fn picker_empty_text(labels: bool, any: bool) -> Text {
     })
 }
 
-/// Deleting some messages: each to Trash, or for good from Trash or without one, as the
-/// engine will ([`DeleteOutcome`]), in one change.
+/// Planned deletion ([`DeleteOutcome`]) and an optional permanent-deletion confirmation.
 #[derive(Debug, PartialEq)]
 pub struct Deletion {
     pub change: Change,
-    /// Some go for good and can't be brought back: the user is asked first, once for them
-    /// all.
+    /// Prompt shown once when any selected message will be permanently deleted.
     pub confirm: Option<Confirm>,
 }
 
-/// How deleting the messages goes. Messages of an account not among `accounts` are left
-/// out.
+/// Plans a deletion for `messages`, skipping messages whose account is not in `accounts`.
 pub fn deletion(messages: &[MessageSummary], accounts: &[AccountEntry]) -> Deletion {
     let (mut ids, mut for_good) = (Vec::new(), Vec::new());
-    // For good without Trash only where the user is asked about it: if an account's
-    // Trash went away since its folders were listed here, the engine refuses.
+    // Only allow permanent deletion without Trash when the user confirms; if Trash vanished
+    // since the sidebar loaded, the engine rejects ToTrash safely.
     let mut mode = DeleteMode::ToTrash;
     for message in messages {
         let Some(entry) = AccountEntry::find(accounts, message.account_id) else {
@@ -393,7 +387,7 @@ pub fn deletion(messages: &[MessageSummary], accounts: &[AccountEntry]) -> Delet
     }
 }
 
-/// What to tell the user about a change the server didn't make.
+/// Formats an error message explaining why the server rejected a pending operation.
 pub fn refused_change(op: &PendingOp) -> Text {
     let subject = match &op.subject {
         Some(subject) => subject.into(),
@@ -426,7 +420,7 @@ mod tests {
     use crate::fixtures::{account, folder, gmail, gmail_folder, message, standard};
     use crate::mailbox::Source;
 
-    /// A standard account with Trash (`standard(1)`), one without (2), and Gmail (3).
+    /// Account 1 has Trash (`standard(1)`), account 2 has no Trash, and account 3 is Gmail.
     fn accounts() -> Vec<AccountEntry> {
         let gmail = gmail(
             3,
@@ -450,12 +444,12 @@ mod tests {
         let mut in_inbox = message(3, 3, 32);
         in_inbox.labels = vec![FolderId(31)];
         let messages = [
-            message(1, 1, 11), // Into Archive.
-            message(2, 1, 13), // In Archive already.
-            message(4, 2, 21), // No Archive.
-            in_inbox,          // Out of Gmail's INBOX.
-            message(5, 3, 32), // In All Mail only.
-            message(6, 9, 91), // An account not shown.
+            message(1, 1, 11), // Moves to Archive.
+            message(2, 1, 13), // Already in Archive.
+            message(4, 2, 21), // Account has no Archive folder.
+            in_inbox,          // Removes INBOX label on Gmail.
+            message(5, 3, 32), // Only in All Mail (nothing to archive).
+            message(6, 9, 91), // Account not in `accounts`.
         ];
         let change = archivable(&messages, &accounts);
         assert_eq!(ids(&change), [1, 3]);
@@ -479,7 +473,7 @@ mod tests {
         work.labels = vec![FolderId(34)];
         let messages = [work];
         let (inbox, work) = (FolderId(31), FolderId(34));
-        // Looked at in Work, moved to INBOX: Work comes off. In All Mail it only gets INBOX.
+        // Viewed in Work, moved to INBOX: removes Work; in All Mail it only adds INBOX.
         let listed = Source::Folder(work);
         let change = movable(&messages, &accounts, Some(&listed), inbox);
         assert_eq!(
@@ -498,11 +492,11 @@ mod tests {
         let targets = move_targets(&messages, &accounts, Some(&listed)).unwrap();
         assert!(targets.iter().any(|(id, _)| *id == inbox));
         assert!(!targets.iter().any(|(id, _)| *id == work), "it is there");
-        // Search results come from anywhere: nothing comes off.
+        // Search results span all folders, so no source label is removed.
         let search = Source::Search("lunch".into());
         let change = movable(&messages, &accounts, Some(&search), inbox);
         assert_eq!(change.op, Op::Move { shown_in: None, to });
-        // Of two accounts: nowhere to move to.
+        // Messages from multiple accounts have no common move targets.
         let two = [message(1, 1, 11), message(2, 2, 21)];
         assert_eq!(move_targets(&two, &accounts, None), None);
         assert!(movable(&two, &accounts, None, FolderId(12)).is_empty());
@@ -517,7 +511,7 @@ mod tests {
             (Source::Inboxes, one, Some(11)),
             (Source::Inboxes, gmail, Some(31)),
             (Source::Folder(FolderId(12)), one, Some(12)),
-            // Not a folder of the message's account.
+            // Folder belongs to a different account.
             (Source::Folder(FolderId(12)), gmail, None),
             (Source::Search("lunch".into()), one, None),
             (Source::Drafts(one.account.id), one, None),
@@ -581,7 +575,7 @@ mod tests {
         let toggle = toggled(&[read.clone(), unread.clone()], Flags::SEEN);
         assert_eq!(toggle.op, flags(Flags::SEEN, Flags::empty()));
         assert_eq!(toggle.failure(), Text::key("error.change_messages"));
-        // Marks don't take messages out of the list, or uncheck them.
+        // Flag changes never remove messages from the list or clear checkboxes.
         assert!(!toggle.may_remove() && !toggle.unchecks());
         let toggle = toggled(std::slice::from_ref(&read), Flags::SEEN);
         assert_eq!(toggle.op, flags(Flags::empty(), Flags::SEEN));
@@ -598,7 +592,7 @@ mod tests {
         let on = label_change(&read, FolderId(35));
         assert_eq!(on.op, labels(vec![FolderId(35)], vec![]));
         assert_eq!(on.failure(), Text::key("error.change_labels"));
-        // Off the label listed, the message leaves; it stays checked.
+        // Label changes may remove a message from a label view, but keep checkboxes selected.
         assert!(on.may_remove() && !on.unchecks());
     }
 

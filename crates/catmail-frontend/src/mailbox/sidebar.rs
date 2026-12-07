@@ -1,7 +1,4 @@
-//! The sidebar apart from how it looks: its groups (All Inboxes, then each account's
-//! places under its address, its labels in a section after them), which are folded, and
-//! what a read of the accounts changes: the draft counts kept, where the mailbox goes
-//! first, whether the list reads again.
+//! Sidebar model: folder groups, collapse state, account loading, and draft-count tracking.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -13,22 +10,22 @@ use crate::coalesce::Coalesce;
 use crate::i18n::Text;
 use crate::mailbox::folders::{self, AccountFolders, FolderIcon, FolderNode};
 
-/// Which accounts and folders are open.
+/// Tracks which accounts and folder subtrees are expanded or collapsed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folds {
-    /// Whether each account the user folded or unfolded is open; see
-    /// [`account_open`](Self::account_open) for the others.
+    /// Explicit user collapse/expand overrides per account; see
+    /// [`account_open`](Self::account_open) for defaults.
     accounts: HashMap<AccountId, bool>,
-    /// The folders the user folded, by item key: their subfolders don't show. Every one
-    /// is open until then.
+    /// Folder item keys collapsed by the user (all folders start expanded).
     folders: HashSet<String>,
-    /// Every account is open until the user folds it, rather than only the only one.
+    /// Expands all accounts by default instead of only a single account.
     pub unfold_all: bool,
 }
 
 impl Folds {
-    /// Whether the sidebar shows the account's places: as the user left it, else only for
-    /// the only account (or every account, with [`unfold_all`](Self::unfold_all)).
+    /// Returns whether `account`'s places are expanded in the sidebar.
+    /// Defaults to expanded when there is only one account or [`unfold_all`](Self::unfold_all)
+    /// is set.
     pub fn account_open(&self, accounts: &[AccountEntry], account: AccountId) -> bool {
         let unfolded = || accounts.len() == 1 || self.unfold_all;
         self.accounts
@@ -37,7 +34,7 @@ impl Folds {
             .unwrap_or_else(unfolded)
     }
 
-    /// Opens or folds the account: the user pressed its heading, or selected a place of it.
+    /// Sets `account`'s expanded state after the user toggles its heading or selects a place.
     pub fn set_account_open(&mut self, account: AccountId, open: bool) {
         self.accounts.insert(account, open);
     }
@@ -49,51 +46,50 @@ impl Folds {
     }
 }
 
-/// A group of the sidebar: All Inboxes alone, or an account's address over its places,
-/// its labels in a section after them.
+/// Sidebar section: either All Inboxes alone, or an account heading with its places
+/// and optional Gmail labels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub key: String,
     pub heading: Option<Heading>,
-    /// Its places; none while the account is folded.
+    /// Navigation items for this group (empty while collapsed).
     pub items: Rc<[Item]>,
-    /// The account's Gmail labels; none while it is folded.
+    /// Gmail user labels for this account (empty while collapsed).
     pub labels: Rc<[Item]>,
 }
 
-/// An account's address, which folds and unfolds its places.
+/// Account header row that toggles collapsing its places.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heading {
     pub account: AccountId,
     pub email: String,
-    /// The first account's: the section's title is over it.
+    /// True for the first account, which carries the section title above it.
     pub first: bool,
-    /// Something about the account to put right. It shows while the account is folded
-    /// too: it is about the account, not one of its places.
+    /// Account-level warning shown even while collapsed (for example, hidden All Mail).
     pub note: Option<Text>,
     pub open: bool,
 }
 
-/// An item of a sidebar menu: a place, or a level of folders that holds no messages.
-/// Its subtree is shared, so the groups are copied cheaply.
+/// Sidebar row representing a [`Place`] or a non-selectable folder hierarchy level.
+/// Child slices are reference-counted so groups clone cheaply.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub key: String,
     pub label: Text,
     pub icon: FolderIcon,
-    /// What it selects; none for a level that holds no messages.
+    /// Destination selected on click, or `None` for non-selectable hierarchy nodes.
     pub place: Option<Place>,
-    /// The account its context menu is about (All Inboxes: none).
+    /// Owning account for context menus (`None` for All Inboxes).
     pub account: Option<AccountId>,
-    /// The folder its context menu is about.
+    /// Target folder for context menus.
     pub folder: Option<FolderId>,
-    /// Unread messages, drafts, or what waits in the outbox; nothing for zero.
+    /// Unread, draft, or outbox count (0 hides the badge).
     pub count: usize,
-    /// The outbox has something the user has to look at.
+    /// True when the outbox contains entries requiring user attention.
     pub attention: bool,
-    /// Whether its subfolders show; none for a folder without subfolders.
+    /// Expansion state of child folders, or `None` when there are no subfolders.
     pub open: Option<bool>,
-    /// Its subfolders, folded or not: the view keeps them while it folds them away.
+    /// Subfolders kept on the item so views can collapse or expand without rebuilding.
     pub children: Rc<[Item]>,
 }
 
@@ -127,14 +123,14 @@ impl Item {
         }
     }
 
-    /// A place that isn't a folder of the tree, named and drawn as [`Place`] has it.
+    /// Builds an item for a non-folder [`Place`] using its label and icon.
     fn of(place: Place, accounts: &[AccountEntry], count: usize) -> Self {
         let label = place.label(accounts).unwrap_or_default();
         Self::place(place, label, place.icon(accounts), count)
     }
 }
 
-/// The sidebar's groups, top to bottom.
+/// Builds sidebar groups in top-to-bottom order.
 pub fn sidebar_groups(accounts: &[AccountEntry], folds: &Folds) -> Vec<Group> {
     let mut groups = Vec::new();
     if Place::Inboxes.is_in(accounts) {
@@ -169,8 +165,8 @@ pub fn sidebar_groups(accounts: &[AccountEntry], folds: &Folds) -> Vec<Group> {
     groups
 }
 
-/// An account's places, and its labels for a section of their own: folders with a role
-/// first, the drafts and outbox after the inbox, then the rest of the folders.
+/// Builds an account's place items and Gmail label items.
+/// Order: Inbox, Drafts, Outbox (if non-empty), remaining role folders, then other folders.
 fn places(
     accounts: &[AccountEntry],
     entry: &AccountEntry,
@@ -181,7 +177,7 @@ fn places(
     let item = |node| folder_item(account, &entry.folders, node, &path, folds);
     let mut items = Vec::new();
     let mut roles = entry.folders.roles.iter();
-    // The inbox, if the account has one (it always has), leads.
+    // Place INBOX first whenever present.
     if let Some(inbox) = entry
         .folders
         .roles
@@ -207,8 +203,8 @@ fn places(
     (items.into(), labels)
 }
 
-/// The node and the folders in it. `path` names the levels above, for the key of a
-/// level the server didn't list.
+/// Builds a sidebar item for `node` and its descendants.
+/// `path` tracks ancestor labels to generate unique keys for unlisted hierarchy levels.
 fn folder_item(
     account: AccountId,
     folders: &AccountFolders,
@@ -239,15 +235,13 @@ fn folder_item(
     item
 }
 
-/// The reads of the accounts (`MailClient::overview`) and what waits for the first: one
-/// read at a time, which draft count is the latest, and where the mailbox was asked to
-/// go before it had the folders.
+/// Coordinates account overview reloads (`MailClient::overview`), draft count ordering,
+/// and navigation requests received before the first overview finishes loading.
 #[derive(Debug)]
 pub struct SidebarModel {
     reading: Coalesce,
     draft_counts: DraftCounts,
-    /// Asked of the mailbox from outside it (the tray, a notification) before the first
-    /// read: taken by it. `None` once read.
+    /// Pending navigation or compose requests received before the initial read; consumed on load.
     waiting: Option<Waiting>,
 }
 
@@ -267,98 +261,91 @@ struct Waiting {
     compose: bool,
 }
 
-/// Which draft count to show. Every `DraftsChanged` counts its account's drafts again,
-/// and a read of the sidebar counts them too: only a count started after the account's
-/// latest `DraftsChanged` is shown, so an older one landing late can't put back what
-/// the drafts were.
+/// Sequences draft count updates against sidebar overview loads so stale counts arriving
+/// late never overwrite newer draft counts.
 #[derive(Debug, Default, Clone)]
 struct DraftCounts {
-    /// `DraftsChanged` events seen, by account, plus one for each time events were missed.
+    /// Generation counter per account, incremented on `DraftsChanged` and missed events.
     changes: HashMap<AccountId, u64>,
 }
 
 impl DraftCounts {
-    /// `account`'s drafts changed: the change a count started now answers.
+    /// Records a draft change for `account` and returns its sequence number.
     fn changed(&mut self, account: AccountId) -> u64 {
         let change = self.changes.entry(account).or_default();
         *change += 1;
         *change
     }
 
-    /// Events were missed, a `DraftsChanged` among them maybe: the counts on their way
-    /// may be older than the read of the sidebar that follows. Call it before starting
-    /// that read, or the read is taken for an old one too. Only accounts with a count
-    /// started have one on its way.
+    /// Invalidates all in-flight per-account draft counts when events are missed.
+    /// Must be called before starting the recovery overview read so the new read is not
+    /// marked stale.
     fn missed(&mut self) {
         for change in self.changes.values_mut() {
             *change += 1;
         }
     }
 
-    /// Whether the count started for `change` is still the latest.
+    /// Returns whether an in-flight per-account count for `change` is still current.
     fn is_latest(&self, account: AccountId, change: u64) -> bool {
         self.changes.get(&account).copied().unwrap_or_default() == change
     }
 
-    /// Whether a read of the sidebar started when the counts were `then` has the latest
-    /// count of `account`'s drafts.
+    /// Returns whether an overview read started at `then` still has the latest draft
+    /// count for `account`.
     fn read_is_latest(&self, then: &Self, account: AccountId) -> bool {
         self.changes.get(&account) == then.changes.get(&account)
     }
 }
 
-/// A read of the accounts on its way, for [`SidebarModel::loaded`].
+/// Token representing an in-flight account overview read for [`SidebarModel::loaded`].
 #[derive(Debug)]
 pub struct Read(DraftCounts);
 
-/// What a read of the accounts changes, beyond the accounts shown.
+/// Result of applying an account overview load.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
     pub accounts: Vec<AccountEntry>,
     pub selection: Selection,
-    /// The message to open once the list has it: what a notification was about.
+    /// Message ID to open once loaded (when navigating from a notification).
     pub reveal: Option<MessageId>,
-    /// A message to write was asked for before the read.
+    /// True if a compose window was requested before the initial overview loaded.
     pub compose: bool,
 }
 
-/// What becomes of the sidebar's selection after a read.
+/// How sidebar selection should update after loading accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
     Keep,
-    /// The place selected stays, and lists a folder more or less (All Inboxes, an
-    /// account's first INBOX): its messages' events may have come first, taken for a
-    /// folder not shown, so the list reads again.
+    /// Keep the selected place, but refresh the message list because its underlying
+    /// folder set changed (for example, an account added to All Inboxes).
     KeepAndRefresh,
-    /// Where the mailbox was asked to go, or where it starts, when nothing was selected
-    /// yet or the place selected is gone.
+    /// Navigate to a requested destination, or fall back to the default starting place
+    /// when no selection exists or the previous selection disappeared.
     Go(Option<Place>),
 }
 
 impl SidebarModel {
-    /// Events were missed, a `DraftsChanged` among them maybe. Call it before reading the
-    /// accounts again.
+    /// Marks in-flight draft counts stale after missed events. Call before starting a reload.
     pub fn missed_events(&mut self) {
         self.draft_counts.missed();
     }
 
-    /// A read of the accounts to start now, if none is running; if one is, another
-    /// follows it ([`finish_read`](Self::finish_read)).
+    /// Starts an overview read if idle, or queues a follow-up read if one is already running.
     pub fn start_read(&mut self) -> Option<Read> {
         self.reading
             .start()
             .then(|| Read(self.draft_counts.clone()))
     }
 
-    /// The read is done, however it went: whether to read again.
+    /// Completes the active overview read and returns whether another read is queued.
     pub fn finish_read(&mut self) -> bool {
         self.reading.finish()
     }
 
-    /// `read` came with `overviews`, while the sidebar shows `shown` (`None` before the
-    /// first read) with `place` selected; `status` is each account's connection, which
-    /// is taken now so it is never older than its event. Nothing changes if the accounts
-    /// are as shown: a sync's events often bring nothing the sidebar shows.
+    /// Applies `overviews` from `read` against currently `shown` accounts and `place`.
+    /// `status` supplies the latest connection status at completion time so it is never
+    /// older than the triggering event. Returns `None` if nothing displayed changed.
     pub fn loaded(
         &mut self,
         read: Read,
@@ -372,7 +359,7 @@ impl SidebarModel {
             .map(|overview| {
                 let id = overview.account.id;
                 let mut entry = AccountEntry::new(overview, status(id));
-                // A count started since the read is the one to show.
+                // Preserve the displayed draft count if a newer change occurred mid-read.
                 if !self.draft_counts.read_is_latest(&read.0, id)
                     && let Some(drafts) = shown
                         .and_then(|a| AccountEntry::find(a, id))
@@ -409,9 +396,7 @@ impl SidebarModel {
         })
     }
 
-    /// Where to go for `to`, among `shown`, if it is there: where the main window was when
-    /// it closed, or what a notification was about, with its message to open. Before the
-    /// first read, kept for it instead.
+    /// Resolves `to` immediately against `shown`, or queues it until the initial overview loads.
     pub fn go_to(
         &mut self,
         to: Destination,
@@ -424,8 +409,8 @@ impl SidebarModel {
         to.find(shown)
     }
 
-    /// Whether to write a new message now; before the first read, it is written once
-    /// the folders are read ([`Loaded::compose`]).
+    /// Returns true if a compose window can open now, or defers it until initial load
+    /// completes ([`Loaded::compose`]).
     pub fn compose(&mut self) -> bool {
         match &mut self.waiting {
             Some(waiting) => {
@@ -436,13 +421,12 @@ impl SidebarModel {
         }
     }
 
-    /// Every pause in typing saves a draft: only the account's draft count can have
-    /// changed. Returns the change a count started now answers.
+    /// Records a `DraftsChanged` event for `account` and returns its sequence number.
     pub fn drafts_changed(&mut self, account: AccountId) -> u64 {
         self.draft_counts.changed(account)
     }
 
-    /// Whether the count started for `change` is still the latest, to show.
+    /// Returns whether the per-account draft count for `change` is still the latest.
     pub fn is_latest_count(&self, account: AccountId, change: u64) -> bool {
         self.draft_counts.is_latest(account, change)
     }
@@ -457,8 +441,8 @@ mod tests {
         account, folder, gmail, gmail_folder, outbox_entry, standard_overview, unread,
     };
 
-    /// Each item that shows, depth first, indented by its depth, with its count and
-    /// whether it is open.
+    /// Renders visible sidebar items depth-first with indentation, counts, attention markers,
+    /// and expand/collapse indicators (`-`/`+`).
     fn shape(groups: &[Group]) -> Vec<String> {
         fn walk(item: &Item, depth: usize, out: &mut Vec<String>) {
             let mut line = format!("{}{}", "  ".repeat(depth), item.label.sketch());
@@ -526,7 +510,7 @@ mod tests {
                 "    2026",
             ]
         );
-        // No outbox while nothing waits; the folded folder hides its subfolder.
+        // Clearing the outbox hides the Outbox item; collapsing Projects hides its child.
         entry.outbox.clear();
         let mut folds = Folds::default();
         folds.toggle_folder("folder-13");
@@ -539,7 +523,7 @@ mod tests {
                 "  Projects 2 +"
             ]
         );
-        // Kept, for the view to fold away.
+        // Children remain attached on the model so the view can toggle visibility.
         assert_eq!(groups[0].items[4].children[0].label, "2026");
         let drafts = &groups[0].items[1];
         assert_eq!(drafts.place, Some(Place::Drafts(AccountId(1))));
@@ -568,7 +552,7 @@ mod tests {
                 "user2@example.com +"
             ]
         );
-        // Kept, for the view to fold away.
+        // Items and labels remain populated on collapsed groups for view binding.
         let folded = sidebar_groups(&accounts, &folds);
         assert_eq!((folded[2].items.len(), folded[2].labels.len()), (2, 1));
         folds.set_account_open(AccountId(2), true);
@@ -585,7 +569,7 @@ mod tests {
         assert!(folds.account_open(&accounts, AccountId(2)));
         folds.unfold_all = true;
         assert!(folds.account_open(&accounts, AccountId(1)));
-        // One account is open until the user folds it.
+        // A single account defaults to expanded until collapsed by the user.
         let one = Folds::default();
         assert!(one.account_open(&accounts[..1], AccountId(1)));
     }
@@ -600,7 +584,7 @@ mod tests {
         assert_eq!(lists.children[0].key, "folder-12");
     }
 
-    /// Account `id`'s INBOX, as `standard_overview` numbers it.
+    /// Returns the INBOX [`Place`] matching `standard_overview(id)`'s folder numbering.
     fn inbox(id: i64) -> Place {
         Place::Folder(FolderId(id * 10 + 1))
     }
@@ -619,7 +603,7 @@ mod tests {
 
     #[test]
     fn the_first_read_goes_where_the_mailbox_starts_or_was_asked_to() {
-        // All Inboxes, with more than one account.
+        // Multiple accounts default to All Inboxes.
         let mut model = SidebarModel::default();
         let loaded = load(
             &mut model,
@@ -631,8 +615,7 @@ mod tests {
         assert_eq!(loaded.selection, Selection::Go(Some(Place::Inboxes)));
         assert!(!loaded.compose && loaded.reveal.is_none());
 
-        // Asked for before the read: an account's INBOX and a message there, and a new
-        // message.
+        // Navigation and compose requests received before the first load replay on load.
         let mut model = SidebarModel::default();
         let to = Destination::Inbox {
             account: AccountId(2),
@@ -650,14 +633,14 @@ mod tests {
         assert_eq!(loaded.selection, Selection::Go(Some(inbox(2))));
         assert_eq!(loaded.reveal, Some(MessageId(7)));
         assert!(loaded.compose);
-        // From now on, at once.
+        // After the initial load, requests resolve immediately.
         assert_eq!(
             model.go_to(to, &loaded.accounts),
             Some((inbox(2), Some(MessageId(7))))
         );
         assert!(model.compose());
 
-        // Asked for a place that isn't there: where it starts.
+        // Missing requested destinations fall back to the default starting place.
         let mut model = SidebarModel::default();
         model.go_to(Destination::Place(Place::Folder(FolderId(99))), &[]);
         let loaded = load(&mut model, vec![standard_overview(1)], None, None).unwrap();
@@ -670,7 +653,7 @@ mod tests {
         let first = load(&mut model, vec![standard_overview(1)], None, None).unwrap();
         let shown = first.accounts;
         let sent = Place::Folder(FolderId(12));
-        // The same: nothing to do.
+        // Unchanged overview data returns `None`.
         assert_eq!(
             load(
                 &mut model,
@@ -681,19 +664,19 @@ mod tests {
             None
         );
 
-        // Another folder came: the place stays, the list shows the same.
+        // Adding another folder preserves the current selection without refreshing the list.
         let mut more = standard_overview(1);
         more.folders.push(folder(15, 1, "Projects"));
         let loaded = load(&mut model, vec![more], Some(&shown), Some(sent)).unwrap();
         assert_eq!(loaded.selection, Selection::Keep);
 
-        // Sent went away: back to where the mailbox starts.
+        // Removing the selected folder resets selection to the default start place.
         let mut fewer = standard_overview(1);
         fewer.folders.truncate(1);
         let loaded = load(&mut model, vec![fewer], Some(&shown), Some(sent)).unwrap();
         assert_eq!(loaded.selection, Selection::Go(Some(inbox(1))));
 
-        // What was asked for before the first read is done with.
+        // Queued startup requests are cleared after the initial read.
         model.go_to(Destination::Place(Place::Folder(FolderId(11))), &shown);
         let loaded = load(&mut model, vec![standard_overview(1)], Some(&[]), None).unwrap();
         assert_eq!(loaded.selection, Selection::Go(Some(inbox(1))));
@@ -728,7 +711,7 @@ mod tests {
             .accounts;
         shown[0].drafts = 4;
         let read = model.start_read().unwrap();
-        // Typing saved a draft meanwhile: its count is on its way, newer than the read's.
+        // A newer draft change arrived mid-read, so the overview's older count is ignored.
         let change = model.drafts_changed(AccountId(1));
         let mut overview = standard_overview(1);
         overview.drafts = 3;
@@ -743,7 +726,7 @@ mod tests {
         assert!(!model.finish_read());
         assert!(model.is_latest_count(AccountId(1), change));
 
-        // A read started after it has the latest count.
+        // A read started after the change picks up the new count.
         let loaded = load(&mut model, vec![overview], Some(&shown), None).unwrap();
         assert_eq!(loaded.accounts[0].drafts, 3);
     }
@@ -767,8 +750,7 @@ mod tests {
         let second = counts.changed(account);
         assert!(!counts.is_latest(account, first));
         assert!(counts.is_latest(account, second));
-        // A read started before the change doesn't count; another account's change
-        // doesn't make it old.
+        // A read from before the change is stale only for the changed account.
         assert!(!counts.read_is_latest(&read, account));
         let read = counts.clone();
         counts.changed(other);
@@ -781,13 +763,13 @@ mod tests {
         let account = AccountId(1);
         let mut counts = DraftCounts::default();
         let change = counts.changed(account);
-        // Missed, then the sidebar is read again: it has the latest count, while the
-        // count started before the events were missed lands late and is dropped.
+        // Missed events invalidate earlier per-account counts, while the subsequent
+        // overview read remains current.
         counts.missed();
         let read = counts.clone();
         assert!(counts.read_is_latest(&read, account));
         assert!(!counts.is_latest(account, change));
-        // A change seen afterwards is counted as usual.
+        // Subsequent draft changes still supersede the overview read as usual.
         let change = counts.changed(account);
         assert!(counts.is_latest(account, change));
         assert!(!counts.read_is_latest(&read, account));

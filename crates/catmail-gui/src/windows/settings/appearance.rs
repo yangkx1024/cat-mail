@@ -1,5 +1,4 @@
-//! Settings › Appearance: light or dark, the theme for each, and importing a terminal
-//! color scheme as one.
+//! Settings › Appearance section: light/dark mode, theme selection, and terminal theme import.
 
 use std::rc::Rc;
 
@@ -31,7 +30,7 @@ use crate::shell::theme::SelectableText as _;
 
 pub fn appearance(w: Window) -> impl IntoElement {
     let import = signal(None::<Import>);
-    // The themes on offer, read again once one is imported.
+    // Available themes, refreshed after importing a new theme file.
     let themes = signal(shell::with_themes(|t| t.entries().to_vec()));
     dynamic(move || match import.get() {
         Some(pending) => import_pane(w, pending, import, themes).into_element(),
@@ -152,7 +151,7 @@ fn choose_theme(name: String, dark: bool) {
     });
 }
 
-/// An import waiting to be confirmed, or why it can't be.
+/// Pending theme import result awaiting user confirmation or displaying a read error.
 #[derive(Clone, PartialEq)]
 enum Import {
     Ready(Candidate),
@@ -162,7 +161,7 @@ enum Import {
     },
 }
 
-/// A file read for importing; one read is never equal to another.
+/// Wrapper comparing parsed import candidates by pointer identity so reloads re-render.
 #[derive(Clone)]
 struct Candidate(Rc<ImportCandidate>);
 
@@ -172,8 +171,7 @@ impl PartialEq for Candidate {
     }
 }
 
-/// A color of the theme, for the card that pictures it: these are the theme's own
-/// colors, not the window's.
+/// Converts a theme's raw [`Rgba`] swatch color into `Hsla` for preview cards.
 fn color(color: Rgba) -> Hsla {
     let Rgb { r, g, b } = color.rgb;
     Color::rgba(r, g, b, color.alpha).into()
@@ -345,7 +343,7 @@ fn confirm_import(
     themes.set(shell::with_themes(|t| t.entries().to_vec()));
     shell::themes_changed();
     match installed {
-        // One theme imported is put to use for its appearance at once.
+        // Apply a single-theme import immediately for its light or dark appearance.
         Ok(names) => {
             if let (Some(dark), [name]) = (candidate.single(), names.as_slice()) {
                 choose_theme(name.clone(), dark);
@@ -382,8 +380,7 @@ fn open_themes_folder(w: Window) {
     });
 }
 
-/// The import waiting to be confirmed, in place of the theme lists: a dialog over the
-/// dialog would stack overlays.
+/// Renders the import confirmation or error pane inline to avoid stacking a second modal dialog.
 fn import_pane(
     w: Window,
     pending: Import,
@@ -484,8 +481,7 @@ fn import_pane(
     }
 }
 
-/// The 16 ANSI colors of a palette, two rows of eight, under its background and
-/// foreground. These are data, so they are the palette's colors, not the theme's.
+/// Renders the palette's background, foreground, and 16 ANSI colors as raw color swatches.
 fn palette_swatches(palette: &TerminalPalette) -> impl IntoElement {
     let rgb =
         |c: catmail_frontend::settings::theme::Rgb| Hsla::from(Color::rgba(c.r, c.g, c.b, 0xff));

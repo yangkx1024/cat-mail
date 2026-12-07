@@ -1,24 +1,26 @@
-//! A fake Microsoft Graph with the two answers catmail reads (docs/architecture/oauth.md):
-//! v1.0 `/me` with a work or school account's addresses, and beta `/me/profile/emails`
-//! with a personal account's aliases. It takes one access token.
+//! Fake Microsoft Graph server implementing the two endpoints catmail reads
+//! (see `docs/architecture/oauth.md`).
+//!
+//! Serves v1.0 `/me` for work or school account addresses and beta `/me/profile/emails`
+//! for personal account aliases, accepting a single configured access token.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::http::{FakeHttp, Reply, Request, response};
 use crate::tls::lock;
 
-/// What the fake has to say; tests change it through [`FakeGraph::state`].
+/// Mutable state for [`FakeGraph`]; tests inspect and update it via [`FakeGraph::state`].
 #[derive(Debug, Default)]
 pub struct GraphState {
-    /// `/me`'s `mail`.
+    /// The `mail` field returned by `/me`.
     pub mail: Option<String>,
-    /// `/me`'s `proxyAddresses`, `SMTP:` before the primary.
+    /// The `proxyAddresses` list returned by `/me`, with `SMTP:` marking the primary address.
     pub proxy_addresses: Vec<String>,
-    /// The addresses `/me/profile/emails` lists.
+    /// Email addresses returned by `/me/profile/emails`.
     pub profile_emails: Vec<String>,
-    /// Answer every request with this status instead.
+    /// If set, respond to every request with this HTTP status code.
     pub fail: Option<u16>,
-    /// Each request's target, in order.
+    /// Request target paths received, in arrival order.
     pub requests: Vec<String>,
 }
 
@@ -28,7 +30,7 @@ pub struct FakeGraph {
 }
 
 impl FakeGraph {
-    /// Takes `Bearer {token}` and nothing else.
+    /// Starts the server, accepting only `Bearer {token}` for authorization.
     pub async fn start(token: &str) -> Self {
         let state = Arc::new(Mutex::new(GraphState::default()));
         let (answering, wanted) = (state.clone(), format!("authorization: bearer {token}"));
@@ -44,7 +46,7 @@ impl FakeGraph {
         Self { state, server }
     }
 
-    /// Graph's base address, as `https://graph.microsoft.com` is.
+    /// Returns the base URL of the fake Graph server (analogous to `https://graph.microsoft.com`).
     pub fn url(&self) -> String {
         self.server.url("")
     }
@@ -55,7 +57,7 @@ impl FakeGraph {
 }
 
 impl GraphState {
-    /// The status and body for `request`, which has to carry the header `authorization`.
+    /// Computes the HTTP status and JSON body for `request`, requiring the `authorization` header.
     fn answer(&mut self, request: &Request, authorization: &str) -> (u16, String) {
         self.requests.push(request.path.clone());
         let authorized = request

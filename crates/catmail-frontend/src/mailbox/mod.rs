@@ -1,10 +1,14 @@
-//! What the mailbox window shows, apart from how: the places the sidebar selects, what
-//! the message list lists, each account as the sidebar shows it, and what the tray and
-//! the notifications ask of it ([`Asks`]). Its panes' models are inside it: the sidebar's
-//! folders ([`folders`]) and what it reads ([`sidebar`]), the list's rows ([`list`]), the
-//! commands on messages ([`commands`]), what the reading pane says ([`reader`]), the rules
-//! that sort arriving mail as their dialog and Settings show them ([`rules`]), and which
-//! engine events read what again ([`refresh`]).
+//! Mailbox window state and pane models.
+//!
+//! Defines the navigation targets ([`Place`], [`Destination`], [`Source`]), account
+//! entries, connection notes, and user-requested actions ([`Asks`]):
+//! - [`folders`]: sidebar folder tree built from flat engine folders
+//! - [`sidebar`]: account loading, selection preservation, and draft counts
+//! - [`list`]: message rows, paging, day grouping, and selection tracking
+//! - [`commands`]: message actions, applicability, and confirmation prompts
+//! - [`reader`]: message header formatting and attachment metadata
+//! - [`rules`]: rule editor forms, review diffs, and block-list formatting
+//! - [`refresh`]: mapping engine events to UI refreshes and throttling
 
 mod asks;
 pub mod commands;
@@ -30,21 +34,22 @@ use folders::{AccountFolders, FolderIcon};
 
 pub use asks::{Ask, Asks};
 
-/// Opening a folder synced longer ago than this syncs it. Background sync keeps only
-/// INBOX current between full syncs; the server can't tell us about the others.
+/// Triggers a sync when opening a folder whose last sync is older than this.
+/// Background sync only keeps INBOX current between full syncs because the server
+/// does not push updates for other folders.
 pub const SYNC_ON_OPEN_AFTER: Duration = Duration::from_secs(60);
 
-/// After reading the sidebar or the list again for the engine's events, how long the
-/// next events wait to be read together. A sync sends one per batch of messages.
+/// Debounce window for coalescing engine events before refreshing the sidebar or list.
+/// A sync emits one event per batch of messages.
 pub const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Where the sidebar's selection is.
+/// A destination selectable in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// Every account's INBOX, as one list.
+    /// Unified view combining every account's INBOX.
     Inboxes,
     Folder(FolderId),
-    /// The drafts kept here (the server's Drafts folder holds copies of them).
+    /// Local drafts for an account (the server's Drafts folder holds synced copies).
     Drafts(AccountId),
     Outbox(AccountId),
 }
@@ -59,7 +64,7 @@ impl Place {
         }
     }
 
-    /// The account the place belongs to, among these; none for All Inboxes.
+    /// Returns the account that owns this place, or `None` for All Inboxes.
     pub fn account_in(self, accounts: &[AccountEntry]) -> Option<&AccountEntry> {
         accounts.iter().find(|a| match self {
             Place::Inboxes => false,
@@ -68,8 +73,9 @@ impl Place {
         })
     }
 
-    /// Whether these accounts have it. All Inboxes only with more than one: of one
-    /// account, it is that account's INBOX.
+    /// Returns whether this place exists among `accounts`.
+    /// All Inboxes only applies when there are multiple accounts; for a single account,
+    /// it is replaced by that account's INBOX.
     pub fn is_in(self, accounts: &[AccountEntry]) -> bool {
         match self {
             Place::Inboxes => accounts.len() > 1,
@@ -77,8 +83,8 @@ impl Place {
         }
     }
 
-    /// Where the mailbox starts: All Inboxes if there are, else the first INBOX (or the
-    /// first folder that holds messages).
+    /// Returns the default starting place: All Inboxes if available, otherwise the first
+    /// INBOX or selectable folder.
     pub fn start(accounts: &[AccountEntry]) -> Option<Place> {
         Place::Inboxes
             .is_in(accounts)
@@ -93,8 +99,7 @@ impl Place {
             })
     }
 
-    /// The folders whose messages it lists: one, or for All Inboxes each account's INBOX;
-    /// none for the drafts and the outbox.
+    /// Returns the folders whose messages this place lists (empty for Drafts and Outbox).
     pub fn folders(self, accounts: &[AccountEntry]) -> Vec<&Folder> {
         match self {
             Place::Inboxes => accounts
@@ -135,9 +140,9 @@ impl Place {
     }
 }
 
-/// Where to take the mailbox: a place, or an account's INBOX and a message to open there
-/// (what a notification was about), which the mailbox finds among its folders. Not All
-/// Inboxes, even if shown: the message may be too far down to be loaded there.
+/// Target location for navigating the mailbox: a [`Place`], or an account's INBOX with
+/// a specific message to open. Notifications target the account's INBOX rather than All
+/// Inboxes because the message may be too far down to be loaded in All Inboxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
     Place(Place),
@@ -148,8 +153,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    /// The place it is among these accounts, if still there, and the message to open
-    /// there.
+    /// Resolves this destination to a [`Place`] in `accounts` and an optional message ID to open.
     pub fn find(self, accounts: &[AccountEntry]) -> Option<(Place, Option<MessageId>)> {
         match self {
             Destination::Place(place) => place.is_in(accounts).then_some((place, None)),
@@ -165,7 +169,7 @@ impl Destination {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// Every account's INBOX.
+    /// Every account's INBOX combined.
     Inboxes,
     Folder(FolderId),
     Search(String),
@@ -174,7 +178,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// Whether it lists messages, which can be checked; not drafts or the outbox.
+    /// Returns whether this source lists messages (rather than drafts or outbox entries).
     pub fn lists_messages(&self) -> bool {
         matches!(
             self,
@@ -182,9 +186,9 @@ impl Source {
         )
     }
 
-    /// The folder a message of `entry`'s listed here is looked at in: on Gmail, the label
-    /// it leaves when moved to another, and one its row needn't name. In All Inboxes its
-    /// account's INBOX; none for search results, which come from anywhere.
+    /// Returns the folder context in which `entry`'s messages are viewed from this source.
+    /// On Gmail, moving a message to another label removes this label, and message rows
+    /// omit it from their label pills. Returns `None` for searches, drafts, and outbox.
     pub fn shown_in(&self, entry: &AccountEntry) -> Option<FolderId> {
         match self {
             Source::Inboxes => entry.folders.with_role(FolderRole::Inbox).map(|f| f.id),
@@ -193,15 +197,15 @@ impl Source {
         }
     }
 
-    /// [`shown_in`](Self::shown_in) for each account that has such a folder: worked out
-    /// once for the rows, which look theirs up.
+    /// Computes [`shown_in`](Self::shown_in) once for each account so message rows can look
+    /// up their viewed folder.
     pub fn shown_in_each(&self, accounts: &[AccountEntry]) -> HashMap<AccountId, FolderId> {
         let shown_in = |entry: &AccountEntry| Some((entry.account.id, self.shown_in(entry)?));
         accounts.iter().filter_map(shown_in).collect()
     }
 }
 
-/// The list's title: the place's name, or what is searched for.
+/// Returns the heading for the message list (the place name or search query).
 pub fn list_title(
     source: Option<&Source>,
     place: Option<Place>,
@@ -215,7 +219,7 @@ pub fn list_title(
     }
 }
 
-/// What the list's title adds: how many are unread, or why the outbox waits.
+/// Returns the subtitle for the message list (unread count or outbox waiting status).
 pub fn list_note(
     source: Option<&Source>,
     place: Option<Place>,
@@ -236,11 +240,11 @@ pub fn list_note(
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountEntry {
     pub account: Account,
-    /// The addresses it sends as, the default first.
+    /// Sender identities for this account, with the default identity first.
     pub identities: Vec<Identity>,
     pub folders: AccountFolders,
     pub drafts: usize,
-    /// Still to be sent (sent ones leave the outbox).
+    /// Messages waiting to be sent (sent entries are removed from the outbox).
     pub outbox: Vec<OutboxEntry>,
     pub status: AccountStatus,
 }
@@ -265,7 +269,7 @@ impl AccountEntry {
         self.outbox.iter().any(|e| e.status.needs_user())
     }
 
-    /// Whether its folders are Gmail's labels.
+    /// Returns whether this account uses Gmail labels instead of standard IMAP folders.
     pub fn has_labels(&self) -> bool {
         self.account.mode == Some(AccountMode::Gmail)
     }
@@ -274,10 +278,10 @@ impl AccountEntry {
         if self.has_labels() { "label" } else { "folder" }
     }
 
-    /// What the context menu of `folder` (`None`: of the account's heading) offers. New
-    /// always makes one in what was right-clicked, the top for the heading, and is left
-    /// out where the user may not make one ([`can_create_in`](catmail_core::can_create_in));
-    /// Rename and Delete only for a folder the user may change.
+    /// Returns the context menu actions for `folder` (or the account heading when `folder`
+    /// is `None`). New creates a child under the target (or at the top level) when
+    /// [`can_create_in`](catmail_core::can_create_in) allows it; Rename and Delete appear
+    /// only for mutable folders.
     pub fn folder_menu_entries(&self, folder: Option<FolderId>) -> Vec<FolderMenuEntry> {
         let Some(id) = folder else {
             return vec![FolderMenuEntry::New(None)];
@@ -301,7 +305,8 @@ impl AccountEntry {
         })
     }
 
-    /// The title of the dialog that names a new folder, in `parent` or at the top.
+    /// Returns the dialog title for creating a new folder or label under `parent` (or at
+    /// the top level).
     pub fn new_folder_title(&self, parent: Option<FolderId>) -> Text {
         let (in_parent, at_top) = if self.has_labels() {
             ("folder.new_label_in_title", "folder.new_label_title")
@@ -314,16 +319,18 @@ impl AccountEntry {
         }
     }
 
-    /// The folder (a level that holds no messages too), if the user may change it.
+    /// Returns the folder (including non-selectable hierarchy nodes) if the user can
+    /// rename or delete it.
     pub fn changeable_folder(&self, id: FolderId) -> Option<&Folder> {
         self.folders.get(id).filter(|_| self.folders.can_change(id))
     }
 
-    /// What deleting the folder asks and says, if the user may delete it. It can't be
-    /// undone; a Gmail label only comes off its messages.
+    /// Builds the confirmation prompt and error summary for deleting `id`, if the user can
+    /// delete it. Folder deletion cannot be undone; deleting a Gmail label only removes the
+    /// label from its messages.
     pub fn folder_deletion(&self, id: FolderId) -> Option<FolderDeletion> {
         let folder = self.changeable_folder(id)?;
-        // On Gmail, every folder the user may change is a label.
+        // On Gmail, every mutable folder is a user label.
         let label = self.has_labels();
         let consequence = Text::key(match (label, self.folders.has_subfolders(id)) {
             (true, false) => "folder.delete.label_desc",
@@ -348,7 +355,7 @@ impl AccountEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderMenuEntry {
-    /// A new folder in this one, or at the top of the account's.
+    /// Create a new subfolder under the given parent, or at the top level if `None`.
     New(Option<FolderId>),
     Rename(FolderId),
     Delete(FolderId),
@@ -356,32 +363,31 @@ pub enum FolderMenuEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderDeletion {
-    /// The question, and what goes with the folder.
+    /// Confirmation prompt describing the deletion impact.
     pub confirm: Confirm,
-    /// The error summary if deleting fails ("Couldn't delete the folder").
+    /// Error summary shown if deletion fails (for example, "Couldn't delete the folder").
     pub failure: Text,
 }
 
-/// One line on what is wrong with the connection, if anything: the first account the
-/// engine can't get through to (each of its addresses that can't send). A sync going on
-/// is told by the Sync button alone.
+/// Single-line connection error summary for the first account that cannot sync or send.
+/// Active sync progress is shown by the Sync button rather than this note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionNote {
     text: Text,
     remedy: Option<Remedy>,
 }
 
-/// What the user can do about what a [`ConnectionNote`] says, from where it shows.
+/// User action that resolves a [`ConnectionNote`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Remedy {
-    /// Sign in to the account again, in the browser: its sign-in is over.
+    /// Re-authorize the account in the browser because its OAuth session expired.
     SignInAgain(AccountId),
-    /// Give a password again: the server rejects the one stored, or none is.
+    /// Prompt for a new password because the stored password is missing or rejected.
     Password(PasswordOf),
 }
 
 impl Remedy {
-    /// What the action that does it is called.
+    /// Returns the button label for this remedy.
     pub fn label(self) -> Text {
         Text::key(match self {
             Self::SignInAgain(_) => "sidebar.sign_in_again",
@@ -395,14 +401,13 @@ impl ConnectionNote {
         &self.text
     }
 
-    /// What the note asks for, when the user can do it.
+    /// Returns the user action that resolves this problem, if one is available.
     pub fn remedy(&self) -> Option<Remedy> {
         self.remedy
     }
 }
 
-/// The account's password to give again, for a login rejected (or a password missing)
-/// that is the account's own; none for a provider's sign-in the server turned down.
+/// Returns a password remedy for an account-level auth failure, or `None` for OAuth accounts.
 fn account_password(entry: &AccountEntry) -> Option<Remedy> {
     PasswordOf::of_account(&entry.account).map(Remedy::Password)
 }
@@ -421,25 +426,24 @@ pub fn connection_note(accounts: &[AccountEntry]) -> Option<ConnectionNote> {
             };
             let remedy = match problem.error.kind {
                 ErrorKind::Reauthorize => Some(Remedy::SignInAgain(entry.account.id)),
-                // An access token turned down is no password to fix.
+                // A rejected OAuth access token cannot be fixed by entering a password.
                 ErrorKind::Auth => account_password(entry),
                 _ => None,
             };
             return Some(ConnectionNote { text, remedy });
         }
-        // Sending found the sign-in over first (IMAP's connection still open, say).
+        // SMTP may detect an expired OAuth session while the IMAP connection is still open.
         if status.send.iter().any(|p| p.problem.needs_sign_in()) {
             return Some(ConnectionNote {
                 text: crate::login::sign_in_again_title(email),
                 remedy: Some(Remedy::SignInAgain(entry.account.id)),
             });
         }
-        // Every address whose server is out of reach.
+        // List all sender addresses whose SMTP server failed.
         (!status.send.is_empty()).then(|| {
             let addresses = Text::list(status.send.iter().map(|p| p.email.as_str()));
-            // The first whose login was rejected and has a password to give: its own, or
-            // the account's. A provider's sign-in the server turned down has none, and
-            // doesn't hide another address's.
+            // Offer a password prompt for the first failed identity with a password (falling
+            // back to the account password), skipping OAuth failures.
             let mut rejected = status.send.iter().filter(|p| p.problem.login_rejected());
             let remedy = rejected.find_map(|p| {
                 let identity = entry.identities.iter().find(|i| i.id == p.identity)?;
@@ -512,7 +516,7 @@ mod tests {
             problem: problem(kind),
         };
         let mut entry = standard(1);
-        // The one made with the account, and one with a login of its own.
+        // Identity 1 shares the account login; identity 2 has its own SMTP credentials.
         entry.identities = vec![
             identity(1, 1, "address1@example.com"),
             identity(2, 1, "address2@example.com"),
@@ -530,7 +534,7 @@ mod tests {
         entry.status.sync = Some(problem(ErrorKind::Network));
         assert_eq!(remedy(&entry), None);
 
-        // Sending found it: the login of the address that can't send.
+        // SMTP auth failure on identity 2 prompts for identity 2's password.
         entry.status.sync = None;
         entry.status.send = vec![send(1, ErrorKind::Network), send(2, ErrorKind::Auth)];
         let own = PasswordOf::Identity(AccountId(1), IdentityId(2));
@@ -547,17 +551,17 @@ mod tests {
         entry.status.send = vec![send(1, ErrorKind::Auth)];
         assert_eq!(remedy(&entry), account, "it sends with the account's login");
 
-        // A provider's sign-in the server turned down isn't a password to give again.
+        // Rejected OAuth credentials do not offer a password prompt.
         entry.account.auth = AccountAuth::OAuth(OAuthProvider::Google);
         assert_eq!(remedy(&entry), None);
         entry.status.sync = Some(problem(ErrorKind::Auth));
         assert_eq!(remedy(&entry), None);
-        // But its other addresses have passwords of their own.
+        // Custom SMTP identities on an OAuth account still use their own passwords.
         entry.status.sync = None;
         entry.status.send = vec![send(2, ErrorKind::Auth)];
         assert_eq!(remedy(&entry), Some(own));
-        // Also when the account's own address can't send either (SMTP turned off for
-        // the mailbox, say), which comes first.
+        // An account-level SMTP failure before a custom identity must not hide the
+        // identity's password prompt.
         entry.status.send = vec![send(1, ErrorKind::Auth), send(2, ErrorKind::Auth)];
         assert_eq!(remedy(&entry), Some(own));
     }

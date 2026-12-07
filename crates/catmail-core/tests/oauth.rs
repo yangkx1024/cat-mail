@@ -1,6 +1,6 @@
-//! Accounts that sign in with OAuth, against a fake token endpoint and fake IMAP and SMTP
-//! servers that take its access token (XOAUTH2). The browser is played by hand: the
-//! endpoint's `approve` says where the authorization page would send it back to.
+//! Tests OAuth sign-in, token refresh, and XOAUTH2 authentication against a fake token
+//! endpoint and fake IMAP/SMTP servers, driving the browser redirect manually via
+//! `approve`.
 
 mod common;
 

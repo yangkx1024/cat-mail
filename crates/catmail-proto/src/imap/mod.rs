@@ -1,5 +1,5 @@
-//! IMAP client: our own command encoding and connection driver, with responses parsed
-//! by `imap-proto`.
+//! IMAP client with custom command encoding and connection management, using `imap-proto` for
+//! response parsing.
 
 mod body;
 mod command;

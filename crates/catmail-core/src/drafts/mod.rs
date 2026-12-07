@@ -1,7 +1,8 @@
-//! Drafts: written and kept locally, copied to the server's Drafts folder
-//! ([`draft_sync`]), sent through the outbox ([`send`](crate::send)). Their addresses are
-//! read and checked in [`addresses`]; what a reply or forward starts with is in
-//! [`answer`].
+//! Local draft storage, composition, attachments, server sync ([`draft_sync`]), and
+//! submission to the outbox ([`send`](crate::send)).
+//!
+//! Address parsing and validation live in [`addresses`]; reply and forward construction
+//! live in [`answer`].
 
 pub(crate) mod addresses;
 pub(crate) mod answer;
@@ -38,10 +39,11 @@ pub(crate) async fn create(
     insert(engine, account, from, content, None, Vec::new(), files).await
 }
 
-/// Marks a draft as open in an editor until dropped, from
-/// [`MailClient::edit_draft`](crate::MailClient::edit_draft): meanwhile nothing but the
-/// editor changes what it says or its attachments. Whoever owns the editor's window
-/// holds it, for as long as the window is there.
+/// Lock guard returned by [`MailClient::edit_draft`](crate::MailClient::edit_draft)
+/// while a draft is open in an editor.
+///
+/// Prevents non-editor callers from altering the draft's content or attachments until
+/// dropped (typically held by the editor window for its lifetime).
 #[derive(Debug)]
 pub struct EditMark {
     editing: Editing,
@@ -60,8 +62,8 @@ impl Drop for EditMark {
     }
 }
 
-/// Marks the draft as open in an editor, and reads it. In a write transaction, so a
-/// change from someone else is either made before (and read) or refused after.
+/// Acquires an [`EditMark`] and reads the draft inside a write transaction so concurrent
+/// changes are serialized either before or after opening.
 pub(crate) async fn open(engine: &Arc<Engine>, id: DraftId) -> Result<(EditMark, Draft)> {
     let editing = engine.editing();
     engine
@@ -69,7 +71,7 @@ pub(crate) async fn open(engine: &Arc<Engine>, id: DraftId) -> Result<(EditMark,
             let Some(draft) = db.drafts().get(id)? else {
                 return Ok(None);
             };
-            // Counted: a window still closing as another opens on the same draft.
+            // Reference-counted so overlapping close/reopen of the same draft works cleanly.
             *lock(&editing).entry(id).or_default() += 1;
             Ok(Some((EditMark { editing, draft: id }, draft)))
         })
@@ -77,10 +79,10 @@ pub(crate) async fn open(engine: &Arc<Engine>, id: DraftId) -> Result<(EditMark,
         .ok_or(Error::DraftNotFound(id))
 }
 
-/// Refuses a change to `draft`, or sending it, while an editor has it open, unless it is
-/// that editor's doing (`editor` is the draft it edits): the user would send what they
-/// never saw, or their editor would save over the change. Checked inside the write
-/// transaction that makes it.
+/// Rejects edits or sends while another editor holds `draft` open (unless `editor` matches
+/// `draft`), preventing background changes from racing with user edits.
+///
+/// Must be called inside the mutating write transaction.
 pub(crate) fn not_open_elsewhere(
     editing: &Editing,
     draft: DraftId,
@@ -104,8 +106,8 @@ pub(crate) async fn update(
     let editing = engine.editing();
     let (draft, was_in) = engine
         .write(move |db| {
-            // Made to the draft as it is now, in the transaction that stores it: what
-            // changed since the caller read it, in the parts it leaves alone, stays.
+            // Apply partial `changes` against current stored state inside the write lock so
+            // untouched fields remain intact.
             let Some(draft) = db.drafts().get(id)? else {
                 return Ok(None);
             };
@@ -117,10 +119,8 @@ pub(crate) async fn update(
             let Some(was_in) = db.drafts().update(id, from, &content, now())? else {
                 return Ok(None);
             };
-            // Images an agent's or the CLI's change leaves unshown (a text without
-            // formatting has none, a quote taken out takes its own) go at once. Those an
-            // editor takes out stay until it is done (`drop_unshown_images`): undo there
-            // can bring them back.
+            // Prune unreferenced inline images immediately for non-editor updates; editor
+            // sessions keep them until `drop_unshown_images` so undo works.
             if editor.is_none() {
                 db.drafts()
                     .remove_images(id, &shown_images(&content), now())?;
@@ -130,7 +130,7 @@ pub(crate) async fn update(
         .await?
         .ok_or(Error::DraftNotFound(id))?;
     if was_in != draft.account_id {
-        // Moved: gone from there, its copy deleted by the next upload pass.
+        // Draft moved to another account; delete its old server copy on the next upload.
         engine.draft_gone(was_in, id);
         changed(engine, was_in);
     }
@@ -138,8 +138,8 @@ pub(crate) async fn update(
     Ok(draft)
 }
 
-/// Removes the images of the draft that its HTML no longer shows, all of them without
-/// HTML: an editor that is done with the draft, whose undo can't bring them back.
+/// Deletes inline images no longer referenced by `id`'s HTML (for example, when closing
+/// or sending from an editor).
 pub(crate) async fn drop_unshown_images(
     engine: &Arc<Engine>,
     id: DraftId,
@@ -166,7 +166,7 @@ pub(crate) async fn drop_unshown_images(
     Ok(())
 }
 
-/// The Content-IDs of the images the draft's HTML and its quote's show.
+/// Returns all `cid:` image IDs referenced by `content`'s body and quote HTML.
 fn shown_images(content: &DraftContent) -> HashSet<String> {
     let quote = content.quote.as_ref().and_then(|q| q.html.as_deref());
     [content.body.html.as_deref(), quote]
@@ -176,7 +176,7 @@ fn shown_images(content: &DraftContent) -> HashSet<String> {
         .collect()
 }
 
-/// Deletes the draft; its copy on the server goes with the next upload pass.
+/// Deletes draft `id` locally; the next upload pass deletes its server copy.
 pub(crate) async fn delete(engine: &Arc<Engine>, id: DraftId) -> Result<()> {
     let account = engine
         .write(move |db| {
@@ -193,17 +193,15 @@ pub(crate) async fn delete(engine: &Arc<Engine>, id: DraftId) -> Result<()> {
     Ok(())
 }
 
-/// Announces a change to the account's drafts, and wakes its background sync to make it
-/// on the server.
+/// Emits [`Event::DraftsChanged`] and wakes background sync immediately.
 pub(crate) fn changed(engine: &Engine, account: AccountId) {
     engine.emit(Event::DraftsChanged { account });
     engine.wake(account);
 }
 
-/// [`changed`], for a change to one draft that may be followed by more: background sync
-/// holds its upload back for a while (see [`Engine::draft_edited`]). Only the first
-/// change wakes it, to learn when the upload is due: it finds out about later ones then,
-/// rather than syncing for nothing at every pause in typing.
+/// Emits [`Event::DraftsChanged`] and debounces background sync (see
+/// [`Engine::draft_edited`]), waking sync only on the first edit so rapid auto-saves do
+/// not re-upload repeatedly.
 pub(crate) fn edited(engine: &Engine, account: AccountId, draft: DraftId) {
     engine.emit(Event::DraftsChanged { account });
     if engine.draft_edited(account, draft) {
@@ -211,38 +209,37 @@ pub(crate) fn edited(engine: &Engine, account: AccountId, draft: DraftId) {
     }
 }
 
-/// What a draft's attached files may add up to while the sending server hasn't said what
-/// it accepts: what Gmail and Outlook allow, and most servers. Encoded, it just fits the
-/// message size Gmail announces (`SIZE`).
+/// Default attachment size limit before connecting to an SMTP server (matches Gmail/Outlook
+/// ~25 MiB raw attachments fitting within Gmail's encoded `SIZE` limit).
 const DEFAULT_ATTACHMENTS_SIZE: u64 = 25 * 1024 * 1024;
 
-/// The most, whatever the servers accept: the message is built in memory, and copied to
-/// the Drafts folder whole after each change.
+/// Hard cap on total attachment bytes regardless of server limits because the message is
+/// built in memory and uploaded whole to `Drafts`.
 const MAX_ATTACHMENTS_SIZE: u64 = 50 * 1024 * 1024;
 
-/// What a message takes besides its attachments' content: headers, the text, and each
-/// attachment's part headers. Room for a long text; sending still checks the real size.
+/// Reserved headroom for message headers, body text, and per-part MIME headers (actual
+/// size is still checked when sending).
 const MESSAGE_OVERHEAD: u64 = 64 * 1024;
 
-/// The largest message servers said they accept when last connected to; `None` where not
-/// connected to yet, or no limit announced.
+/// Server-announced message size limits from the latest connection (`None` if unknown or
+/// unannounced).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SizeLimits {
-    /// SMTP `SIZE` (RFC 1870) of the server that sends the draft.
+    /// SMTP `SIZE` extension limit (RFC 1870) for the sending server.
     pub smtp: Option<u64>,
-    /// IMAP `APPENDLIMIT` (RFC 7889) of the account, for the copies in Drafts and Sent.
+    /// IMAP `APPENDLIMIT` (RFC 7889) for saving to `Drafts` and `Sent`.
     pub append: Option<u64>,
 }
 
 impl From<(Option<u64>, Option<u64>)> for SizeLimits {
-    /// As the store reads them: SMTP, then IMAP.
+    /// Converts store-ordered `(smtp, append)` limits.
     fn from((smtp, append): (Option<u64>, Option<u64>)) -> Self {
         Self { smtp, append }
     }
 }
 
-/// What the attachments of a new draft of `account`, sent as `from`, may add up to, and
-/// the identity that is (the default with `None`).
+/// Resolves the sending identity (`None` uses default) and total attachment byte limit for
+/// a new draft on `account`.
 fn new_attachments_limit(
     db: &catmail_store::Db<'_>,
     account: AccountId,
@@ -252,9 +249,8 @@ fn new_attachments_limit(
     Ok((identity, attachments_limit(limits.into())))
 }
 
-/// What a draft's attached files may add up to, given what the servers said: the SMTP
-/// server that sends it (`SIZE`), and the IMAP server the copies in Drafts and Sent go to
-/// (`APPENDLIMIT`). Attachments are base64-encoded, 57 bytes to a 78-character line.
+/// Computes the raw attachment byte budget from `limits`, accounting for base64 expansion
+/// (57 raw bytes per 78-character line).
 fn attachments_limit(limits: SizeLimits) -> u64 {
     let room = |message: u64| message.saturating_sub(MESSAGE_OVERHEAD) / 78 * 57;
     let smtp = limits.smtp.map_or(DEFAULT_ATTACHMENTS_SIZE, room);
@@ -269,22 +265,21 @@ fn attachments_too_large(limit: u64) -> Error {
     ))
 }
 
-/// Copies `file` into the blob store; returns the blob and its size. `None` if more than
-/// `budget` bytes arrive (reading stops one byte past): refused rather than stored cut
-/// short, as a file can grow while it is read.
+/// Copies `file` into the blob store up to `budget` bytes, returning `None` if reading
+/// exceeds `budget` (reading one byte past to detect files growing mid-read).
 fn copy_within(
     storage: &Storage,
     file: impl std::io::Read,
     budget: u64,
 ) -> Result<Option<(BlobHash, u64)>> {
     let blob = storage.put(file.take(budget + 1))?;
-    // What was stored, not what the file said when it was opened.
+    // Measure actual stored bytes rather than trusting initial file metadata.
     let size = std::fs::metadata(storage.blob_path(&blob))?.len();
     Ok((size <= budget).then_some((blob, size)))
 }
 
-/// Copies the file into the blob store, to be attached to a draft whose attachments take
-/// `used` bytes of its `limit`. Blocking.
+/// Copies `file` into the blob store for a draft with `used` attachment bytes out of
+/// `limit` (blocking).
 fn copy_file(
     storage: &Storage,
     file: &NewFile,
@@ -299,7 +294,8 @@ fn copy_file(
 
 fn copy_path(storage: &Storage, path: &Path, used: u64, limit: u64) -> Result<NewDraftAttachment> {
     let budget = limit.saturating_sub(used);
-    // Before opening: on Windows, opening a directory fails as access denied.
+    // Check `is_file()` before opening because opening a directory on Windows raises
+    // access denied.
     if !std::fs::metadata(path)?.is_file() {
         return Err(Error::InvalidInput(format!(
             "{} is not a file",
@@ -311,7 +307,7 @@ fn copy_path(storage: &Storage, path: &Path, used: u64, limit: u64) -> Result<Ne
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| Error::InvalidInput(format!("{} has no file name", path.display())))?;
     let file = std::fs::File::open(path)?;
-    // Spares copying a file that says it is too large; `copy_within` enforces it.
+    // Reject oversized files early before copying; `copy_within` enforces the exact cap.
     if file.metadata()?.len() > budget {
         return Err(attachments_too_large(limit));
     }
@@ -347,10 +343,9 @@ fn store_content(
     })
 }
 
-/// `name`, trimmed, if it is an attachment's file name as the recipient would save it
-/// ([`safe_filename`](crate::safe_filename) leaves it as it is): no directories, nothing
-/// that makes `invoice\u{202e}fdp.exe` look like a PDF. Refused rather than changed: what
-/// is attached goes by the name it was given.
+/// Validates and trims a raw-bytes attachment filename, requiring it to pass
+/// [`safe_filename`](crate::safe_filename) unchanged so the sent name matches what callers
+/// provided.
 fn file_name(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || crate::safe_filename(Some(name), "") != name {
@@ -364,14 +359,14 @@ fn file_name(name: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
-/// Whether a file of this name can be an image of a draft's HTML
-/// ([`DraftEditor::attach_image`](crate::DraftEditor::attach_image)): its type, guessed
-/// from the name, is an image's.
+/// Returns `true` if `filename` has an `image/*` MIME type extension (required by
+/// [`DraftEditor::attach_image`](crate::DraftEditor::attach_image)).
 pub fn named_as_image(filename: &str) -> bool {
     mime_type_of(filename).starts_with("image/")
 }
 
-/// Guessed from the name's extension, as the recipient's mail client will.
+/// Infers a MIME type from `filename`'s extension, falling back to
+/// `application/octet-stream`.
 fn mime_type_of(filename: &str) -> String {
     mime_guess::from_path(filename)
         .first_or_octet_stream()
@@ -379,19 +374,18 @@ fn mime_type_of(filename: &str) -> String {
         .to_owned()
 }
 
-/// Files copied for a new draft, and what they were checked against.
+/// Staged attachments and resolved identity/size limit for creating a draft.
 struct Copied {
-    /// The identity they were checked for, which the draft must be made as: the default
-    /// may change while they are copied.
+    /// Resolved sending identity that determined `limit` (locked in even if the account
+    /// default changes concurrently).
     identity: IdentityId,
-    /// What the draft's attachments may add up to, sent as it.
+    /// Total attachment byte budget for `identity`.
     limit: u64,
     attachments: Vec<NewDraftAttachment>,
 }
 
-/// Copies the files to attach to a new draft of `account`, sent as `from`, into the blob
-/// store: within what its attachments may add up to, with `used` taken by those it starts
-/// with. Blocking.
+/// Copies `files` into the blob store for a new draft on `account` with `used` bytes
+/// already committed (blocking).
 fn copy_files(
     storage: &Storage,
     account: AccountId,
@@ -407,8 +401,8 @@ fn copy_files(
             new_attachments_limit(db, account, from).map(Some)
         })?
         .ok_or_else(|| Error::AccountNotFound(account.to_string()))?;
-    // Unlike `attach_file`, nothing to check again when the draft is stored: nothing else
-    // can attach to it before then. Files copied before one fails are left for GC.
+    // Unlike `attach_file`, no race exists before insert; blobs from a failed file are
+    // left for GC.
     let attachments = files
         .iter()
         .map(|file| {
@@ -427,10 +421,10 @@ fn copy_files(
     })
 }
 
-/// Copies the file into the blob store and attaches it; later changes to the file
-/// don't affect the draft. An `inline` one is an image of the draft's HTML, which it
-/// shows by the attachment's new Content-ID; it must be named as an image. Returns the
-/// attachment, and the file its content is in.
+/// Copies `file` into the blob store and attaches it to `draft`, returning the attachment
+/// and blob file path.
+///
+/// When `inline` is true, assigns a fresh `Content-ID` and requires an image filename.
 pub(crate) async fn attach_file(
     engine: &Arc<Engine>,
     draft: DraftId,
@@ -447,11 +441,11 @@ pub(crate) async fn attach_file(
     let attachment = blocking({
         let (storage, editing) = (engine.storage(), engine.editing());
         move || {
-            // Before copying the file too, which can be large.
+            // Reject edits before copying potentially large files.
             not_open_elsewhere(&editing, draft, editor)?;
             let (used, limits) = storage
                 .read(|db| {
-                    // Before copying the file: a draft being sent can't change.
+                    // Reject drafts already frozen in the outbox before copying.
                     if db.drafts().editable(draft)?.is_none() {
                         return Ok(None);
                     }
@@ -467,11 +461,10 @@ pub(crate) async fn attach_file(
             if inline {
                 new.content_id = Some(new_content_id());
             }
-            // An attachment refused here, like one whose draft is gone, leaves an unreferenced
-            // blob for GC.
+            // Any unreferenced blob if the write fails or races is cleaned up by GC.
             storage.write(|db| {
                 not_open_elsewhere(&editing, draft, editor)?;
-                // Again, for the draft: another file may have been attached meanwhile.
+                // Re-check total size inside the write lock against concurrent attaches.
                 if db.drafts().attachments_size(draft)? + new.size > limit {
                     return Ok(Err(attachments_too_large(limit)));
                 }
@@ -492,7 +485,7 @@ pub(crate) async fn attach_file(
     Ok((attachment, path))
 }
 
-/// Returns the draft as it is now.
+/// Removes attachment `id` and returns the updated draft.
 pub(crate) async fn remove_attachment(
     engine: &Arc<Engine>,
     id: DraftAttachmentId,
@@ -504,7 +497,7 @@ pub(crate) async fn remove_attachment(
             let Some(draft) = db.drafts().remove_attachment(id, now())? else {
                 return Ok(None);
             };
-            // Undone if refused: the error rolls the transaction back.
+            // Returning `Err` rolls back the deletion above.
             not_open_elsewhere(&editing, draft, editor)?;
             db.drafts().get(draft)
         })
@@ -514,10 +507,8 @@ pub(crate) async fn remove_attachment(
     Ok(draft)
 }
 
-/// A new draft answering `message`: to its sender (or Reply-To), and with `all` to its
-/// other recipients too, `text` above its quote. Sent as `from`, else as the account's
-/// identity the message came from or went to. Downloads the body first if needed, and
-/// the images the quote shows.
+/// Creates a reply draft to `id`, downloading the message body and displayed quote images
+/// if needed; see [`MailClient::reply`](crate::MailClient::reply).
 pub(crate) async fn reply(
     engine: &Arc<Engine>,
     id: MessageId,
@@ -560,8 +551,8 @@ pub(crate) async fn reply(
     .await
 }
 
-/// Whether replying to all would write to anyone a reply doesn't: false when the
-/// message's only other party is the one a reply goes to. Reads only its headers.
+/// Returns `true` if replying to all adds recipients beyond a normal reply, reading only
+/// headers.
 pub(crate) async fn can_reply_all(engine: &Arc<Engine>, id: MessageId) -> Result<bool> {
     let message = engine
         .read(move |db| db.messages().headers(id))
@@ -571,8 +562,8 @@ pub(crate) async fn can_reply_all(engine: &Arc<Engine>, id: MessageId) -> Result
     Ok(!reply_recipients(&message, &own, true).cc.is_empty())
 }
 
-/// Those of the addresses `message` came from or went to that are the account's, which
-/// a reply tells from the others.
+/// Resolves which addresses on `message` belong to the account so reply logic can exclude
+/// them and pick a matching sending identity.
 async fn own_addresses(engine: &Arc<Engine>, message: &Message) -> Result<Vec<Own>> {
     let account_id = message.summary.account_id;
     let addresses: Vec<String> = message
@@ -590,8 +581,7 @@ async fn own_addresses(engine: &Arc<Engine>, message: &Message) -> Result<Vec<Ow
             };
             let mut own = Vec::new();
             for email in addresses {
-                // The account's address is its own even if no identity sends as it any
-                // more.
+                // Treat the account's own address as ours even if its identity was removed.
                 if let Some(identity) = db.identities().by_email(account_id, &email)? {
                     own.push((Some(identity), email));
                 } else if email.eq_ignore_ascii_case(&account.email) {
@@ -604,10 +594,7 @@ async fn own_addresses(engine: &Arc<Engine>, message: &Message) -> Result<Vec<Ow
         .ok_or_else(|| Error::AccountNotFound(account_id.to_string()))
 }
 
-/// A new draft forwarding `message`, with its attachments and the images its HTML shows,
-/// as `forwarding` says. Everything is downloaded first and stored in one transaction,
-/// so a failure leaves no draft behind (an image that can't be had is left out). Sent as
-/// `from`, the account's default with `None`.
+/// Creates a forward draft for `id`; see [`MailClient::forward`](crate::MailClient::forward).
 pub(crate) async fn forward(
     engine: &Arc<Engine>,
     id: MessageId,
@@ -615,7 +602,7 @@ pub(crate) async fn forward(
     forwarding: Forwarding,
     files: Vec<NewFile>,
 ) -> Result<Draft> {
-    // Before downloading anything.
+    // Validate recipient addresses before downloading anything.
     for address in forwarding.recipients() {
         check_address(&address.email)?;
     }
@@ -624,9 +611,7 @@ pub(crate) async fn forward(
     }
     let message = with_body(engine, id).await?;
     let theirs: Vec<_> = message.body.iter().flat_map(|b| b.files()).collect();
-    // The blobs the message already has, their GC grace periods restarted to cover the
-    // gap until the transaction below refers to them; those not here yet fetched
-    // together.
+    // Refresh GC grace periods on existing blobs and batch-fetch missing ones.
     let wanted: Vec<_> = theirs.iter().map(|a| (a.id, said_size(a))).collect();
     let mut blobs = body::attachment_blobs(engine, &wanted).await?;
     let mut originals = Vec::new();
@@ -664,9 +649,8 @@ pub(crate) async fn forward(
     .await
 }
 
-/// What making `answer` to the message downloads from the server, in bytes, about (as
-/// the server gave the sizes): nothing once all it takes is here. For a caller that keeps
-/// to a download budget, as [`reply`] and [`forward`] go about it.
+/// Estimates server download bytes needed to construct `answer` ([`reply`] or
+/// [`forward`]), returning `0` if already cached locally.
 pub(crate) async fn download_size(
     engine: &Arc<Engine>,
     id: MessageId,
@@ -682,7 +666,7 @@ pub(crate) async fn download_size(
         })
         .await?
         .ok_or(Error::MessageNotFound(id))?;
-    // Fetched whole, or the body as it opens, with the images and attachments after.
+    // Approximate uncached message download using server-reported size.
     let whole = message.size.map_or(0, u64::from);
     let Some(body) = &message.body else {
         return Ok(whole);
@@ -691,17 +675,14 @@ pub(crate) async fn download_size(
     Ok(match answer {
         Answer::ForwardAttached if raw.is_some() => 0,
         Answer::ForwardAttached => whole,
-        // The images it shows, which the quote carries.
+        // Sum missing inline images for replies, or all missing attachments for forwards.
         Answer::Reply => body.inline_parts().filter(missing).map(said_size).sum(),
         Answer::Forward => body.attachments.iter().filter(missing).map(said_size).sum(),
     })
 }
 
-/// A forward of the message as an attachment ([`Forwarding::as_attachment`]): the raw
-/// message, downloaded whole first if needed, is the draft's first attachment, and
-/// `forwarding.text` all it says. It counts against what the attachments may add up to,
-/// checked by the size the server gave before it is downloaded, so a message that can't
-/// be sent isn't fetched for nothing.
+/// Forwards `id` as an `.eml` attachment ([`Forwarding::as_attachment`]), checking the
+/// server-reported message size against the attachment budget before downloading.
 async fn forward_attached(
     engine: &Arc<Engine>,
     id: MessageId,
@@ -709,14 +690,13 @@ async fn forward_attached(
     forwarding: Forwarding,
     files: Vec<NewFile>,
 ) -> Result<Draft> {
-    // Its headers are enough: the body isn't quoted.
+    // Only headers are needed since the original body is attached as `.eml`.
     let message = engine
         .read(move |db| db.messages().headers(id))
         .await?
         .ok_or(Error::MessageNotFound(id))?;
     let account = message.summary.account_id;
-    // The files first, with room for the message as big as the server said, which tells
-    // what the attachments may add up to.
+    // Copy user files first while reserving `said` bytes for the raw `.eml`.
     let said = message.size.map_or(0, u64::from);
     let copied = blocking({
         let storage = engine.storage();
@@ -732,9 +712,8 @@ async fn forward_attached(
         }
     };
     room(said)?;
-    // Its GC grace period restarted, to cover the gap until the draft refers to it.
+    // Download raw `.eml` (refreshing GC grace period) and re-check against actual size.
     let (blob, size) = body::raw_blob(engine.clone(), id).await?;
-    // Again, as it is.
     room(size)?;
     let subject = message.summary.subject.as_deref().unwrap_or_default();
     let mut attachments = vec![NewDraftAttachment {
@@ -768,11 +747,11 @@ async fn forward_attached(
     .await
 }
 
-/// The attachments of a reply or forward of `message`, sent as `from`: those it starts
-/// with (a forward's, the message's), the `files` asked for, copied in, then the images
-/// the quote shows in what room is left. The files come first: they were asked for, and
-/// the images are only taken if they fit. Returns them, and the identity they were
-/// checked for, which the draft must be made as.
+/// Collects user `files` and displayed quote images for a reply or forward, returning the
+/// resolved identity and combined attachments.
+///
+/// Copies explicit `files` before quote images so user-selected files take priority in
+/// the attachment size budget; unreachable or oversized quote images are skipped.
 async fn answer_attachments(
     engine: &Arc<Engine>,
     message: &Message,
@@ -794,12 +773,8 @@ async fn answer_attachments(
     Ok((copied.identity, attachments))
 }
 
-/// Copies the images the quote's HTML shows into the draft to be, under Content-IDs of
-/// their own (unique in the message it goes into, and among the draft's images, which
-/// are told apart by them), downloading those not here yet. Within `limit`, what the
-/// draft's attachments may add up to, with `used` taken: the quote is the user's to
-/// send, not what they attach, so an image that doesn't fit or can't be had is left out
-/// (it shows as missing) rather than failing the reply.
+/// Downloads inline images referenced by `quote`'s HTML and rewrites their `Content-ID`s
+/// so each draft image has a unique ID, skipping any that fail or exceed `limit`.
 async fn quoted_images(
     engine: &Arc<Engine>,
     message: &Message,
@@ -820,7 +795,7 @@ async fn quoted_images(
     if parts.is_empty() {
         return Vec::new();
     }
-    // By the sizes the message said: one that can't fit isn't downloaded for nothing.
+    // Skip downloading images whose reported size already exceeds the remaining budget.
     let (mut wanted, mut fetch, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
     let mut said = used;
     for (id, part) in parts {
@@ -832,8 +807,7 @@ async fn quoted_images(
         wanted.push((id, part));
         fetch.push((part.id, size));
     }
-    // The blobs the message already has, their GC grace periods restarted to cover the
-    // gap until the draft refers to them; those not here yet fetched together.
+    // Refresh GC grace periods on cached blobs and batch-fetch missing ones.
     let mut blobs = match body::attachment_blobs(engine, &fetch).await {
         Ok(blobs) => blobs,
         Err(e) => {
@@ -853,7 +827,7 @@ async fn quoted_images(
                 tracing::warn!(attachment = %part.id, "left a quoted image out: {e}");
                 continue;
             }
-            // Not fetched: see `stopped`.
+            // Skipped because an earlier error halted remaining fetches (`blobs.stopped`).
             None => continue,
         };
         if used + size > limit {
@@ -877,20 +851,20 @@ async fn quoted_images(
     images
 }
 
-/// An attachment's size as the message said, until it is downloaded.
+/// Returns the server-reported attachment size (or `0` if unknown).
 fn said_size(attachment: &Attachment) -> u64 {
     attachment.size.map_or(0, u64::from)
 }
 
-/// An attachment's file name as copied into a draft: without NULs, `fallback` if it has
-/// none.
+/// Sanitizes an attachment filename for copying into a draft, stripping NULs and falling
+/// back to `fallback` if blank.
 fn attachment_name(name: Option<&str>, fallback: &str) -> String {
     name.map(|name| name.replace('\0', ""))
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| fallback.into())
 }
 
-/// The message with its body, downloading it if needed.
+/// Returns `id` with its body, downloading it from the server if not yet cached.
 async fn with_body(engine: &Arc<Engine>, id: MessageId) -> Result<Message> {
     match engine.read(move |db| db.messages().get(id)).await? {
         Some(message) if message.body.is_some() => Ok(message),
@@ -899,8 +873,8 @@ async fn with_body(engine: &Arc<Engine>, id: MessageId) -> Result<Message> {
     }
 }
 
-/// Sent as `from`, the account's default with `None`. Its `attachments`, then copies of
-/// the `files`, stored with it in one transaction.
+/// Inserts a new draft on `account` with `from` (default identity when `None`),
+/// pre-copied `attachments`, and additional `files` in a single write transaction.
 async fn insert(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -942,13 +916,12 @@ async fn insert(
     Ok(draft)
 }
 
-/// A Content-ID for an image of a draft's HTML: random, and unique within any message
-/// it goes into.
+/// Generates a random, message-unique `Content-ID` for an inline draft image.
 fn new_content_id() -> String {
     format!("{}@catmail", Uuid::new_v4().simple())
 }
 
-/// A new Message-ID, from the account's domain. Random, so it gives nothing away.
+/// Generates a random `Message-ID` using the sender's domain so no local hostname leaks.
 pub(crate) fn new_message_id(email: &str) -> String {
     let domain = email.rsplit_once('@').map_or("localhost", |(_, d)| d);
     format!("{}@{domain}", Uuid::new_v4().simple())
@@ -956,17 +929,15 @@ pub(crate) fn new_message_id(email: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Destination {
-    /// Its copy in the Drafts folder: with its Bcc recipients in the headers, and 8-bit
-    /// content, which IMAP takes.
+    /// Server `Drafts` copy: preserves `Bcc` headers and allows 8-bit MIME for IMAP.
     Drafts,
-    /// Out through its identity's SMTP server: Bcc only in the envelope, 8-bit content
-    /// only if the server announced 8BITMIME when last connected to (taken to, until it
-    /// was: nearly every one does).
+    /// Outgoing SMTP submission: strips `Bcc` headers (envelope-only) and uses 8-bit MIME
+    /// only if the server announced `8BITMIME` (assumed true until checked).
     Smtp,
 }
 
-/// The draft as a message `from` its sender, dated now, its attachments read from the
-/// blob store, made for where it goes. Blocking.
+/// Builds raw RFC 5322 bytes for `snapshot` from `from` with `message_id`, reading
+/// attachment blobs from `storage` for `destination` (blocking).
 pub(crate) fn build(
     storage: &Storage,
     from: &Address,
@@ -1023,17 +994,16 @@ pub(crate) fn build(
     .map_err(|e| Error::InvalidInput(e.to_string()))
 }
 
-/// An identity's name as stored: `None` when there is nothing to it, without a NUL (see
-/// [`without_nul`]).
+/// Normalizes an optional identity display name by stripping NULs and whitespace, returning
+/// `None` if empty (see [`without_nul`]).
 pub(crate) fn clean_name(name: Option<&str>) -> Option<String> {
     let name = name?.replace('\0', "");
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// A NUL means nothing in text, and no message stored on the server can contain one
-/// (IMAP literals can't carry it), so drafts never keep one: quoted from a message that
-/// has one (`=00`), it would fail every upload of the draft.
+/// Strips NUL bytes from draft text fields because IMAP literals cannot carry NULs (a
+/// quoted `=00` byte would otherwise break every draft `APPEND`).
 fn without_nul(mut content: DraftContent) -> DraftContent {
     let strip = |s: &mut String| s.retain(|c| c != '\0');
     strip(&mut content.subject);
@@ -1061,7 +1031,8 @@ fn without_nul(mut content: DraftContent) -> DraftContent {
     content
 }
 
-/// The text of a [`validate`] error, for one returned from a write transaction.
+/// Extracts the error message from a [`validate`] failure for returning from a store
+/// write closure.
 fn invalid_text(e: Error) -> String {
     match e {
         Error::InvalidInput(text) => text,
@@ -1097,15 +1068,15 @@ mod tests {
             DEFAULT_ATTACHMENTS_SIZE,
             "nothing said yet"
         );
-        // Gmail's: a little under the default, and it fits.
+        // Gmail's SIZE sits slightly above the default 25 MiB raw cap after base64.
         let gmail = 35_882_577;
         assert!(limit(Some(gmail), None) > DEFAULT_ATTACHMENTS_SIZE - 64 * 1024);
         assert!(encoded(limit(Some(gmail), None)) <= gmail);
-        // More (Fastmail's 70 MB), up to what is built in memory.
+        // Larger server limits (Fastmail's 70 MB) clamp at `MAX_ATTACHMENTS_SIZE`.
         let fastmail = limit(Some(70_000_000), None);
         assert!(fastmail > DEFAULT_ATTACHMENTS_SIZE && fastmail <= MAX_ATTACHMENTS_SIZE);
         assert_eq!(limit(Some(u64::MAX), None), MAX_ATTACHMENTS_SIZE);
-        // Less (Postfix's default), and APPENDLIMIT for the copies.
+        // Smaller SMTP limits (Postfix default) and IMAP `APPENDLIMIT` take effect.
         assert!(encoded(limit(Some(10_240_000), None)) <= 10_240_000);
         assert_eq!(
             limit(Some(gmail), Some(1_000_000)),

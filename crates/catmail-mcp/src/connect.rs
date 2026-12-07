@@ -1,21 +1,21 @@
-//! How an agent connects: the commands that add the server to Claude Code and to Codex,
-//! for the app's Settings › Agents and `catmail mcp token add` to show.
+//! Connection snippets for adding the catmail MCP server to Claude Code and Codex,
+//! shown in the app's Settings › Agents and by `catmail mcp token add`.
 
 use std::net::Ipv4Addr;
 
 use crate::http::PATH;
 
-/// The variable Codex reads the token from: it takes a bearer token from the
-/// environment only, not on its command line or in its config.
+/// Environment variable from which Codex reads the bearer token (Codex does not accept
+/// bearer tokens on the command line or in its config file).
 pub const CODEX_TOKEN_VAR: &str = "CATMAIL_MCP_TOKEN";
 
-/// What an agent's examples put in place of a token it doesn't know.
+/// Placeholder shown in connection examples when the raw token secret is not available.
 pub const TOKEN_PLACEHOLDER: &str = "<token>";
 
-/// The server's name in the agents' configuration.
+/// Server name registered in agent configurations.
 const NAME: &str = "catmail";
 
-/// What agents on other devices connect to instead of [`local_url`].
+/// Guidance for connecting from another device instead of using [`local_url`].
 pub const REMOTE_NOTE: &str =
     "On another device, use the HTTPS address tailscale serve or the tunnel gives instead.";
 
@@ -23,18 +23,17 @@ pub fn local_url(port: u16) -> String {
     format!("http://{}:{port}{PATH}", Ipv4Addr::LOCALHOST)
 }
 
-/// Adding the server to one agent.
+/// Connection instructions for adding the server to a specific agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Example {
     pub agent: &'static str,
-    /// Shell commands (a POSIX shell's), a long one continued over lines with `\`, so
-    /// that it wraps between its options.
+    /// POSIX shell commands, with long commands wrapped between options using `\`.
     pub commands: String,
-    /// What else it takes, if anything.
+    /// Optional additional setup note for the agent.
     pub note: Option<&'static str>,
 }
 
-/// Adding the server at `url` to Claude Code and to Codex, with `token`.
+/// Builds connection examples for Claude Code and Codex targeting `url` with `token`.
 pub fn examples(url: &str, token: &str) -> [Example; 2] {
     [
         Example {

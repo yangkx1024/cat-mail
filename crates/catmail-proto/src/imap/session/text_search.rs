@@ -1,29 +1,30 @@
-//! Searching the selected mailbox for text, each server as it understands it
-//! ([`TextSearch`]), and telling a server that ignores the text from one that finds it.
+//! Text search strategies across IMAP servers ([`TextSearch`]), including detection for servers
+//! that ignore search text.
 
 use catmail_types::{SearchField, SearchTerm};
 
 use super::super::command::Command;
 use super::{Result, Session};
 
-/// How [`Session::uid_search_text`] asks a server for text.
+/// Strategy [`Session::uid_search_text`] uses to search text on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextSearch {
-    /// A key per term: `TEXT`, `FROM`, `TO` or `CC`, `SUBJECT`; non-ASCII text in literals.
+    /// Standard IMAP keys (`TEXT`, `FROM`, `TO`/`CC`, `SUBJECT`) with non-ASCII text in literals.
     Keys,
-    /// Gmail's own search (X-GM-RAW), as its web interface does.
+    /// Gmail raw search (`X-GM-RAW`), matching Gmail's web search syntax.
     GmRaw,
-    /// QQ Mail ignores `TEXT` (it matches every message) and takes a literal's `{n}` for
-    /// the text: `BODY`, `SUBJECT`, `FROM`, `TO`, `CC` ORed instead, non-ASCII text quoted.
+    /// QQ Mail workaround: ignores `TEXT` (matching every message) and misparses literal `{n}`
+    /// sizes as text, so searches `BODY`, `SUBJECT`, `FROM`, `TO`, and `CC` with `OR` and quoted
+    /// 8-bit strings instead.
     QqMail,
-    /// Coremail matches no text at all but a Message-ID (an empty result, no error).
+    /// Coremail supports only `Message-ID` search and returns empty results without error for text.
     Unsupported,
 }
 
 impl TextSearch {
-    /// QQ Mail greets with `QQMail XMIMAP4Server ready` (its business mail with `QQMail
-    /// IMAP4Server`), Coremail (NetEase's 163, 126, yeah.net and others) with `Coremail
-    /// System IMap Server Ready`.
+    /// Selects the strategy from the greeting: QQ Mail sends `QQMail XMIMAP4Server ready` (or
+    /// `QQMail IMAP4Server` for business accounts), and Coremail (NetEase 163/126/yeah.net)
+    /// sends `Coremail System IMap Server Ready`.
     pub(super) fn of_greeting(greeting: &str) -> Self {
         if greeting.starts_with("QQMail ") {
             Self::QqMail
@@ -43,25 +44,24 @@ impl Session {
         }
     }
 
-    /// UIDs of messages in the selected mailbox that match every one of `terms`,
-    /// ascending, as the server matches them (see [`TextSearch`]): a substring of the
-    /// whole message or of the field, on most servers; without terms, nothing matches.
-    /// Non-ASCII text goes with `CHARSET UTF-8` ([`needs_charset`]), which not every
-    /// server takes: one that doesn't refuses the command
-    /// ([`Error::BadCharset`](crate::imap::Error::BadCharset), or a plain NO). `None` if
-    /// the server is known not to search text. Every message matching may also mean it
-    /// ignored the text: what it found is its answer once
-    /// [`heeds_text`](Self::heeds_text) says so.
+    /// Searches the selected mailbox for messages matching all `terms` and returns ascending UIDs.
+    ///
+    /// Matches substrings according to the server's [`TextSearch`] mode; returns an empty list when
+    /// `terms` is empty. Non-ASCII queries send `CHARSET UTF-8` ([`needs_charset`]), which servers
+    /// limited to US-ASCII reject with [`Error::BadCharset`](crate::imap::Error::BadCharset) or
+    /// `NO`. Returns `None` if the server does not support text search. If every message matches,
+    /// call [`heeds_text`](Self::heeds_text) to check whether the server ignored the query.
     pub async fn uid_search_text(&mut self, terms: &[SearchTerm]) -> Result<Option<Vec<u32>>> {
         self.search_text(terms).await
     }
 
-    /// Whether `uids`, what [`uid_search_text`](Self::uid_search_text) found for
-    /// `terms`, are the server's answer to them. Every message matching may be true, or a
-    /// server ignoring the text, as QQ Mail ignores TEXT: then it is asked the same way
-    /// for text no message has, which one heeding the text finds nowhere. (Not with the
-    /// terms negated: QQ Mail ignores NOT too.) Asked once per connection; otherwise no
-    /// command is sent.
+    /// Checks whether `uids` returned by [`uid_search_text`](Self::uid_search_text) reflect the
+    /// actual `terms`.
+    ///
+    /// When a search matches every message, the server may have ignored the search text (as QQ
+    /// Mail ignores `TEXT`). Probes with a random nonexistent string using the same syntax
+    /// (avoiding `NOT`, which QQ Mail also ignores) and caches the result per connection; sends no
+    /// command otherwise.
     pub async fn heeds_text(&mut self, terms: &[SearchTerm], uids: &[u32]) -> Result<bool> {
         let everything = !uids.is_empty() && uids.len() >= self.selected_exists()? as usize;
         if !everything {
@@ -73,8 +73,8 @@ impl Session {
         }
     }
 
-    /// The UIDs matching `terms`; `None` if the server is known not to search text, or
-    /// found to ignore it.
+    /// Returns UIDs matching `terms`, or `None` if the server does not support or ignores text
+    /// search.
     async fn search_text(&mut self, terms: &[SearchTerm]) -> Result<Option<Vec<u32>>> {
         let syntax = self.text_search();
         if syntax == TextSearch::Unsupported || self.heeds_text == Some(false) {
@@ -87,8 +87,7 @@ impl Session {
         self.uid_search(search).await.map(Some)
     }
 
-    /// Asks the same way as `terms` for text no message has: a server that heeds the
-    /// text finds nothing. Remembered for the connection, either way.
+    /// Probes with a random string absent from all messages and caches whether the server heeds it.
     async fn ignores_text(&mut self, terms: &[SearchTerm]) -> Result<bool> {
         let charset = needs_charset(terms);
         let nowhere = uuid::Uuid::new_v4().simple().to_string();
@@ -106,22 +105,22 @@ impl Session {
     }
 }
 
-/// Whether searching for `terms` names a charset (`CHARSET UTF-8`), which a server that
-/// only searches US-ASCII refuses ([`Error::BadCharset`](crate::imap::Error::BadCharset)):
-/// whether any of their text isn't ASCII. Without one, IMAP's default is US-ASCII.
+/// Returns `true` if any term contains non-ASCII text, requiring `CHARSET UTF-8` (otherwise IMAP
+/// defaults to US-ASCII, and ASCII-only servers reject UTF-8 with
+/// [`Error::BadCharset`](crate::imap::Error::BadCharset)).
 pub fn needs_charset(terms: &[SearchTerm]) -> bool {
     terms.iter().any(|t| !t.text.is_ascii())
 }
 
-/// `UID SEARCH` for `terms`, with `CHARSET UTF-8` if `charset`: one key per term, which
-/// IMAP ANDs; on Gmail, one X-GM-RAW query, in which the terms are ANDed too. A term's text never holds a `"` (it opens and closes
-/// phrases), so quoting it is safe in Gmail's syntax.
+/// Builds a `UID SEARCH` command for `terms` (with `CHARSET UTF-8` when `charset` is `true`).
+///
+/// Terms are ANDed in standard IMAP and in Gmail `X-GM-RAW` (quoting is safe because `SearchTerm`
+/// text never contains `"`).
 fn search_text_command(terms: &[SearchTerm], syntax: TextSearch, charset: bool) -> Result<Command> {
     let mut search = Command::new("UID SEARCH");
-    // Never left out, nor US-ASCII named instead, for a server that refuses UTF-8: one
-    // such (Exchange) then answers non-ASCII text with nothing found, not an error, which
-    // would read as the text being in no message: a rule's words not to have would be
-    // taken as missing from every message whose body isn't here.
+    // Always send CHARSET UTF-8 for non-ASCII terms: falling back to US-ASCII causes servers like
+    // Exchange to return zero matches instead of an error, making negated rule conditions look
+    // absent from uncached messages.
     if charset {
         search = search.raw("CHARSET UTF-8");
     }
@@ -145,7 +144,7 @@ fn search_text_command(terms: &[SearchTerm], syntax: TextSearch, charset: bool) 
     for term in terms {
         let t = term.text.as_bytes();
         search = match term.field {
-            // The fields local search covers.
+            // Match the same fields that local search covers.
             SearchField::Anywhere if qq => {
                 let search = key(search.raw("OR"), "BODY", t)?;
                 let search = key(search.raw("OR"), "SUBJECT", t)?;
@@ -181,7 +180,7 @@ mod tests {
             "C1 UID SEARCH TEXT \"report\" FROM \"alice\" OR TO \"bob\" CC \"bob\" \
              SUBJECT \"q 3\"\r\n"
         );
-        // Non-ASCII text needs a charset, and a literal to carry it.
+        // Non-ASCII terms require CHARSET UTF-8 and a literal.
         assert_eq!(
             search_wire("季度", TextSearch::Keys),
             "C1 UID SEARCH CHARSET UTF-8 TEXT {6+}\r\n季度\r\n"

@@ -1,16 +1,15 @@
-//! The languages the desktop app is shown in, and the text it shows, as data.
+//! Locale settings and translatable text data for the desktop app.
 //!
-//! The text itself belongs to the GUI, which translates it: this crate says what to show
-//! as a [`Text`], a translation key and its arguments, and never which language it is in.
-//! The user's choice of language ([`Language`]) is a setting, stored here with the others.
+//! The GUI performs translation. This crate emits [`Text`] values (translation keys and
+//! arguments) without selecting a language, and stores the user's [`Language`] preference
+//! with the other settings.
 
 use catmail_core::{FolderRole, ForwardField};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-/// Something to show the user, in whatever language the GUI shows: a translation key with
-/// the values of its `%{name}` placeholders, text that is shown as it is (a subject, a
-/// name, a server's error), or a list of these, which the language separates
-/// (`list.separator`: `, ` or `、`).
+/// User-facing text in the active GUI language: a translation key with `%{name}`
+/// arguments, verbatim plain text (such as a subject, name, or server error), or a list
+/// joined with the locale separator (`list.separator`, e.g. `, ` or `、`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Text {
     Plain(String),
@@ -19,12 +18,12 @@ pub enum Text {
 }
 
 impl Text {
-    /// The translation of `key`; add its arguments with [`Text::arg`].
+    /// Creates a translation key; attach arguments with [`Text::arg`].
     pub const fn key(key: &'static str) -> Text {
         Text::Key(key, Vec::new())
     }
 
-    /// This text with `value` for its placeholder `%{name}`.
+    /// Attaches `value` for the `%{name}` placeholder.
     #[must_use]
     pub fn arg(mut self, name: &'static str, value: impl Into<Text>) -> Text {
         if let Text::Key(_, args) = &mut self {
@@ -33,12 +32,12 @@ impl Text {
         self
     }
 
-    /// `items` in a list, as the language separates them: `Ann, Bob` or `Ann、Bob`.
+    /// Joins `items` into a locale-formatted list (e.g. `Ann, Bob` or `Ann、Bob`).
     pub fn list<T: Into<Text>>(items: impl IntoIterator<Item = T>) -> Text {
         Text::List(items.into_iter().map(Into::into).collect())
     }
 
-    /// The translation key, or `None` for plain text or a list.
+    /// Returns the translation key, or `None` for plain text or a list.
     pub fn key_of(&self) -> Option<&'static str> {
         match self {
             Text::Key(key, _) => Some(key),
@@ -46,7 +45,7 @@ impl Text {
         }
     }
 
-    /// Whether it shows nothing: no text, or an empty list.
+    /// Returns `true` if this text renders nothing (empty string or empty list).
     pub fn is_empty(&self) -> bool {
         match self {
             Text::Plain(plain) => plain.is_empty(),
@@ -56,7 +55,6 @@ impl Text {
     }
 }
 
-/// No text.
 impl Default for Text {
     fn default() -> Self {
         Text::Plain(String::new())
@@ -93,7 +91,7 @@ impl From<&Text> for Text {
     }
 }
 
-/// Plain text equal to `other`: a key never is.
+/// Matches plain text equal to `other`; translation keys never match.
 impl PartialEq<&str> for Text {
     fn eq(&self, other: &&str) -> bool {
         matches!(self, Text::Plain(plain) if plain == other)
@@ -102,8 +100,8 @@ impl PartialEq<&str> for Text {
 
 #[cfg(test)]
 impl Text {
-    /// How a test reads it: plain text as it is, a key in brackets without its arguments,
-    /// a list's items after commas.
+    /// Formats `Text` for tests: verbatim plain text, `[key]` without arguments, or
+    /// comma-separated items.
     pub(crate) fn sketch(&self) -> String {
         match self {
             Text::Plain(plain) => plain.clone(),
@@ -134,7 +132,7 @@ macro_rules! number_text {
 }
 number_text!(u8, u16, u32, u64, usize, i8, i16, i32, i64);
 
-/// The name of a special folder.
+/// Returns the localized name of a special folder.
 pub fn folder_role(role: FolderRole) -> Text {
     Text::key(match role {
         FolderRole::Inbox => "folder.role.inbox",
@@ -149,7 +147,7 @@ pub fn folder_role(role: FolderRole) -> Text {
     })
 }
 
-/// The name of a forwarded message's header field.
+/// Returns the localized name of a forwarded message header field.
 pub fn forward_field(field: ForwardField) -> Text {
     Text::key(match field {
         ForwardField::From => "field.from",
@@ -160,7 +158,7 @@ pub fn forward_field(field: ForwardField) -> Text {
     })
 }
 
-/// A language the desktop app is translated into.
+/// Supported UI translation locale.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Locale {
     #[default]
@@ -173,7 +171,7 @@ pub enum Locale {
 impl Locale {
     pub const ALL: [Locale; 4] = [Locale::En, Locale::ZhHans, Locale::ZhHant, Locale::Ja];
 
-    /// The BCP 47 tag for this locale (`"en"`, `"zh-Hans"`, `"zh-Hant"`, `"ja"`).
+    /// Returns the BCP 47 tag (`"en"`, `"zh-Hans"`, `"zh-Hant"`, or `"ja"`).
     pub fn tag(self) -> &'static str {
         match self {
             Locale::En => "en",
@@ -183,8 +181,8 @@ impl Locale {
         }
     }
 
-    /// The locale's name in its own language, shown in the language menu so users can
-    /// always recognize their own language.
+    /// Returns the locale name in its own language so users can always recognize it in
+    /// the language menu.
     pub fn autonym(self) -> &'static str {
         match self {
             Locale::En => "English",
@@ -194,11 +192,11 @@ impl Locale {
         }
     }
 
-    /// The regions where Chinese without a script is Traditional: `zh-TW` is `zh-Hant`.
+    /// Regions where Chinese without a script subtag defaults to Traditional Chinese (`zh-Hant`).
     pub const TRADITIONAL_REGIONS: [&str; 3] = ["TW", "HK", "MO"];
 
-    /// Matches a BCP 47 or POSIX locale tag (`"en-US"`, `"zh_TW.UTF-8"`, `"zh-Hans-CN"`,
-    /// `"ja-JP"`) to a supported locale.
+    /// Matches a BCP 47 or POSIX locale tag (e.g. `"en-US"`, `"zh_TW.UTF-8"`,
+    /// `"zh-Hans-CN"`, `"ja-JP"`) to a supported locale.
     pub fn parse_tag(tag: &str) -> Option<Locale> {
         // Strip POSIX encoding (`.UTF-8`) and modifier (`@euro`).
         let base = tag.trim().split(['.', '@']).next()?;
@@ -228,23 +226,22 @@ impl Locale {
     }
 }
 
-/// The user's language preference, stored in `settings.json` as `"system"` or a locale's
-/// tag.
+/// User language preference, serialized in `settings.json` as `"system"` or a locale tag.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Language {
-    /// Follow the system's preferred languages.
+    /// Follow the system preferred languages.
     #[default]
     System,
     Fixed(Locale),
 }
 
 impl Language {
-    /// Every option, as Settings › General offers them: `System` first.
+    /// Iterates over all language options for Settings › General, starting with `System`.
     pub fn all() -> impl Iterator<Item = Language> {
         std::iter::once(Language::System).chain(Locale::ALL.map(Language::Fixed))
     }
 
-    /// The explicit locale chosen, or `None` when following the system language.
+    /// Returns the chosen locale, or `None` when following the system language.
     pub fn locale(self) -> Option<Locale> {
         match self {
             Language::System => None,
@@ -260,8 +257,8 @@ impl Language {
         Locale::parse_tag(tag).map(Language::Fixed)
     }
 
-    /// How this option is labeled in Settings › General: `System` in the language shown,
-    /// an explicit language always in its own script, so its readers find it.
+    /// Returns the label for Settings › General: `System` in the active language, or each
+    /// fixed language in its own script.
     pub fn label(self) -> Text {
         match self {
             Language::System => Text::key("settings.general.language_system"),

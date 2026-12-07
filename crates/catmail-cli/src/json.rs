@@ -1,9 +1,7 @@
-//! What `--json` prints. Scripts depend on it, so it is spelled out here rather than
-//! derived from `catmail_core`'s types: renaming a field there must not change it.
-//! Every document is an object with `schema_version`, kept at 1 until the first
-//! release. After that, it goes up when a field changes meaning or goes away;
-//! added fields don't change it. Times are RFC 3339 in UTC, flags and states are
-//! lowercase words.
+//! JSON output schema for `--json`. Defined independently of `catmail_core` types so
+//! internal refactors cannot silently alter script-facing fields. Every document includes
+//! `schema_version` (kept at 1 until the first release; bumped on breaking changes, not
+//! additions). Timestamps are UTC RFC 3339; flags and states are lowercase.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,7 +26,7 @@ struct Document<'a, T> {
     body: &'a T,
 }
 
-/// Prints `body`, an object, as an indented document.
+/// Prints `body` as a pretty-printed JSON object.
 pub(crate) fn print(body: &impl Serialize) -> Result<()> {
     outln!("{}", to_string(body, true)?)
 }
@@ -48,7 +46,7 @@ fn keyed<T>(key: &'static str, value: T) -> BTreeMap<&'static str, T> {
     BTreeMap::from([(key, value)])
 }
 
-/// Prints `body` as a document on one line, for streams of them.
+/// Prints `body` as a compact single-line JSON object for streaming output.
 pub(crate) fn print_line(body: &impl Serialize) -> Result<()> {
     outln!("{}", to_string(body, false)?)
 }
@@ -79,25 +77,25 @@ fn flags(flags: Flags) -> Vec<&'static str> {
 pub(crate) struct JsonAccount {
     id: i64,
     email: String,
-    /// Its default identity's.
+    /// From the default identity.
     display_name: Option<String>,
     username: String,
-    /// How it logs in: `password`, or `microsoft` or `google` (OAuth).
+    /// Auth method: `password`, `microsoft`, or `google` (OAuth).
     auth: &'static str,
     imap: JsonServer,
-    /// Its default identity's.
+    /// From the default identity.
     smtp: Option<JsonServer>,
-    /// `standard` or `gmail`: which folders are labels. `null` until the first sync.
+    /// `standard` or `gmail` (indicates label behavior); `null` until first sync.
     mode: Option<&'static str>,
-    /// The server is Gmail's, whatever the mode; false until connected to.
+    /// True when connected to Gmail regardless of `mode`; false until first connection.
     gmail_server: bool,
-    /// A Gmail server with All Mail hidden from IMAP: its labels are synced as folders.
+    /// True on Gmail when All Mail is hidden from IMAP, causing labels to sync as folders.
     all_mail_hidden: bool,
     created_at: Option<String>,
 }
 
 impl JsonAccount {
-    /// `identities` are the account's.
+    /// Builds the JSON representation using the account's `identities`.
     pub(crate) fn new(a: &Account, identities: &[Identity]) -> Self {
         let default = identities.iter().find(|i| i.is_default);
         Self {
@@ -116,7 +114,7 @@ impl JsonAccount {
     }
 }
 
-/// An address an account sends as.
+/// An additional sending identity belonging to an account.
 #[derive(Serialize)]
 pub(crate) struct JsonIdentity {
     id: i64,
@@ -126,12 +124,13 @@ pub(crate) struct JsonIdentity {
     username: String,
     smtp: JsonServer,
     is_default: bool,
-    /// It logs in to its SMTP server with a password of its own (`identity password`),
-    /// not as the account does.
+    /// True if this identity uses its own SMTP password (`identity password`) rather than
+    /// the account's credentials.
     own_login: bool,
-    /// Its server saves what it sends to Sent itself: no copy is saved.
+    /// True if the SMTP server automatically saves sent messages to Sent (no IMAP APPEND
+    /// needed).
     server_saves_sent: bool,
-    /// `server_saves_sent` is guessed, not what the user said.
+    /// True if `server_saves_sent` is inferred rather than explicitly configured.
     server_saves_sent_auto: bool,
     created_at: Option<String>,
 }
@@ -192,15 +191,15 @@ impl From<&ReportedError> for JsonError {
     }
 }
 
-/// One account's part of `catmail sync`: its folders, or why it failed as a whole.
+/// Per-account sync result for `catmail sync`.
 #[derive(Serialize)]
 pub(crate) struct JsonAccountSync {
     account: i64,
     email: String,
-    /// As the sync found the server (see [`JsonAccount`]).
+    /// As observed during sync (see [`JsonAccount`]).
     all_mail_hidden: bool,
     folders: Vec<JsonFolderSync>,
-    /// Drafts the server refused to store, uploaded before the folders synced.
+    /// Local drafts rejected by the server before folder sync.
     drafts_refused: u32,
     error: Option<JsonError>,
 }
@@ -234,7 +233,7 @@ pub(crate) struct JsonFolderSync {
     removed: u32,
     changes_applied: u32,
     changes_refused: u32,
-    /// Arriving messages rules sorted, or from blocked senders.
+    /// Arriving messages sorted by rules or blocked-sender rules.
     sorted: u32,
     uidvalidity_changed: bool,
     error: Option<JsonError>,
@@ -264,7 +263,7 @@ pub(crate) struct JsonFolder {
     name: String,
     delimiter: Option<char>,
     role: Option<&'static str>,
-    /// `location` (where messages are) or `label` (Gmail).
+    /// `location` (mailbox holding messages) or `label` (Gmail).
     kind: &'static str,
     /// False for a Gmail label hidden from IMAP that messages still carry.
     listed: bool,
@@ -318,7 +317,7 @@ pub(crate) struct JsonSummary {
     snippet: Option<String>,
     flags: Vec<&'static str>,
     has_attachments: bool,
-    /// On Gmail, the label folders it has, system labels too.
+    /// Gmail label folder IDs attached to this message, including system labels.
     labels: Vec<i64>,
 }
 
@@ -349,7 +348,7 @@ pub(crate) struct JsonMessage {
     message_id: Option<String>,
     references: Vec<String>,
     size: Option<u32>,
-    /// `None` until the body is downloaded.
+    /// `None` until the message body is downloaded.
     body: Option<JsonBody>,
 }
 
@@ -404,7 +403,7 @@ impl From<&Message> for JsonMessage {
     }
 }
 
-/// `catmail read`: the message, and with `--save`, where its attachments went.
+/// Output for `catmail read`: the message and, with `--save`, paths of saved attachments.
 #[derive(Serialize)]
 pub(crate) struct JsonRead {
     pub(crate) message: JsonMessage,
@@ -416,15 +415,15 @@ pub(crate) struct JsonRead {
 pub(crate) struct JsonDraft {
     id: i64,
     account: i64,
-    /// Sent as this identity.
+    /// Identity ID used to send this draft.
     identity: i64,
     subject: String,
     to: Vec<JsonAddress>,
     cc: Vec<JsonAddress>,
     bcc: Vec<JsonAddress>,
-    /// What is written, above the quote.
+    /// Draft body text placed above any quoted message.
     text: String,
-    /// The message a reply or forward carries, as plain text.
+    /// Quoted reply or forwarded message, as plain text.
     quote: Option<String>,
     attachments: Vec<JsonDraftAttachment>,
     reply_to: Option<i64>,
@@ -514,7 +513,7 @@ impl From<&OutboxEntry> for JsonOutboxEntry {
     }
 }
 
-/// A change to messages waiting for the server, or refused by it.
+/// A local message change queued for or rejected by the server.
 #[derive(Serialize)]
 pub(crate) struct JsonPendingOp {
     id: i64,
@@ -574,7 +573,7 @@ impl From<&PendingOp> for JsonPendingOp {
     }
 }
 
-/// One account's part of making queued changes on the server.
+/// Per-account summary of flushing pending changes to the server.
 #[derive(Serialize)]
 pub(crate) struct JsonReplay {
     account: i64,
@@ -600,22 +599,22 @@ impl JsonReplay {
     }
 }
 
-/// What applying a rule to the mail in INBOX did: the messages it matched there, and making
-/// its changes on the server, by account (as `ops flush` prints them).
+/// Result of applying a rule to INBOX: matched message count and per-account server replay
+/// status (matching `ops flush`).
 #[derive(Serialize)]
 pub(crate) struct JsonApplied {
     pub messages: u32,
     pub accounts: Vec<JsonReplay>,
 }
 
-/// A rule, and what applying it to the mail in INBOX did.
+/// A rule paired with the result of applying it to INBOX.
 #[derive(Serialize)]
 pub(crate) struct JsonRuleApplied {
     pub rule: JsonRule,
     pub applied: JsonApplied,
 }
 
-/// A rule, or a draft of one an AI agent proposed.
+/// A rule or an agent-proposed rule draft.
 #[derive(Serialize)]
 pub(crate) struct JsonRule {
     id: i64,
@@ -626,11 +625,11 @@ pub(crate) struct JsonRule {
     enabled: bool,
     criteria: JsonCriteria,
     actions: JsonActions,
-    /// Its folder was deleted: it does nothing until changed.
+    /// True if the target folder was deleted; the rule is a no-op until updated.
     folder_lost: bool,
-    /// The MCP token that drafted it.
+    /// Name of the MCP token that proposed this draft.
     proposed_by: Option<String>,
-    /// The rule the draft would change.
+    /// Active rule ID that this draft would replace.
     replaces: Option<i64>,
     revision: u32,
     hits: u64,
@@ -696,7 +695,7 @@ impl From<&Rule> for JsonRule {
     }
 }
 
-/// An address, or `@domain`, whose mail goes to Junk.
+/// A blocked address or `@domain` whose mail is routed to Junk.
 #[derive(Serialize)]
 pub(crate) struct JsonBlocked {
     address: String,
@@ -727,7 +726,7 @@ impl From<&GcReport> for JsonGc {
     }
 }
 
-/// What a backup file holds, as its manifest says.
+/// Summary from a backup archive's manifest.
 #[derive(Serialize)]
 struct JsonManifest {
     format: u32,
@@ -746,14 +745,14 @@ struct JsonManifest {
     drafts: u64,
     outbox: u64,
     files: u64,
-    /// The messages kept in it: none unless `scope` is `full`.
+    /// Number of stored messages in the archive (always 0 unless `scope` is `full`).
     messages: u64,
 }
 
 #[derive(Serialize)]
 struct JsonBackupAccount {
     email: String,
-    /// `password`, or the provider it signs in with.
+    /// `password` or the OAuth provider name.
     auth: String,
 }
 
@@ -789,7 +788,7 @@ impl From<&BackupManifest> for JsonManifest {
     }
 }
 
-/// `catmail backup`: the file written and what is in it.
+/// Output for `catmail backup`: written path and manifest summary.
 #[derive(Serialize)]
 pub(crate) struct JsonBackup {
     file: PathBuf,
@@ -805,18 +804,17 @@ impl JsonBackup {
     }
 }
 
-/// `catmail restore`: the backup restored, or with `--check` only read.
+/// Output for `catmail restore` (or `--check` dry run).
 #[derive(Serialize)]
 pub(crate) struct JsonRestored {
     backup: JsonManifest,
-    /// Messages that waited to be sent, held back in the outbox as `unknown`.
+    /// Queued outbox messages held back as `unknown` to prevent duplicate sends.
     withheld: u64,
-    /// Files the backup's rows refer to that it doesn't hold.
+    /// Referenced blobs missing from the backup archive.
     missing_files: u64,
-    /// Passwords the backup brought into this computer's keyring; with `--check`, how
-    /// many it would.
+    /// Passwords imported into (or, with `--check`, present for) this machine's keyring.
     passwords: u64,
-    /// Whether the settings in the config directory were put back too.
+    /// True if settings files in the config directory were restored.
     settings_restored: bool,
 }
 
@@ -832,12 +830,12 @@ impl JsonRestored {
     }
 }
 
-/// An MCP token: what it is for, and only when just made, the token itself.
+/// Output for `catmail mcp token`: metadata and, on creation only, the bearer secret.
 #[derive(Serialize)]
 pub(crate) struct JsonToken {
     name: String,
     tier: catmail_mcp::Tier,
-    /// Every account with `None`.
+    /// Allowed account emails, or `null` for all accounts.
     accounts: Option<Vec<String>>,
     created_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -856,7 +854,7 @@ impl JsonToken {
     }
 }
 
-/// A line of `catmail watch`: what changed, to be looked up again.
+/// Single-line event record emitted by `catmail watch --json`.
 #[derive(Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(crate) enum JsonEvent {
@@ -930,9 +928,8 @@ mod tests {
         serde_json::from_str(&to_string(body, true).unwrap()).unwrap()
     }
 
-    // The documents scripts read. A failure here means `--json` output changed: if
-    // that was meant, a removed or renamed field needs a new SCHEMA_VERSION after
-    // the first release.
+    // Script-facing `--json` snapshots. Failures indicate schema changes; removing or
+    // renaming a field after the first release requires bumping `SCHEMA_VERSION`.
     #[test]
     fn folder_snapshot() {
         let folder = Folder {

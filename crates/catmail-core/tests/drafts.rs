@@ -1,8 +1,7 @@
-//! Drafts copied to the server's Drafts folder, against the fake IMAP server: uploads
-//! replacing the copy, deletion with the draft or once it is sent, lost and refused
-//! APPENDs, a rebuilt folder, and uploads made in the background once a draft settles.
-//! Also replies and forwards, which quote the original and copy its attachments and
-//! images into the draft.
+//! Tests syncing drafts to the fake IMAP server's Drafts folder (uploads, replacements,
+//! deletions, lost/refused `APPEND`s, `UIDVALIDITY` resets, and settled background
+//! uploads) as well as replies and forwards that quote originals and copy attachments or
+//! inline images.
 
 mod common;
 
@@ -211,14 +210,14 @@ async fn a_draft_sent_from_another_account_moves_there() {
     assert_eq!(subjects(&drafts_on(&other)), ["two"]);
 }
 
-/// A caller that changes some parts (an agent, `draft edit`) leaves the others as they
-/// are when it does, not as it read them: what an editor saved meanwhile stays.
+/// Partial updates (for example, from an agent or `draft edit`) must preserve fields
+/// untouched by the patch so concurrent editor saves are not overwritten.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_to_some_parts_keeps_what_was_saved_meanwhile() {
     let env = env_unsynced().await;
     let id = env.draft("one").await;
     let read = env.client.get_draft(id).await.unwrap().unwrap();
-    // The editor saves what the user typed.
+    // Simulate the editor saving user typing.
     let typed = DraftContent {
         body: DraftBody::plain("typed meanwhile"),
         ..content("one")
@@ -228,7 +227,7 @@ async fn a_change_to_some_parts_keeps_what_was_saved_meanwhile() {
         .await
         .unwrap();
 
-    // Then the change made from what was read before.
+    // Apply a partial subject patch based on the earlier read.
     let subject = DraftChanges {
         subject: Some("two".into()),
         ..Default::default()
@@ -239,7 +238,7 @@ async fn a_change_to_some_parts_keeps_what_was_saved_meanwhile() {
     assert_eq!(draft.content.to, read.content.to);
     assert_eq!(draft.identity, read.identity);
 
-    // A bad address refuses the whole change.
+    // An invalid address rejects the entire update atomically.
     let bad = DraftChanges {
         body: Some(DraftBody::plain("lost")),
         cc: Some(vec![addr("not an address")]),
@@ -256,8 +255,8 @@ async fn a_change_to_some_parts_keeps_what_was_saved_meanwhile() {
     assert!(matches!(gone, Err(catmail_core::Error::DraftNotFound(_))));
 }
 
-/// While the draft is open in an editor, only the editor changes it: an agent changing
-/// it meanwhile would have the user send what they never saw.
+/// Rejects external edits while a draft is open in an editor so an agent cannot silently
+/// alter what the user is about to send.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draft_open_in_an_editor_is_changed_only_by_it() {
     let env = env_unsynced().await;
@@ -287,7 +286,7 @@ async fn a_draft_open_in_an_editor_is_changed_only_by_it() {
     assert_eq!(draft.content.subject, "one");
     assert_eq!(draft.attachments.len(), 1, "the removal was rolled back");
 
-    // The editor's own go through; it is the editor of its own draft only.
+    // The editor's own mutations succeed, and only for the draft it holds open.
     editor.update(subject("by the editor")).await.unwrap();
     let added = editor.attach_file(&file).await.unwrap();
     editor.remove_attachment(added.id).await.unwrap();
@@ -296,7 +295,7 @@ async fn a_draft_open_in_an_editor_is_changed_only_by_it() {
     let added = in_other.attach_file(&file).await.unwrap();
     assert!(editor.remove_attachment(added.id).await.is_err());
 
-    // A second mark on it (a window still closing as another opens) holds it too.
+    // Overlapping edit marks (such as one window closing as another opens) keep the lock.
     let (_, second, _) = env.client.edit_draft(id).await.unwrap();
     drop(mark);
     assert!(env.client.update_draft(id, subject("x")).await.is_err());
@@ -323,8 +322,8 @@ async fn a_lost_append_answer_leaves_one_copy() {
             assert!(env.on_server(id).await);
         }
 
-        // Stored, but the answer is lost with the connection. The replay starts over on
-        // a new one (the old one came from the pool), and finds the copy there.
+        // Server stores the draft, then drops the connection before responding. Replay
+        // retries on a fresh connection and locates the uploaded copy on the server.
         env.edit(id, content("two")).await.unwrap();
         env.fake.state().faults.drop_after_append = true;
         let start = env.fake.state().log.len();
@@ -419,15 +418,15 @@ async fn refused_uploads_are_reported_and_tried_again() {
     assert!(draft.on_server && draft.upload_error.is_none());
 }
 
-/// A refused upload is counted although the connection is lost after it, unless the
-/// replay runs again on a new connection (the one it reused was dead) and stores it.
+/// Counts a refused upload even if the connection drops afterward, unless replay retries
+/// on a fresh connection and succeeds.
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_uploads_before_a_lost_connection_are_reported() {
     for retried in [true, false] {
         let env = synced_env(state()).await;
         let hello = env.id_of("INBOX", "hello").await;
         let flag = |flags| env.client.set_flags(vec![hello], flags, Default::default());
-        // Leaves its connection in the pool.
+        // Warm the connection pool with an idle session.
         flag(catmail_core::Flags::SEEN).await.unwrap();
         env.replay().await;
         let id = env.draft("one").await;
@@ -437,7 +436,8 @@ async fn refused_uploads_before_a_lost_connection_are_reported() {
             state.faults.reject_appends = 1;
             state.faults.drop_before_change = true;
             if !retried {
-                // The pooled connection fails at once, so the new one is the last try.
+                // Drop the pooled session so replay uses a fresh connection on the first try
+                // and does not retry a second time.
                 state.drop_open_connections();
             }
         }
@@ -776,7 +776,7 @@ async fn a_quote_taken_out_takes_its_images() {
     let id = env.id_of("INBOX", "Report").await;
     let reply = |text: &str| env.client.reply(id, false, None, text.into(), Vec::new());
 
-    // An editor's: undo there can bring the quote back, with its image.
+    // Editor keeps removed-quote images until `drop_unshown_images` so undo can restore them.
     let draft = reply("").await.unwrap();
     let (editor, mark, read) = env.client.edit_draft(draft.id).await.unwrap();
     let changes = DraftChanges {
@@ -790,7 +790,7 @@ async fn a_quote_taken_out_takes_its_images() {
     assert!(draft.attachments.is_empty(), "{:?}", draft.attachments);
     drop(mark);
 
-    // An agent's goes at once; a new text keeps the quote.
+    // Direct updates drop unreferenced images immediately, while plain text edits keep the quote.
     let draft = reply("").await.unwrap();
     let changes = DraftChanges {
         body: Some(DraftBody::plain("Thanks")),
@@ -810,7 +810,7 @@ async fn a_quote_taken_out_takes_its_images() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_asked_for_come_before_the_quoted_images() {
-    // What the attachments may add up to while the server hasn't said.
+    // Default attachment size limit before connecting to a server.
     const LIMIT: u64 = 25 * 1024 * 1024;
     let mut state = state();
     state.inbox().append(REPORT, &[]);
@@ -826,7 +826,7 @@ async fn files_asked_for_come_before_the_quoted_images() {
             .collect()
     };
 
-    // The file fits alone, not with the quote's 8-byte image, which is left out.
+    // The explicit file fits alone, leaving no room for the 8-byte quoted image, which is omitted.
     let draft = env
         .client
         .reply(
@@ -839,7 +839,7 @@ async fn files_asked_for_come_before_the_quoted_images() {
         .await
         .unwrap();
     assert_eq!(names(&draft), ["most.bin"]);
-    // A forward's own attachment (9 bytes) is no image: it comes along all the same.
+    // A forward's original attachment (9 bytes) is kept alongside the explicit file.
     let draft = env
         .client
         .forward(
@@ -979,7 +979,7 @@ async fn the_parts_an_answer_needs_are_fetched_together() {
             .collect()
     };
 
-    // A part the server sends nothing for fails alone: the quote keeps the other image.
+    // A missing part (`NIL`) only drops that quoted image; the other image still attaches.
     env.fake.state().faults.nil_parts = vec!["1.2"];
     let draft = env
         .client
@@ -992,7 +992,8 @@ async fn the_parts_an_answer_needs_are_fetched_together() {
     };
     assert!(fetch.contains("BODY.PEEK[1.3]"), "one FETCH: {fetch}");
 
-    // A forward without one of its files leaves no draft, but keeps what came.
+    // A missing attachment aborts creating the forward draft, while keeping any parts that
+    // did download cached on the original message.
     env.fake.state().faults.nil_parts = vec!["2"];
     env.client
         .forward(id, None, Forwarding::default(), Vec::new())
@@ -1015,8 +1016,8 @@ async fn the_parts_an_answer_needs_are_fetched_together() {
         .collect();
     assert_eq!(downloaded, ["image", "clip.mp4"]);
 
-    // Then only what is still missing: the files, then the images in the room they
-    // leave.
+    // Retry fetches only the remaining parts: missing files first, then missing images that
+    // fit in the remaining size budget.
     env.fake.state().faults.nil_parts = Vec::new();
     let before = fetches(&env).len();
     let draft = env
@@ -1076,7 +1077,7 @@ async fn a_quote_keeps_the_images_here_when_another_cant_be_had() {
         .unwrap();
     env.client.attachment_content(cached.id).await.unwrap();
 
-    // The other image is refused: the quote has the one here all the same.
+    // The other image is refused, so the quote keeps only the locally cached image.
     let uid = env
         .fake
         .state()
@@ -1329,8 +1330,8 @@ async fn background_sync_waits_for_a_draft_to_settle() {
     .await;
     env.fake.wait_until(|st| st.received("IDLE") >= 1).await;
 
-    // Saved as it is typed: the first save wakes background sync, which leaves the
-    // draft alone; later saves only put its upload off, without a sync each.
+    // First edit wakes background sync (which leaves the held draft alone); rapid follow-up
+    // edits only extend the hold without triggering extra syncs.
     let id = env.draft("o").await;
     env.fake.wait_until(|st| st.received("IDLE") >= 2).await;
     let idles = env.fake.state().received("IDLE");
@@ -1359,8 +1360,9 @@ async fn a_draft_that_settles_during_a_sync_is_uploaded_after_it() {
     .await;
     env.fake.wait_until(|st| st.received("IDLE") >= 1).await;
 
-    // The sync the draft wakes leaves it alone, and outlasts its delay: nothing else
-    // would wake background sync before the next full sync, an hour away.
+    // The initial sync woken by the draft leaves it alone and finishes after the delay
+    // expires, so background sync must still schedule an immediate follow-up upload rather
+    // than waiting an hour for the next full sync.
     let (gate, examined) = {
         let mut st = env.fake.state();
         (st.hold("EXAMINE"), st.received("EXAMINE"))
@@ -1393,8 +1395,8 @@ async fn background_sync_uploads_a_refused_draft_again_only_once_it_changes() {
     })
     .await;
 
-    // New mail wakes background sync, which replays before syncing INBOX: the draft
-    // isn't sent again as it is, nor is anything announced.
+    // New mail wakes background sync to replay before syncing INBOX; the refused draft is
+    // not retried automatically and emits no `DraftsChanged` event.
     let mut events = env.client.subscribe();
     for subject in ["new", "newer"] {
         env.fake.state().inbox().append_simple(subject);
@@ -1413,12 +1415,12 @@ async fn background_sync_uploads_a_refused_draft_again_only_once_it_changes() {
         .count();
     assert_eq!(drafts_changed, 0);
 
-    // Asked for, it is.
+    // An explicit replay still attempts it.
     let report = env.replay().await;
     assert_eq!((report.drafts_uploaded, report.drafts_failed), (0, 1));
     assert_eq!(env.appends(), 2);
 
-    // Changed, it is uploaded at once.
+    // Editing the draft makes background sync upload it immediately once settled.
     env.fake.state().faults.reject_appends = 0;
     env.edit(id, content("two")).await.unwrap();
     eventually("the changed draft on the server", async || {

@@ -1,4 +1,4 @@
-//! Sync engine against the fake IMAP server, including injected faults.
+//! Tests sync engine behavior against the fake IMAP server, including injected faults.
 
 use std::time::Duration;
 
@@ -30,7 +30,8 @@ impl Env {
     }
 }
 
-/// The fake's messages share one Date, so they sort by UID, later first.
+/// Reverses fixture subjects because all fixture messages share one Date and sort by UID
+/// descending.
 fn newest_first(subjects: &[&str]) -> Vec<String> {
     subjects.iter().rev().map(|s| s.to_string()).collect()
 }
@@ -103,7 +104,7 @@ async fn initial_sync_fetches_folders_and_headers() {
     }));
 }
 
-/// NetEase (163, 126, yeah.net) opens no mailbox for a client that hasn't sent ID.
+/// NetEase (163, 126, yeah.net) rejects mailbox commands until the client sends IMAP `ID`.
 #[tokio::test(flavor = "multi_thread")]
 async fn syncs_servers_that_want_the_client_to_introduce_itself() {
     let mut state = state_with(&["one", "two"]);
@@ -236,8 +237,8 @@ async fn the_unread_in_inboxes_are_counted() {
     assert_eq!(env.client.count_unread_in_inboxes().await.unwrap(), 1);
 }
 
-/// Also where EXAMINE leaves out UIDNEXT, as NetEase does: the cursor is then one past
-/// the highest stored UID.
+/// Tests the fast-path UID diff even when `EXAMINE` omits `UIDNEXT` (as NetEase does),
+/// where the cursor falls back to one past the highest stored UID.
 #[tokio::test(flavor = "multi_thread")]
 async fn new_mail_alone_does_not_list_every_uid() {
     for no_uidnext in [false, true] {
@@ -335,7 +336,7 @@ async fn new_messages_are_fetched_in_batches_of_the_tuned_size() {
 }
 
 impl Env {
-    /// (subject, snippet) of the folder's messages, newest first.
+    // Stored messages with `(subject, snippet)`, newest first.
     async fn snippets(&self, name: &str) -> Vec<(String, Option<String>)> {
         self.list(name)
             .await
@@ -344,7 +345,7 @@ impl Env {
             .collect()
     }
 
-    /// The UID sets of the FETCHes of previews since `start`, made without LAZY.
+    /// Returns UID sets from `PREVIEW` fetches (excluding `LAZY`) since `start`.
     fn preview_fetches(&self, start: usize) -> Vec<String> {
         self.commands_since(start)
             .into_iter()
@@ -374,8 +375,8 @@ async fn previews_the_server_makes_fill_in_snippets_a_batch_per_sync() {
     })
     .await;
 
-    // The headers ask lazily, and the server has none at hand: then the newest batch is
-    // asked for, the next one by the next sync.
+    // Initial header fetch uses `PREVIEW (LAZY)`, then requests missing previews one
+    // newest-first batch per sync.
     let start = env.fake.state().log.len();
     env.sync().await;
     let commands = env.commands_since(start);
@@ -926,7 +927,7 @@ async fn listing_without_inbox_deletes_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn account_without_inbox_syncs() {
-    // RFC 3501 §6.3.8: a user the server keeps no INBOX for gets none listed.
+    // RFC 3501 §6.3.8: servers without an INBOX for the user omit it from LIST.
     let mut state = ServerState::new("alice", "pw");
     state.mailboxes = vec![FakeMailbox::new("Archive")];
     state.mailbox_mut("Archive").append_simple("kept");
@@ -938,8 +939,8 @@ async fn account_without_inbox_syncs() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn incomplete_examine_never_deletes_local_messages() {
-    // EXISTS drives both the no-change fast path and the empty-mailbox shortcut; a
-    // lost or missing EXISTS line read as 0 would empty the folder.
+    // `EXISTS` drives both the no-change fast path and empty-mailbox handling; treating a
+    // missing or garbled `EXISTS` line as `0` would wipe the folder.
     let exists = || Some(" EXISTS".to_string());
     for (fault, garble, omit) in [("garble", exists(), None), ("omit", None, exists())] {
         let env = env(state_with(&["one", "two"])).await;
@@ -1066,8 +1067,7 @@ async fn a_password_gone_from_the_keyring_is_asked_for_again_not_tried() {
     use catmail_core::SecretStore as _;
     let env = env(state_with(&["one"])).await;
     env.sync().await;
-    // As after restoring the data on another machine: the row names an entry that
-    // isn't there.
+    // Simulate a backup restored onto another machine where the keyring entry is absent.
     let key: String = env.query("SELECT secret_key FROM accounts");
     env.secrets.delete(&key).unwrap();
     let logins = {
@@ -1202,7 +1202,7 @@ async fn a_clock_set_back_doesnt_make_a_full_sync_skip_folders() {
     state.mailboxes.push(FakeMailbox::new("Archive"));
     let env = env(state).await;
     env.sync().await;
-    // Synced before the clock was set back a day: stamped in what is now the future.
+    // Sync ran before the system clock moved back a day, leaving `last_synced_at` in the future.
     env.sql(
         "UPDATE folders SET last_synced_at = last_synced_at + 86400
          WHERE remote_name = 'Archive'",
@@ -1220,7 +1220,7 @@ async fn a_clock_set_back_doesnt_make_an_opened_folder_look_fresh() {
     let env = env(state).await;
     env.sync().await;
     let archive = env.folder("Archive").await.id;
-    // Synced before the clock was set back a day: stamped in what is now the future.
+    // Sync ran before the system clock moved back a day, leaving `last_synced_at` in the future.
     env.sql(
         "UPDATE folders SET last_synced_at = last_synced_at + 86400
          WHERE remote_name = 'Archive'",
@@ -1246,8 +1246,7 @@ async fn after_resuming_an_opened_folder_is_synced_again() {
     let fresh = Duration::from_secs(3600);
     assert_eq!(env.client.sync_folder(archive, fresh).await.unwrap(), None);
 
-    // The time since it was synced, by the clock that didn't count the sleep, says
-    // nothing of how old it is.
+    // Elapsed monotonic time across sleep does not reflect true age, so resume invalidates freshness.
     env.client.resume();
     let report = env.client.sync_folder(archive, fresh).await.unwrap();
     assert!(report.is_some(), "synced");
@@ -1267,9 +1266,9 @@ async fn syncing_now_needs_background_sync() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_s_limit_on_messages_per_command_loses_nothing() {
-    // RFC 9738: SEARCH and FETCH get to the 3 highest UIDs, and the rest is asked for
-    // below where they stopped. Taken for whole answers, the 7 older messages would read
-    // as deleted, and changes to their flags would be missed.
+    // RFC 9738: `SEARCH` and `FETCH` stop after returning the 3 highest UIDs, so we must
+    // request the rest below that cutoff. Treating partial responses as complete would
+    // delete the 7 older messages and miss their flag updates.
     for condstore in [true, false] {
         let state = |message_limit| {
             let mut state = ServerState::new("alice", "pw");

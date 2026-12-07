@@ -1,6 +1,5 @@
-//! The images a message's HTML refers to: which are remote, the URLs a reader that serves
-//! them itself points them at, and inline parts embedded for a renderer that can't
-//! resolve `cid:`.
+//! Inspects and rewrites `<img>` sources in sanitized HTML for remote loading,
+//! reader-hosted URLs, and inline `cid:` embedding.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -12,9 +11,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use crate::dark::DarkPalette;
 use crate::sanitize::{ImageHook, clean, clean_for, sanitizer};
 
-/// What `f` makes of each image URL in HTML that [`sanitize_html`](crate::sanitize_html)
-/// produced, in document order, leaving out the `None`s; the URLs themselves (a `data:`
-/// one can be large) aren't copied.
+/// Collects non-`None` results from calling `f` on every `<img>` `src` attribute in
+/// sanitized HTML in document order, without cloning large `data:` URLs.
 pub(crate) fn image_sources<T: Send + 'static>(html: &str, f: fn(&str) -> Option<T>) -> Vec<T> {
     let found = Arc::new(Mutex::new(Vec::new()));
     let sink = found.clone();
@@ -31,35 +29,31 @@ pub(crate) fn image_sources<T: Send + 'static>(html: &str, f: fn(&str) -> Option
     std::mem::take(&mut *found.lock().unwrap())
 }
 
-/// More remote images than any message needs to show; the rest of a longer list is left
-/// out.
+/// Maximum number of distinct remote image URLs rewritten per message.
 pub const MAX_REMOTE_IMAGES: usize = 200;
 
-/// The URL of a remote (`http`, `https`) image, normalized as a URL parser writes it, or
-/// `None` for anything else. A reader may ask for an image by its URL as it found it in
-/// the HTML or parsed, so remote images are fetched, cached and looked up by this one
-/// spelling.
+/// Normalizes an `http` or `https` image URL using the URL parser, returning `None` for
+/// other schemes or invalid URLs. Readers use this canonical spelling for fetching and
+/// caching.
 pub fn remote_image_url(url: &str) -> Option<String> {
     let url = url::Url::parse(url.trim()).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.into())
 }
 
-/// The Content-ID an image's `src` refers to: what makes a part inline
-/// ([`cid_image_ids`]) is what is embedded in its place.
+/// Extracts the Content-ID from an image's `src` attribute if it uses `cid:`
+/// ([`cid_image_ids`]).
 fn cid_image_id(src: &str) -> Option<String> {
     content_id_from_url(src.trim())
 }
 
-/// The Content-IDs that the images in HTML that [`sanitize_html`](crate::sanitize_html)
-/// produced refer to by `cid:` URL: what a reader shows within the body. Only images: a
-/// `cid:` link, or the text `cid:…`, shows nothing, so the part it names stays an
-/// attachment.
+/// Returns all `Content-ID` values referenced by `<img>` `src` attributes via `cid:` URLs
+/// in sanitized HTML. Non-image links (`<a href="cid:...">`) and plain text do not
+/// count, so those parts remain file attachments.
 pub fn cid_image_ids(html: &str) -> HashSet<String> {
     image_sources(html, cid_image_id).into_iter().collect()
 }
 
-/// An image a reader shows (an inline part, a remote image): its bytes and their type.
-/// Cloning it is cheap, and so is handing its bytes on.
+/// Decoded image payload and MIME type, cheaply cloneable via `Arc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     mime_type: Arc<str>,
@@ -67,9 +61,8 @@ pub struct Image {
 }
 
 impl Image {
-    /// Of the type its bytes start with, if they are a well-known format
-    /// ([`sniff_image`]), else of `mime_type`, which comes from the message (or a server)
-    /// and so is replaced if it is unusual.
+    /// Creates an image, preferring a MIME type sniffed from `bytes` ([`sniff_image`])
+    /// and falling back to a sanitized `mime_type`.
     pub fn new(mime_type: &str, bytes: impl Into<Arc<[u8]>>) -> Self {
         let bytes = bytes.into();
         let mime_type = sniff_image(&bytes).unwrap_or_else(|| media_type(mime_type));
@@ -87,7 +80,7 @@ impl Image {
         &self.bytes
     }
 
-    /// As a `data:` URL, for a page that may load nothing else.
+    /// Encodes the image as a `data:` URL.
     pub(crate) fn data_url(&self) -> String {
         format!(
             "data:{};base64,{}",
@@ -97,19 +90,18 @@ impl Image {
     }
 }
 
-/// An image of a message that a reader serves its page itself ([`serve_images`]).
+/// Image identifier mapped to a reader-served URL by [`serve_images`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum ServedImage {
-    /// An inline part, by Content-ID.
+    /// Inline attachment identified by Content-ID.
     Inline(String),
-    /// A remote image, by its URL as [`remote_image_url`] writes it.
+    /// Remote image identified by its canonical [`remote_image_url`].
     Remote(String),
 }
 
 impl ServedImage {
-    /// What follows the reader's base URL for this image: its kind, then its key with
-    /// every byte but the unreserved ones percent-encoded, which a URL parser leaves as
-    /// it is in any URL, so the page asks for it with this very spelling.
+    /// Encodes this image as a relative path (`cid/<key>` or `remote/<key>`) with all
+    /// non-unreserved bytes percent-encoded so URL parsers preserve the exact spelling.
     pub fn path(&self) -> String {
         let (kind, key) = match self {
             ServedImage::Inline(content_id) => ("cid", content_id),
@@ -131,33 +123,31 @@ impl ServedImage {
     }
 }
 
-/// HTML pointed at the images a reader serves its page itself ([`serve_images`]).
+/// Result of [`serve_images`], holding rewritten HTML, remote URLs, and dark-mode state.
 pub struct Served {
     pub html: String,
-    /// The remote images it refers to, as [`remote_image_url`] writes them, each once, in
-    /// document order: what the reader fetches when the user asks for them.
+    /// Distinct remote image URLs in document order, formatted by [`remote_image_url`].
     pub remote_urls: Vec<String>,
-    /// It is for a dark page: its colors moved for one, or it has dark styles of its own.
+    /// True if colors were recolored for dark mode or the message includes dark-mode
+    /// styles.
     pub dark: bool,
 }
 
-/// HTML that [`sanitize_html`](crate::sanitize_html) produced, with the images a reader
-/// serves its page itself pointed at `base` followed by their [`ServedImage::path`]: the
-/// `cid:` images, and the first [`MAX_REMOTE_IMAGES`] remote ones, which the reader
-/// shows once they are cached or the user asks for them. Other URLs (`file:`, relative,
-/// remote ones past those) stay as they are, for the page to block.
+/// Rewrites inline `cid:` images and up to [`MAX_REMOTE_IMAGES`] remote images in
+/// sanitized HTML to `<base><ServedImage::path>`.
 ///
-/// With `dark`, its colors are moved for a dark page with that palette, in the same
-/// pass, unless they can't be (they come from CSS variables): [`Served::dark`] says
-/// whether the page is to be dark.
+/// Other URLs (such as `file:`, relative paths, or excess remote URLs) remain unchanged
+/// for the renderer to block. When `dark` is `Some`, colors are recolored in the same
+/// pass unless CSS variables prevent it; [`Served::dark`] reports whether dark mode
+/// applies.
 ///
-/// With a hierarchical `base` (`scheme://host/`), a URL parser resolves dot segments: a
-/// Content-ID that is only `.` or `..` (not a valid one, RFC 2392) then names no image.
-/// The rest can't leave their segment: [`ServedImage::path`] encodes `/`.
+/// With a hierarchical `base` (such as `scheme://host/`), URL parsers collapse dot
+/// segments, so invalid `.` or `..` Content-IDs cannot resolve. All other IDs stay in
+/// one segment because [`ServedImage::path`] percent-encodes `/`.
 pub fn serve_images(html: &str, base: &str, dark: Option<DarkPalette>) -> Served {
     let remote = Arc::new(Mutex::new(Vec::new()));
     let serving = || -> Option<ImageHook> {
-        // Each pass lists them afresh (`clean_for`).
+        // Reset remote list if `clean_for` runs a second pass.
         remote.lock().unwrap().clear();
         let picked = remote.clone();
         let base = base.to_owned();
@@ -188,10 +178,10 @@ pub fn serve_images(html: &str, base: &str, dark: Option<DarkPalette>) -> Served
     }
 }
 
-/// HTML that [`sanitize_html`](crate::sanitize_html) produced, with each `cid:` image whose Content-ID is in
-/// `inline` replaced by a `data:` URL of the part, for a renderer that can't resolve
-/// `cid:` (a browser). The values ammonia's filter returns are not checked again, so the
-/// URL is built here (`Image::data_url`) rather than taken from the caller.
+/// Replaces `cid:` image sources present in `inline` with `data:` URLs for renderers
+/// that cannot resolve `cid:` directly. Data URLs are constructed via `Image::data_url`
+/// rather than copied from untrusted input because ammonia does not re-validate hook
+/// output.
 pub fn embed_inline_images(html: &str, inline: HashMap<String, Image>) -> String {
     let embedding = sanitizer(
         Some(Box::new(move |src| {
@@ -203,10 +193,8 @@ pub fn embed_inline_images(html: &str, inline: HashMap<String, Image>) -> String
     clean(&embedding, html)
 }
 
-/// HTML that [`sanitize_html`](crate::sanitize_html) produced, each `cid:` image whose
-/// Content-ID is a key of `renamed` showing the part of that value's Content-ID instead:
-/// the message's images copied into another message, under Content-IDs of their own.
-/// The new Content-IDs are written into the URL as they are.
+/// Rewrites `cid:` image sources matching keys in `renamed` to `cid:<new_id>`, used when
+/// copying inline images into a new message.
 pub fn rename_cid_images(html: &str, renamed: HashMap<String, String>) -> String {
     let renaming = sanitizer(
         Some(Box::new(move |src| {
@@ -218,9 +206,8 @@ pub fn rename_cid_images(html: &str, renamed: HashMap<String, String>) -> String
     clean(&renaming, html)
 }
 
-/// The type of a well-known raster image, from its first bytes. Senders and servers
-/// label images loosely (`application/octet-stream`, or the wrong format); what decodes
-/// them goes by the type.
+/// Detects the MIME type of common raster formats from leading magic bytes, overriding
+/// unreliable sender or server labels.
 pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
     const SIGNATURES: [(&[u8], &str); 6] = [
         (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -239,8 +226,8 @@ pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
         .map(|&(_, mime_type)| mime_type)
 }
 
-/// The MIME type as it may appear in a `data:` URL or a `Content-Type`; it comes from the
-/// message, so anything unusual is replaced.
+/// Validates `mime_type` for safe inclusion in a `data:` URL, falling back to
+/// `application/octet-stream`.
 fn media_type(mime_type: &str) -> &str {
     let valid = mime_type.split_once('/').is_some_and(|(t, s)| {
         !t.is_empty()
@@ -256,8 +243,8 @@ fn media_type(mime_type: &str) -> &str {
     }
 }
 
-/// The Content-ID a `cid:` URL refers to (RFC 2392: the scheme in any case, the rest
-/// percent-encoded), or `None` for any other URL.
+/// Extracts and percent-decodes the Content-ID from a `cid:` URL (case-insensitive
+/// scheme, RFC 2392).
 fn content_id_from_url(url: &str) -> Option<String> {
     let scheme = url.get(..4)?;
     if !scheme.eq_ignore_ascii_case("cid:") {
@@ -267,14 +254,14 @@ fn content_id_from_url(url: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// Every byte but the unreserved ones (RFC 3986).
+/// Percent-encoding set escaping every byte except RFC 3986 unreserved characters.
 const RESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
 
-/// `s` with its `%XX` decoded; bytes that aren't UTF-8 become U+FFFD.
+/// Percent-decodes `s`, replacing invalid UTF-8 sequences with U+FFFD.
 fn percent_decode(s: &str) -> String {
     percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
@@ -352,8 +339,8 @@ mod tests {
         );
     }
 
-    /// The `src` attributes of `html`, as written: sanitizing it again to find them would
-    /// drop a scheme it doesn't know.
+    /// Extracts `src` attributes directly from HTML so unknown schemes are not stripped
+    /// by re-sanitizing.
     fn srcs(html: &str) -> Vec<String> {
         html.split(" src=\"")
             .skip(1)
@@ -399,8 +386,8 @@ mod tests {
             ServedImage::Remote("https://x.example/a%20b.png?q=1&r=%2F".into()),
         ];
         for (src, image) in srcs.iter().zip(expected) {
-            // As a page's URL parser (WHATWG, as WebKit's) writes it: the page asks for
-            // the image by this very URL.
+            // Match the exact WHATWG URL serialization so the page requests this
+            // canonical string.
             assert_eq!(url::Url::parse(src).unwrap().as_str(), src);
             let path = src.strip_prefix("app:7/").unwrap();
             assert_eq!(ServedImage::from_path(path), Some(image));
@@ -474,7 +461,7 @@ mod tests {
             served.html
         );
         serves_the_same(&served);
-        // Its own dark styles stay as they are, its other colors moved.
+        // Dark-mode rules remain unchanged while other colors are recolored.
         let adaptive = sanitize_html(&format!(
             r#"<style>@media (prefers-color-scheme: dark){{.a{{color:#eee}}}}</style><p class=a style="color:#333">{images}</p>"#
         ));
@@ -489,8 +476,8 @@ mod tests {
         );
         assert!(!served.html.contains("#333"), "{}", served.html);
         serves_the_same(&served);
-        // Colors from variables, in the sheet or found only in an attribute: as written,
-        // for a light page, the images served all the same.
+        // Messages using CSS variables for colors keep light-mode appearance while still
+        // serving images.
         for custom in [
             format!(r#"<style>.a{{color:var(--fg)}}</style><p bgcolor="white">{images}</p>"#),
             format!(r#"<p bgcolor="white">{images}</p><p style="color:var(--fg)">x</p>"#),
@@ -515,7 +502,7 @@ mod tests {
             "cid/",
             "other/x",
             "remote/file%3A%2F%2F%2Fetc%2Fpasswd",
-            // Not as `remote_image_url` writes it.
+            // Must match the canonical spelling produced by `remote_image_url`.
             "remote/HTTPS%3A%2F%2Fx.example%2F",
         ] {
             assert_eq!(ServedImage::from_path(path), None, "{path}");

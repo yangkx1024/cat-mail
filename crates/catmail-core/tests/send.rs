@@ -1,4 +1,5 @@
-//! Drafts, the outbox and saving to Sent, against the fake IMAP and SMTP servers.
+//! Tests drafts, the outbox, and saving sent copies against the fake IMAP and SMTP
+//! servers.
 
 mod common;
 
@@ -167,9 +168,9 @@ async fn lost_confirmation_is_never_resent_on_its_own() {
     let edit = env.edit(draft, content("edited")).await;
     assert!(matches!(edit, Err(Error::Conflict(_))), "{edit:?}");
 
-    // The user found it arrived: only the copy in Sent is still to do. Whatever sent
-    // it may have saved one (another computer, after a backup was restored here), so
-    // Sent is looked in first: marked sent counts as tried once.
+    // The user confirmed delivery, so only saving to Sent remains. Another client or a
+    // restored backup might have saved a copy already, so check Sent first. Marking sent
+    // counts as one attempt.
     let marked = env.client.mark_outbox_sent(entry.id).await.unwrap();
     assert_eq!(marked.status, OutboxStatus::Accepted);
     let start = env.fake.state().log.len();

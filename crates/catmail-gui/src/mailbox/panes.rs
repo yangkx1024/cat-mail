@@ -1,6 +1,7 @@
-//! The mailbox's panes side by side: the sidebar, the list, and the pane for what the
-//! list has selected (a message, a draft or an outbox entry), with handles between them
-//! to drag their widths.
+//! Three-pane horizontal mailbox layout:
+//! - Left: resizable sidebar (`sidebar`)
+//! - Middle: message list (`list`), expanding to fill available width when no item is open
+//! - Right: detail pane for messages (`reader`), drafts (`draft`), or outbox entries (`outbox`)
 
 use catmail_frontend::mailbox::list::RowId;
 use nsh_base::{HandleEdge, resize_handle, theme};
@@ -21,8 +22,7 @@ enum Pane {
     Outbox,
 }
 
-/// How wide the sidebar and the list are, as the user dragged them, for as long as the window
-/// is open.
+/// User-adjusted sidebar and list widths persisted for the lifetime of the window.
 #[derive(Clone, Copy, PartialEq)]
 struct PaneWidths {
     sidebar: f32,
@@ -38,14 +38,11 @@ impl Default for PaneWidths {
     }
 }
 
-/// The sidebar's range, and the list's while a pane is open beside it (15, 12 to 24 and
-/// 23, 16 to 40 rem).
+/// Allowed width bounds in points: sidebar 192–384 pt (12–24 rem), list 256–640 pt (16–40 rem).
 const SIDEBAR_WIDTHS: (f32, f32) = (192.0, 384.0);
 const LIST_WIDTHS: (f32, f32) = (256.0, 640.0);
 
-/// The handle on a pane's trailing edge, which drags the width `field` picks within
-/// `range`. Each move goes from the width when the drag began, so a drag whose end goes
-/// missing leaves nothing behind: the next starts from what is shown.
+/// Builds a trailing-edge resize handle that updates `field` within `range`, anchoring each drag to the initial width so interrupted drags stay clean.
 fn edge_handle(
     w: Window,
     field: fn(&mut PaneWidths) -> &mut f32,
@@ -55,7 +52,7 @@ fn edge_handle(
     let from = stored(0.0_f32);
     resize_handle()
         .edge(HandleEdge::Trailing)
-        // A grip on the line while the pointer is there, longer and darker while dragged.
+        // Show a pill grip on hover that lengthens and darkens while actively dragged.
         .thumb_class(
             "h-5 w-[3px] rounded-full bg-muted-foreground opacity-0 \
              group-hover:opacity-35 group-active:h-11 group-active:opacity-90 transition",
@@ -66,14 +63,13 @@ fn edge_handle(
         .on_drag_move(move |by: &Points| {
             let mut next = widths.get();
             *field(&mut next) = (from.get() + by.0).clamp(range.0, range.1);
-            // `set` skips an unchanged width: one held at its bound restyles nothing.
+            // `set` ignores equal values so clamping at a bound avoids extra restyles.
             widths.set(next);
         })
 }
 
 pub fn panes(w: Window) -> impl IntoElement {
-    // By the kind of row alone: going from one message to the next doesn't make the panes
-    // again.
+    // Track only the active pane variant so switching between messages does not rebuild the pane.
     let pane = computed(move || {
         w.local::<Selected>().with(|s| {
             s.0.map(|row| match row {
@@ -83,11 +79,11 @@ pub fn panes(w: Window) -> impl IntoElement {
             })
         })
     });
-    // Whether the right pane is in, and whether the list is laid out beside it: a row
-    // selected changes the list first, then the pane (`list::follow_selection`).
+    // `list::follow_selection` sequences these: opening shrinks the list before sliding the pane
+    // in; closing slides the pane out before widening the list.
     let open = move || list::pane_open(w);
     let list_open = move || list::list_open(w);
-    // The pane last open: it stays while it slides out.
+    // Retain the most recent pane variant so its content remains visible while sliding out.
     let last = stored(None::<Pane>);
     let shown = computed(move || match pane.get() {
         Some(now) => {
@@ -97,32 +93,27 @@ pub fn panes(w: Window) -> impl IntoElement {
         None => last.get(),
     });
     let widths = w.local::<PaneWidths>();
-    // Apart, so a drag of one edge restyles only what that width places.
+    // Split into separate memos so dragging one divider does not restyle the other pane.
     let sidebar_width = computed(move || widths.with(|w| w.sidebar));
     let list_width = computed(move || widths.with(|w| w.list));
     let sidebar_width = move || sidebar_width.get();
     let list_width = move || list_width.get();
-    // How wide the right pane was when last open: closed, it keeps that width, so resizing
-    // the window or dragging an edge doesn't make its web view lay out a page no one sees.
-    // Nothing before it first opens, when the web view is empty: it follows the window.
+    // Freeze the detail pane's last open width while closed so resizing the window or sidebar does
+    // not force hidden WebView relayouts; `None` until first opened.
     let frozen = signal(None::<f32>);
     let measure = move |frame: &Bounds<Points>| {
         if untracked(open) && frozen.get_untracked() != Some(frame.size.width.0) {
             frozen.set(Some(frame.size.width.0));
         }
     };
-    // How wide all the panes are, for placing the right pane past their trailing edge.
+    // Total container width used to position the closed detail pane just off the right edge.
     let total = signal(None::<f32>);
     let measure_total = move |frame: &Bounds<Points>| total.set(Some(frame.size.width.0));
     let opened_left = move || sidebar_width() + list_width();
-    // Where the right pane is, open or not: closed, just past the window's trailing edge,
-    // as wide as it was when last open (as wide as it would be open, before it first
-    // opens), so opening slides it in from the right, over the room the list left it a
-    // frame before, and closing slides it back out, the list widening only once it is
-    // out (`list::follow_selection`). Moved, never resized: its web view would lay its page
-    // out again at every width it passed (it does once, if the window changed while it
-    // was closed). Until the panes are first measured, where it goes when open. One memo
-    // for both panes, tracking only what the closed place depends on.
+    // Compute the off-screen `(left, width)` geometry when the detail pane is closed.
+    // Keeping the pane at its frozen width and sliding its `left` offset just past the
+    // trailing edge avoids resizing the WebView during open/close animations. Before the
+    // container is first measured, returns `None` so it falls back to open placement.
     let placement = computed(move || {
         if open() {
             return None;
@@ -149,16 +140,12 @@ pub fn panes(w: Window) -> impl IntoElement {
         .flex_1()
         .flex_row()
         .on_layout(measure_total)
-        // Always there, and out of sight while no message is selected: its web view keeps
-        // its web process (100 MB, and a moment to start), so the first message opened
-        // shows as quickly as the next. Past the window's trailing edge then, rather than
-        // not drawn (`invisible`): a web view that isn't drawn for a while shows a black
-        // frame when it is drawn again, before WebKit paints. Not left out of the layout
-        // either: nsh shows a native view only with a size, and WebKit loads a page only
-        // into one shown. One view whatever pane shows; first, so everything else is
-        // drawn over it.
+        // Keep the reader mounted (and off-screen when closed) so its WebKit process stays warm
+        // (~100 MB and a noticeable startup cost). Positioning it off-screen with a real size
+        // instead of hiding or collapsing it avoids black frames on reveal and lets WebKit load
+        // pages immediately. Mounted first so the other panes and sidebar draw above it.
         .child(right_pane(reader::reader(w)).on_layout(measure))
-        // The draft's and the outbox entry's, over the reader.
+        // Draft and outbox detail panes, stacked above the reader.
         .child(
             right_pane(view().bg(move || theme().background).child(dynamic(
                 move || match shown.get() {
@@ -182,7 +169,7 @@ pub fn panes(w: Window) -> impl IntoElement {
                 .child(sidebar::sidebar(w))
                 .child(edge_handle(w, |w| &mut w.sidebar, SIDEBAR_WIDTHS)),
         )
-        // The window's width to the list until a row opens; then as wide as it was.
+        // Expand the list to fill remaining width when closed; use `list_width` when open.
         .child(
             view()
                 .relative()

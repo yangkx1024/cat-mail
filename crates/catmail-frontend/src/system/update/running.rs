@@ -1,7 +1,8 @@
-//! The other processes run from the app's directory: Velopack's `Update.exe` stops every
-//! one of them, without asking, before it installs. The app's single instance is one
-//! per data directory, so another data directory's app (`CATMAIL_DATA_DIR`) runs from
-//! the same installation, composers open, unless this says so first.
+//! Detects other running instances from the same Windows installation directory.
+//!
+//! Velopack's `Update.exe` terminates all processes running from the installation directory
+//! before applying an update. Checking first prevents silently killing another profile's
+//! instance (`CATMAIL_DATA_DIR`) while it has unsaved composers open.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt as _;
@@ -16,18 +17,18 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PWSTR;
 
-/// Whether a process other than this one runs an executable in `dir`. One that can't be
-/// asked (another user's, a protected one) isn't the app's: the app runs as the user.
+/// Returns `true` if another process is running an executable inside `dir`.
+/// Inaccessible processes (protected or other users') are ignored because catmail runs as the current user.
 pub fn others_in(dir: &Path) -> std::io::Result<bool> {
     let me = std::process::id();
     let dir = fold(dir.as_os_str());
-    // SAFETY: a snapshot of the processes, closed by `Handle`.
+    // SAFETY: Tool Help snapshot handle is closed on drop via `Handle`.
     let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    // SAFETY: a snapshot of processes, and an entry of the size it says.
+    // SAFETY: `dwSize` matches `PROCESSENTRY32W` and `snapshot.0` is a valid snapshot handle.
     let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
     while next.is_ok() {
         let pid = entry.th32ProcessID;
@@ -40,20 +41,20 @@ pub fn others_in(dir: &Path) -> std::io::Result<bool> {
         {
             return Ok(true);
         }
-        // SAFETY: as above.
+        // SAFETY: Same invariants as `Process32FirstW`.
         next = unsafe { Process32NextW(snapshot.0, &mut entry) };
     }
     Ok(false)
 }
 
-/// The full path of process `pid`'s executable, if it can be asked.
+/// Returns the full executable path of process `pid`, or `None` if access is denied.
 fn image(pid: u32) -> Option<OsString> {
-    // SAFETY: only queried, and closed by `Handle`.
+    // SAFETY: Handle requests query-only access and closes on drop via `Handle`.
     let process =
         Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
     let mut path = vec![0_u16; 32 * 1024];
     let mut len = path.len() as u32;
-    // SAFETY: a buffer of `len` characters, which the call sets to what it wrote.
+    // SAFETY: `path` holds `len` UTF-16 code units and `QueryFullProcessImageNameW` updates `len`.
     unsafe {
         QueryFullProcessImageNameW(
             process.0,
@@ -66,7 +67,7 @@ fn image(pid: u32) -> Option<OsString> {
     Some(OsString::from_wide(&path[..len as usize]))
 }
 
-/// A path as Windows compares them: case doesn't count.
+/// Normalizes a path for case-insensitive Windows comparison.
 fn fold(path: &std::ffi::OsStr) -> String {
     path.to_string_lossy().to_lowercase()
 }
@@ -75,7 +76,7 @@ struct Handle(HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: a handle of ours, closed once.
+        // SAFETY: `self.0` is a valid handle owned exclusively by this struct and closed once on drop.
         let _ = unsafe { CloseHandle(self.0) };
     }
 }
@@ -88,7 +89,7 @@ mod tests {
 
     use super::*;
 
-    /// The other process: this test binary again, until its input ends.
+    /// Helper child process that blocks until stdin closes.
     #[test]
     #[ignore = "run by another_process_from_the_directory_is_seen, as the other process"]
     fn waits_for_its_input_to_end() {
@@ -114,7 +115,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(30), "never seen");
             std::thread::sleep(Duration::from_millis(50));
         }
-        // Not this one's: the other directory has no process of it.
+        // Processes in another directory do not match.
         assert!(!others_in(&dir.join("elsewhere")).unwrap());
         drop(other.stdin.take());
         other.wait().unwrap();

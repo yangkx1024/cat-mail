@@ -1,5 +1,4 @@
-//! What the reading pane says of a message apart from its body: the header in short and
-//! in full, and the attachments offered as files.
+//! Reading pane metadata: formatted headers, recipient summaries, and file attachments.
 
 use std::path::PathBuf;
 
@@ -11,19 +10,17 @@ use crate::i18n::Text;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Header {
     raw_subject: Option<String>,
-    /// The sender's name, or address when there is no name.
+    /// Sender display name, or email address if no display name is present.
     pub sender: String,
-    /// The address, when the name took the first place.
+    /// Sender email address when `sender` holds the display name.
     pub sender_email: Option<String>,
-    /// What the avatar's color is picked by.
+    /// Email address used to pick a consistent avatar color.
     pub sender_key: String,
     to_names: Text,
     cc_names: Text,
-    /// When it was sent, if it says; shown on the user's clock, which can change while the
-    /// message is open.
+    /// Unix timestamp of the Date header, formatted using the user's current clock.
     pub date: Option<i64>,
-    /// From, To, Cc and Reply-To in full, those that are present, each by its label's
-    /// translation key.
+    /// Non-empty address headers (`From`, `To`, `Cc`, `Reply-To`) paired with translation keys.
     addresses: Vec<(&'static str, String)>,
 }
 
@@ -32,8 +29,7 @@ impl Header {
         Self::with_reply_to(&message.summary, &message.reply_to)
     }
 
-    /// As the list has the message: all but Reply-To, which only the message itself has.
-    /// For showing while the message loads.
+    /// Builds a header from a summary while the full message loads (omits `Reply-To`).
     pub fn of_summary(summary: &MessageSummary) -> Self {
         Self::with_reply_to(summary, &[])
     }
@@ -65,7 +61,7 @@ impl Header {
         format::subject(self.raw_subject.as_deref())
     }
 
-    /// `To Bob, Carol · Cc Dan`, short names only, each field there is.
+    /// Formats a short recipient summary such as `To Bob, Carol · Cc Dan`.
     pub fn recipients(&self) -> Text {
         let (to, cc) = (&self.to_names, &self.cc_names);
         match (to.is_empty(), cc.is_empty()) {
@@ -76,8 +72,8 @@ impl Header {
         }
     }
 
-    /// What "Details" lists: the addresses in full, then the date, if there is one; each
-    /// by its label's translation key.
+    /// Returns full address headers and the formatted date for the Details popover,
+    /// paired with their translation keys.
     pub fn details(&self, clock: &format::Clock) -> Vec<(&'static str, Text)> {
         let mut details: Vec<_> = (self.addresses.iter())
             .map(|(field, value)| (*field, value.into()))
@@ -89,7 +85,7 @@ impl Header {
     }
 }
 
-/// The attachments offered as files: not the inline parts, which the body shows.
+/// Returns downloadable file attachments, excluding inline parts rendered in the body.
 pub fn attachments(message: &Message) -> Vec<Attachment> {
     message
         .body
@@ -98,7 +94,7 @@ pub fn attachments(message: &Message) -> Vec<Attachment> {
         .unwrap_or_default()
 }
 
-/// An attachment's name, and its button's label: the name and the size.
+/// Returns `(filename, button_label)` where `button_label` includes the file size if known.
 pub fn attachment_label(attachment: &Attachment) -> (Text, Text) {
     let name = match &attachment.filename {
         Some(name) => name.into(),
@@ -113,7 +109,7 @@ pub fn attachment_label(attachment: &Attachment) -> (Text, Text) {
     (name, label)
 }
 
-/// Where the save dialog starts: the user's downloads, or else their home.
+/// Returns the default directory for saving attachments (Downloads, or home as fallback).
 pub fn download_dir() -> PathBuf {
     directories::UserDirs::new()
         .and_then(|dirs| {

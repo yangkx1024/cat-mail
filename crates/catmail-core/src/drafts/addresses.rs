@@ -1,16 +1,15 @@
-//! The addresses of a draft's To / Cc / Bcc fields: read from what the user types, shown
-//! so that they read back, and checked to be usable for sending.
+//! Parsing, formatting, and validation for draft `To` / `Cc` / `Bcc` recipient lists.
 
 use catmail_proto::smtp;
 use catmail_types::{Address, DraftContent};
 
 use crate::{Error, Result};
 
-/// Parses what a user types into a To / Cc / Bcc field: addresses separated by commas
-/// or semicolons, each either bare or with a display name (`张三 <zhang@example.com>`,
-/// `"Doe, Jane" <jane@example.com>`). Every entry must be exactly that: anything else is
-/// an error, never a recipient silently left out. Every address must be usable for
-/// sending.
+/// Parses a comma- or semicolon-separated recipient list (bare or with display names, such
+/// as `张三 <zhang@example.com>` or `"Doe, Jane" <jane@example.com>`).
+///
+/// Rejects malformed entries rather than dropping recipients silently, and validates every
+/// address for SMTP sending.
 pub fn parse_addresses(input: &str) -> Result<Vec<Address>> {
     if input.contains(['\r', '\n']) {
         return Err(Error::InvalidInput("addresses must be on one line".into()));
@@ -28,9 +27,8 @@ pub fn parse_addresses(input: &str) -> Result<Vec<Address>> {
         .collect()
 }
 
-/// The addresses as a To / Cc / Bcc field shows them, so that [`parse_addresses`] reads
-/// them back: a name with a separator, quote, bracket or backslash in it is quoted
-/// (`"Doe, Jane" <jane@example.com>`).
+/// Formats addresses so [`parse_addresses`] round-trips them cleanly, quoting display
+/// names that contain separators, quotes, angle brackets, or backslashes.
 pub fn format_addresses(list: &[Address]) -> String {
     list.iter()
         .map(
@@ -47,8 +45,7 @@ pub fn format_addresses(list: &[Address]) -> String {
         .join(", ")
 }
 
-/// `input` split at the commas and semicolons that separate addresses, not those inside
-/// a quoted name (`"Doe, Jane"`) or angle brackets.
+/// Splits `input` at unquoted, unbracketed commas and semicolons.
 fn split_entries(input: &str) -> Vec<&str> {
     let (mut quoted, mut escaped, mut bracketed, mut start) = (false, false, false, 0);
     let mut entries = Vec::new();
@@ -70,11 +67,11 @@ fn split_entries(input: &str) -> Vec<&str> {
     entries
 }
 
-/// One trimmed entry: `addr`, `<addr>`, `Name <addr>` or `"Name" <addr>`. `None` for
-/// anything else, including text after the address and a second address.
+/// Parses one trimmed recipient (`addr`, `<addr>`, `Name <addr>`, or `"Name" <addr>`),
+/// returning `None` if trailing text or malformed delimiters appear.
 fn parse_entry(entry: &str) -> Option<Address> {
     let Some(rest) = entry.strip_suffix('>') else {
-        // Bare; `check_address` refuses spaces, brackets and quotes.
+        // Bare address; `check_address` rejects spaces, brackets, and quotes.
         return Some(Address {
             name: None,
             email: entry.to_owned(),
@@ -107,8 +104,8 @@ fn parse_entry(entry: &str) -> Option<Address> {
     })
 }
 
-/// Addresses must be usable as they are in the SMTP envelope. Checked when saving, so a
-/// mistake shows up while the user is still writing.
+/// Validates all recipient addresses against SMTP envelope rules when saving drafts so
+/// typos surface while composing.
 pub(crate) fn validate(content: &DraftContent) -> Result<()> {
     for address in content.recipients() {
         check_address(&address.email)?;
@@ -122,7 +119,7 @@ pub(crate) fn check_address(email: &str) -> Result<()> {
             "`{email}`: addresses with non-ASCII characters are not supported yet"
         )));
     }
-    // Beyond the envelope's rules, nothing that would split the address in a header.
+    // Also reject header delimiter characters beyond SMTP envelope rules.
     if !smtp::is_envelope_address(email) || email.contains(['(', ')', ',', ';']) {
         return Err(Error::InvalidInput(format!(
             "`{email}` is not an email address"

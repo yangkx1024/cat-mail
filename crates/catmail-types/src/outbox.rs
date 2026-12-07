@@ -6,28 +6,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountId, DraftId, IdentityId, OutboxId, ReportedError};
 
-/// Where a message handed to "send" is. See [`OutboxEntry`].
+/// Delivery state of a queued [`OutboxEntry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutboxStatus {
-    /// Waiting for an attempt; retried with backoff after temporary failures.
+    /// Waiting to be sent; temporary failures retry with backoff.
     Queued,
     Sending,
-    /// The server accepted the message; saving a copy to the Sent folder is pending.
-    /// Only that is retried from here, never the send itself.
+    /// Accepted by the SMTP server; saving a copy to Sent is pending. Only the Sent
+    /// upload retries from this state, never SMTP delivery.
     Accepted,
-    /// Accepted, but saving a copy to Sent failed a few times in a row (`last_error`
-    /// says why), and isn't tried again on its own: save it again, or give up the copy.
+    /// Accepted by SMTP, but saving to Sent failed repeatedly (`last_error` explains
+    /// why). Requires manual action to upload again or discard the copy.
     Unsaved,
-    /// The connection was lost after the whole message was handed over, before the
-    /// server confirmed it. It may or may not have been delivered, so it is never
-    /// resent automatically: retry, mark it sent, or cancel.
+    /// Connection dropped after sending the message body but before the server confirmed
+    /// receipt. Delivery is uncertain, so automatic retries stop until the user retries,
+    /// marks it sent, or cancels.
     Unknown,
-    /// Sent, and saved to Sent where there is one. The entry and its draft are gone.
+    /// Sent and saved to Sent (if applicable). The outbox entry and draft are removed.
     Done,
-    /// The server refused the message for good, or it failed for now a few times in a
-    /// row (`last_error` says why). Retry once the cause is fixed, or cancel to edit the
-    /// draft again.
+    /// Permanently rejected by the server or failed after repeated temporary errors
+    /// (`last_error` explains why). Retry after fixing the cause, or cancel to restore
+    /// the draft.
     Failed,
 }
 
@@ -44,19 +44,20 @@ impl OutboxStatus {
         }
     }
 
-    /// The message went out; at most saving it to Sent is left.
+    /// Returns `true` if the SMTP server accepted the message; at most, saving to Sent
+    /// remains.
     pub fn went_out(self) -> bool {
         matches!(self, Self::Accepted | Self::Unsaved | Self::Done)
     }
 
-    /// Nothing more happens on its own: the user has to choose what to do.
+    /// Returns `true` if automatic retries have stopped and the user must decide how to
+    /// proceed.
     pub fn needs_user(self) -> bool {
         matches!(self, Self::Unknown | Self::Unsaved | Self::Failed)
     }
 
-    /// What `MailClient::retry_outbox` makes of an entry in this state, if it applies:
-    /// another attempt now, of the send if it never went out (or may not have), of saving
-    /// to Sent if it did.
+    /// Returns the target status for `MailClient::retry_outbox`, or `None` if the entry
+    /// cannot be retried right now.
     pub fn retry_to(self) -> Option<Self> {
         match self {
             Self::Failed | Self::Unknown => Some(Self::Queued),
@@ -70,20 +71,20 @@ impl OutboxStatus {
         self.retry_to().is_some()
     }
 
-    /// Whether retrying may deliver the message twice: the first attempt may have
-    /// arrived. Worth asking the user first.
+    /// Returns `true` if retrying may send a duplicate because the previous attempt's
+    /// outcome is unknown.
     pub fn retry_may_duplicate(self) -> bool {
         self == Self::Unknown
     }
 
-    /// Whether `MailClient::mark_outbox_sent` applies: the user found it was delivered.
+    /// Returns `true` if `MailClient::mark_outbox_sent` applies (only in `Unknown`
+    /// state).
     pub fn can_mark_sent(self) -> bool {
         self == Self::Unknown
     }
 
-    /// Whether `MailClient::cancel_outbox` applies: one that never went out becomes a draft
-    /// again; for one that did ([`went_out`](Self::went_out)), this gives up saving it
-    /// to Sent.
+    /// Returns `true` if `MailClient::cancel_outbox` applies: restores a draft for
+    /// unsent entries, or skips saving to Sent if [`went_out`](Self::went_out) is true.
     pub fn can_cancel(self) -> bool {
         matches!(
             self,
@@ -115,39 +116,39 @@ impl FromStr for OutboxStatus {
     }
 }
 
-/// A message handed to "send": a snapshot of its draft as it was then.
+/// Message queued for sending, holding a snapshot of its draft when queued.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboxEntry {
     pub id: OutboxId,
     pub account_id: AccountId,
     pub identity: IdentityId,
-    /// Returns to the drafts when the send is cancelled before it went out.
+    /// Draft restored if sending is cancelled before delivery.
     pub draft_id: Option<DraftId>,
     pub subject: String,
-    /// Every envelope recipient, Bcc included.
+    /// All envelope recipients, including Bcc.
     pub recipients: Vec<String>,
-    /// Without angle brackets.
+    /// Message-ID header value without angle brackets.
     pub message_id: String,
     pub status: OutboxStatus,
-    /// Attempts at the current step: the send while queued, saving to Sent once
-    /// accepted.
+    /// Attempt count for the current step (SMTP send while `Queued`, Sent upload while
+    /// `Accepted`).
     pub attempts: u32,
-    /// Unix timestamp, seconds, of the next automatic attempt.
+    /// Next automatic retry time as a Unix timestamp in seconds.
     pub next_attempt_at: Option<i64>,
     pub last_error: Option<String>,
-    /// Unix timestamp, seconds.
+    /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,
 }
 
-/// What working through an account's outbox did.
+/// Summary of flushing an account's outbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlushReport {
-    /// The entries worked on (postponed ones included), as they ended up: `Done` for
-    /// those that are gone. A message's own failure is in its `last_error`.
+    /// Outbox entries processed (including postponed ones) in their final state, using
+    /// `Done` for completed entries. Per-message failures appear in `last_error`.
     pub entries: Vec<OutboxEntry>,
-    /// Why SMTP servers couldn't be used, by the identity they send as: connecting or
-    /// logging in failed, so the messages queued for it were postponed. `transient` says
-    /// whether trying again later may work, or the identity needs fixing first.
+    /// Connection or login failures grouped by sending identity, which postponed queued
+    /// messages for that identity. Check `transient` to see whether retrying later may
+    /// succeed.
     pub errors: BTreeMap<IdentityId, ReportedError>,
 }
 
@@ -161,7 +162,7 @@ mod tests {
         assert_eq!(Failed.retry_to(), Some(Queued));
         assert_eq!(Unknown.retry_to(), Some(Queued));
         assert_eq!(Queued.retry_to(), Some(Queued));
-        // Sent already: only saving to Sent is tried again.
+        // Already sent: only saving to Sent can be retried.
         assert_eq!(Accepted.retry_to(), Some(Accepted));
         assert_eq!(Unsaved.retry_to(), Some(Accepted));
         assert_eq!(Sending.retry_to(), None);

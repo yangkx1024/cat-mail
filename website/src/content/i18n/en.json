@@ -18,6 +18,6 @@
 	"cm.footer.dataLocations": "Where your data is",
 	"cm.footer.privacy": "Privacy policy",
 	"cm.footer.terms": "Terms of use",
-	"cm.footer.releases": "Releases",
-	"cm.preview.alt": "catmail desktop app screenshot showing the account and label sidebar, message list, and reading pane"
+	"cm.footer.releases": "GitHub Releases",
+	"cm.preview.alt": "catmail desktop app screenshot showing the account and label sidebar, message list, and reading pane with the message body and attachments"
 }

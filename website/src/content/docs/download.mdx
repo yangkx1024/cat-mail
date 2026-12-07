@@ -2,14 +2,14 @@
 title: Download
 description: Download catmail for Linux, macOS and Windows.
 downloads:
-  intro: All downloads live on GitHub Releases (with SHA256SUMS). Once installed, catmail tells you about new versions and updates from within the app.
+  intro: All downloads live on GitHub Releases, with SHA256 checksums (SHA256SUMS) to verify downloads. Once installed, catmail notifies you of new versions and updates from within the app.
   releases: Open GitHub Releases
-  fromReleases: Get from Releases
+  fromReleases: Get from GitHub Releases
   platforms:
     - id: linux
       name: Linux
       badge: x86_64 · ARM64
-      summary: Install with Flatpak. Updates through Flatpak or from within the app, and includes the command line.
+      summary: Install with Flatpak. Includes the command line and can also update through Flatpak.
       command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
       cli:
         label: "Standalone CLI: "
@@ -20,7 +20,7 @@ downloads:
     - id: macos
       name: macOS
       badge: Apple silicon · macOS 12+
-      summary: Signed and notarized by Apple. Drag it to Applications; it updates from within the app.
+      summary: Signed and notarized by Apple. Drag it to Applications to install.
       file: catmail-<version>-aarch64.dmg
       cli:
         label: "CLI: "
@@ -31,7 +31,7 @@ downloads:
     - id: windows
       name: Windows
       badge: x64 · ARM64 · Windows 10+
-      summary: Installs for your user without admin rights, and updates from within the app.
+      summary: Installs for your user account only, without admin rights.
       file: catmail-<version>-x86_64-setup.exe / aarch64-setup.exe
       cli:
         label: "CLI: "

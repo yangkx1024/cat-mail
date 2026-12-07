@@ -1,5 +1,5 @@
-//! What a reply or forward starts with: its recipients, subject and quote, and the name
-//! of a message forwarded whole.
+//! Recipient, subject, attribution, and quote generation for replies and forwards, plus
+//! `.eml` attachment filenames.
 
 use std::collections::HashSet;
 
@@ -11,13 +11,11 @@ use catmail_types::{
 use crate::body::filename::safe_filename;
 use crate::display;
 
-/// An address of the account: an identity's, or its own (`None`, written as the default).
+/// Account-owned address paired with its sending identity (`None` selects the default).
 pub(crate) type Own = (Option<IdentityId>, String);
 
-/// Recipients, subject and quote of a reply to `message`, written by the account
-/// whose addresses are `own` (each with the identity that sends as it), and the identity
-/// it is sent as: that of the address the message came from or went to (`None`, the
-/// default, for none).
+/// Builds initial recipients, subject, and quote for replying to `message`, returning
+/// the matched sending identity (or `None` for the account default).
 pub(crate) fn reply_content(
     message: &Message,
     own: &[Own],
@@ -50,7 +48,7 @@ pub(crate) fn reply_recipients(message: &Message, own: &[Own], all: bool) -> Rep
     };
     let is_me = |a: &Address| mine(a).is_some();
     let sender = &message.summary.from;
-    // Replying to one's own message continues the conversation with its recipients.
+    // Replying to a message from our own address targets its original recipients instead.
     let from_me = sender.iter().any(is_me);
     let written_as = if from_me {
         sender.iter().find_map(mine)
@@ -73,7 +71,8 @@ pub(crate) fn reply_recipients(message: &Message, own: &[Own], all: bool) -> Rep
     let mut unique = |a: &Address| seen.insert(a.email.to_ascii_lowercase());
     let to: Vec<Address> = to.into_iter().filter(|a| unique(a)).collect();
     let cc = if all {
-        // Those it went to, but for one's own message they are already in `to`.
+        // Include original `To` and `Cc` recipients, except `To` when replying to our own
+        // message (already in `to`).
         let to_others: &[Address] = if from_me { &[] } else { &message.summary.to };
         to_others
             .iter()
@@ -107,8 +106,7 @@ pub(crate) fn forward_subject(subject: &str) -> String {
     )
 }
 
-/// `subject` with `prefix: ` in front, unless it starts with one of the `known` ways
-/// (lowercase) of writing it already.
+/// Prepends `prefix: ` to `subject` unless it already starts with one of `known` prefixes.
 fn prefixed(subject: &str, prefix: &str, known: &[&str]) -> String {
     let subject = subject.trim();
     let lower = subject.to_lowercase();
@@ -119,7 +117,7 @@ fn prefixed(subject: &str, prefix: &str, known: &[&str]) -> String {
     }
 }
 
-/// `message` quoted, introduced by `head`: its text, and its HTML if it has any.
+/// Quotes `message`'s plain text and HTML bodies under `head`.
 fn quote(message: &Message, head: QuoteHead) -> Quote {
     let body = message.body.as_ref();
     Quote {
@@ -136,7 +134,7 @@ fn attribution(message: &Message) -> Attribution {
     }
 }
 
-/// Subject and quote of a forward of `message`: its headers, then the message as it was.
+/// Builds the subject and quoted header/body block for forwarding `message`.
 pub(crate) fn forward_content(message: &Message) -> DraftContent {
     let subject = message.summary.subject.as_deref().unwrap_or_default();
     let headers = [
@@ -159,10 +157,10 @@ pub(crate) fn forward_content(message: &Message) -> DraftContent {
     }
 }
 
-/// What a message attached whole is named: its subject, as Thunderbird and Outlook name
-/// it, with `.eml`, made safe to save (see [`safe_filename`]).
+/// Derives a cross-platform safe `.eml` filename from `subject` (matching Thunderbird
+/// and Outlook conventions; see [`safe_filename`]).
 pub(crate) fn eml_name(subject: &str) -> String {
-    // A slash is part of the subject, not a directory.
+    // Replace path separators with underscores instead of treating them as directories.
     let subject = subject.replace(['/', '\\'], "_");
     let subject = subject.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if subject.is_empty() {
@@ -273,7 +271,7 @@ mod tests {
 
     #[test]
     fn replies_are_written_as_the_address_written_to() {
-        // The default, another, and the account's own address no identity sends as.
+        // Default identity, secondary identity, and account address with no dedicated identity.
         let own = [
             (Some(IdentityId(1)), "me@example.com".into()),
             (Some(IdentityId(2)), "news@example.com".into()),

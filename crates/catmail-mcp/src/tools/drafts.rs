@@ -1,5 +1,5 @@
-//! The draft tier's tools: writing drafts, replies and forwards, changing them and their
-//! attachments. None sends anything.
+//! Draft-tier tools: creating and editing drafts, replies, forwards, and attachments
+//! (never sends mail).
 
 use std::time::Instant;
 
@@ -21,40 +21,40 @@ use super::{Failed, Mail, not_found};
 use crate::output::{DraftOut, UploadOut};
 use crate::uploads::{self, BaseUrl, MAX_FILE_BYTES, Missing, TooMany};
 
-/// A file to attach: its content in base64, or put to an upload's URL. Base64 passes
-/// through the model, which has to write it out, so it suits only a small file.
+/// Attachment input provided either inline as base64 (for small files) or via an
+/// upload handle from `prepare_upload`.
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct FileIn {
-    /// Its file name, e.g. `report.pdf`, which tells its type.
+    /// Filename (e.g. `report.pdf`), used to infer MIME type.
     pub name: String,
-    /// Its content, base64: for a small file. Give this or `upload`.
+    /// Base64-encoded file content for small files; provide either `base64` or `upload`.
     pub base64: Option<String>,
-    /// The `upload` of `prepare_upload`, once the file is put to its URL.
+    /// Upload handle from `prepare_upload` after uploading the file bytes to its URL.
     pub upload: Option<String>,
 }
 
-/// The files of a call, and the uploads they came from: those are used once the call
-/// succeeds.
+/// Parsed attachment files for a draft call and the upload handles to mark consumed
+/// once the call succeeds.
 struct Given {
     files: Vec<NewFile>,
     uploads: Vec<String>,
 }
 
-/// Who a new draft goes to.
+/// Recipient lists for a new draft or forward.
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct Recipients {
-    /// Addresses: `Name <email>` or `email`.
+    /// Addresses formatted as `Name <email>` or `email`.
     #[serde(default)]
     pub to: Vec<String>,
     #[serde(default)]
     pub cc: Vec<String>,
-    /// Sent to, but not shown to the others.
+    /// Blind carbon copy addresses (not visible to other recipients).
     #[serde(default)]
     pub bcc: Vec<String>,
 }
 
 impl Recipients {
-    /// To, Cc and Bcc, parsed.
+    /// Parses `to`, `cc`, and `bcc` into `Address` lists.
     fn parsed(&self) -> Result<[Vec<Address>; 3], Failed> {
         Ok([
             addresses(&self.to)?,
@@ -66,82 +66,83 @@ impl Recipients {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct CreateDraftParams {
-    /// Account id.
+    /// Account ID.
     pub account: i64,
-    /// The address to send it as, one of the account's `sends_as` [default: the first].
+    /// Sender address from the account's `sends_as` list [default: the first].
     pub from: Option<String>,
     #[serde(flatten)]
     pub recipients: Recipients,
     #[serde(default)]
     pub subject: String,
-    /// Plain text.
+    /// Plain-text body.
     #[serde(default)]
     pub text: String,
-    /// Files to attach, together at most 10 MB.
+    /// Files to attach, totaling at most 10 MB.
     #[serde(default)]
     pub attachments: Vec<FileIn>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ReplyParams {
-    /// The message to reply to.
+    /// ID of the message to reply to.
     pub message: i64,
-    /// Also to everyone else it went to [default: false].
+    /// Reply to all recipients as well as the sender [default: false].
     pub all: Option<bool>,
-    /// The address to send it as, one of the account's `sends_as` [default: the one the
-    /// message came to].
+    /// Sender address from the account's `sends_as` list [default: the address the
+    /// message was sent to].
     pub from: Option<String>,
-    /// Plain text, written above the quoted message.
+    /// Plain-text reply written above the quoted message.
     #[serde(default)]
     pub text: String,
-    /// Files to attach, together at most 10 MB.
+    /// Files to attach, totaling at most 10 MB.
     #[serde(default)]
     pub attachments: Vec<FileIn>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ForwardParams {
-    /// The message to forward.
+    /// ID of the message to forward.
     pub message: i64,
-    /// The address to send it as, one of the account's `sends_as` [default: the first].
+    /// Sender address from the account's `sends_as` list [default: the first].
     pub from: Option<String>,
     #[serde(flatten)]
     pub recipients: Recipients,
-    /// Plain text, written above the forwarded message.
+    /// Plain-text note written above the forwarded message.
     #[serde(default)]
     pub text: String,
-    /// Files to attach besides the message's own, together at most 10 MB.
+    /// Additional files to attach alongside the original message's attachments, totaling
+    /// at most 10 MB.
     #[serde(default)]
     pub attachments: Vec<FileIn>,
-    /// Attaches the message whole, exactly as the server has it (an `.eml` with every
-    /// header), instead of quoting it and copying its attachments: for whoever has to
-    /// check the original, a suspicious message say.
+    /// Attach the original message verbatim as a `.eml` file (`message/rfc822`) with all
+    /// headers instead of quoting it and copying its attachments.
     #[serde(default)]
     pub as_attachment: bool,
 }
 
-/// What is given replaces what the draft says; what is left out stays.
+/// Fields to update on an existing draft; provided fields replace existing values,
+/// omitted fields stay unchanged.
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct UpdateDraftParams {
-    /// Draft id.
+    /// Draft ID.
     pub draft: i64,
-    /// The address to send it as, one of its account's `sends_as`.
+    /// Sender address from the account's `sends_as` list.
     pub from: Option<String>,
     pub subject: Option<String>,
-    /// Addresses: `Name <email>` or `email`.
+    /// Addresses formatted as `Name <email>` or `email`.
     pub to: Option<Vec<String>>,
     pub cc: Option<Vec<String>>,
     pub bcc: Option<Vec<String>>,
-    /// The text written above the quote (which stays). Replaces the formatting too, if
-    /// the draft is `formatted`.
+    /// Plain-text body above the quote (preserving the quote). Replaces rich-text
+    /// formatting if the draft is `formatted`.
     pub text: Option<String>,
-    /// Takes the quote out (`true`), and the images it shows.
+    /// Set `true` to remove the quoted message and its inline images.
     pub remove_quote: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AttachParams {
-    /// Draft id.
+    /// Draft ID.
     pub draft: i64,
     #[serde(flatten)]
     pub file: FileIn,
@@ -149,14 +150,14 @@ pub(crate) struct AttachParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct RemoveAttachmentParams {
-    /// Draft id.
+    /// Draft ID.
     pub draft: i64,
-    /// Attachment id, from the draft's `attachments`.
+    /// Attachment ID from the draft's `attachments` list.
     pub attachment: i64,
 }
 
 impl Mail {
-    /// Draft `id`, if it is of one of the call's accounts.
+    /// Returns draft `id` if it belongs to an account in `self.scope`.
     pub(super) async fn draft(&self, id: i64) -> Result<Draft, Failed> {
         self.client
             .get_draft(DraftId(id))
@@ -170,8 +171,8 @@ impl Mail {
         Ok(Json(DraftOut::new(&draft.into(), &identities)))
     }
 
-    /// The account's identity that sends as `from` (an address, or `Name <address>`), if
-    /// given.
+    /// Resolves the account identity matching `from` (`email` or `Name <email>`), if
+    /// provided.
     async fn identity(
         &self,
         account: AccountId,
@@ -195,7 +196,7 @@ impl Mail {
     }
 }
 
-/// Addresses as written: `Name <email>` or `email`, each entry one or several.
+/// Parses comma-separated or individual `Name <email>` / `email` strings.
 fn addresses(entries: &[String]) -> Result<Vec<Address>, Failed> {
     let mut list = Vec::new();
     for entry in entries {
@@ -205,7 +206,8 @@ fn addresses(entries: &[String]) -> Result<Vec<Address>, Failed> {
 }
 
 impl Mail {
-    /// The files given, decoded or put: within [`MAX_FILE_BYTES`] together.
+    /// Resolves all attachments (decoded base64 or uploaded bytes), enforcing
+    /// [`MAX_FILE_BYTES`] total.
     fn files(&self, given: Vec<FileIn>) -> Result<Given, Failed> {
         let now = Instant::now();
         let mut total = 0;
@@ -226,8 +228,8 @@ impl Mail {
                              each takes one file"
                         )));
                     }
-                    // Shared with the upload, not copied: it stays the upload's until the
-                    // call succeeds.
+                    // Share the `Bytes` buffer with `Uploads`; handles are consumed only
+                    // after the tool succeeds.
                     let put = self.uploaded(&name, &upload, now)?;
                     uploads.push(upload);
                     put
@@ -247,9 +249,8 @@ impl Mail {
         Ok(Given { files, uploads })
     }
 
-    /// The file put to the caller's upload `handle`, given as `name`. A failure names the
-    /// file, never the handle: it is logged (`call_tool`), and a handle nothing was put
-    /// to yet would let whoever reads the log put a file of their own.
+    /// Fetches bytes uploaded to `handle` for the calling token, naming `name` in errors
+    /// rather than `handle` so audit logs never expose an unuploaded capability handle.
     fn uploaded(&self, name: &str, handle: &str, now: Instant) -> Result<Bytes, Failed> {
         match self.uploads.file(handle, &self.caller, now) {
             Ok(content) => Ok(content),
@@ -265,9 +266,9 @@ impl Mail {
     }
 }
 
-/// Content given as base64, decoded: within [`MAX_FILE_BYTES`].
+/// Decodes base64 attachment content within [`MAX_FILE_BYTES`].
 fn decoded(name: &str, base64: String) -> Result<Vec<u8>, Failed> {
-    // Lines of base64 are fine too, at the cost of a copy.
+    // Accept wrapped base64 lines by stripping ASCII whitespace.
     let decoded = if base64.bytes().any(|b| b.is_ascii_whitespace()) {
         let joined: Vec<u8> = base64
             .bytes()
@@ -308,7 +309,7 @@ impl Mail {
         &self,
         Parameters(p): Parameters<CreateDraftParams>,
     ) -> Result<Json<DraftOut>, Failed> {
-        // Fails for an account outside the token's.
+        // Reject accounts outside the calling token's scope.
         self.narrowed(Some(p.account)).await?;
         let account = AccountId(p.account);
         let [to, cc, bcc] = p.recipients.parsed()?;
@@ -431,8 +432,8 @@ impl Mail {
         if changes.is_empty() {
             return Err(Failed::invalid("nothing to change"));
         }
-        // Made to the draft as it is then: what the user changed meanwhile in the editor,
-        // in the parts not given here, stays.
+        // Merge only the specified fields so concurrent edits to other fields in the
+        // editor are preserved.
         let draft = self.client.update_draft(draft.id, changes).await?;
         self.draft_out(&draft).await
     }

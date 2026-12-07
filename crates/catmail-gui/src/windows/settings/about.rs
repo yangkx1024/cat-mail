@@ -1,5 +1,4 @@
-//! Settings › About: the app's icon and name, the version running and the commit it was
-//! built from, the website and the repository, and the copyright.
+//! Settings › About section: app identity, build version and commit, links, and copyright.
 
 use catmail_frontend::system::APP_ICON;
 use nsh_base::theme;
@@ -14,15 +13,14 @@ use crate::shell::theme::SelectableText as _;
 
 use super::section_title;
 
-/// The project's website, as `Cargo.toml` names it.
+/// Project homepage URL from `Cargo.toml`.
 const HOMEPAGE: &str = env!("CARGO_PKG_HOMEPAGE");
-/// Where the source is, as `Cargo.toml` names it.
+/// Source repository URL from `Cargo.toml`.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-/// The year `LICENSE-MIT` names, and the authors `Cargo.toml` names. The same in every
-/// language, as a copyright line usually is.
+/// Static copyright notice matching `LICENSE-MIT` and `Cargo.toml` authors.
 const COPYRIGHT: &str = concat!("Copyright © 2026 ", env!("CARGO_PKG_AUTHORS"));
 
-/// A button that opens `url`, labelled with it without its scheme; as wide as what it says.
+/// Renders a button that opens `url` in the browser, stripping the `https://` prefix from its label.
 fn link_button(url: &'static str) -> impl IntoElement {
     let shown = url.strip_prefix("https://").unwrap_or(url);
     labelled_button(
@@ -35,7 +33,7 @@ fn link_button(url: &'static str) -> impl IntoElement {
 }
 
 pub fn about() -> impl IntoElement {
-    // The version, with the commit when the build knows it: what a bug report names.
+    // Include the build commit hash when available so bug reports identify the exact build.
     let version = move || {
         let version = &env!("CARGO_PKG_VERSION");
         match catmail_core::commit() {

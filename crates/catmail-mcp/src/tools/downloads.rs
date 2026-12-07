@@ -1,5 +1,5 @@
-//! What reading and drafting download from the mail servers, within the token's daily
-//! budget ([`Limits`](crate::limits::Limits)).
+//! Server download helpers that charge against each token's daily download budget
+//! ([`Limits`](crate::limits::Limits)).
 
 use std::future::{Future, ready};
 use std::time::Instant;
@@ -10,20 +10,18 @@ use super::{Failed, Mail};
 use crate::limits::OverLimit;
 
 impl Mail {
-    /// The message with its body, downloading it within the token's budget if needed.
-    /// Through the engine even when it is here: opening rebuilds a body an older version
-    /// stored.
+    /// Returns `message` with its body, downloading it within the token's budget if
+    /// needed. Always goes through the engine so legacy cached bodies are rebuilt.
     pub(super) async fn with_body(&self, message: Message) -> Result<Message, Failed> {
         let cost = body_cost(&message);
         let download = self.client.download_message(message.summary.id);
-        // A download that fails has stored nothing.
+        // Failed downloads store nothing.
         self.downloading(cost, download, ready(cost)).await
     }
 
-    /// Runs `work`, which downloads about `bytes` from the mail servers, if they fit in
-    /// the token's budget. If it fails, gives back what `left` says is still to
-    /// download: what it got before failing stays spent, or a call failing after its
-    /// download (a reply with a bad file name) would download for free.
+    /// Runs `work` (estimated to download `bytes`) within the token's daily budget.
+    /// On failure, refunds only what `left` reports as un-downloaded so partial progress
+    /// still counts against the budget (preventing free downloads on post-fetch errors).
     pub(super) async fn downloading<T>(
         &self,
         bytes: u64,
@@ -44,8 +42,8 @@ impl Mail {
         Ok(result?)
     }
 
-    /// What making `answer` to message `id` still takes to download; all of it if that
-    /// can't be told.
+    /// Estimates remaining download bytes needed to construct `answer` for message `id`
+    /// (falling back to `u64::MAX` so all charged bytes are refunded if unknown).
     pub(super) async fn left_of(&self, id: MessageId, answer: Answer) -> u64 {
         self.client
             .answer_download_size(id, answer)
@@ -58,7 +56,7 @@ pub(super) fn over_limit(e: OverLimit) -> Failed {
     Failed::over_limit(format!("{e}"))
 }
 
-/// What downloading the message's body takes: nothing once it is here.
+/// Estimated bytes to download `message`'s body (0 if already cached locally).
 pub(super) fn body_cost(message: &Message) -> u64 {
     match message.body {
         Some(_) => 0,
@@ -66,7 +64,7 @@ pub(super) fn body_cost(message: &Message) -> u64 {
     }
 }
 
-/// What downloading the attachment takes: nothing once it is here.
+/// Estimated bytes to download `attachment` (0 if already cached locally).
 pub(super) fn attachment_cost(attachment: &Attachment) -> u64 {
     if attachment.downloaded {
         0

@@ -1,7 +1,6 @@
-//! Signing in with OAuth from the terminal (`account add --oauth`, `account reauth`): the
-//! provider's page opened in the browser if one can be, and the browser's answer waited
-//! for, or the address it ends up on pasted on stdin, where it can't reach this machine
-//! (docs/architecture/oauth.md).
+//! Terminal OAuth sign-in flow (`account add --oauth`, `account reauth`): opens the
+//! authorization URL in the browser when possible and races the loopback callback against
+//! manual redirect URL pasting on stdin for headless setups (`docs/architecture/oauth.md`).
 
 use std::convert::Infallible;
 use std::io::{self, BufRead, IsTerminal};
@@ -13,17 +12,16 @@ use tokio::sync::mpsc;
 
 use crate::output::{errln, printable, prompt};
 
-/// Opens an address in the browser.
+/// Callback that launches a URL in the system browser.
 type Opener = Box<dyn Fn(&str) -> io::Result<()> + Send>;
 
-/// Where the user answers: stdin, read line by line on a thread of its own, so that
-/// waiting for a line can be given up on (the browser came back first) without losing
-/// the next one.
+/// Interactive terminal session for OAuth login. Stdin is read on a dedicated thread so
+/// cancelling a read when the browser callback wins does not discard the next line.
 pub(crate) struct Console {
     lines: mpsc::UnboundedReceiver<String>,
-    /// A person is there to choose.
+    /// True when stdin is a terminal and interactive prompts are possible.
     interactive: bool,
-    /// Opens the address in the browser.
+    /// Launches the authorization URL in a browser.
     open: Opener,
 }
 
@@ -45,8 +43,8 @@ impl Console {
         }
     }
 
-    /// Opens the provider's page, and waits for the browser to come back, or the address
-    /// it ended up on to be pasted.
+    /// Opens the provider sign-in page and awaits either the loopback callback or a pasted
+    /// redirect URL.
     pub(crate) async fn signed_in(&mut self, sign_in: SignIn) -> Result<OAuthGrant> {
         let url = sign_in.url();
         errln!(
@@ -60,7 +58,7 @@ impl Console {
             "If the browser is on another machine, paste here the address it ends up on \
              (the page won't load there)."
         );
-        // Hands the sign-in what is pasted until it takes it; `finish` answers either way.
+        // Feed pasted lines until `sign_in.paste` accepts one; `finish()` resolves either way.
         let pasting = async {
             while let Some(line) = self.lines.recv().await {
                 let line = line.trim();
@@ -80,8 +78,8 @@ impl Console {
         }
     }
 
-    /// The address to send as: `email` if given; else one of those the account was found
-    /// to send as, the first unless there are several and the user is there to choose.
+    /// Selects the sending address: returns `email` if given, otherwise selects from
+    /// discovered provider addresses (prompting interactively when multiple exist).
     pub(crate) async fn send_as(
         &mut self,
         grant: &OAuthGrant,
@@ -133,8 +131,8 @@ impl Console {
     }
 }
 
-/// What `line` chooses of `found`: its number, the first (nothing typed), or another
-/// address.
+/// Interprets user input against `found`: 1-based index, empty for default first, or an
+/// explicit address containing `@`.
 fn choose(found: &[String], line: &str) -> Option<String> {
     if line.is_empty() {
         return found.first().cloned();
@@ -145,11 +143,11 @@ fn choose(found: &[String], line: &str) -> Option<String> {
     line.contains('@').then(|| line.to_owned())
 }
 
-/// With what the system opens addresses with: no dependency for it.
+/// Opens `url` with the OS launcher without adding a crate dependency.
 fn open_browser(url: &str) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
-    // Not `cmd /c start`, which takes the address's `&` for its own.
+    // Avoid `cmd /c start`, which interprets `&` in the URL query string.
     #[cfg(windows)]
     let mut command = Command::new("explorer");
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -160,15 +158,14 @@ fn open_browser(url: &str) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    // Not waited for: it may stay with the browser it started.
+    // Detach and reap in the background; the launcher may stay alive with the browser.
     std::thread::spawn(move || child.wait());
     Ok(())
 }
 
 #[cfg(test)]
 impl Console {
-    /// Answers from `lines`, `interactive` or not; the addresses to open in the browser
-    /// go to `opened`.
+    /// Test constructor reading lines from `lines` and recording opened URLs in `opened`.
     pub(crate) fn answering(
         lines: mpsc::UnboundedReceiver<String>,
         interactive: bool,

@@ -1,13 +1,12 @@
-//! The Windows app's update feed, and the packages it lists. The feed is Velopack's
-//! `releases.<channel>.json` (one channel per architecture), served at [`URL`] next to
-//! the packages; beside it, `releases.<channel>.json.sig` is an Ed25519 signature of the
-//! feed's bytes, 64 bytes as `openssl pkeyutl -sign -rawin` writes them, with the key the
-//! release workflow holds. Velopack checks each package against the SHA-256 the feed
-//! gives, and nothing checks the feed: the signature makes it ours, so whoever can write
-//! to the host can't have installed apps run their code (the packages aren't
-//! Authenticode-signed either). Fetched with the system's trust store, as mail is, not the
-//! webpki roots Velopack's own downloads use. Built on every OS for its tests; only
-//! Windows reads it. See docs/architecture/packaging.md.
+//! Signed update feed client for Windows Velopack packages.
+//!
+//! - Fetches `releases.<channel>.json` and its 64-byte Ed25519 signature (`releases.<channel>.json.sig`)
+//!   from [`URL`].
+//! - Verifies the feed signature with the embedded release public key because Velopack validates
+//!   package SHA-256 hashes from the feed without authenticating the feed itself (and packages are
+//!   not Authenticode-signed).
+//! - Uses the OS certificate store instead of `webpki` roots. Built on all platforms for unit
+//!   tests; used only on Windows. See `docs/architecture/packaging.md`.
 
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
@@ -16,26 +15,23 @@ use std::time::Duration;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use ureq::tls::{RootCerts, TlsConfig};
 
-/// Where the installed app looks for updates. Only this is fixed in the app: the packages'
-/// names come from the feed, found next to it.
+/// Base URL where installed Windows apps check for updates; package filenames come from the feed.
 pub const URL: &str = "https://catmail.yangkx.net/windows/";
 
-/// Names another feed, for trying an update out (a local server): signed with the same
-/// key, as the one at [`URL`].
+/// Environment variable overriding [`URL`] for local feed testing (must still use the release signing key).
 pub const URL_VAR: &str = "CATMAIL_UPDATE_FEED";
 
-/// The public half of the key feeds are signed with (`WINDOWS_FEED_PRIVATE_KEY` in the
-/// `release` environment), `wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=` in base64; the
-/// packaging checks the private key against packaging/windows/catmail-feed.pem, the same.
-/// Installed apps know no other: a new key needs a release that takes both first.
+/// Ed25519 public key matching `WINDOWS_FEED_PRIVATE_KEY` (`wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=`
+/// in base64; verified against `packaging/windows/catmail-feed.pem` during packaging).
+/// Rotating keys requires shipping a release that trusts both keys first.
 const KEY: [u8; 32] = [
     0xc2, 0xfa, 0x0a, 0x39, 0x88, 0xc1, 0x69, 0x79, 0x7d, 0x66, 0x36, 0xd3, 0x22, 0x8a, 0xca, 0x70,
     0xe9, 0xb0, 0xd1, 0xd4, 0xaf, 0x32, 0x4d, 0x13, 0x30, 0xc2, 0x36, 0xfe, 0xdd, 0x25, 0x27, 0xf5,
 ];
 
-/// Larger than any feed: it lists a few versions' packages, each a few hundred bytes.
+/// Maximum accepted feed size in bytes.
 const MAX_FEED_LEN: u64 = 4 * 1024 * 1024;
-/// An Ed25519 signature.
+/// Expected byte length of an Ed25519 signature.
 const SIGNATURE_LEN: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
@@ -50,16 +46,16 @@ pub enum FeedError {
     Name(String),
 }
 
-/// The feed at one place, read with one key.
+/// Client for reading a signed update feed and downloading its packages.
 pub struct Feed {
-    /// Ends in a slash: files are found by appending their names.
+    /// Base URL ending in `/` so relative filenames append cleanly.
     base: String,
     key: [u8; 32],
     agent: ureq::Agent,
 }
 
 impl Feed {
-    /// The feed installed apps read: at [`URL`], or where [`URL_VAR`] says.
+    /// Creates a feed client targeting [`URL`] or the [`URL_VAR`] override.
     pub fn new() -> Self {
         let base = std::env::var(URL_VAR)
             .ok()
@@ -68,7 +64,7 @@ impl Feed {
         Self::at(base, KEY)
     }
 
-    /// The feed at `base`, signed with `key`.
+    /// Creates a feed client targeting `base` and verifying signatures with `key`.
     pub(super) fn at(base: String, key: [u8; 32]) -> Self {
         let base = if base.ends_with('/') {
             base
@@ -83,28 +79,25 @@ impl Feed {
             .user_agent(concat!("catmail/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Some(Duration::from_secs(30)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
-            // A package takes as long as the network does, but one that stops coming is
-            // given up on.
+            // Keep per-read timeouts bounded so stalled package downloads fail promptly.
             .timeout_per_read(Some(Duration::from_secs(60)))
             .build()
             .into();
         Self { base, key, agent }
     }
 
-    /// The feed of `channel`, if its signature is ours.
+    /// Fetches and signature-verifies the release feed for `channel`.
     pub fn releases(&self, channel: &str) -> Result<Vec<u8>, FeedError> {
         let name = format!("releases.{channel}.json");
         let feed = self.get(&name, MAX_FEED_LEN)?;
-        // One byte more than a signature has: a longer one is refused below, not cut.
+        // Read one extra byte beyond `SIGNATURE_LEN` so oversized signatures fail verification instead of truncating.
         let signature = self.get(&format!("{name}.sig"), SIGNATURE_LEN as u64 + 1)?;
         verify(&feed, &signature, &self.key)?;
         Ok(feed)
     }
 
-    /// Downloads the package called `name` (as the feed names it) to `to`, telling how
-    /// far it is in percent after each read when the server says how long it is (the same
-    /// percent again, often: what shows it keeps the last). Its checksum is the caller's
-    /// to check.
+    /// Downloads package `name` to `to`, invoking `progress` with completion percentages when the
+    /// server provides `Content-Length`. Callers remain responsible for verifying the package checksum.
     pub fn download(
         &self,
         name: &str,
@@ -141,8 +134,7 @@ impl Feed {
             .read_to_vec()?)
     }
 
-    /// The URL of the file called `name` next to the feed: a plain file name only, so a
-    /// feed can't send the app elsewhere.
+    /// Resolves `name` next to the feed base URL, rejecting paths or URLs that could escape the directory.
     fn url(&self, name: &str) -> Result<String, FeedError> {
         let plain = !name.is_empty()
             && !name.starts_with('.')
@@ -156,14 +148,14 @@ impl Feed {
     }
 }
 
-/// Whether `signature` is `key`'s of `feed`.
+/// Verifies that `signature` is a valid Ed25519 signature over `feed` for `key`.
 fn verify(feed: &[u8], signature: &[u8], key: &[u8; 32]) -> Result<(), FeedError> {
     UnparsedPublicKey::new(&ED25519, key)
         .verify(feed, signature)
         .map_err(|_| FeedError::Signature)
 }
 
-/// A feed's server and keys, for the tests here and Velopack's (`windows.rs`).
+/// Mock HTTP feed server and Ed25519 test key helpers used by `feed` and `windows` tests.
 #[cfg(test)]
 pub(super) mod testing {
     use std::collections::HashMap;
@@ -173,7 +165,7 @@ pub(super) mod testing {
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
-    /// A key of the test's own.
+    /// Generates a fresh Ed25519 key pair for tests.
     pub fn key_pair() -> Ed25519KeyPair {
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()
@@ -183,7 +175,7 @@ pub(super) mod testing {
         pair.public_key().as_ref().try_into().unwrap()
     }
 
-    /// The feed of `channel` and its signature by `pair`, as the server has them.
+    /// Returns `(sig_name, sig_bytes)` and `(feed_name, feed_bytes)` signed by `pair`.
     pub fn signed(channel: &str, feed: &[u8], pair: &Ed25519KeyPair) -> [(String, Vec<u8>); 2] {
         let name = format!("releases.{channel}.json");
         let signature = pair.sign(feed).as_ref().to_vec();
@@ -192,21 +184,20 @@ pub(super) mod testing {
 
     type Files = HashMap<String, Vec<u8>>;
 
-    /// A server of files by their names, which the test can change.
+    /// In-memory HTTP file server whose served files tests can swap dynamically.
     pub struct Server {
         pub base: String,
         files: Arc<Mutex<Files>>,
     }
 
     impl Server {
-        /// Serves `files` from now on, in place of the ones before.
+        /// Replaces all served files with `files`.
         pub fn put(&self, files: impl IntoIterator<Item = (String, Vec<u8>)>) {
             *self.files.lock().unwrap() = files.into_iter().collect();
         }
     }
 
-    /// Serves `files` by their names (testkit's server, on a runtime of its own) until the
-    /// test ends; anything else is a 404.
+    /// Starts a test HTTP server on a dedicated runtime thread serving `files` (404 for unknown paths).
     pub fn serving(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Server {
         let files = Arc::new(Mutex::new(files.into_iter().collect::<Files>()));
         let served = files.clone();
@@ -235,7 +226,7 @@ pub(super) mod testing {
         }
     }
 
-    /// The base URL of a server of `files`, which stay as they are.
+    /// Starts a static test HTTP server for `files` and returns its base URL.
     pub fn serve(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> String {
         serving(files).base
     }
@@ -250,7 +241,7 @@ mod tests {
 
     const FEED: &[u8] = br#"{"Assets":[]}"#;
 
-    /// A file of packaging/windows/, `\n` line ends whichever the checkout gave it.
+    /// Reads a file from `packaging/windows/` with normalized `\n` line endings.
     fn packaging(name: &str) -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../packaging/windows")
@@ -262,11 +253,10 @@ mod tests {
 
     #[test]
     fn the_key_is_the_one_the_release_signs_with() {
-        // As the doc comment and packaging.md give it: a byte copied wrong shows here.
+        // Verify that `KEY` matches both the doc comment and `packaging/windows/catmail-feed.pem`.
         let base64 = base64::engine::general_purpose::STANDARD.encode(KEY);
         assert_eq!(base64, "wvoKOYjBaXl9ZjbTIorKcOmw0dSvMk0TMMI2/t0lJ/U=");
-        // The PEM the packaging checks the private key against: an Ed25519 public key's
-        // 12 bytes of DER (`MCowBQYDK2VwAyEA` in base64), then the key.
+        // Prepend the 12-byte Ed25519 SPKI DER header (`MCowBQYDK2VwAyEA` in base64) to match the PEM file.
         let pem = format!(
             "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA{base64}\n-----END PUBLIC KEY-----\n"
         );
@@ -283,7 +273,7 @@ mod tests {
     fn a_feed_signed_with_the_key_is_read() {
         let pair = key_pair();
         let base = serve(signed("win-x64", FEED, &pair));
-        // Without the trailing slash, as an override might be written.
+        // Omit the trailing slash to verify override normalization.
         let read = Feed::at(base.trim_end_matches('/').to_owned(), public(&pair));
         assert_eq!(read.releases("win-x64").unwrap(), FEED);
     }

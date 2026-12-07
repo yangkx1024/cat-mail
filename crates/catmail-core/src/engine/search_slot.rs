@@ -1,5 +1,5 @@
-//! The connection an account's searches on the server use, and what they found out about
-//! the server: held by the engine for each account, used by [`search`](crate::search).
+//! Holds each account's dedicated IMAP connection for server-side text searches and
+//! caches what those searches learned about the server (used by [`search`](crate::search)).
 
 use std::time::Instant;
 
@@ -9,30 +9,30 @@ use tokio::sync::MutexGuard;
 
 use crate::Error;
 
-/// The connection an account's searches use.
+/// Mutex-protected search connection and capability state for one account.
 #[derive(Default)]
 pub(crate) struct SearchSlot(tokio::sync::Mutex<Held>);
 
 impl SearchSlot {
-    /// Waits for the search using the connection, if one does.
+    /// Waits for any active search to finish and locks the slot.
     pub async fn lock(&self) -> MutexGuard<'_, Held> {
         self.0.lock().await
     }
 
-    /// The connection, unless a search is using it.
+    /// Locks the slot immediately if no search is using it.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, Held>> {
         self.0.try_lock().ok()
     }
 
-    /// Closes the connection unless a search is using it.
+    /// Closes the stored connection if no search is currently using it.
     pub fn close_idle(&self) {
         if let Some(mut held) = self.try_lock() {
             held.take();
         }
     }
 
-    /// Closes the connection unless a search is using it, or one used it after the one
-    /// [`begin`](Held::begin) numbered `uses`. Whether it closed one.
+    /// Closes the connection if it is idle and no search started after `uses`
+    /// ([`Held::begin`]). Returns whether a connection was closed.
     pub fn close_unused(&self, uses: u64) -> bool {
         self.try_lock()
             .is_some_and(|mut held| held.unused_since(uses) && held.take().is_some())
@@ -42,38 +42,39 @@ impl SearchSlot {
 #[derive(Default)]
 pub(crate) struct Held {
     session: Option<Session>,
-    /// Searches that used `session` so far: the idle close leaves it to a later one.
+    /// Number of searches that used `session` so far, so idle cleanup skips active or
+    /// newer sessions.
     uses: u64,
-    /// When a search found the login rejected, or the account over its limit, which sync
-    /// may not have seen yet (see `Engine::waits_out`): the server isn't asked again
-    /// until a sync of every folder gets through after that, as each try counts against
-    /// the account.
+    /// Timestamp when a search hit a rejected login or download-limit error that sync may
+    /// not have observed yet (see `Engine::waits_out`). Further searches skip the server
+    /// until a full sync succeeds afterward, because each attempt counts against account
+    /// limits.
     refused: Option<Instant>,
-    /// What text the server turned out to search: asking it about other text again
-    /// would only cost the round trips. One recorded on connecting as unable to isn't
-    /// connected to at all (see `Folders::searched_on_server`): this is for one found out
-    /// on a search's own first connection, and for what only searches find out, kept only
-    /// here.
+    /// Highest level of text-search limitation observed on this server so far. Servers
+    /// known at connect time not to search text skip connecting altogether (see
+    /// `Folders::searched_on_server`); this field tracks limitations discovered later
+    /// during searches.
     searches: Searches,
 }
 
-/// What text a server searches, as far as searches found out: each less than the one
-/// before, so what was found out stays the most of them.
+/// Text-search capability discovered for a server. Variants are ordered from least to most
+/// restrictive so `max` preserves the strictest limitation seen so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Searches {
     #[default]
     Any,
-    /// Only US-ASCII: it refused `CHARSET UTF-8` (`BADCHARSET`), as Exchange does.
+    /// Only US-ASCII works; the server rejected `CHARSET UTF-8` (`BADCHARSET`), as
+    /// Exchange does.
     Ascii,
-    /// None: it can't, or ignores the text.
+    /// Server cannot search text or ignores search terms.
     Nothing,
 }
 
 impl Held {
-    /// Whether the account's server may be asked about `terms` now; the log says why not.
-    /// `waits_out`: whether sync waits out a rejected login or the account over its limit;
-    /// `synced`: when a sync of every folder last got through. Forgets a refusal that a
-    /// sync got past since.
+    /// Returns whether a search may query the server for `terms`, logging why if skipped.
+    /// `waits_out` indicates whether sync is backing off from an auth or over-limit error;
+    /// `synced` is when a full sync last succeeded. Clears a recorded refusal if a full
+    /// sync succeeded after it.
     pub fn may_ask(
         &mut self,
         account: AccountId,
@@ -102,31 +103,31 @@ impl Held {
         true
     }
 
-    /// The connection, if there is one, lent to a search: it gives it back with
-    /// [`ended`](Self::ended), which keeps it unless the search broke it.
+    /// Takes the held connection for a search. The caller returns it via
+    /// [`ended`](Self::ended), which keeps it unless it broke.
     pub fn take(&mut self) -> Option<Session> {
         self.session.take()
     }
 
-    /// Counts a use of the connection. Returns its number, for
-    /// [`close_unused`](SearchSlot::close_unused).
+    /// Increments and returns the search counter for [`close_unused`](SearchSlot::close_unused).
     pub fn begin(&mut self) -> u64 {
         self.uses += 1;
         self.uses
     }
 
-    /// Whether no search used the connection after the one numbered `uses`.
+    /// Returns whether no search started after the one numbered `uses`.
     fn unused_since(&self, uses: u64) -> bool {
         self.uses == uses
     }
 
-    /// Takes back the connection lent with [`take`](Self::take), or made meanwhile, after
-    /// a search ended: with `error`, and having found out what the server `searches`.
+    /// Returns a connection after a search ends, recording any `error` and discovered
+    /// `searches` capability. Drops the connection if it broke, was cancelled mid-command,
+    /// or cannot search text at all.
     pub fn ended(&mut self, session: Option<Session>, error: Option<&Error>, searches: Searches) {
-        // Kept for ASCII text.
+        // Keep connections that still support ASCII searches.
         let mut keep = searches != Searches::Nothing;
         if let Some(e) = error {
-            // Left in the middle of a command, or broken.
+            // Drop connections left mid-command or broken at the transport layer.
             if matches!(e, Error::Cancelled) || e.breaks_connection() {
                 keep = false;
             }
@@ -136,7 +137,7 @@ impl Held {
         self.session = session.filter(|_| keep);
     }
 
-    /// Remembers a rejected login, or the account over its limit, if `e` is that.
+    /// Records the current time if `e` is a login rejection or over-limit error.
     fn note_refusal(&mut self, e: &Error) {
         if e.login_rejected() || matches!(e, Error::OverLimit(_)) {
             self.refused = Some(Instant::now());

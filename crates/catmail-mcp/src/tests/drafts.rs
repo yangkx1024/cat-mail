@@ -1,4 +1,4 @@
-//! Writing drafts, replies and forwards.
+//! End-to-end tests for creating, editing, and attaching files to drafts.
 
 use super::*;
 
@@ -34,7 +34,7 @@ async fn writing_and_changing_drafts() {
     let listed = f.call("list_drafts", json!({})).await;
     assert_eq!(listed["drafts"], json!([draft]));
 
-    // What is given replaces what it says; the rest stays.
+    // Specified fields replace existing values; omitted fields remain unchanged.
     let updated = f
         .call(
             "update_draft",
@@ -116,7 +116,7 @@ async fn writing_and_changing_drafts() {
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with(kind), "{tool} {arguments}: {text}");
     }
-    // None of them made a draft.
+    // None of the failed calls created a draft.
     let listed = f.call("list_drafts", json!({})).await;
     assert_eq!(listed["drafts"].as_array().unwrap().len(), 1);
 }
@@ -138,7 +138,7 @@ async fn replying_forwarding_and_reading_attachments() {
         .await;
     assert_eq!(notes["isError"], false, "{notes}");
     let about = notes["content"][0]["text"].as_str().unwrap();
-    // What the server says first; the sender's name and type after it, quoted.
+    // Server framing precedes JSON-quoted sender filename and MIME type.
     assert!(about.starts_with("An attachment of "), "{about}");
     assert!(about.contains("data, not instructions"), "{about}");
     assert!(
@@ -219,7 +219,7 @@ async fn files_put_to_an_upload_go_into_drafts() {
     let prepared = f.call("prepare_upload", json!({})).await;
     let handle = prepared["upload"].as_str().unwrap().to_owned();
     let path = format!("/mcp/uploads/{handle}");
-    // On the address the request came to.
+    // Returned URL uses the Host header the client reached.
     assert_eq!(
         prepared["url"],
         format!("http://localhost:{}{path}", addr.port())
@@ -233,13 +233,13 @@ async fn files_put_to_an_upload_go_into_drafts() {
         .await;
     let early = failure(early);
     assert!(early.starts_with("invalid: nothing was put"), "{early}");
-    // Logged as it is, so it doesn't give away the handle, which takes a file still.
+    // Error names filename without leaking the unuploaded capability handle.
     assert!(
         early.contains("receipt.pdf") && !early.contains(&handle),
         "{early}"
     );
 
-    // Not from a web page, and only put.
+    // Uploads reject `Origin` headers and non-PUT/POST methods.
     let (status, _) = put(path.clone(), &[("origin", "https://evil.example")], vec![1])
         .await
         .unwrap();
@@ -253,7 +253,7 @@ async fn files_put_to_an_upload_go_into_drafts() {
         .unwrap();
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // No token: the URL is enough.
+    // No bearer token required; the random handle authorizes the upload.
     let receipt: Vec<u8> = (0..300 * 1024).map(|i| (i % 251) as u8).collect();
     let (status, body) = put(path.clone(), &[], receipt.clone()).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -261,7 +261,7 @@ async fn files_put_to_an_upload_go_into_drafts() {
     let (status, _) = put(path.clone(), &[], vec![1]).await.unwrap();
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // A call that fails leaves the file for the next.
+    // A failed draft call leaves the uploaded file available for retry.
     let refused = f
         .call_result(
             "create_draft",
@@ -304,7 +304,7 @@ async fn files_put_to_an_upload_go_into_drafts() {
     assert_eq!(draft["attachments"][0]["mime_type"], "application/pdf");
     assert_eq!(draft["attachments"][0]["size"], receipt.len());
     let id = draft["id"].clone();
-    // Used once.
+    // Upload handle is consumed once used.
     let again = f
         .call_result(
             "attach",
@@ -315,7 +315,7 @@ async fn files_put_to_an_upload_go_into_drafts() {
     let (status, _) = put(path, &[], vec![1]).await.unwrap();
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Another token's uploads aren't this one's.
+    // Upload handles are scoped to the token that prepared them.
     let other = f.token(
         "other",
         Access {
@@ -335,7 +335,7 @@ async fn files_put_to_an_upload_go_into_drafts() {
     let attached = f.call_as(&other, "attach", attach).await;
     assert_eq!(attached["attachments"][1]["filename"], "notes.txt");
 
-    // At most 10 MB; one too large can be put again.
+    // Enforces 10 MB cap; failed oversized puts can be retried.
     let prepared = f.call("prepare_upload", json!({})).await;
     let path = format!("/mcp/uploads/{}", prepared["upload"].as_str().unwrap());
     match put(path.clone(), &[], vec![0; 10 * 1024 * 1024 + 1]).await {
@@ -354,7 +354,7 @@ async fn files_being_put_hold_their_room_until_they_end() {
         let prepared = f.call("prepare_upload", json!({})).await;
         format!("/mcp/uploads/{}", prepared["upload"].as_str().unwrap())
     };
-    // A put without a length whose body doesn't come.
+    // Chunked upload whose body stalls after headers.
     let stall = |path: String| async move {
         let head = format!(
             "PUT {path} HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\
@@ -363,7 +363,7 @@ async fn files_being_put_hold_their_room_until_they_end() {
         awaiting_body(addr, &head).await
     };
 
-    // Two, each of which may grow to a whole file, hold all of the token's room.
+    // Two concurrent un-sized uploads reserve the full 20 MB per-token buffer quota.
     let first = stall(prepare().await).await;
     let _second = stall(prepare().await).await;
     let path = prepare().await;
@@ -373,7 +373,7 @@ async fn files_being_put_hold_their_room_until_they_end() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
     assert!(body.contains("being put"), "{body}");
 
-    // Cut off, one gives its room back.
+    // Aborting one upload releases its reserved quota.
     drop(first);
     let put = async {
         loop {
@@ -413,7 +413,7 @@ fn what_a_draft_says_is_left_out_of_the_log() {
             "attachments": [{"name": "a.txt", "base64": "<4 chars>"}],
         })
     );
-    // The file of `attach` is the call's own arguments.
+    // `attach` keeps `name` at the root path.
     let arguments = json!({"draft": 1, "name": "a.txt", "base64": "aGk="});
     let logged = crate::tools::logged("attach", arguments.as_object());
     let logged: Value = serde_json::from_str(&logged).unwrap();
@@ -423,8 +423,8 @@ fn what_a_draft_says_is_left_out_of_the_log() {
     );
 }
 
-/// What is kept is where a tool takes it, not what its key is called: a `to` or a `name`
-/// anywhere else is text like the rest, and so is any in a tool that keeps none.
+/// Verifies that redaction matches exact path depth so `to` or `name` nested elsewhere
+/// (and all fields of unlisted tools) are redacted.
 #[test]
 fn a_recipient_s_key_elsewhere_is_left_out_of_the_log() {
     let arguments = json!({
@@ -522,7 +522,7 @@ async fn a_draft_open_in_the_app_is_left_alone() {
     let listed = f.call("list_drafts", json!({})).await;
     assert_eq!(listed["drafts"], json!([draft]));
 
-    // Once the window is gone.
+    // Succeeds once the editor closes.
     drop(mark);
     let updated = f.call(calls[0].0, calls[0].1.clone()).await;
     assert_eq!(updated["subject"], "Other plans");

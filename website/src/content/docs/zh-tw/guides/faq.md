@@ -27,7 +27,7 @@ Gmail 允許 IMAP 存取「所有郵件」時，catmail 會把 Gmail 的標籤�
 
 ## 命令列提示另一個 catmail 正在使用這個資料夾
 
-同一時間只能有一個 catmail 使用你的郵件資料，而應用程式正在執行，可能是在背景。請結束應用程式，或讓指令碼透過 [MCP](/zh-tw/guides/ai-agents/) 使用應用程式。`catmail mcp token` 任何時候都能使用。
+同一時間只能有一個 catmail 開啟你的郵件資料夾，這表示應用程式已經在執行了（可能在背景）。請先結束應用程式，或讓指令碼透過 [MCP](/zh-tw/guides/ai-agents/) 呼叫執行中的應用程式。`catmail mcp token` 任何時候都能使用。
 
 ## 寄件匣中的郵件顯示「未確認是否送達」
 
@@ -35,7 +35,7 @@ Gmail 允許 IMAP 存取「所有郵件」時，catmail 會把 Gmail 的標籤�
 
 ## Linux 上 catmail 無法儲存密碼
 
-catmail 透過 Secret Service 把密碼存在桌面環境的鑰匙圈中。大多數桌面環境都已內建；精簡的系統上可以安裝 GNOME 鑰匙圈，或 KeePassXC（並開啟它的 Secret Service 整合）。
+catmail 透過 Linux 的 Secret Service 鑰匙圈協定把密碼存在桌面環境的鑰匙圈中。大多數桌面環境都已內建；精簡的系統上可以安裝 GNOME 鑰匙圈，或 KeePassXC（並開啟它的 Secret Service 整合）。
 
 ## Windows 對安裝程式顯示警告
 
@@ -43,4 +43,4 @@ catmail 透過 Secret Service 把密碼存在桌面環境的鑰匙圈中。大�
 
 ## 遇到問題要去哪裡回報？
 
-請在 [GitHub](https://github.com/yangkx1024/cat-mail/issues) 上提出 issue。附上[資料目錄](/zh-tw/guides/data-locations/)中的紀錄檔 `logs/catmail.log` 會很有幫助。紀錄檔中沒有郵件內容，但可能有你的帳號地址，附上之前請先看過一遍。
+請在 [GitHub](https://github.com/yangkx1024/cat-mail/issues) 上提出 issue。附上[資料目錄](/zh-tw/guides/data-locations/)中的紀錄檔 `logs/catmail.log` 會很有幫助。紀錄檔中沒有郵件內容，但可能包含你的電子郵件地址，附上之前請先看過一遍。

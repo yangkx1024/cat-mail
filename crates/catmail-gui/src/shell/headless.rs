@@ -1,10 +1,8 @@
-//! The shell in tests: the app's root runs on a headless nsh engine (nsh-testing's
-//! [`Headless`]), with every window it opens, which the test drives as a user would; the
-//! main thread is a thread the test starts, with a loop of its own.
+//! Headless shell backend for automated UI tests.
 //!
-//! The rest of the shell runs as it does with GTK, AppKit or Win32: the windows it opens,
-//! closing them and quitting. What only a platform has (signals, the tray, the session
-//! bus) isn't here.
+//! Runs the app root and its windows on `nsh_testing::Headless` alongside a dedicated test
+//! main-thread loop. Supports opening/closing windows and quitting, omitting platform-only
+//! services such as OS signals, tray icons, and D-Bus.
 
 use std::sync::Mutex;
 use std::sync::mpsc;
@@ -18,22 +16,21 @@ use nsh_testing::Headless;
 
 use super::{Parts, lock};
 
-/// How long the test waits for what a step started (a window, a sync, a send) to show.
+/// Maximum wait timeout for UI updates, syncs, and sends in tests.
 pub const WAIT: Duration = Duration::from_secs(10);
 
-/// What the main thread is asked to do, from any thread.
+/// Closure dispatched to the simulated main thread from any thread.
 type Job = Box<dyn FnOnce() + Send>;
 
-/// The queue of the main thread running, or of the last one.
+/// Sender for the active test's simulated main-thread loop.
 static QUEUE: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
-/// What panicked on the nsh engine's thread since the app started: nsh catches a panic in
-/// a task or a handler and runs on, so the test would pass through it unseen.
+/// Captures panics on `nsh-engine` because nsh catches panics in tasks/handlers and keeps
+/// running, which would otherwise hide failures from tests.
 static ENGINE_PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Notes the engine thread's panics in [`ENGINE_PANICS`], besides printing them as the
-/// hook before did. Once for the process: only the app's tests, one at a time, run an
-/// engine.
+/// Installs a process-wide panic hook recording `nsh-engine` thread panics into
+/// [`ENGINE_PANICS`]. Safe to install once because tests serialize via [`Turn`].
 fn watch_engine_panics() {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
@@ -68,14 +65,14 @@ pub fn resident() {}
 
 pub fn presented(_activation_token: Option<&str>) {}
 
-/// Runs the main thread's loop on this thread until the queue is dropped.
+/// Drains queued jobs on the simulated main thread until the sender drops.
 fn run_main_loop(jobs: mpsc::Receiver<Job>) {
     while let Ok(job) = jobs.recv() {
         job();
     }
 }
 
-/// Runs `future` on the main thread's loop, from the main thread.
+/// Spawns `future` on the simulated main-thread loop from the main thread.
 pub fn spawn(future: impl Future<Output = ()> + 'static) {
     let (runnable, task) = async_task::spawn_local(future, |runnable: async_task::Runnable| {
         invoke(move || {
@@ -86,18 +83,17 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
     task.detach();
 }
 
-/// Runs `f` on the main thread, from any.
+/// Dispatches `f` to the simulated main thread from any thread.
 pub fn invoke(f: impl FnOnce() + Send + 'static) {
-    // Out of the lock: a job dropped unsent may drop a waker that sends.
+    // Release the lock before dropping an unsent job, whose waker might re-enter `invoke`.
     let queue = lock(&QUEUE).clone();
     if let Some(queue) = queue {
-        // Gone once the loop is over: as on a platform, what comes later never runs.
+        // Ignore send errors after the loop exits, matching platform backends.
         let _ = queue.send(Box::new(f));
     }
 }
 
-/// Whether `done` holds within `timeout`, checked every few milliseconds: for what has no
-/// signal to wait on.
+/// Polls `done` every 5 ms until it returns `true` or `timeout` elapses.
 pub fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + timeout;
     loop {
@@ -111,12 +107,10 @@ pub fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Tests take turns: the engine, the settings and what is asked of the mailbox are the
-/// process's, as in the app.
+/// Serializes UI tests because engine, settings, and mailbox asks are process-wide.
 static TURN: Mutex<()> = Mutex::new(());
 
-/// A test's turn, from before it sets up what its app runs on (servers, a client) until
-/// it lets go.
+/// Exclusive test lock held from environment setup through [`Desktop`] teardown.
 pub struct Turn {
     _held: std::sync::MutexGuard<'static, ()>,
 }
@@ -127,37 +121,35 @@ impl Turn {
     }
 }
 
-/// A window the app opened: what the test names it by.
+/// Handle to an opened window in a headless test.
 #[derive(Clone, Debug)]
 pub struct TestWindow {
     pub id: String,
 }
 
 impl TestWindow {
-    /// `selector`, within this window.
+    /// Scopes `selector` to elements inside this window.
     pub fn at(&self, selector: &str) -> String {
         format!("id:{} >> {selector}", self.id)
     }
 }
 
-/// The app with `client` for its engine, its main thread running: as launched, its main
-/// window opens ([`Desktop::window`]). Dropping it stops the app.
+/// Running headless application instance and main-thread loop; dropping it shuts down the
+/// engine and joins the main thread.
 pub struct Desktop {
     pub app: Headless,
-    /// How many of the windows opened were handed to the test already, in order.
+    /// Index of the next unconsumed window in `app::OPENED`.
     taken: usize,
     main: Option<JoinHandle<()>>,
 }
 
 impl Desktop {
-    /// Starts the app made of `parts`, on the test's turn, simulating the OS language
-    /// `locale` when given.
+    /// Starts the app with an already-open `client` and optional OS `locale`.
     pub fn start(client: MailClient, parts: Parts, locale: Option<&str>, turn: &Turn) -> Self {
         Self::start_on(Ok(client), None, parts, locale, turn)
     }
 
-    /// [`start`](Self::start), the engine being the one `builder` opens, as the app opens
-    /// its own: also one that can't be opened.
+    /// Starts the app by opening `builder` directly, allowing startup failure tests.
     pub fn start_opening(builder: MailClientBuilder, parts: Parts, turn: &Turn) -> Self {
         let restorer = builder.restorer();
         Self::start_on(builder.open(), Some(restorer), parts, None, turn)
@@ -183,10 +175,10 @@ impl Desktop {
         super::app::launch_for_test(parts);
         crate::engine::opened_with(engine, restorer);
         let mut environment = Environment {
-            // Dialogs show at once, not sliding in.
+            // Skip dialog entrance/exit animations so tests observe transitions immediately.
             reduce_motion: true,
             idiom: Idiom::Desktop,
-            // Not the default, a phone's.
+            // Override default phone OS detection for desktop layouts.
             os: if cfg!(target_os = "macos") {
                 Os::MacOs
             } else if cfg!(windows) {
@@ -204,7 +196,7 @@ impl Desktop {
             .apply(&mut environment);
         }
         let config = EngineConfig {
-            // The main window's: what its dialogs are laid out in.
+            // Match the main window's default dimensions for modal layout.
             viewport: Size::new(Points(1280.0), Points(800.0)),
             environment,
             ..EngineConfig::new(super::app::root())
@@ -217,7 +209,7 @@ impl Desktop {
         }
     }
 
-    /// The next window titled `title` the app opens, once it has.
+    /// Waits for and returns the next opened window matching `title`.
     pub fn window(&mut self, title: &str) -> TestWindow {
         let taken = self.taken;
         let next = || {
@@ -240,14 +232,14 @@ impl Desktop {
         let (n, id) = next().expect("the window it waited for");
         self.taken = n + 1;
         let window = TestWindow { id };
-        // Its content is there.
+        // Wait for the window root element to mount.
         self.app
             .wait_for_within(&format!("id:{}", window.id), WAIT)
             .unwrap_or_else(|e| panic!("{e}"));
         window
     }
 
-    /// Whether `window` is open.
+    /// Reports whether `window` is currently open.
     pub fn is_open(&mut self, window: &TestWindow) -> bool {
         self.app
             .window_ids()
@@ -255,7 +247,7 @@ impl Desktop {
             .contains(&window.id)
     }
 
-    /// Waits for the app to close `window`: its content goes with it.
+    /// Waits for `window` and its content to close.
     pub fn wait_closed(&mut self, window: &TestWindow) {
         self.app
             .wait_for_gone(&format!("id:{}", window.id), WAIT)
@@ -263,19 +255,19 @@ impl Desktop {
         assert!(!self.is_open(window), "{:?} is still open", window.id);
     }
 
-    /// Closes `window` as the user would, with its close button.
+    /// Clicks the close button of `window`.
     pub fn close(&mut self, window: &TestWindow) {
         self.app
             .press_window_close(&window.id)
             .unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// Quits as Ctrl+Q does.
+    /// Requests application quit (equivalent to Ctrl+Q / Cmd+Q).
     pub fn quit(&mut self) {
         self.app.quit_request().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// Waits for the app to have quit, its engine shut down first.
+    /// Waits until the app quits and verifies that the engine shut down first.
     pub fn wait_quit(&mut self) {
         let until = Instant::now() + WAIT;
         while !self.app.quit() {
@@ -290,9 +282,9 @@ impl Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
-        // The test's: not those of the windows still rendering as the engine goes below.
+        // Snapshot panics before engine shutdown so teardown renders do not pollute results.
         let panics = std::mem::take(&mut *lock(&ENGINE_PANICS));
-        // The main thread's loop ends with its queue.
+        // Drop the queue so the simulated main-thread loop exits.
         lock(&QUEUE).take();
         if let Some(client) = crate::engine::take() {
             client.shut_down();

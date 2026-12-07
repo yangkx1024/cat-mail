@@ -1,8 +1,8 @@
-//! Sync against a real Dovecot started by `testenv/dovecot/run.sh` (see [`testenv`](crate::testenv)).
+//! Tests IMAP sync against a real Dovecot server started by `testenv/dovecot/run.sh`
+//! (see [`testenv`](crate::testenv)).
 //!
-//! The fixture folders are only read; changes happen in a fresh folder per run, written
-//! straight into the maildir, and in Sent and Drafts, where the tests find their
-//! messages by subject, so they can be rerun against the same server.
+//! Fixture folders are read-only; mutating tests write into a fresh Maildir folder per run
+//! or locate messages by subject in `Sent` and `Drafts` so tests can rerun safely.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -307,10 +307,9 @@ async fn check_changes(client: &MailClient, account: AccountId, maildir: &Path, 
     fs::remove_dir_all(&target_dir).unwrap();
 }
 
-/// Sends through the fake SMTP server and saves to Dovecot's Sent folder (sending through
-/// Dovecot is `submission`'s; here saving is what matters, sent exactly once). The first
-/// APPEND fails, so the second one first searches Sent for the message, against a real
-/// server too. The failure comes from a read-only directory, so this can't run as root.
+/// Sends through the fake SMTP server and saves to Dovecot's Sent folder (real SMTP
+/// submission is tested in `submission`). Forces the first `APPEND` to fail via a
+/// read-only directory (cannot run as root) so the retry searches Sent before appending.
 async fn check_saving_to_sent(
     client: &MailClient,
     reader: AccountId,
@@ -488,8 +487,8 @@ async fn check_bodies(client: &MailClient, inbox: &[MessageSummary]) {
     assert_eq!(found.len(), 1);
 }
 
-/// Background sync: mail delivered to INBOX while the client idles on it shows up without
-/// a sync. In the `push` user's mailbox, so it doesn't disturb the fixtures.
+/// Verifies background `IDLE` push delivery to INBOX using the isolated `push` user
+/// mailbox so fixture folders stay untouched.
 #[tokio::test(flavor = "multi_thread")]
 async fn new_mail_is_pushed_by_dovecot() {
     let Some(env) = crate::testenv::testenv() else {
@@ -551,9 +550,8 @@ async fn new_mail_is_pushed_by_dovecot() {
     assert!(arrived.is_ok(), "the new message never showed up");
 }
 
-/// Drafts kept in Dovecot's Drafts folder: each change replaces the copy, and deleting
-/// the draft deletes it. In the `drafts` user's mailbox, so the syncs of the fixtures
-/// see nothing change.
+/// Verifies draft upload, replacement, and deletion in Dovecot's Drafts folder using the
+/// isolated `drafts` user mailbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn drafts_are_kept_in_dovecots_drafts_folder() {
     let Some(env) = crate::testenv::testenv() else {
@@ -686,8 +684,8 @@ async fn folders_are_created_renamed_and_deleted_on_dovecot() {
     assert!(!maildir.join(format!(".{renamed}")).exists());
 }
 
-/// Bodies fetched in the background once the account is synced: a small message whole, of
-/// a large one only the text, and neither marked read. In the `prefetch` user's mailbox.
+/// Verifies background body prefetching for small and large messages without marking them
+/// read, using the isolated `prefetch` user mailbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn bodies_are_prefetched_from_dovecot() {
     let Some(env) = crate::testenv::testenv() else {

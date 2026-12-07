@@ -1,8 +1,10 @@
-//! The MCP server the app hosts for AI agents (`catmail_mcp`), and what Settings › Agents
-//! says of it. The server runs on a thread of its own, on a current-thread tokio runtime
-//! of its own: the toolkit's loop isn't tokio, and the client's futures don't need it.
-//! It starts, moves to another port and stops as the settings say. See
-//! `docs/architecture/mcp.md`.
+//! Manages the in-process MCP server (`catmail_mcp`) and view helpers for Settings ›
+//! Agents.
+//!
+//! - Runs on a dedicated thread with a `current_thread` Tokio runtime because the UI
+//!   toolkit event loop is not Tokio.
+//! - Starts, changes port, and stops automatically when [`McpSettings`] change.
+//! - See `docs/architecture/mcp.md` for protocol and configuration details.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -19,22 +21,22 @@ use crate::settings::McpSettings;
 
 pub use catmail_mcp::{Access, LOG_FILTER, NewToken, Tier, Token, Tokens, connect};
 
-/// How long turning the server off, or quitting, lets the requests being answered run
-/// on: shorter than `catmail serve`'s, as someone is waiting on the app.
+/// Graceful shutdown timeout when disabling the server or quitting; shorter than
+/// `catmail serve` because the GUI is interactive.
 const DRAIN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// Not listening: turned off, not started yet, or moving to another port.
+    /// Server is stopped, starting, or restarting on another port.
     Off,
     Listening(SocketAddr),
-    /// Why it isn't listening.
+    /// Startup failed with this error message.
     Failed(Text),
 }
 
 impl Status {
-    /// Under the switch while it is on: where agents connect, or why they can't. Not
-    /// listening yet, it is starting.
+    /// Returns the status line shown under the enable switch: the local URL, error
+    /// message, or "Starting...".
     pub fn line(&self) -> Text {
         match self {
             Status::Listening(addr) => connect::local_url(addr.port()).into(),
@@ -44,7 +46,7 @@ impl Status {
     }
 }
 
-/// What the server listens with, if it is on.
+/// Builds [`ServeOptions`] when the server is enabled.
 fn serve_options(settings: &McpSettings) -> Option<ServeOptions> {
     settings.enabled.then(|| ServeOptions {
         addr: SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port)),
@@ -53,16 +55,16 @@ fn serve_options(settings: &McpSettings) -> Option<ServeOptions> {
     })
 }
 
-/// The server's thread, for as long as the app runs.
+/// Owns the background MCP server thread for the lifetime of the app.
 pub struct Host {
-    /// What it should be listening with, the newest last: `None` for off.
+    /// Desired server configuration (`None` stops the server).
     wants: mpsc::UnboundedSender<Option<ServeOptions>>,
     thread: JoinHandle<()>,
 }
 
 impl Host {
-    /// Starts the thread, with the server off; [`want`](Self::want) turns it on.
-    /// `status` hears where it is, on that thread.
+    /// Spawns the background MCP server thread (initially stopped); `status` receives
+    /// state updates on that thread.
     pub fn start(
         client: MailClient,
         tokens: Tokens,
@@ -78,15 +80,14 @@ impl Host {
         Ok(Self { wants, thread })
     }
 
-    /// The server as `settings` say: started, moved or stopped if they differ from what
-    /// it listens with. Doesn't wait.
+    /// Requests the server to match `settings` without blocking.
     pub fn want(&self, settings: &McpSettings) {
-        // The thread ends only with the host.
+        // Thread exits only when `Host` drops.
         let _ = self.wants.send(serve_options(settings));
     }
 
-    /// Stops the server, letting the requests being answered finish for a while, and
-    /// returns once its thread has ended. Blocks.
+    /// Stops the server, waits up to `DRAIN` for active requests, and joins the server
+    /// thread.
     pub fn shut_down(self) {
         drop(self.wants);
         if self.thread.join().is_err() {
@@ -95,7 +96,7 @@ impl Host {
     }
 }
 
-/// Runs the server as `wanted` says, until the host is gone.
+/// Applies desired [`ServeOptions`] updates until the host drops.
 async fn follow(
     client: MailClient,
     tokens: Tokens,
@@ -103,11 +104,11 @@ async fn follow(
     status: impl Fn(Status),
 ) {
     let mut running: Option<McpServer> = None;
-    // What was asked last: asked again (by a change to another setting), it isn't tried
-    // again.
+    // Track the last requested options so unrelated settings changes do not restart the
+    // server.
     let mut current = None;
     while let Some(mut want) = wanted.recv().await {
-        // Only the newest counts: earlier ones were asked while a server stopped.
+        // Coalesce queued updates so only the latest configuration applies.
         while let Ok(newer) = wanted.try_recv() {
             want = newer;
         }
@@ -116,7 +117,7 @@ async fn follow(
         }
         current.clone_from(&want);
         if let Some(server) = running.take() {
-            // Moving: no longer where it was.
+            // Clear the old address while moving to a new port.
             if want.is_some() {
                 status(Status::Off);
             }
@@ -154,7 +155,7 @@ fn failed(addr: SocketAddr, e: &io::Error) -> Text {
     }
 }
 
-/// A tier, as the menu of a new token and the row of one name it.
+/// Returns the display label for a token's [`Tier`].
 pub fn tier_label(tier: Tier) -> Text {
     Text::key(match tier {
         Tier::Read => "settings.agents.tier.read",
@@ -165,7 +166,7 @@ pub fn tier_label(tier: Tier) -> Text {
     })
 }
 
-/// The accounts a token reaches, by address; every account with `None`.
+/// Formats the account list for a token, or "All accounts" when `None`.
 pub fn accounts_label(accounts: Option<&[String]>) -> Text {
     match accounts {
         None => Text::key("settings.agents.all_accounts"),
@@ -173,7 +174,7 @@ pub fn accounts_label(accounts: Option<&[String]>) -> Text {
     }
 }
 
-/// Under a token's name: what it may do, with which accounts, and `made`, when it was.
+/// Formats the subtitle under a token's name (tier, allowed accounts, and creation date).
 pub fn token_line(access: &Access, made: impl Into<Text>) -> Text {
     Text::key("settings.agents.token_line")
         .arg("tier", tier_label(access.tier))
@@ -206,8 +207,8 @@ mod tests {
         }
     }
 
-    /// A host on an engine without accounts, and what it says, as it says it; a token for
-    /// its server.
+    /// Test fixture running a [`Host`] against an empty engine with a status channel and
+    /// token.
     struct Fixture {
         host: Host,
         statuses: std_mpsc::Receiver<Status>,
@@ -251,15 +252,13 @@ mod tests {
         }
     }
 
-    /// Whether a server at `addr` takes `secret`, as only the fixture's does. That
-    /// something answers there doesn't say: a stopped server's port is free for any listener, another
-    /// test's MCP server among them, and a connection to a port nothing listens on can
-    /// meet itself.
+    /// Verifies that the server at `addr` accepts `secret` (checking port reachability
+    /// alone could hit another test's server or fail to connect).
     fn serves(addr: SocketAddr, secret: &str) -> bool {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             .http_status_as_error(false)
-            // A listener that never accepts holds the request.
+            // Prevent unresponsive listeners from hanging the request.
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .into();
@@ -279,7 +278,7 @@ mod tests {
             .is_some_and(|body| body.contains("serverInfo"))
     }
 
-    /// A port nothing listens on, for now.
+    /// Binds and releases an ephemeral port to suggest a currently free port.
     fn free_port() -> u16 {
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
         free.local_addr().unwrap().port()
@@ -292,16 +291,14 @@ mod tests {
     #[test]
     fn follows_the_settings() {
         let fixture = Fixture::new();
-        // Port 0: any free one.
+        // Port 0 requests any free port.
         fixture.host.want(&on(0));
         let first = fixture.listening();
         assert!(serves(first, &fixture.secret));
-        // Another setting changed: the server is left alone.
+        // Identical settings leave the running server untouched.
         fixture.host.want(&on(0));
-        // Elsewhere: the first stops before the next starts. A port free a moment ago may
-        // be another test's by the time the server binds it: then it is asked for another,
-        // one it wasn't asked for before (that isn't tried again), nor the first's (free
-        // again once it stopped).
+        // Moving ports stops the old server first. Retry up to 5 times in case another
+        // test claims the ephemeral port before bind.
         let mut asked = vec![first.port()];
         let mut second = None;
         for attempt in 0..5 {
@@ -324,7 +321,7 @@ mod tests {
         }
         let second = second.expect("a free port");
         assert!(!serves(first, &fixture.secret));
-        // Off: said once the port is free.
+        // Stopping emits `Status::Off` only after releasing the port.
         fixture.host.want(&McpSettings::default());
         assert_eq!(fixture.next(), Status::Off);
         assert!(!serves(second, &fixture.secret));
@@ -338,8 +335,8 @@ mod tests {
         let port = taken.local_addr().unwrap().port();
         fixture.host.want(&on(port));
         assert_eq!(fixture.next(), in_use(port));
-        // Turned off and on again (the port may be free by then), it is tried again. The
-        // port stays taken here: one let go of may be another test's before it is tried.
+        // Toggling off and back on retries the port (kept bound here to avoid races with
+        // other tests).
         fixture.host.want(&McpSettings::default());
         assert_eq!(fixture.next(), Status::Off);
         fixture.host.want(&on(port));

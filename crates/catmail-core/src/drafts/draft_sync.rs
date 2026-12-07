@@ -1,19 +1,14 @@
-//! Copies of the drafts in the server's Drafts folder.
+//! Synchronization of local drafts to the server's `Drafts` folder.
 //!
-//! A draft changed since its copy was made, or without one, is uploaded anew: APPEND
-//! with `\Draft`, then the copy it replaces is queued for deletion like any message
-//! (`pending_ops`), and the replay that follows deletes it under the usual UIDVALIDITY
-//! check. Upload first, delete second: the server always has a version of the draft.
-//! Deleting or sending a draft queues the deletion of its copy the same way.
-//!
-//! An APPEND whose answer is lost may still have stored the message, and doing it again
-//! would leave two copies. So every upload has a Message-ID of its own and is committed
-//! (`draft_uploads`) before the APPEND; one left unsettled is settled before anything
-//! else is uploaded, by searching its folder for that Message-ID. The same search finds
-//! the copy's UID on servers without UIDPLUS.
-//!
-//! Runs with the account's sync permit, right before its ops are replayed
-//! ([`ops::replay_queued`](crate::sync::ops::replay_queued)).
+//! - Modified or unuploaded drafts upload via `APPEND` with `\Draft`, then queue deletion
+//!   of the previous server copy (`pending_ops`). Uploading first ensures a copy always
+//!   remains on the server; deleting or sending a draft queues deletion of its server
+//!   copy.
+//! - Every upload commits a fresh `Message-ID` (`draft_uploads`) before `APPEND` so an
+//!   interrupted response can be settled on the next pass via `UID SEARCH` without
+//!   creating duplicates (which also resolves UIDs on servers without `UIDPLUS`).
+//! - Runs under the account's sync permit right before
+//!   [`ops::replay_queued`](crate::sync::ops::replay_queued).
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -27,28 +22,26 @@ use crate::engine::Engine;
 use crate::task::{backoff, blocking, now};
 use crate::{Result, drafts, engine::connection, engine::events};
 
-/// Background sync uploads a draft the server refused again after this long, doubling
-/// with each refusal of it as it is up to [`MAX_REFUSED_BACKOFF`]: it is sent in full
-/// every time, and what was refused (a full mailbox, a message too large) seldom changes
-/// soon. Changing the draft, or the user asking, uploads it at once.
+/// Initial retry delay when background sync retries a draft refused by the server,
+/// doubling up to [`MAX_REFUSED_BACKOFF`]; editing the draft or triggering an explicit
+/// upload resets backoff immediately.
 const FIRST_REFUSED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 const MAX_REFUSED_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Which of the drafts to upload an upload pass takes.
+/// Selects which drafts an upload pass processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Uploads {
-    /// Every one: the user asked for it.
+    /// Upload every stale draft (explicit user request).
     All,
-    /// Those not changed within the engine's
-    /// [`draft_upload_delay`](crate::engine::settings::EngineSettings::draft_upload_delay), for background sync: a draft
-    /// being written is uploaded once the user pauses, not with every save. Nor those
-    /// the server refused, until their backoff runs out.
+    /// Skip drafts edited within
+    /// [`draft_upload_delay`](crate::engine::settings::EngineSettings::draft_upload_delay)
+    /// (to debounce typing saves) and refused drafts still in backoff.
     Settled,
 }
 
-/// What an upload pass leaves out, worked out once at its start.
+/// Filter snapshot computed at the start of an upload pass.
 struct Taken {
-    /// When a refused draft's backoff has run out, if it counts.
+    /// Cutoff for retrying refused drafts (`None` uploads all).
     due: Option<UploadDue>,
     held: HashSet<DraftId>,
 }
@@ -71,12 +64,11 @@ impl Uploads {
     }
 }
 
-/// The drafts an upload pass, or several in a row, saved to the server and those it
-/// refused.
+/// Draft IDs uploaded or refused across one or more upload passes.
 #[derive(Debug, Default)]
 pub(crate) struct Uploaded {
     pub saved: BTreeSet<DraftId>,
-    /// Not saved by a later pass either.
+    /// Drafts still refused after the final pass.
     pub refused: BTreeSet<DraftId>,
 }
 
@@ -87,9 +79,9 @@ impl Uploaded {
     }
 }
 
-/// Settles the account's unsettled uploads, then uploads its drafts whose copy is
-/// missing or out of date (those `uploads` takes), each once, adding them to `done`
-/// (what was done before a failure too). Without a Drafts folder the drafts stay local.
+/// Settles unsettled draft uploads and uploads stale drafts matching `uploads`,
+/// recording results in `done` even if a later step fails. Keeps drafts local if no
+/// `Drafts` folder exists.
 pub(crate) async fn upload(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -117,7 +109,7 @@ pub(crate) async fn upload(
         &mut changed,
     )
     .await;
-    // Whatever was committed before a failure too.
+    // Emit notifications for any partial progress committed before an error.
     if !touched.is_empty() {
         events::replayed(engine, account, &touched);
     }
@@ -174,14 +166,13 @@ async fn run(
     Ok(())
 }
 
-/// What became of one draft.
+/// Outcome of attempting to upload a single draft.
 enum Outcome {
-    /// On the server; the copy it replaced is queued for deletion (these folders).
+    /// Uploaded to the server; carries folders touched by queuing deletion of the old copy.
     Uploaded(Touched),
-    /// Refused, or the message couldn't be built; the draft says why.
+    /// Server refused `APPEND` or message build failed; error recorded on the draft.
     Failed,
-    /// Changed or gone meanwhile (the next pass sees it), or stored where isn't known
-    /// yet (the next pass settles it).
+    /// Draft changed or disappeared concurrently, or settlement deferred to the next pass.
     Skipped,
 }
 
@@ -197,7 +188,7 @@ async fn upload_one(
     let Some((snapshot, sender)) = read else {
         return Ok(Outcome::Skipped);
     };
-    // As it will be sent.
+    // Assign a unique `Message-ID` matching how sent mail identifies messages.
     let message_id = drafts::new_message_id(&sender.email);
     let (storage, message_id2) = (engine.storage(), message_id.clone());
     let revision = snapshot.revision;
@@ -213,7 +204,8 @@ async fn upload_one(
     .await;
     let raw = match built {
         Ok(raw) => raw,
-        // A local problem (an attachment's blob gone, say): the rest can still go.
+        // Record local build failures (such as a missing blob) per draft so other drafts
+        // still upload.
         Err(e) => {
             let error = format!("can't build the message: {e}");
             return failed(engine, draft, revision, None, error).await;
@@ -234,19 +226,17 @@ async fn upload_one(
         .await
     {
         Ok(appended) => appended,
-        // A refused APPEND stores nothing, nor does one that couldn't be sent: also one
-        // refused before its message went out (Dovecot does that when it can't store
-        // anything). Not one saying the account went over its limit, which lifts.
+        // Command or input refusals store nothing (excluding over-limit alerts, which
+        // recover automatically).
         Err(e @ (ImapError::Command { .. } | ImapError::InvalidInput(_))) if !e.is_over_limit() => {
             return failed(engine, draft, revision, Some(upload), e.to_string()).await;
         }
-        // Answered OK, but not all of the answer could be read: stored, at a UID to be
-        // found by searching.
+        // Incomplete non-fatal response: message may be on server; settle via `UID SEARCH`.
         Err(e) if !e.is_fatal() => {
             tracing::debug!(%draft, error = %e, "APPEND answer incomplete");
             None
         }
-        // Settled by the next pass.
+        // Fatal error: leave `upload` unsettled for the next pass to resolve.
         Err(e) => return Err(e.into()),
     };
     Ok(try_settle(engine, session, &upload, appended)
@@ -254,8 +244,8 @@ async fn upload_one(
         .map_or(Outcome::Skipped, Outcome::Uploaded))
 }
 
-/// Records why the draft couldn't be uploaded as it was at `revision`, ending `upload`
-/// if there is one, and puts off the next background attempt.
+/// Records a draft upload failure at `revision` (ending `upload` if started) and sets
+/// backoff for background retries.
 async fn failed(
     engine: &Arc<Engine>,
     draft: DraftId,
@@ -277,8 +267,8 @@ async fn failed(
     Ok(Outcome::Failed)
 }
 
-/// [`settle`], or `None` if the server refused something on the way (the folder may be
-/// gone, which the sync finds out): the next pass tries again.
+/// Runs [`settle`], returning `None` if the server refuses commands (deferring settlement
+/// to the next pass after sync updates folder state).
 async fn try_settle(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -296,9 +286,9 @@ async fn try_settle(
     }
 }
 
-/// Records where the upload's message is: at `appended` (UIDVALIDITY, UID) if the
-/// server said, else wherever its Message-ID is found (nowhere, if the APPEND never
-/// arrived). Returns the folders whose messages or ops changed.
+/// Records the server location of an uploaded draft using `appended` `(UIDVALIDITY, UID)`
+/// or by searching `upload.remote_name` for `upload.message_id`, returning touched
+/// folders.
 async fn settle(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -307,8 +297,8 @@ async fn settle(
 ) -> Result<Touched> {
     let (uidvalidity, uids) = match appended {
         Some((uidvalidity, uid)) => (uidvalidity, vec![uid]),
-        // Found in the folder as it is now: the UIDs are recorded under its UIDVALIDITY
-        // now, so there is nothing to compare.
+        // Examine the current `Drafts` mailbox and record matching UIDs under its current
+        // `UIDVALIDITY`.
         None => {
             let status = session.examine(&upload.remote_name).await?;
             let uids = session.uid_search_message_id(&upload.message_id).await?;

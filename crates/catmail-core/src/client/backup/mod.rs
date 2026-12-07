@@ -1,15 +1,12 @@
-//! Backing the data directory up into one file, and restoring it from one. See
-//! `docs/architecture/backup.md`.
+//! Backup archive creation and restoration (see `docs/architecture/backup.md`).
 //!
-//! The file is a gzipped tar: `manifest.json` first, then the files of the config
-//! directory a backup carries, the database, and the blobs its rows refer to. A restore
-//! reads it front to back, once. One made with a passphrase is that same file sealed
-//! with it (`age`), and has the passwords too, in `secrets.json`: they are in no other.
-//! One of the settings and one with the mail kept here are the same file, the second
-//! with a database that has the mail in it and the files that mail refers to.
+//! Each backup is a gzipped tar archive containing `manifest.json` first, followed by
+//! config-directory files, the SQLite database, and referenced blobs. Restores stream the
+//! archive once from start to finish. Passphrase-protected backups wrap the archive in an
+//! `age` stream and include `secrets.json` for stored passwords.
 //!
-//! No entry's name is ever joined to a path: a name is looked up among the ones a backup
-//! may have, and anything else is skipped.
+//! Archive entry names are matched against an explicit allowlist rather than joined to
+//! filesystem paths; unrecognized entries are skipped.
 
 mod age;
 mod job;
@@ -32,15 +29,14 @@ pub(crate) use write::back_up;
 
 use crate::{Error, Result};
 
-/// The layout of the file this catmail writes. A file with a later one is refused.
+/// Archive format version written by this build; newer versions are rejected.
 pub const FORMAT: u32 = 1;
 
-/// What a backup file's name ends in.
+/// Filename extension for catmail backup files.
 pub const EXTENSION: &str = "catmailbackup";
 
-/// What a backup made now is named where nobody says: after the day and the time of
-/// day here, `catmail-2026-12-06-093015.catmailbackup`, so that a second one the same day
-/// is another file.
+/// Returns a timestamped default backup filename in local time, such as
+/// `catmail-2026-12-06-093015.catmailbackup`.
 pub fn file_name() -> String {
     let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d-%H%M%S");
     format!("catmail-{now}.{EXTENSION}")
@@ -52,41 +48,36 @@ const DATABASE: &str = "catmail.db";
 const CONFIG: &str = "config/";
 const BLOBS: &str = "blobs/";
 
-/// The files of the config directory a backup carries, whichever frontend makes it: the
-/// settings and the MCP tokens (their hashes), and the imported themes below. Here, not
-/// with the frontends that write them, since the CLI makes backups too; each of them has
-/// a test that its file is on the list ([`carries_config`]). A list, not the whole
-/// directory: on macOS the config directory is the data directory.
+/// Config-directory files included in backups across all frontends (checked by
+/// [`carries_config`]).
+///
+/// Uses an explicit allowlist rather than copying the whole config directory because on
+/// macOS the config directory is also the data directory.
 const CONFIG_FILES: [&str; 2] = ["settings.json", "mcp-tokens.json"];
 const THEMES: &str = "themes/";
 const THEME_EXTENSION: &str = ".json";
 
-/// A manifest or a config file larger than this isn't one.
+/// Maximum size accepted for manifest or config entries.
 const SMALL_FILE: u64 = 8 << 20;
 
-/// How to make a backup.
+/// Options controlling backup creation.
 #[derive(Debug, Clone, Default)]
 pub struct BackupOptions {
-    /// The frontend's config directory, for the settings in it to go along. `None`: the
-    /// data directory alone.
+    /// Frontend config directory whose settings and themes should be included (`None` backs
+    /// up only the data directory).
     pub config_dir: Option<std::path::PathBuf>,
-    /// Whether a file already at the destination is replaced: for one the user picked in
-    /// a save dialog, which asked. Otherwise the backup fails with
-    /// [`Error::AlreadyExists`] rather than write over anything.
+    /// Overwrite an existing file at `dest` (for save dialogs that already confirmed);
+    /// when `false`, fails with [`Error::AlreadyExists`].
     pub replace: bool,
-    /// With a passphrase the passwords go along (the accounts', and those of the sending
-    /// addresses that have one; never a provider's sign-in), and the whole file is
-    /// encrypted with it: restoring takes the same passphrase, and nothing gets a
-    /// forgotten one back. Without, no password leaves the keyring.
+    /// Optional passphrase to encrypt the archive and export account/identity passwords
+    /// (OAuth tokens are never exported). Cannot be recovered if forgotten.
     pub passphrase: Option<SecretString>,
-    /// What of the data directory goes in it: what no server has, or the mail kept here
-    /// too, which makes a file about as large as the data directory and takes as long
-    /// to write.
+    /// Which data-directory contents to include (metadata only vs. cached mail and blobs).
     pub scope: BackupScope,
 }
 
-/// Whether a backup carries the config directory's file `name` (relative, with `/`):
-/// `settings.json`, `themes/Nord.json`.
+/// Returns `true` if a backup includes the config-directory relative path `name` (such as
+/// `settings.json` or `themes/Nord.json`).
 pub fn carries_config(name: &str) -> bool {
     if CONFIG_FILES.contains(&name) {
         return true;
@@ -94,7 +85,7 @@ pub fn carries_config(name: &str) -> bool {
     let Some(theme) = name.strip_prefix(THEMES) else {
         return false;
     };
-    // One file of that directory, and none the system would hide or refuse.
+    // Accept only single-level, non-hidden JSON filenames safe across all filesystems.
     theme.len() > THEME_EXTENSION.len()
         && theme.ends_with(THEME_EXTENSION)
         && !theme.starts_with('.')
@@ -103,21 +94,21 @@ pub fn carries_config(name: &str) -> bool {
             .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
-/// An entry of the file this catmail knows what to do with.
+/// Known entry types inside a backup archive.
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
     Manifest,
-    /// The passwords, by their keyring entries' names in the database.
+    /// Stored passwords keyed by their database `secret_key` names.
     Secrets,
     Database,
-    /// A file of the config directory, by its name there.
+    /// Config-directory file relative to the config directory.
     Config(String),
     Blob(BlobHash),
 }
 
 impl Entry {
-    /// `None` for a name no backup has: left alone, as a later catmail may have put it
-    /// there.
+    /// Parses a known entry path, returning `None` to skip unknown entries (such as those
+    /// added by future versions).
     fn named(name: &[u8]) -> Option<Self> {
         let name = std::str::from_utf8(name).ok()?;
         match name {
@@ -134,28 +125,30 @@ impl Entry {
     }
 }
 
-/// What the backup `file` says is in it, from its first entry: to show before restoring
-/// it. The rest of the file isn't read ([`check`] does that). An encrypted one
-/// ([`is_encrypted`]) takes its key ([`unlock`]), and fails with
-/// [`Error::PassphraseNeeded`] without. Blocks.
+/// Reads and returns the manifest from the first entry of `file` without scanning the
+/// rest of the archive (use [`check`] for full verification).
+///
+/// Encrypted backups ([`is_encrypted`]) require `key` from [`unlock`], failing with
+/// [`Error::PassphraseNeeded`] if omitted. Blocks until complete.
 pub fn inspect(file: &Path, key: Option<&Key>) -> Result<BackupManifest> {
-    // Nobody follows the reading of one entry.
+    // Throwaway job since only the manifest entry is read.
     let mut archive = open(file, key, &Job::new())?.archive;
     let mut entries = archive.entries().map_err(damaged)?;
     let first = entries.next().ok_or_else(not_a_backup)?.map_err(damaged)?;
     manifest(first)
 }
 
-/// Whether `file` is encrypted with a passphrase, which reading it then takes
-/// ([`unlock`]): to ask for it first. Says nothing of whether the file is a backup.
+/// Returns `true` if `file` starts with an `age` encryption header (requiring [`unlock`]);
+/// does not verify whether the file is a valid backup.
 pub fn is_encrypted(file: &Path) -> Result<bool> {
     let mut file = BufReader::new(File::open(file)?);
     Ok(file.fill_buf()?.starts_with(age::MAGIC))
 }
 
-/// What reads one encrypted backup: out of the file with its passphrase ([`unlock`]),
-/// once, for everything that reads the file after. It opens that file only, and not
-/// one written in its place since.
+/// File key unlocked from an encrypted backup via [`unlock`].
+///
+/// Bound to the specific archive file it was derived from and rejected if the file is
+/// replaced afterward.
 #[derive(Clone)]
 pub struct Key(age::FileKey);
 
@@ -165,9 +158,11 @@ impl std::fmt::Debug for Key {
     }
 }
 
-/// Opens the encrypted backup `file` ([`is_encrypted`]) with its passphrase, which takes
-/// about a second and 256 MB to try: fails with [`Error::WrongPassphrase`] if it is
-/// another, and with [`Error::Backup`] for a file no passphrase opens. Blocks.
+/// Derives a decryption [`Key`] for an encrypted backup `file` ([`is_encrypted`]) using
+/// `passphrase` (~1s and ~256 MiB for scrypt).
+///
+/// Fails with [`Error::WrongPassphrase`] if `passphrase` is incorrect, or
+/// [`Error::Backup`] if the file is unencrypted or not passphrase-protected. Blocks.
 pub fn unlock(file: &Path, passphrase: &SecretString) -> Result<Key> {
     let mut file = BufReader::new(File::open(file)?);
     if !file.fill_buf()?.starts_with(age::MAGIC) {
@@ -178,15 +173,15 @@ pub fn unlock(file: &Path, passphrase: &SecretString) -> Result<Key> {
     age::unlock(file, passphrase).map(Key)
 }
 
-/// A backup file being read.
+/// Opened backup archive stream ready to iterate entries.
 struct Opened {
-    /// Its entries, in order.
+    /// Archive entries in stream order.
     archive: tar::Archive<GzDecoder<Box<dyn Read>>>,
-    /// Whether it was sealed with a passphrase: no one without it wrote what is in it.
+    /// True if wrapped in an `age` stream sealed with a passphrase.
     encrypted: bool,
 }
 
-/// Opens the backup at `path`; what is read of it from here on is `job`'s progress.
+/// Opens `path` for reading, attaching byte progress tracking to `job`.
 fn open(path: &Path, key: Option<&Key>, job: &Job) -> Result<Opened> {
     let file = File::open(path)?;
     job.begin(file.metadata()?.len());
@@ -197,7 +192,7 @@ fn open(path: &Path, key: Option<&Key>, job: &Job) -> Result<Opened> {
         let key = key.ok_or(Error::PassphraseNeeded)?;
         Box::new(age::Reader::new(file, &key.0)?)
     } else {
-        // What gzip begins with. Without it the decoder says so only once read from.
+        // Check gzip magic bytes upfront so invalid files fail before streaming.
         if !start.starts_with(&[0x1f, 0x8b]) {
             return Err(not_a_backup());
         }
@@ -209,14 +204,14 @@ fn open(path: &Path, key: Option<&Key>, job: &Job) -> Result<Opened> {
     })
 }
 
-/// Reads the manifest from the file's first entry, and refuses a backup this catmail is
-/// too old for.
+/// Parses and validates the backup manifest from the archive's first entry, rejecting
+/// backups written by newer format or schema versions.
 fn manifest(mut entry: tar::Entry<'_, impl Read>) -> Result<BackupManifest> {
     if Entry::named(&entry.path_bytes()) != Some(Entry::Manifest) {
         return Err(not_a_backup());
     }
     let json = small(&mut entry)?;
-    // The versions first: the rest may hold what this catmail can't read.
+    // Check version numbers before deserializing fields that older builds may not know.
     #[derive(Deserialize)]
     struct Versions {
         format: u32,
@@ -235,7 +230,7 @@ fn manifest(mut entry: tar::Entry<'_, impl Read>) -> Result<BackupManifest> {
         .map_err(|e| Error::Backup(format!("the backup is damaged: its manifest: {e}")))
 }
 
-/// The whole of an entry that is small when it is what it should be.
+/// Reads an entry expected to fit within [`SMALL_FILE`].
 fn small(entry: &mut impl Read) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let read = entry.take(SMALL_FILE + 1).read_to_end(&mut bytes);
@@ -252,13 +247,12 @@ fn not_a_backup() -> Error {
     Error::Backup("this file is not a catmail backup".into())
 }
 
-/// A failure to read the file's content: cut short, or changed since it was written.
+/// Maps an I/O read failure into a damaged-backup error.
 fn damaged(e: io::Error) -> Error {
     Error::Backup(format!("the backup is damaged or cut short: {e}"))
 }
 
-/// Makes what was renamed in `dir` last: a rename is in the directory, and only reaches
-/// the disk with it. Unix; elsewhere the file system keeps its own order.
+/// Flushes directory metadata on Unix so renames persist across power loss.
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;

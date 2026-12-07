@@ -1,11 +1,10 @@
-//! Themes: the built-in ones, color schemes imported from terminals, and the folder the
-//! imported ones are kept in.
+//! Built-in themes, terminal color scheme import, and theme file storage.
 //!
 //! Every theme starts as a [`TerminalPalette`] (background, foreground, 16 ANSI colors)
-//! and becomes a [`ThemeConfig`] through the same mapping, so a scheme from Alacritty,
-//! kitty, Ghostty and the like looks as deliberate as a built-in one. A theme is written
-//! as GPUI Kit's theme JSON (the themes folder holds those files, and GPUI Kit's own theme
-//! files are taken as they are); the GUI maps its colors onto nsh's (shadcn's) tokens.
+//! and passes through the same derivation rules so imported schemes from Alacritty, kitty,
+//! Ghostty, and others look as cohesive as built-in themes. Themes are stored in the GPUI
+//! Kit theme JSON format (and imported files in that format are kept unmodified); the GUI
+//! maps those color keys onto nsh (shadcn) tokens.
 
 mod builtin;
 mod derive;
@@ -24,7 +23,7 @@ pub use palette::{Rgb, TerminalPalette};
 pub use swatch::{Rgba, Swatch};
 pub use themes::{ImportCandidate, ThemeEntry, Themes, file_name, import_title, read_import};
 
-/// The built-in themes the settings start with.
+/// Default built-in theme names.
 pub const DEFAULT_LIGHT: &str = "catmail Light";
 pub const DEFAULT_DARK: &str = "catmail Dark";
 
@@ -42,15 +41,16 @@ impl ThemeMode {
     }
 }
 
-/// One theme of a GPUI Kit theme file: its name, light or dark, and its colors by GPUI
-/// Kit's keys (`background`, `primary.background`, `list.active.background`). What else
-/// the file says of it (fonts, radius, syntax colors) is kept as it is, for the GUI.
+/// Single theme entry in the GPUI Kit theme JSON format: name, light/dark mode, and color
+/// keys (`background`, `primary.background`, `list.active.background`). Extra properties
+/// (fonts, radius, syntax colors) are preserved for the GUI.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
     pub name: String,
     pub mode: ThemeMode,
-    /// Values as GPUI Kit reads them: `#rrggbb`, `#rrggbbaa`, or a named color of its own.
+    /// Color values in GPUI Kit theme JSON syntax (`#rrggbb`, `#rrggbbaa`, or named
+    /// colors).
     pub colors: Map<String, Value>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -66,7 +66,7 @@ impl ThemeConfig {
     }
 }
 
-/// A GPUI Kit theme file: one theme or several.
+/// Top-level GPUI Kit theme JSON container holding one or more themes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeSet {

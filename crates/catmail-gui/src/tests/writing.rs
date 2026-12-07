@@ -1,4 +1,4 @@
-//! Writing: the composer's windows, sending, and keeping what was written.
+//! Headless tests for composing, sending, replying, link insertion, and draft persistence.
 
 use super::{TestMail, WAIT, compose, parse, reopen_draft, reply, wait_until};
 
@@ -92,7 +92,7 @@ fn a_closed_composer_keeps_what_was_written() {
     app.type_text(&composer.at("label:Message"), "A few thoughts.")
         .unwrap();
 
-    // Opened again from the drafts, it holds what was written.
+    // Reopening from Drafts preserves unsaved text and subject.
     let again = reopen_draft(&mut desktop, &main, &composer, "Ideas");
     assert!(mail.delivered().is_empty());
     let app = &mut desktop.app;
@@ -149,8 +149,7 @@ fn cc_bcc_shows_the_fields_and_focuses_cc() {
     );
 }
 
-/// The quote bar's `button` pressed, the reply opened again: the change was saved, so
-/// the bar doesn't come back.
+/// Clicks quote-bar `button` and verifies the change persists across closing and reopening the draft.
 fn quote_change_is_kept(button: &str) {
     let mail = TestMail::start();
     let (mut desktop, main) = mail.open();

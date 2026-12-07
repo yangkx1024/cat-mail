@@ -7,7 +7,7 @@ sidebar:
 
 `catmail` 指令能在終端機中做到應用程式能做的事：新增帳號、同步、閱讀、搜尋、寫信與整理郵件。Flatpak 已內附它（`flatpak run --command=catmail net.yangkx.catmail`），各系統也有單獨的下載檔，請見[下載](/zh-tw/download/)。
 
-執行 `catmail --help` 或 `catmail <指令> --help` 查看所有選項。郵件以 `catmail ls` 顯示的 id 指稱。有多個帳號時，請在需要的指令中用 `-a <地址>` 指定帳號。
+執行 `catmail --help` 或 `catmail <指令> --help` 查看所有選項。郵件以 `catmail ls` 顯示的 ID 識別。有多個帳號時，請在需要指定帳號的指令中傳入 `-a <地址>` 來選擇。
 
 ## 帳號
 
@@ -19,9 +19,9 @@ catmail account list
 
 用密碼登入時，`account add` 會提示輸入密碼；加上 `--password-stdin` 則從標準輸入的第一行讀取。伺服器預設使用 TLS，連接埠 993 和 465，可以用 `--imap-security`、`--smtp-security`、`--imap-port`、`--smtp-port` 修改。伺服器接受登入後才會儲存帳號。在服務商那裡改了密碼之後，用 `catmail account password <帳號>` 輸入新密碼。
 
-`--oauth google` 或 `--oauth microsoft` 會在瀏覽器中登入。機器上沒有瀏覽器時，在任一裝置上開啟它輸出的網址，再把瀏覽器最後跳轉到的網址貼回來。登入過期後，用 `catmail account reauth <帳號>` 重新登入。
+`--oauth google` 或 `--oauth microsoft` 會開啟瀏覽器登入。如果這台機器沒有瀏覽器（例如遠端伺服器），可以在另一台裝置上開啟它輸出的網址，完成登入後，把瀏覽器最後跳轉到的網址貼回終端機。登入過期後，用 `catmail account reauth <帳號>` 重新登入。
 
-`catmail identity add` 新增另一個寄件地址，`catmail identity password <id>` 替它更換密碼或 API 金鑰，其他操作請見 `catmail identity --help`。
+`catmail identity add` 新增另一個寄件地址，`catmail identity password <id>` 為它設定新密碼或 SMTP API 金鑰，其他操作請見 `catmail identity --help`。
 
 ## 同步與閱讀
 
@@ -37,8 +37,8 @@ catmail search from:王小明 季度報告
 
 - `sync` 同步一次資料夾與郵件清單。`watch` 持續同步所有帳號，直到按下 `Ctrl+C`。
 - `ls` 不帶資料夾時列出資料夾。郵件清單中，`*` 表示未讀，`!` 表示旗標，`@` 表示有附件。`--only` 可以是 `unread`、`read`、`flagged` 或 `unflagged`，`search` 也支援。
-- `read` 必要時會先下載郵件，再顯示內文。它不會把郵件標為已讀，要標記請用 `catmail mark 42 --read`。`--save` 會把附件存到一個資料夾。
-- `search` 搜尋主旨、地址與已下載的內文，每個詞都必須相符；`from:`、`to:`、`subject:` 只搜尋單一欄位。中文、日文、韓文以子字串比對。`--server` 也會向伺服器查詢內文尚未下載的郵件。
+- `read` 會在需要時下載郵件並顯示內文。閱讀郵件不會將其標為已讀；要標為已讀，請執行 `catmail mark 42 --read`。`--save` 會把附件存到指定資料夾。
+- `search` 搜尋主旨、地址與已下載的內文，每個詞都必須相符；`from:`、`to:`、`subject:` 只搜尋單一欄位。中文、日文和韓文支援部分字詞比對（子字串比對）。`--server` 也會向伺服器查詢內文尚未下載的郵件。
 
 ## 寫信與寄信
 
@@ -105,11 +105,11 @@ catmail restore FILE                     # 取代本機既有的內容；--repla
 | `0` | 完成 |
 | `1` | 失敗 |
 | `2` | 用法錯誤 |
-| `3` | 尚未完成，但已記下：`catmail sync`、`ops flush` 或 `outbox flush` 會完成它 |
+| `3` | 已在本機排隊；執行 `catmail sync`、`ops flush` 或 `outbox flush` 完成同步或寄出 |
 | `4` | 郵件可能已送達，也可能沒有：請見 `catmail outbox` |
 
 ## 應用程式開著的時候
 
-同一時間只能有一個 catmail 使用你的郵件資料。應用程式執行期間（包括在背景執行時），命令列無法開啟同一份資料，並會提示你。請先結束應用程式，或讓指令碼和代理程式透過 [MCP](/zh-tw/guides/ai-agents/) 使用應用程式。要在沒有安裝應用程式的機器上保持郵件同步，可以執行 `catmail watch`；也要提供 MCP 時則執行 `catmail serve`。
+同一時間只能有一個 `catmail` 行程存取你的郵件資料。桌面應用程式執行期間（包含在背景執行時），命令列無法開啟同一個資料夾並會顯示錯誤。請先結束應用程式，或讓指令碼與 AI 代理程式透過 [MCP](/zh-tw/guides/ai-agents/) 連線到執行中的應用程式。在沒有安裝桌面應用程式的機器上，可執行 `catmail watch` 保持郵件同步，或執行 `catmail serve` 同時提供 MCP 服務。
 
 `--data-dir` 和 `--config-dir`（或 `CATMAIL_DATA_DIR`、`CATMAIL_CONFIG_DIR`）可以讓命令列使用其他資料夾，請見[資料存放位置](/zh-tw/guides/data-locations/)。

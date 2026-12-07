@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountId, Flags, FolderId, MessageId, PendingOpId, ReportedError};
 
-/// What a queued change does on the server.
+/// Server action represented by a queued operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OpKind {
-    /// Sets and clears flags; only the ones that changed locally.
+    /// Sets and clears only the flags that changed locally.
     Flags {
         add: Flags,
         remove: Flags,
@@ -18,36 +18,36 @@ pub enum OpKind {
     Move {
         to: FolderId,
     },
-    /// Deletes the message for good (`\Deleted` and expunge).
+    /// Permanently deletes the message (`\Deleted` followed by expunge).
     Delete,
-    /// Adds a Gmail label to the message, or takes it off; only if that changed locally.
+    /// Adds or removes a Gmail label when that state changed locally.
     Label {
         label: FolderId,
         add: bool,
     },
 }
 
-/// What a change to messages did: the accounts whose messages changed, and the ops it
-/// queued for their servers (or sent elsewhere: a move still on its way). Of those, the
-/// ones `MailClient::list_pending` still has are on their way, refused or in conflict;
-/// the others were made. By op rather than by message, as a message's row can go (a move
-/// that turned into a conflict leaves where the server has it to the next sync).
+/// Summary of a local message change and the server operations it queued.
+///
+/// Any operation ID still returned by `MailClient::list_pending` is pending, failed, or
+/// in conflict; all other IDs succeeded. Tracked by operation rather than message ID
+/// because a conflicted move may remove the local message row until the next sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeReport {
     pub accounts: Vec<AccountId>,
     pub ops: BTreeSet<PendingOpId>,
 }
 
-/// Where a queued change is. Applied changes are gone.
+/// Current state of a queued operation. Completed operations are deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OpStatus {
-    /// Waiting to be made on the server, at the next sync or flush.
+    /// Waiting to run on the server during the next sync or flush.
     Pending,
-    /// The server refused it (`last_error` says why); the local change was undone.
+    /// Rejected by the server (`last_error` explains why); the local change was reverted.
     Failed,
-    /// The folder was rebuilt on the server (new UIDVALIDITY) or deleted before the
-    /// change was made, so it no longer applies; the folder was refetched instead.
+    /// The target folder was rebuilt (new UIDVALIDITY) or deleted before the operation
+    /// ran, so the folder was refetched instead.
     Conflict,
 }
 
@@ -80,51 +80,50 @@ impl FromStr for OpStatus {
     }
 }
 
-/// A change made locally to one message (marked read, moved, deleted) that is still to
-/// be made on the server, or that couldn't be.
+/// Local message change (flag update, move, or deletion) queued for the server or
+/// awaiting resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingOp {
     pub id: PendingOpId,
     pub account_id: AccountId,
-    /// Where the message is on the server.
+    /// Server folder containing the message.
     pub folder_id: FolderId,
-    /// The local message showing the change, while there is one.
+    /// Local message row reflecting the change, if it still exists.
     pub message_id: Option<MessageId>,
     pub subject: Option<String>,
     #[serde(flatten)]
     pub kind: OpKind,
     pub status: OpStatus,
-    /// Tries that ended in a lost connection.
+    /// Number of attempts that ended with a lost connection.
     pub attempts: u32,
     pub last_error: Option<String>,
-    /// Unix timestamp, seconds.
+    /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,
 }
 
-/// What replaying an account's queued changes did.
+/// Summary of replaying an account's queued operations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayReport {
     pub applied: u32,
-    /// Refused by the server, and undone locally.
+    /// Operations rejected by the server and reverted locally.
     pub failed: u32,
-    /// Still pending: their folder couldn't be opened, or was rebuilt on the server and
-    /// needs a sync first, or `error` stopped the replay before them.
+    /// Operations still pending because the folder could not be opened, needs a
+    /// UIDVALIDITY sync first, or `error` halted replay early.
     pub pending: u32,
     pub drafts_uploaded: u32,
-    /// Drafts the server refused to store; [`Draft::upload_error`](crate::Draft::upload_error) says why.
+    /// Drafts the server rejected; [`Draft::upload_error`](crate::Draft::upload_error)
+    /// explains why.
     pub drafts_failed: u32,
-    /// Why the replay stopped before the end: the server couldn't be reached, the
-    /// connection broke. The counts say what was done before.
+    /// Connection or server error that stopped replay before finishing. Counts reflect
+    /// operations processed before the failure.
     pub error: Option<ReportedError>,
 }
 
 impl ReplayReport {
-    /// Adds what an earlier replay of the account made of its queue (one a sync made,
-    /// say) to this one, which took up whatever that left. What is still pending, the
-    /// drafts refused, and why it stopped stay this one's.
+    /// Merges counts from an earlier replay pass (such as during sync) into this report,
+    /// keeping this pass's `pending`, `drafts_failed`, and `error`.
     pub fn add(&mut self, earlier: ReplayCounts) {
-        // Every field named: one added to the counts is added here too, or this fails to
-        // compile.
+        // Destructure every field so adding a new count causes a compile error here.
         let ReplayCounts {
             applied,
             failed,
@@ -136,22 +135,22 @@ impl ReplayReport {
     }
 }
 
-/// What a replay of an account's queued changes made of them, as far as replays add up:
-/// the changes made, those refused (undone, never tried again), and the drafts stored.
-/// Not what it left pending, nor the drafts the server refused: a later replay takes
-/// those up again (every draft, `MailClient::replay_pending`'s), and its
-/// [`ReplayReport`] tells how that went.
+/// Cumulative counts from replaying an account's queued operations.
+///
+/// Tracks applied operations, permanently rejected operations, and uploaded drafts.
+/// Pending operations and failed drafts are excluded because a subsequent replay retries
+/// them and reports their outcomes in [`ReplayReport`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayCounts {
     pub applied: u32,
-    /// Refused by the server, and undone locally.
+    /// Operations rejected by the server and reverted locally.
     pub failed: u32,
     pub drafts_uploaded: u32,
 }
 
 impl ReplayCounts {
     pub fn add(&mut self, other: ReplayCounts) {
-        // Every field named, as in `ReplayReport::add`.
+        // Destructure every field to stay in sync with `ReplayReport::add`.
         let ReplayCounts {
             applied,
             failed,

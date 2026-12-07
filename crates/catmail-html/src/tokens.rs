@@ -1,5 +1,5 @@
-//! The html5ever tokenizer, as the passes over sanitized HTML drive it: no tree builder,
-//! which would move content around again.
+//! Wrapper around the `html5ever` tokenizer used by passes over sanitized HTML without
+//! building a DOM tree that could re-nest or move content.
 
 use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{BufferQueue, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
@@ -13,9 +13,9 @@ pub(super) fn tokenize<S: TokenSink>(html: &str, sink: S) -> S {
     tokenizer.sink
 }
 
-/// The tokenizer state the tree builder switches to after the start tag `name` (in HTML,
-/// not SVG or MathML), so a sink sees `<style>` text, or `<style>` inside `<textarea>`,
-/// as a browser would.
+/// Returns the tokenizer state the HTML tree builder enters after start tag `name` (in
+/// HTML namespace) so `<style>` text or `<style>` inside `<textarea>` is tokenized as
+/// browsers parse it.
 pub(super) fn after_start_tag<H>(name: &str) -> TokenSinkResult<H> {
     match name {
         "style" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript" => {

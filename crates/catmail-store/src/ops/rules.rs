@@ -1,8 +1,8 @@
-//! Rules and blocked senders: kept, changed, and run on arriving mail.
+//! Mail filtering rules and blocked senders: storage, management, and execution on arriving mail.
 //!
-//! Running them ([`Rules::run`]) happens in the transaction that stores the mail, and
-//! makes its changes as the user's are made ([`PendingOps`]): locally at once, queued
-//! for the server.
+//! [`Rules::run`] executes inside the sync transaction that inserts newly arrived mail and
+//! applies actions through [`PendingOps`], updating local rows immediately and queueing server
+//! operations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -23,17 +23,17 @@ use crate::{Error, Result};
 const COLUMNS: &str = "id, account_id, state, name, enabled, criteria_json, actions, folder_id,
     folder_lost, proposed_by, replaces, revision, hits, last_hit_at";
 
-/// Active rules first, in their order, then the drafts, oldest first.
+/// Active rules first in position order, followed by drafts oldest first.
 const ORDER: &str = "ORDER BY account_id, state = 'draft', position, id";
 
-/// What running the rules on arriving mail did.
+/// Summary of actions applied by [`Rules::run`] on arriving mail.
 #[derive(Debug, Default)]
 pub struct RulesRun {
     pub touched: Touched,
-    /// The arrivals from blocked senders: in Junk now, or where they were if the account
-    /// has no Junk. Not new mail either way.
+    /// Messages from blocked senders (moved to `Junk`, or left in place if the account has no
+    /// `Junk` folder); excluded from new-mail notifications.
     pub blocked: Vec<MessageId>,
-    /// Arrivals a rule took, or that came from blocked senders.
+    /// Number of arriving messages matched by a rule or from a blocked sender.
     pub sorted: usize,
 }
 
@@ -46,8 +46,8 @@ impl<'c> Rules<'c> {
         Self { conn }
     }
 
-    /// The account's rules (every account's with `None`): its active ones in their order,
-    /// then its drafts.
+    /// Lists rules for `account` (or all accounts when `None`), active rules in position order
+    /// followed by drafts.
     pub fn list(&self, account: Option<AccountId>) -> Result<Vec<Rule>> {
         let sql =
             format!("SELECT {COLUMNS} FROM rules WHERE ?1 IS NULL OR account_id = ?1 {ORDER}");
@@ -61,7 +61,7 @@ impl<'c> Rules<'c> {
         Ok(self.conn.query_row(&sql, [id.0], from_row).optional()?)
     }
 
-    /// A new active rule of the account's, run after its others.
+    /// Creates an active rule for `account` after all existing active rules.
     pub fn create(&self, account: AccountId, spec: &RuleSpec) -> Result<Rule> {
         self.check(account, spec)?;
         let id = self
@@ -82,7 +82,7 @@ impl<'c> Rules<'c> {
         self.expect(RuleId(id))
     }
 
-    /// Rewrites an active rule; its order, whether it is enabled and its hits stay.
+    /// Updates an active rule's spec while preserving its position, enabled state, and hit count.
     pub fn update(&self, id: RuleId, spec: &RuleSpec) -> Result<Rule> {
         let rule = self.active(id)?;
         self.check(rule.account_id, spec)?;
@@ -98,7 +98,7 @@ impl<'c> Rules<'c> {
         self.expect(id)
     }
 
-    /// Deletes a rule, active or draft, and the drafts that would replace it. Its account.
+    /// Deletes an active or draft rule (plus any drafts replacing it) and returns its account ID.
     pub fn delete(&self, id: RuleId) -> Result<AccountId> {
         self.conn
             .prepare_cached("DELETE FROM rules WHERE id = ?1 RETURNING account_id")?
@@ -107,8 +107,8 @@ impl<'c> Rules<'c> {
             .ok_or(Error::RuleNotFound(id))
     }
 
-    /// Puts the active rule `id` at `position` among its account's, from 0; last if that
-    /// is past the end. Its account, and the place it is at.
+    /// Moves active rule `id` to 0-based `position` (clamped to the end) and returns
+    /// `(account_id, actual_position)`.
     pub fn move_to(&self, id: RuleId, position: usize) -> Result<(AccountId, usize)> {
         let rule = self.get(id)?.ok_or(Error::RuleNotFound(id))?;
         if rule.state != RuleState::Active {
@@ -134,9 +134,8 @@ impl<'c> Rules<'c> {
         Ok((rule.account_id, at))
     }
 
-    /// A draft of a rule, proposed by the MCP token `proposed_by`: a new rule, or one to
-    /// replace the account's active rule `replaces`. Refused once `proposed_by` keeps
-    /// [`MAX_RULE_DRAFTS`] in the account.
+    /// Creates a rule draft proposed by MCP token `proposed_by` (either new or replacing
+    /// `replaces`). Fails once `proposed_by` holds [`MAX_RULE_DRAFTS`] drafts in `account`.
     pub fn draft(
         &self,
         account: AccountId,
@@ -180,12 +179,12 @@ impl<'c> Rules<'c> {
         self.expect(RuleId(id))
     }
 
-    /// Rewrites a draft that `proposed_by` drafted, as a new revision. Any other rule is
-    /// not found.
+    /// Updates a draft owned by `proposed_by` and increments its revision. Returns
+    /// `Error::RuleNotFound` for any other rule.
     pub fn update_draft(&self, id: RuleId, proposed_by: &str, spec: &RuleSpec) -> Result<Rule> {
         let rule = self.draft_of(id, Some(proposed_by))?;
         self.check(rule.account_id, spec)?;
-        // The same again (a retry whose answer was lost): the user's review of it holds.
+        // Identical retry (for example, after a lost response): keep the current revision for review.
         if rule.spec == *spec {
             return Ok(rule);
         }
@@ -196,17 +195,16 @@ impl<'c> Rules<'c> {
         self.expect(id)
     }
 
-    /// Deletes a draft that `proposed_by` drafted; the user deletes any rule with
-    /// [`delete`](Self::delete). Its account.
+    /// Deletes a draft owned by `proposed_by` and returns its account ID; users delete any
+    /// rule via [`delete`](Self::delete).
     pub fn discard_draft(&self, id: RuleId, proposed_by: &str) -> Result<AccountId> {
         let rule = self.draft_of(id, Some(proposed_by))?;
         self.delete(rule.id)?;
         Ok(rule.account_id)
     }
 
-    /// Makes the draft active, if it is still at `revision` (what the user looked at):
-    /// in place of the rule it replaces, or after the account's others. `edited` is the
-    /// rule as the user changed it before activating it, if they did.
+    /// Activates a draft if its revision matches `revision` (the version shown to the user),
+    /// replacing its target rule or appending to active rules. Applies `edited` if provided.
     pub fn activate(&self, id: RuleId, revision: u32, edited: Option<&RuleSpec>) -> Result<Rule> {
         let draft = self.draft_of(id, None)?;
         if draft.revision != revision {
@@ -236,19 +234,19 @@ impl<'c> Rules<'c> {
         }
     }
 
-    /// The account's rules that run on arriving mail: active and enabled, in order.
+    /// Lists enabled active rules for `account` in execution order.
     pub fn runnable(&self, account: AccountId) -> Result<Vec<Rule>> {
         let mut rules = self.list(Some(account))?;
         rules.retain(|r| r.state == RuleState::Active && r.enabled);
         Ok(rules)
     }
 
-    /// Runs `rules`, the account's [`runnable`](Self::runnable) ones, on `arrived`, mail
-    /// that just came to its INBOX `inbox` (on Gmail a label), after sending that from
-    /// blocked senders to Junk. Their words are looked for in the index: the headers, and
-    /// the bodies stored, which sync fetches for them first; words not to have keep a
-    /// rule from taking one whose body isn't. Actions the account can't take (its folder
-    /// deleted since) are left out.
+    /// Executes `rules` on `arrived` mail in `inbox` (a label on Gmail) after moving blocked
+    /// senders to `Junk`.
+    ///
+    /// Matches criteria locally against the FTS index (headers plus any fetched bodies; rules
+    /// with `not_words` skip messages without bodies). Skips rules whose target folder was
+    /// deleted (`Rule::doable`).
     pub fn run(
         &self,
         account: AccountId,
@@ -282,13 +280,13 @@ impl<'c> Rules<'c> {
         if rest.is_empty() || rules.is_empty() {
             return Ok(run);
         }
-        // No server was asked: the index is all there is.
+        // Do not query the server here; evaluate against the local FTS index only.
         let none = WordsFound::default();
         let gmail = is_gmail(&folders);
         let mut outcomes: BTreeMap<MessageId, RuleOutcome> = BTreeMap::new();
         let mut hits = Vec::new();
         for rule in rules {
-            // One that can't do all it says does nothing (Rule::doable).
+            // Skip rules that cannot execute all of their actions (`Rule::doable`).
             if rule.doable(&folders).is_err() {
                 continue;
             }
@@ -313,11 +311,10 @@ impl<'c> Rules<'c> {
         Ok(run)
     }
 
-    /// Of `arrived`, mail that just came to the account's INBOX `inbox`, those whose bodies
-    /// `rules` may need to decide on them: not from a blocked sender, and taken by a rule
-    /// with words as far as the rest of its criteria go. Matched as [`run`](Self::run)
-    /// matches, so the bodies fetched for it are what it reads. Whether a message has
-    /// attachments isn't asked: storing its body may change what is known of that.
+    /// Returns `arrived` messages whose bodies [`run`](Self::run) needs to evaluate `rules`
+    /// (excluding blocked senders, and limited to messages matching the non-body criteria of
+    /// rules that inspect body words). Skips `has_attachment` checks because storing the body
+    /// can update attachment flags.
     pub fn reading_bodies(
         &self,
         account: AccountId,
@@ -358,15 +355,13 @@ impl<'c> Rules<'c> {
         Ok(wanted.into_iter().collect())
     }
 
-    /// Does what `rule` does to `messages` in the account's INBOX `inbox` (asked by the
-    /// user, for mail that was there before the rule), counting them as its hits.
-    /// `matched` is the rule as `messages` were matched to it, a while before (the server
-    /// was asked meanwhile): a rule changed since is a conflict, rather than its actions
-    /// done to what other criteria took. Those of `messages` moved out of INBOX since are
-    /// left where they went. With how many messages it matched in INBOX, changed or not.
-    /// A rule that can't do all it says in the account now is refused
-    /// ([`RuleProblem::ActionGone`](catmail_types::RuleProblem::ActionGone)), rather than
-    /// said to match none or doing the rest.
+    /// Applies `rule` to `messages` in `inbox` (for existing mail rather than arrivals) and
+    /// increments its hit count.
+    ///
+    /// Fails with `Error::Conflict` if the rule changed since `matched` was evaluated, or
+    /// `Error::Invalid` ([`RuleProblem::ActionGone`](catmail_types::RuleProblem::ActionGone))
+    /// if its actions can no longer run. Skips messages that left `inbox` since matching, and
+    /// returns `(touched, matched_in_inbox_count)`.
     pub fn apply(
         &self,
         rule: RuleId,
@@ -396,7 +391,7 @@ impl<'c> Rules<'c> {
         Ok((touched, messages.len()))
     }
 
-    /// The senders blocked, in every account, by address.
+    /// Lists blocked sender addresses across all accounts, sorted alphabetically.
     pub fn blocked(&self) -> Result<Vec<BlockedSender>> {
         let mut stmt = self
             .conn
@@ -410,9 +405,9 @@ impl<'c> Rules<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Blocks `address`, normalized ([`BlockedSender::normalize`]). False if it was
-    /// blocked already. Not one of the user's own addresses, or a domain one of them is
-    /// in: their mail to themselves, and what they sent, would go to Junk.
+    /// Blocks normalized `address` ([`BlockedSender::normalize`]), returning `false` if already
+    /// blocked. Rejects the user's own account/identity addresses or domains so self-sent mail
+    /// is never routed to `Junk`.
     pub fn block(&self, address: &str, now: i64) -> Result<bool> {
         let address = BlockedSender::normalize(address)
             .ok_or_else(|| Error::Invalid(format!("`{address}` is no address or @domain")))?;
@@ -433,14 +428,13 @@ impl<'c> Rules<'c> {
             > 0)
     }
 
-    /// Whether `email` is one of the user's own: an account's, or an identity's it sends
-    /// as.
+    /// Returns `true` if `email` matches any account or identity address.
     pub fn is_own(&self, email: &str) -> Result<bool> {
         let email = email.to_lowercase();
         Ok(self.own_addresses()?.contains(&email))
     }
 
-    /// The addresses of every account and identity, lowercase.
+    /// Returns all account and identity addresses in lowercase.
     fn own_addresses(&self) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT lower(email) FROM accounts UNION SELECT lower(email) FROM identities",
@@ -449,7 +443,7 @@ impl<'c> Rules<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// False if it wasn't blocked.
+    /// Unblocks `address`, returning `false` if it was not blocked.
     pub fn unblock(&self, address: &str) -> Result<bool> {
         let address = BlockedSender::normalize(address).unwrap_or_else(|| address.to_lowercase());
         Ok(self
@@ -459,7 +453,7 @@ impl<'c> Rules<'c> {
             > 0)
     }
 
-    /// Of `messages`, those from a blocked sender: one of their From addresses is.
+    /// Returns `messages` whose `From` address matches any blocked sender.
     fn blocked_among(&self, messages: &[MessageId]) -> Result<Vec<MessageId>> {
         let blocked: HashSet<String> = self.blocked()?.into_iter().map(|b| b.address).collect();
         if blocked.is_empty() {
@@ -485,9 +479,8 @@ impl<'c> Rules<'c> {
         Ok(found)
     }
 
-    /// Makes the changes `outcomes` hold, each a message arriving in `inbox`: flags and
-    /// labels first, then where it goes. Several messages with the same change are one
-    /// call, so one command when replayed.
+    /// Executes `outcomes` on `inbox` messages: applies flags and labels first, then moves.
+    /// Batches identical actions across messages into single operations for compact replay.
     fn carry_out(
         &self,
         folders: &[Folder],
@@ -550,7 +543,7 @@ impl<'c> Rules<'c> {
         Ok(touched)
     }
 
-    /// Counts `hits`, adding the accounts of their rules to `touched`.
+    /// Increments hit counts for `hits` and records affected accounts in `touched.rules`.
     fn record_hits(&self, hits: &[(RuleId, usize)], now: i64, touched: &mut Touched) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
             "UPDATE rules SET hits = hits + ?2, last_hit_at = ?3 WHERE id = ?1
@@ -563,8 +556,7 @@ impl<'c> Rules<'c> {
         Ok(())
     }
 
-    /// The accounts with rules that move mail to `folder` (on Gmail, add it as a label),
-    /// drafts included.
+    /// Returns account IDs with rules (including drafts) targeting `folder`.
     pub(crate) fn naming(&self, folder: FolderId) -> Result<Vec<AccountId>> {
         let mut stmt = self
             .conn
@@ -575,7 +567,7 @@ impl<'c> Rules<'c> {
         Ok(accounts)
     }
 
-    /// Refuses a rule the account can't have ([`RuleSpec::check`]).
+    /// Rejects rule specs that the account cannot execute ([`RuleSpec::check`]).
     fn check(&self, account: AccountId, spec: &RuleSpec) -> Result<()> {
         let folders = Folders::new(self.conn).list(account)?;
         spec.check(&folders)
@@ -613,14 +605,14 @@ impl<'c> Rules<'c> {
         self.get(id)?.ok_or(Error::RuleNotFound(id))
     }
 
-    /// The active rule `id`; a draft is not one.
+    /// Loads active rule `id`, returning `Error::RuleNotFound` for drafts.
     fn active(&self, id: RuleId) -> Result<Rule> {
         self.get(id)?
             .filter(|r| r.state == RuleState::Active)
             .ok_or(Error::RuleNotFound(id))
     }
 
-    /// The draft `id`, if `proposed_by` drafted it (any with `None`).
+    /// Loads draft `id`, optionally verifying `proposed_by`.
     fn draft_of(&self, id: RuleId, proposed_by: Option<&str>) -> Result<Rule> {
         self.get(id)?
             .filter(|r| r.state == RuleState::Draft)
@@ -667,7 +659,7 @@ mod tests {
         f: HashMap<&'static str, FolderId>,
     }
 
-    /// INBOX, Archive, Junk, Trash and a folder of the user's, Shopping.
+    /// Fixture with `INBOX`, `Archive`, `Junk`, `Trash`, and `Shopping` folders.
     fn setup() -> Fixture {
         let store = test_util::store();
         let account = test_util::account(&store, "me@example.com");
@@ -740,12 +732,12 @@ mod tests {
     }
 
     impl Fixture {
-        /// Stores `messages` in INBOX and runs the rules on them as arrivals.
+        /// Inserts `messages` into `INBOX` and runs active rules on them.
         fn arrive(&self, messages: &[NewMessage]) -> RulesRun {
             self.arrive_with(messages, &[])
         }
 
-        /// The same, with the bodies of some, by UID, stored with them as sync does.
+        /// Inserts `messages` with pre-fetched bodies (by UID) and runs active rules on them.
         fn arrive_with(&self, messages: &[NewMessage], bodies: &[(u32, &str)]) -> RulesRun {
             let (account, inbox) = (self.account, self.f["INBOX"]);
             self.store
@@ -773,7 +765,7 @@ mod tests {
                 .unwrap()
         }
 
-        /// Where each message is and its flags, by subject.
+        /// Returns `(folder_id, flags)` per message subject.
         fn whereabouts(&self) -> BTreeMap<String, (FolderId, u32)> {
             self.store
                 .read(|db| {
@@ -795,7 +787,7 @@ mod tests {
             criteria(|c| c.from = "deals@shop.example, news@shop.example".into()),
             |a| (a.folder, a.mark_read) = (Some(fx.f["Shopping"]), true),
         ));
-        // Later, and also taking the newsletter: flags add up, the place is the first's.
+        // Second rule also matches the newsletter: flags combine, while the first rule sets the folder.
         fx.create(&spec(criteria(|c| c.subject = "weekly".into()), |a| {
             (a.flag, a.trash) = (true, true)
         }));
@@ -816,7 +808,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((shop.hits, shop.last_hit_at), (1, Some(5)));
-        // As the user's changes are: queued for the server, a message's flags in one op.
+        // Queued like user edits: both flag actions on a message combine into one op.
         let ops = fx.store.read(|db| db.ops().list(None)).unwrap();
         assert_eq!(ops.len(), 4, "{ops:?}");
     }
@@ -851,7 +843,7 @@ mod tests {
         let moved = |id, position| fx.store.write(|db| db.rules().move_to(id, position));
         assert_eq!(moved(c, 0).unwrap(), (fx.account, 0));
         assert_eq!(order(), [c, a, b]);
-        // Past the end is last.
+        // Positions past the end clamp to the last position.
         assert_eq!(moved(c, 9).unwrap(), (fx.account, 2));
         assert_eq!(order(), [a, b, c]);
         assert_eq!(moved(a, 1).unwrap(), (fx.account, 1));
@@ -879,7 +871,7 @@ mod tests {
             .into_iter()
             .map(|c| fx.create(&spec(c, |a| a.flag = true)).id)
             .collect();
-        // Its body isn't stored: the word not to have may be in it.
+        // Without a stored body, `not_words` cannot guarantee the word is absent.
         fx.arrive(&[cjk]);
         let hits: Vec<u64> = ids
             .iter()
@@ -917,7 +909,7 @@ mod tests {
         let seen = Flags::SEEN.bits();
         assert_eq!(at["Hi"], (fx.f["Archive"], seen));
         assert_eq!(at["Hey"], (fx.f["INBOX"], seen));
-        // No body: the word not to have may be in it, the word to have is nowhere seen.
+        // Without a body, `not_words` may be present and `has_words` is missing.
         assert_eq!(at["Yo"], (fx.f["INBOX"], 0));
     }
 
@@ -928,12 +920,12 @@ mod tests {
             criteria(|c| (c.from, c.not_words) = ("shop.example".into(), "sale".into())),
             |a| a.mark_read = true,
         ));
-        // Words alone: every arrival's body may hold them, if not too large.
+        // Body words alone: every non-blocked arrival needs its body unless too large.
         fx.create(&spec(
             criteria(|c| (c.has_words, c.smaller_than) = ("invoice".into(), Some(2500))),
             |a| a.flag = true,
         ));
-        // Without words, nothing to read.
+        // No body words: no body fetch is needed.
         fx.create(&spec(criteria(|c| c.subject = "news".into()), |a| {
             a.archive = true
         }));
@@ -1014,7 +1006,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        // The draft the user saw moved mail to Shopping: it doesn't any more.
+        // Draft the user reviewed targeted `Shopping`, which no longer exists.
         let seen = fx
             .store
             .write(|db| db.rules().activate(draft.id, draft.revision, None));
@@ -1026,10 +1018,10 @@ mod tests {
             .unwrap();
         assert!(lost.folder_lost);
         assert_eq!(lost.spec.actions.folder, None);
-        // Not even marking read: the mail would stay in INBOX read, unannounced.
+        // Do not even mark read, or unread mail would silently stay read in `INBOX`.
         fx.arrive(&[mail(1, "a@example.com", "Hello")]);
         assert_eq!(fx.whereabouts()["Hello"], (fx.f["INBOX"], 0));
-        // Nor is it a rule to apply: not one that matched nothing, or did the rest.
+        // Also reject manual `apply` instead of matching zero messages or running partial actions.
         let (lost, inbox) = (
             fx.store.read(|db| db.rules().get(only_shopping.id)),
             fx.f["INBOX"],
@@ -1048,8 +1040,8 @@ mod tests {
             a.flag = true
         }));
         let other = test_util::account(&fx.store, "other@example.com");
-        // The schema refuses it too, not only the repository: deleting one account
-        // mustn't take another's drafts with it.
+        // Enforce cross-account isolation in the schema too so deleting one account cannot
+        // delete another account's drafts.
         let crossed = fx.store.write(|db| {
             db.conn.execute(
                 "INSERT INTO rules (account_id, state, criteria_json, actions, replaces)
@@ -1080,16 +1072,16 @@ mod tests {
             })
             .unwrap();
         assert_eq!((draft.state, draft.revision), (RuleState::Draft, 0));
-        // Drafts never run.
+        // Drafts never execute automatically.
         fx.arrive(&[mail(1, "a@example.com", "Hello")]);
         assert_eq!(fx.whereabouts()["Hello"].0, fx.f["INBOX"]);
 
-        // Only its token may change it; the user sees a revision, and a later one wins.
+        // Only the owning token can edit a draft; activation requires the reviewed revision.
         let other = fx
             .store
             .write(|db| db.rules().update_draft(draft.id, "other", &draft.spec));
         assert!(matches!(other, Err(Error::RuleNotFound(_))));
-        // The same again, a retry: the user's review of it holds.
+        // Retrying the same spec keeps the revision intact for user review.
         let again = fx
             .store
             .write(|db| db.rules().update_draft(draft.id, "agent", &draft.spec))
@@ -1121,7 +1113,7 @@ mod tests {
             .collect();
         assert_eq!(order, [mine.id, draft.id]);
 
-        // A draft that replaces a rule takes its place, and goes if the rule goes.
+        // A replacement draft inherits the target rule's slot and cascades away if deleted.
         let replacing = |db: &crate::Db<'_>| {
             db.rules().draft(
                 account,
@@ -1158,7 +1150,7 @@ mod tests {
             .store
             .write(|db| db.rules().draft(account, &draft, "agent", None));
         assert!(matches!(more, Err(Error::TooManyRuleDrafts)));
-        // Another agent's allowance is its own: it can't discard the first one's drafts.
+        // Each token has its own draft quota and cannot touch another token's drafts.
         fx.store
             .write(|db| db.rules().draft(account, &draft, "other agent", None))
             .unwrap();
@@ -1241,14 +1233,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(matching.len(), 2);
-        // Changed while the server was asked: the messages were matched to other criteria.
+        // Rule changed while querying the server: the matched messages are stale.
         let mut before = rule.spec.clone();
         before.criteria.from = "example".into();
         let stale = fx
             .store
             .write(|db| db.rules().apply(rule.id, &before, inbox, &matching, 9));
         assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
-        // Filed by the user meanwhile: left where it went.
+        // Messages moved away by the user meanwhile stay at their new folder.
         let junk = fx.f["Junk"];
         let c = matching[0];
         fx.store

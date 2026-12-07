@@ -1,11 +1,8 @@
-//! The frontends' log: what `RUST_LOG` asks for on stderr (warnings by default), and
-//! the key steps of the engine and the frontend in `catmail.log` in the data directory,
-//! for finding out later what happened (the GUI runs on with no window, `catmail watch`
-//! for as long as it is left). One process at a time writes it, holding the lock next to
-//! it. See docs/architecture/logging.md.
+//! Frontend and engine logging (`docs/architecture/logging.md`).
 //!
-//! The log starts with what the computer is (`system`) and what this build is
-//! (`version`).
+//! Writes `RUST_LOG` output to `stderr` (defaulting to `warn`) and logs key engine and
+//! frontend events to `catmail.log` in the data directory under an exclusive process lock.
+//! Startup headers record system metadata (`system`) and build version (`version`).
 
 pub(crate) mod system;
 pub(crate) mod version;
@@ -23,30 +20,32 @@ use tracing_subscriber::{EnvFilter, Layer as _};
 
 use crate::Config;
 
-/// What the file gets of the engine unless `CATMAIL_LOG` says otherwise; a frontend
-/// adds its own.
+/// Default file filter for core crates unless `CATMAIL_LOG` overrides it; frontends append
+/// their own directives.
 const ENGINE_FILTER: &str = "warn,catmail_core=info,catmail_proto=info,catmail_store=info";
 const FILE_NAME: &str = "catmail.log";
-/// The file before, once the current one grew too long.
+/// Rotated previous log file once the active file exceeds [`MAX_FILE_LEN`].
 const OLD_FILE_NAME: &str = "catmail.1.log";
-/// Held by the process writing the file, for as long as it does.
+/// Lock file held exclusively by the process currently writing `catmail.log`.
 const LOCK_NAME: &str = "lock";
-/// A file this long makes way for a new one: the two take at most about twice this.
+/// Rotation threshold per log file; active plus rotated files use at most ~2x this size.
 const MAX_FILE_LEN: u64 = 8 * 1024 * 1024;
 
-/// Set once [`write_file`] opens it.
+/// Initialized once [`write_file`] opens the log file.
 static FILE: OnceLock<LogFile> = OnceLock::new();
 
-/// Logs to stderr, and to the file once [`write_file`] opens it. `frontend_filter` is
-/// what the file gets of the frontend, as `EnvFilter` directives. Panics go to the file
-/// too. Call once, first thing in `main`.
+/// Initializes global `tracing` subscribers for `stderr` and optional file logging (opened
+/// later by [`write_file`]), plus panic logging.
+///
+/// `frontend_filter` appends `EnvFilter` directives for the calling frontend. Call once
+/// at the start of `main`.
 pub fn init(frontend_filter: &str) {
     let stderr = tracing_subscriber::fmt::layer()
         .with_writer(io::stderr)
         .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")));
     let file = tracing_subscriber::fmt::layer()
         .with_ansi(false)
-        // Events before the file opens (or if it can't) go nowhere.
+        // Drop events emitted before the log file opens (or if opening fails).
         .with_writer(|| OptionalWriter::from(FILE.get()))
         .with_filter(
             EnvFilter::try_from_env("CATMAIL_LOG")
@@ -59,9 +58,8 @@ pub fn init(frontend_filter: &str) {
     log_panics();
 }
 
-/// Begins writing the file in `config`'s data directory for `frontend`, after a header
-/// that names the build and the computer: what a report from a user needs read with it.
-/// Does nothing while another process writes it.
+/// Opens `catmail.log` in `config`'s data directory for `frontend` and logs build and
+/// host diagnostics; does nothing if another process holds the log lock.
 pub fn write_file(config: &Config, frontend: &str) {
     let Some(file) = open_in(config, MAX_FILE_LEN) else {
         return;
@@ -85,17 +83,16 @@ pub fn write_file(config: &Config, frontend: &str) {
         session = system::session(),
         locale = system::locale(),
         cpus = std::thread::available_parallelism().map_or(0, |n| n.get()),
-        // The file's times are UTC; a user tells theirs in local time.
+        // Log timestamps are UTC; include local offset for correlating user reports.
         utc_offset = %jiff::ZonedDateTime::now().offset(),
         data_dir = %config.data_dir().display(),
         "running on"
     );
 }
 
-/// The file in `config`'s data directory, which is made and checked as the engine does:
-/// the CLI starts the file before opening the engine, and someone else's directory could
-/// have a link planted in it. `None` if another process writes the file, or the data
-/// directory can't be had (opening the engine then says why).
+/// Opens the log file in `config`'s data directory after validating ownership (the CLI
+/// starts logging before opening the engine, so it must reject untrusted symlinks).
+/// Returns `None` if another process holds the lock or directory setup fails.
 fn open_in(config: &Config, max_len: u64) -> Option<LogFile> {
     crate::engine::config::create_data_dir(config.data_dir()).ok()?;
     let dir = config.log_dir();
@@ -104,8 +101,8 @@ fn open_in(config: &Config, max_len: u64) -> Option<LogFile> {
         .ok()?
 }
 
-/// The home directory with a separator after it, as it starts the paths the file is to
-/// show as `~`. `None` if it is the root, which every path starts with.
+/// Returns the home directory prefix with a trailing separator to redact as `~`, or `None`
+/// if home is the filesystem root.
 fn home() -> Option<String> {
     let dirs = directories::BaseDirs::new()?;
     let home = dirs.home_dir();
@@ -113,8 +110,8 @@ fn home() -> Option<String> {
     Some(format!("{}{MAIN_SEPARATOR}", home.display()))
 }
 
-/// Writes a panic to the file before the default hook prints it: not through `tracing`,
-/// whose own panic would come back here.
+/// Installs a panic hook that writes panics directly to `FILE` (bypassing `tracing` to
+/// avoid re-entrant panics) before calling the previous hook.
 fn log_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -128,10 +125,10 @@ fn log_panics() {
     }));
 }
 
-/// [`FILE_NAME`], which once longer than its limit becomes [`OLD_FILE_NAME`] (replacing
-/// the one before) and starts over. Written straight away, unbuffered: an event is one
-/// write, and the last ones before a crash are those wanted most. The home directory is
-/// shown as `~` wherever it comes up: logs get shared, and its path names the user.
+/// Unbuffered rotating log writer for [`FILE_NAME`] -> [`OLD_FILE_NAME`].
+///
+/// Writes each event unbuffered so crash diagnostics survive, and replaces the user's home
+/// directory prefix with `~` before writing so shared logs omit the OS username.
 struct LogFile {
     path: PathBuf,
     old: PathBuf,
@@ -142,14 +139,14 @@ struct LogFile {
 }
 
 struct Current {
-    /// `None` if it couldn't be opened again after making way for a new one.
+    /// `None` if reopening failed after rotating the previous file.
     file: Option<File>,
     len: u64,
 }
 
 impl LogFile {
-    /// Continues the file in `dir`, creating both if need be (`dir`'s parent must exist).
-    /// `None` if another process holds it.
+    /// Opens or creates the log file in `dir` (whose parent must exist), returning `None` if
+    /// another process holds the lock.
     fn open(dir: &Path, max_len: u64, home: Option<String>) -> io::Result<Option<Self>> {
         catmail_store::create_private_dir(dir)?;
         let lock = private_file_options()
@@ -177,17 +174,17 @@ impl LogFile {
         }))
     }
 
-    /// Writes all of `buf`, after making way for a new file if it would make this one too
-    /// long.
+    /// Writes `buf` to the log file, rotating to [`OLD_FILE_NAME`] first if appending
+    /// would exceed `self.max_len`.
     fn write(&self, buf: &[u8]) -> io::Result<usize> {
         let shown = self.show_home(buf);
         let bytes = shown.as_deref().unwrap_or(buf);
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if current.len > 0 && current.len + bytes.len() as u64 > self.max_len {
-            // Closed first: Windows doesn't rename a file that is open.
+            // Close the handle before renaming because Windows rejects renaming open files.
             current.file = None;
             current.len = 0;
-            // Started over in place if it couldn't be renamed (someone has it open).
+            // Truncate in place if another process holds the file open and blocks rename.
             let _ = fs::rename(&self.path, &self.old);
             let file = private_file_options()
                 .write(true)
@@ -202,7 +199,7 @@ impl LogFile {
         Ok(buf.len())
     }
 
-    /// `buf` with the home directory as `~`, if it is in it.
+    /// Replaces the home directory prefix in `buf` with `~`, if present.
     fn show_home(&self, buf: &[u8]) -> Option<Vec<u8>> {
         let home = self.home.as_deref()?;
         let text = std::str::from_utf8(buf).ok()?;
@@ -276,13 +273,13 @@ mod tests {
     #[test]
     fn nothing_is_written_in_a_data_directory_of_another_user() {
         use std::os::unix::fs::MetadataExt as _;
-        // Root's, and writable by anyone: without the check the file would go in it.
+        // Verify ownership checks reject symlinks into shared world-writable directories.
         let shared = Path::new("/tmp");
         let root_owned = fs::metadata(shared).is_ok_and(|m| m.uid() == 0);
         if rustix::process::geteuid().is_root() || !root_owned {
             return;
         }
-        // As if someone planted a link to a directory of theirs in a shared location.
+        // Simulate a symlink inside a shared directory pointing to another user's dir.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("catmail");
         std::os::unix::fs::symlink(shared, &data).unwrap();

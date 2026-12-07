@@ -1,4 +1,4 @@
-//! Settings › Reading: loading remote images, and their cache.
+//! Settings › Reading section: read-on-open preference and remote image cache.
 
 use catmail_frontend::settings::image_cache_help;
 use nsh_base::theme;
@@ -16,9 +16,7 @@ use super::{help, prefs, section_title, toggle};
 use crate::shell::Window;
 
 pub fn reading(w: Window) -> impl IntoElement {
-    // Measured each time the section shows: the cache grows as messages show their
-    // remote images.
-    // The section's: it stops when the section goes, with what shows the size.
+    // Measure the cache whenever this section mounts; the task cancels when it unmounts.
     let size = signal(None::<u64>);
     let clearing = signal(false);
     spawn(async move {
@@ -32,7 +30,7 @@ pub fn reading(w: Window) -> impl IntoElement {
             return;
         }
         clearing.set(true);
-        // Cleared even if the section goes meanwhile; only what it shows goes with it.
+        // Run cache deletion on the window so closing this tab mid-clear does not cancel it.
         w.spawn(async move {
             let cleared = client().clear_image_cache().await;
             if let Err(e) = cleared {

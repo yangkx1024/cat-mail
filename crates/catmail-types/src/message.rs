@@ -11,8 +11,8 @@ pub struct Address {
     pub email: String,
 }
 
-/// `Name <a@example.com>`, or just the address. For showing, not for headers: the name
-/// is not quoted.
+/// Formats as `Name <a@example.com>`, or just the email address. For display only;
+/// names are not quoted for email headers.
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.name {
@@ -22,7 +22,7 @@ impl fmt::Display for Address {
     }
 }
 
-/// IMAP system flags as a bitset; stored as an INTEGER column.
+/// IMAP system flags stored as a bitmask in an `INTEGER` column.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Flags(u32);
@@ -38,8 +38,8 @@ impl Flags {
         Self(0)
     }
 
-    /// The names of the flags set (`seen`, `flagged`, `answered`, `draft`, `deleted`), for
-    /// scripts and agents.
+    /// Returns the names of set flags (`seen`, `flagged`, `answered`, `draft`, `deleted`)
+    /// for scripts and agents.
     pub fn names(self) -> Vec<&'static str> {
         [
             (Self::SEEN, "seen"),
@@ -74,7 +74,7 @@ impl Flags {
         Self(self.0 & !other.0)
     }
 
-    /// These flags with `add` set and then `remove` cleared.
+    /// Returns these flags with `add` set and `remove` cleared.
     pub const fn apply(self, add: Self, remove: Self) -> Self {
         Self((self.0 | add.0) & !remove.0)
     }
@@ -106,37 +106,36 @@ impl BitOrAssign for Flags {
     }
 }
 
-/// The server's current flags for a message in one mailbox.
+/// Current server flags and labels for a message in one mailbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlagState {
     pub uid: u32,
     pub flags: Flags,
     /// Non-system flags such as `$Junk` or `$Forwarded`.
     pub keywords: Vec<String>,
-    /// MODSEQ, with CONDSTORE.
+    /// `MODSEQ` value when `CONDSTORE` is supported.
     pub modseq: Option<u64>,
-    /// Gmail's labels (X-GM-LABELS), if asked for: only in a location, where they are
-    /// all listed. `None` leaves the stored labels alone.
+    /// Gmail labels (`X-GM-LABELS`) fetched from a location mailbox; `None` preserves
+    /// existing labels.
     pub labels: Option<Vec<GmailLabel>>,
 }
 
-/// A label on a Gmail message, as X-GM-LABELS names it.
+/// Label on a Gmail message from `X-GM-LABELS`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GmailLabel {
-    /// A system label (`\Inbox`, `\Sent`, `\Draft`, `\Important`): the mailbox with
-    /// this role, whatever its name.
+    /// System label (`\Inbox`, `\Sent`, `\Draft`, `\Important`), matched by folder role.
     System(FolderRole),
-    /// A user label: the mailbox of that name.
+    /// User-created label matched by mailbox name.
     User {
-        /// As the server spells it (modified UTF-7), as in LIST.
+        /// Raw mailbox name from `LIST` (modified UTF-7).
         remote_name: String,
-        /// Decoded for display.
+        /// Decoded display name.
         name: String,
     },
 }
 
 impl GmailLabel {
-    /// The roles whose mailboxes are system labels.
+    /// Folder roles represented as Gmail system labels.
     pub const SYSTEM_ROLES: [FolderRole; 4] = [
         FolderRole::Inbox,
         FolderRole::Sent,
@@ -151,8 +150,8 @@ impl GmailLabel {
         }
     }
 
-    /// The label a label's mailbox shows: a system label by its role, a user label by
-    /// its name.
+    /// Returns the `GmailLabel` for a label mailbox, mapping system roles to `System`
+    /// and others to `User`.
     pub fn for_mailbox(role: Option<FolderRole>, remote_name: String, name: String) -> Self {
         match role {
             Some(role) if Self::SYSTEM_ROLES.contains(&role) => Self::System(role),
@@ -161,7 +160,7 @@ impl GmailLabel {
     }
 }
 
-/// What a message list row needs; bodies and attachments are loaded separately.
+/// Message metadata for list rows; bodies and attachments are loaded separately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSummary {
     pub id: MessageId,
@@ -171,18 +170,18 @@ pub struct MessageSummary {
     pub from: Vec<Address>,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
-    /// Unix timestamp, seconds.
+    /// Message timestamp in Unix seconds.
     pub date: Option<i64>,
     pub snippet: Option<String>,
     pub flags: Flags,
     pub has_attachments: bool,
-    /// On Gmail, the label folders it has (unlisted ones too, Starred never: that is
-    /// `\Flagged`), in no particular order. Empty on a standard account.
+    /// Gmail label folder IDs on this message (including unlisted labels, excluding
+    /// Starred which maps to `\Flagged`). Empty on standard accounts.
     pub labels: Vec<FolderId>,
 }
 
 impl MessageSummary {
-    /// Where a page ending with this message ends: the next page is what comes after it.
+    /// Returns a pagination cursor pointing to this message.
     pub fn cursor(&self) -> MessageCursor {
         MessageCursor {
             date: self.date,
@@ -191,42 +190,42 @@ impl MessageSummary {
     }
 }
 
-/// A place in a message list or search results, which are newest first, ties (equal or
-/// missing dates) by id; messages without a date come last. Unlike a count of rows to
-/// skip, it stays put when messages above it come or go.
+/// Keyset pagination cursor for message lists and search results.
+///
+/// Results are ordered newest-first, breaking ties by ID, with undated messages last.
+/// Keyset cursors stay stable when rows above them change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageCursor {
     pub date: Option<i64>,
     pub id: MessageId,
 }
 
-/// A message for reading: the list summary plus the full headers, and the body once it
-/// has been downloaded.
+/// Full message view including headers and the downloaded body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     #[serde(flatten)]
     pub summary: MessageSummary,
-    /// Where replies should go instead of the sender, e.g. a mailing list.
+    /// Reply-To addresses, such as a mailing list.
     pub reply_to: Vec<Address>,
-    /// The Message-ID header, without angle brackets.
+    /// `Message-ID` header value without angle brackets.
     pub message_id: Option<String>,
-    /// The References header: Message-IDs of the thread so far, oldest first.
+    /// `References` header Message-IDs in thread order, oldest first.
     pub references: Vec<String>,
-    /// RFC822.SIZE: the raw message in octets.
+    /// Raw message size in bytes (`RFC822.SIZE`).
     pub size: Option<u32>,
-    /// `None` until downloaded.
+    /// Downloaded body and attachments, or `None` if not yet fetched.
     pub body: Option<MessageBody>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageBody {
-    /// Plain text; converted from the HTML part if the message has no text part.
+    /// Plain-text body, converted from HTML if the message has no text part.
     pub text: Option<String>,
-    /// Sanitized HTML, if the message has an HTML part. Scripts, forms and event
-    /// handlers are gone; image URLs (`cid:`, remote) are left for the renderer to
-    /// resolve or block.
+    /// Sanitized HTML body, if present. Scripts, forms, and event handlers are
+    /// stripped; image URLs (`cid:` and remote) remain for the renderer to resolve or
+    /// block.
     pub html: Option<String>,
-    /// Attachments and inline parts (images referenced by `cid:`), in MIME order.
+    /// Attachments and inline parts (such as `cid:` images) in MIME order.
     pub attachments: Vec<Attachment>,
 }
 
@@ -245,17 +244,17 @@ pub struct Attachment {
     pub id: AttachmentId,
     pub message_id: MessageId,
     pub filename: Option<String>,
-    /// Lower-case `type/subtype`.
+    /// Lowercase `type/subtype` MIME type.
     pub mime_type: String,
-    /// Decoded size in bytes; estimated from the encoded size until downloaded.
+    /// Decoded size in bytes, estimated from encoded size until downloaded.
     pub size: Option<u32>,
-    /// Without angle brackets; what `cid:` URLs in the HTML refer to.
+    /// `Content-ID` without angle brackets, referenced by `cid:` URLs in HTML.
     pub content_id: Option<String>,
-    /// Shown within the body as an image rather than offered as a file (decided by
-    /// `catmail_proto::mime::is_inline`).
+    /// Whether the part displays inline as an image rather than as a file attachment
+    /// (`catmail_proto::mime::is_inline`).
     pub inline: bool,
-    /// Whether the content is stored locally. Large messages are downloaded without
-    /// their attachments, which are fetched when first opened.
+    /// Whether the attachment bytes are stored locally. Large messages skip attachment
+    /// downloads until opened.
     pub downloaded: bool,
 }
 

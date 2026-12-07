@@ -20,19 +20,20 @@ macro_rules! row_id {
 row_id!(AccountId);
 row_id!(IdentityId);
 row_id!(
-    /// Local identifier of a folder (IMAP mailbox).
+    /// Local identifier for a folder (IMAP mailbox).
     FolderId
 );
 row_id!(
-    /// Local identifier of one server message. On a standard account that is one IMAP
-    /// (mailbox, UID) pair: a copy in another folder has its own id, and a message moved
-    /// here keeps its id if the server tells its new UID (UIDPLUS); otherwise the next
-    /// sync gives it a new one. On Gmail it is one `X-GM-MSGID`, which keeps its id
-    /// wherever it is found.
+    /// Local identifier for a server message.
+    ///
+    /// On a standard IMAP account, this identifies one `(mailbox, UID)` pair: a copy in
+    /// another folder gets a separate ID. Moving a message preserves its ID if the server
+    /// returns the new UID (`UIDPLUS`); otherwise, the next sync assigns a new ID. On
+    /// Gmail, this identifies one `X-GM-MSGID`, which keeps the same ID across folders.
     MessageId
 );
 row_id!(
-    /// Local identifier of an attachment (or inline part) of a downloaded message.
+    /// Local identifier for an attachment or inline part of a downloaded message.
     AttachmentId
 );
 row_id!(DraftId);
@@ -40,16 +41,16 @@ row_id!(DraftAttachmentId);
 row_id!(OutboxId);
 row_id!(PendingOpId);
 
-/// Lowercase hex SHA-256 of a blob's contents.
+/// Lowercase hexadecimal SHA-256 digest of a blob's contents.
 ///
-/// Always valid by construction, including when deserialized: the value becomes a file
-/// path inside the blob store, so an unchecked string could escape it.
+/// Construction and deserialization both validate the format because the blob store
+/// uses this value directly in file paths.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct BlobHash(String);
 
 impl BlobHash {
-    /// Accepts exactly 64 lowercase hex characters.
+    /// Parses a `BlobHash` from a string with 64 lowercase hexadecimal characters.
     pub fn parse(s: &str) -> Option<Self> {
         let valid = s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         valid.then(|| Self(s.to_owned()))

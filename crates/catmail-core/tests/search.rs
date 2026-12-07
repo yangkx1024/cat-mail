@@ -1,4 +1,4 @@
-//! Searching the servers for the text of messages whose bodies aren't downloaded, against
+//! Tests server-side text search for messages without locally downloaded bodies against
 //! the fake IMAP server.
 
 use catmail_core::{MessageId, SearchQuery, Verify};

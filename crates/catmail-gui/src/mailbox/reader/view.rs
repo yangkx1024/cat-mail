@@ -1,5 +1,4 @@
-//! How the reading pane looks: the toolbar of commands, the message's header, the web
-//! view its body is shown in, and its attachments.
+//! UI layout for the reading pane: command toolbar, message header, WebView body, and attachments.
 
 use catmail_frontend::format;
 use catmail_frontend::mailbox::commands::MessageCommand;
@@ -28,8 +27,7 @@ use super::{
 };
 use crate::shell::Window;
 
-/// The pane: its toolbar over the message. It stays while no message is selected
-/// (`mailbox::panes` keeps it out of sight), and so does its web view.
+/// Builds the persistent reading pane view (kept mounted off-screen by `mailbox::panes` when closed so the WebView stays alive).
 pub fn reader(w: Window) -> View {
     let failed_ = computed(move || {
         w.local::<Reading>().with(|r| match &r.state {
@@ -49,7 +47,7 @@ pub fn reader(w: Window) -> View {
             view()
                 .flex_1()
                 .min_h(px(0.0))
-                // Told apart from the message's row by the tests.
+                // Test ID distinguishes the reader surface from the matching row in the message list.
                 .test_id("reader")
                 .style_when(move || failed_.with(Option::is_some), |s| s.hidden())
                 .child(message(w)),
@@ -77,7 +75,7 @@ fn failed(w: Window, error: String) -> impl IntoElement {
                 .justify_center()
                 .bg(move || theme().secondary)
                 .on_press(move || {
-                    // Opened again from the top.
+                    // Clear `id` before bumping `Retry` so `follow_selection` restarts the load cleanly.
                     w.local::<Reading>().update(|r| r.id = None);
                     w.local::<Retry>().update(|r| r.0 += 1);
                 })
@@ -89,10 +87,9 @@ fn failed(w: Window, error: String) -> impl IntoElement {
         )
 }
 
-/// The commands on the message open, in groups: where it is, its marks, its content,
-/// answering it.
+/// Builds the reading pane toolbar with place, mark, content, reply/forward, and rule action groups.
 fn toolbar(w: Window) -> impl IntoElement {
-    // Looked up once for all the buttons.
+    // Share one selected-message memo and command applicability memo across all toolbar buttons.
     let message = computed(move || listing::selected_message(w));
     let selected = move || message.get().into_iter().collect::<Vec<_>>();
     let applies = computed(move || commands::applies(w, &selected()));
@@ -196,8 +193,7 @@ fn toolbar(w: Window) -> impl IntoElement {
         ))
 }
 
-/// Over the body of a message whose sender is blocked: that it is, and the way back.
-/// Unblocking leaves the message where it is.
+/// Banner shown above the body when the sender is blocked, offering an Unblock button (leaving the message in place).
 fn blocked_sender(w: Window, entries: Memo<Vec<String>>) -> impl IntoElement {
     view()
         .flex_row()
@@ -222,7 +218,7 @@ fn blocked_sender(w: Window, entries: Memo<Vec<String>>) -> impl IntoElement {
         ))
 }
 
-/// The message: its title, sender, the body and the attachments, scrolling as one.
+/// Renders the scrollable message content: subject, labels, sender header, body WebView, and attachments.
 fn message(w: Window) -> impl IntoElement {
     let reading = w.local::<Reading>();
     let header = computed(move || reading.with(|r| r.header.clone()));
@@ -390,10 +386,9 @@ fn message(w: Window) -> impl IntoElement {
     page_state(w).borrow_mut().scroll = Some(scroll_ref);
     let sideways = web::Sideways::new();
     let opacity = |hidden: bool| if hidden { 0.0_f32 } else { 1.0 };
-    // While the message loads, as the list has it.
+    // Hide the header if no list summary was available while loading.
     let header_shown = move || opacity(reading.with(|r| r.header_hidden));
-    // Not the web view's: one not drawn may not paint, and would show what it last had
-    // once it is; [`body`] covers it instead.
+    // Keep the WebView opaque (using [`body`]'s overlay to hide it) because zero-opacity WebViews may skip painting.
     let shown = move || opacity(reading.with(|r| r.hidden));
     let pane = scroll().flex_1().element_ref(&scroll_ref).child(
         view()
@@ -413,20 +408,20 @@ fn message(w: Window) -> impl IntoElement {
             .child(body(w, sideways))
             .child(view().opacity(shown).child(attachments(w))),
     );
-    // The page's sideways bar at the bottom of the pane, where its own would be.
+    // Wrap the scroll area so horizontal overflow gets a pane-bottom scrollbar.
     sideways.around(pane)
 }
 
 fn body(w: Window, sideways: web::Sideways) -> impl IntoElement {
     let reading = w.local::<Reading>();
-    // One web view for every message, made with the pane: a new page loads into it.
+    // Reuse the single persistent WebView across messages rather than recreating it.
     let hidden = move || reading.with(|r| r.hidden);
     let loading = move || reading.with(|r| r.state == State::Loading);
-    // The page pads itself.
+    // Extend horizontally into the pane's padding because the HTML page applies its own margins.
     view()
         .mx(px(-16.0))
         .child(web_view(w, sideways))
-        // Over the web view while the page is hidden: WebKit keeps painting under it.
+        // Cover the WebView with an opaque overlay while hidden so WebKit continues painting underneath.
         .child(when(hidden, move || {
             view()
                 .absolute()
@@ -442,20 +437,19 @@ fn body(w: Window, sideways: web::Sideways) -> impl IntoElement {
         }))
 }
 
-/// Where the body will be, while the message loads (from the server, likely).
+/// Renders the loading indicator shown inside the body overlay.
 fn loading_message() -> impl IntoElement {
     busy_note(i18n::key("reader.loading"))
 }
 
-/// The page's background, which shows in the web view until the page paints.
+/// Returns the theme-matched page background color used before WebKit paints.
 fn page_background(w: Window) -> AdaptiveColor {
     web::background(w.local::<Reading>().with(|r| r.page_dark))
 }
 
 fn web_view(w: Window, sideways: web::Sideways) -> impl IntoElement {
     let reading = w.local::<Reading>();
-    // Its own memo: the page (a long message's is large) is copied for the web view only
-    // when it changes, not on each change of what else the pane shows.
+    // Memoize `page` separately so unrelated `Reading` updates do not clone large HTML strings.
     let page = computed(move || reading.with(|r| r.page.clone()));
     web::web_view(
         w,
@@ -468,7 +462,7 @@ fn web_view(w: Window, sideways: web::Sideways) -> impl IntoElement {
     .h(move || px(w.local::<BodyHeight>().with(|h| h.0).max(web::MIN_HEIGHT)))
 }
 
-/// Under the text, where reading it ends.
+/// Renders the attachment chips below the message body.
 fn attachments(w: Window) -> impl IntoElement {
     let attachments = move || w.local::<Reading>().with(|r| r.attachments.clone());
     when(

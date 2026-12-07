@@ -11,59 +11,55 @@ use crate::imap::LoggedCommand;
 use crate::sasl;
 use crate::tls::{Stream, TlsMode, lock};
 
-/// A message the fake server accepted (or took in before dropping the connection).
+/// A message received by [`FakeSmtp`] (either delivered or buffered before a dropped connection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedMessage {
     pub from: String,
     pub recipients: Vec<String>,
-    /// As sent, with dot-stuffing undone.
+    /// Raw message bytes with SMTP dot-stuffing removed.
     pub data: Vec<u8>,
 }
 
-/// Deviations from a well-behaved submission server.
+/// Fault-injection settings that control how [`FakeSmtp`] deviates from a standard server.
 #[derive(Debug, Clone)]
 pub struct SmtpFaults {
-    /// Greet this many connections with `421` and close them, as a server that is down
-    /// for maintenance does.
+    /// Greet this many connections with `421` and close them to simulate maintenance.
     pub unavailable: usize,
-    /// Offered after EHLO; empty means no AUTH at all. `XOAUTH2` takes the password as
-    /// the one valid access token.
+    /// AUTH mechanisms advertised after `EHLO`; empty disables authentication.
+    /// `XOAUTH2` treats `password` as the valid access token.
     pub auth_mechanisms: Vec<&'static str>,
-    /// Refuse a wrong XOAUTH2 token as Gmail does: first `334` with the reason as JSON,
-    /// which wants an empty answer, then 535. Without it, 535 at once.
+    /// Reject invalid `XOAUTH2` tokens using Gmail's two-step flow: send a `334` JSON error
+    /// challenge (expecting an empty line), then `535`. When `false`, reply with `535` immediately.
     pub xoauth2_challenge: bool,
-    /// Ask for the SASL initial response on its own line, with an empty `334`, even
-    /// when the AUTH command carries it.
+    /// Request the SASL initial response on a separate line with an empty `334` prompt
+    /// even when `AUTH` includes it inline.
     pub initial_response_apart: bool,
-    /// Reject every login (535).
+    /// Reject every authentication attempt with `535`.
     pub reject_login: bool,
-    /// Advertise `SIZE <n>` and refuse bigger messages.
+    /// Advertise `SIZE <n>` and reject `MAIL FROM` commands that declare a larger message.
     pub size_limit: Option<u64>,
-    /// Leave 8BITMIME out of the EHLO reply.
+    /// Omit `8BITMIME` from the `EHLO` response.
     pub no_8bitmime: bool,
-    /// RCPT TO for these addresses gets this reply code, e.g. 550 or 450.
+    /// Reply to `RCPT TO` for matching addresses with the specified SMTP error code
+    /// (for example, `550` or `450`).
     pub reject_recipients: Vec<(String, u16)>,
-    /// Answer MAIL FROM with 451 this many times.
+    /// Reply to `MAIL FROM` with `451` this many times.
     pub busy: usize,
-    /// Close the connection when MAIL FROM arrives, this many times.
+    /// Close the connection when `MAIL FROM` arrives this many times.
     pub drop_on_mail: usize,
-    /// Replies to the end of successive messages instead of 250, e.g. 451 or 554; such
-    /// a message is delivered only if the code is 2xx.
+    /// Override the reply code after `DATA` for successive messages (for example, `451` or `554`).
+    /// Only `2xx` codes record the message as delivered.
     pub end_of_data_replies: Vec<u16>,
-    /// Answer EHLO with 421 and close the connection this many times, as a busy or
-    /// rate-limiting server does.
+    /// Reply to `EHLO` with `421` and close the connection this many times to simulate rate limiting.
     pub ehlo_busy: usize,
-    /// Deliver this many messages, but close the connection instead of confirming
-    /// them: the confirmation is lost.
+    /// Record this many messages as delivered, then close the connection without sending
+    /// a `250` confirmation.
     pub drop_after_data: usize,
-    /// Right after `220 Ready to start TLS`, also send in plaintext a forged EHLO reply
-    /// advertising `SIZE 1`, which the real one only does with `size_limit`.
+    /// After `220 Ready to start TLS`, append a forged plaintext `EHLO` reply advertising `SIZE 1`.
     pub inject_after_starttls: bool,
-    /// Hold the reply to the end of each message until it gets a permit, e.g. to act
-    /// while the client waits for the verdict.
+    /// Hold the reply at the end of `DATA` until a semaphore permit is available.
     pub end_of_data_gate: Option<Arc<Semaphore>>,
-    /// Hold the greeting of each connection until it gets a permit, as a server that
-    /// doesn't answer does.
+    /// Hold the initial `220` greeting on each connection until a semaphore permit is available.
     pub greeting_gate: Option<Arc<Semaphore>>,
 }
 
@@ -94,7 +90,7 @@ impl Default for SmtpFaults {
 pub struct SmtpState {
     pub username: String,
     pub password: String,
-    /// Delivered messages, in order.
+    /// Messages recorded as delivered, in order.
     pub received: Vec<ReceivedMessage>,
     pub faults: SmtpFaults,
     pub log: Vec<LoggedCommand>,
@@ -113,8 +109,7 @@ impl SmtpState {
         }
     }
 
-    /// `username`, offered XOAUTH2 alone and taking `token` as the one valid access
-    /// token: a provider's server.
+    /// Creates server state for `username` using `XOAUTH2` alone, with `token` as the valid access token.
     pub fn xoauth2(username: &str, token: &str) -> Self {
         let mut state = Self::new(username, token);
         state.faults.auth_mechanisms = vec!["XOAUTH2"];
@@ -122,7 +117,7 @@ impl SmtpState {
     }
 }
 
-/// A running fake SMTP server. Dropping it stops accepting connections.
+/// A running fake SMTP server. Dropping it stops the accept loop.
 pub struct FakeSmtp {
     addr: SocketAddr,
     state: Arc<Mutex<SmtpState>>,
@@ -136,17 +131,17 @@ impl Drop for FakeSmtp {
 }
 
 impl FakeSmtp {
-    /// Plaintext server on 127.0.0.1.
+    /// Starts a plaintext SMTP server on `127.0.0.1`.
     pub async fn start(state: SmtpState) -> Self {
         Self::spawn(state, TlsMode::None, None).await
     }
 
-    /// TLS from the first byte.
+    /// Starts an implicit-TLS SMTP server.
     pub async fn start_tls(state: SmtpState, cert: &TestCert) -> Self {
         Self::spawn(state, TlsMode::Implicit, Some(cert.clone())).await
     }
 
-    /// Plaintext with STARTTLS; AUTH is only offered once TLS is up.
+    /// Starts a plaintext SMTP server with `STARTTLS`; `AUTH` is offered only after TLS starts.
     pub async fn start_starttls(state: SmtpState, cert: &TestCert) -> Self {
         Self::spawn(state, TlsMode::StartTls, Some(cert.clone())).await
     }
@@ -259,7 +254,7 @@ async fn serve(
                 }
                 io.get_mut().write_all(reply.as_bytes()).await?;
                 let cert = cert.as_ref().expect("STARTTLS needs a certificate");
-                // Dropping the reader discards anything pipelined in plaintext.
+                // Dropping BufReader discards any pipelined plaintext commands before the TLS handshake.
                 let stream = cert.acceptor().accept(io.into_inner()).await?;
                 io = BufReader::new(Box::new(stream));
                 tls = true;
@@ -292,7 +287,7 @@ async fn serve(
                                 .await?;
                             let answer = read_line(&mut io).await?.unwrap_or_default();
                             if !answer.is_empty() {
-                                // Taken as another AUTH answer, not a command.
+                                // Treat a non-empty response as a malformed AUTH continuation rather than a command.
                                 io.get_mut()
                                     .write_all(b"501 5.5.2 Cannot Decode response\r\n")
                                     .await?;
@@ -406,14 +401,14 @@ async fn serve(
     }
 }
 
-/// Uses up one of a fault's remaining occurrences, if there is one left.
+/// Consumes one remaining occurrence of a countdown fault, returning `true` if it fired.
 fn take(remaining: &mut usize) -> bool {
     let fires = *remaining > 0;
     *remaining = remaining.saturating_sub(1);
     fires
 }
 
-/// One line without its CRLF; `None` at EOF.
+/// Reads one CRLF-terminated line without its trailing CR/LF, returning `None` at EOF.
 async fn read_line(io: &mut BufReader<Box<dyn Stream>>) -> std::io::Result<Option<String>> {
     let mut line = Vec::new();
     if io.read_until(b'\n', &mut line).await? == 0 {
@@ -425,7 +420,7 @@ async fn read_line(io: &mut BufReader<Box<dyn Stream>>) -> std::io::Result<Optio
     Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 
-/// The message up to the `.` line, unstuffed, CRLF kept; `None` at EOF.
+/// Reads the `DATA` body up to `.CRLF`, removing dot-stuffing and keeping CRLFs; returns `None` at EOF.
 async fn read_data(io: &mut BufReader<Box<dyn Stream>>) -> std::io::Result<Option<Vec<u8>>> {
     let mut data = Vec::new();
     loop {
@@ -449,14 +444,14 @@ fn multiline(code: u16, lines: &[String]) -> String {
     out
 }
 
-/// `FROM:<a@b> SIZE=10` → `a@b`.
+/// Extracts the address from an SMTP path argument such as `FROM:<a@b> SIZE=10`.
 fn path(arg: &str) -> String {
     let start = arg.find('<').map_or(0, |i| i + 1);
     let end = arg[start..].find('>').map_or(arg.len(), |i| start + i);
     arg[start..end].to_owned()
 }
 
-/// The value of `NAME=value` among MAIL FROM's parameters.
+/// Extracts the value of `name=value` from `MAIL FROM` parameters.
 fn param<'a>(arg: &'a str, name: &str) -> Option<&'a str> {
     arg.split_whitespace().skip(1).find_map(|p| {
         let (key, value) = p.split_once('=')?;

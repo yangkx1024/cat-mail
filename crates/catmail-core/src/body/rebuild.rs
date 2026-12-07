@@ -1,15 +1,13 @@
-//! Making stored bodies again once what parsing and sanitizing make of a message has
-//! changed ([`mime::CONTENT_VERSION`]), so that, for one, stricter sanitizing reaches
-//! bodies stored long before they are opened.
+//! Rebuilding stored bodies when parsing or sanitization rules advance
+//! ([`mime::CONTENT_VERSION`]), ensuring stricter sanitization reaches older cached
+//! messages.
 //!
-//! A body kept with its raw message is parsed again from it: text, HTML, attachments,
-//! snippet and index entry. One fetched in parts has no raw message; its HTML is
-//! sanitized again (sanitizing is idempotent, so stricter rules apply), and its text
-//! stays. What a looser rule would now keep is lost for it: fetching the body again
-//! would cost the download budget and need the server, for the largest messages.
-//!
-//! Opening a message rebuilds its body first ([`on_open`]); the engine also rebuilds
-//! every stale body in the background ([`run`]), for search.
+//! - Messages with a stored raw `.eml` blob are re-parsed in full (text, HTML,
+//!   attachments, snippet, and search index).
+//! - Large messages fetched in parts have no raw blob; their stored HTML is re-sanitized
+//!   idempotently while keeping existing text (re-fetching would consume download budget).
+//! - Opening a stale message rebuilds it first ([`on_open`]); background work ([`run`])
+//!   rebuilds all remaining stale bodies for search.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Weak};
@@ -25,24 +23,25 @@ use crate::engine::Engine;
 use crate::engine::storage::Storage;
 use crate::task::{Closing, blocking};
 
-/// Bodies rebuilt in one transaction.
+/// Number of bodies rebuilt per write transaction.
 const BATCH: usize = 20;
 
-/// A body made again, to be stored in place of the stale one.
+/// Rebuilt body payload ready to overwrite a stale entry.
 struct Rebuilt {
     stale: StaleBody,
     made: Made,
 }
 
 enum Made {
-    /// From the raw message.
+    /// Parsed in full from the raw message blob.
     Whole(NewBody),
-    /// The stored HTML sanitized again, and the Content-IDs its images refer to.
+    /// Re-sanitized HTML paired with referenced inline `Content-ID`s.
     Html(Option<String>, HashSet<String>),
 }
 
 impl Rebuilt {
-    /// Returns false if the message is gone or was rebuilt meanwhile.
+    /// Stores the rebuilt body; returns `false` if the message vanished or was already
+    /// rebuilt.
     fn store(&self, messages: &Messages<'_>) -> catmail_store::Result<bool> {
         let (id, from) = (self.stale.id, self.stale.version);
         match &self.made {
@@ -56,7 +55,7 @@ impl Rebuilt {
     }
 }
 
-/// Blocking. `None` if the message's body is gone or current.
+/// Rebuilds message `id` if it exists and is still below [`CONTENT_VERSION`] (blocking).
 fn make(storage: &Storage, id: MessageId) -> Result<Option<Rebuilt>> {
     let Some(stale) = storage.read(|db| db.messages().stale_body(id, CONTENT_VERSION))? else {
         return Ok(None);
@@ -72,7 +71,7 @@ fn make(storage: &Storage, id: MessageId) -> Result<Option<Rebuilt>> {
         None => None,
     };
     let made = match raw {
-        // Not put in the blob store again: the row keeps referring to it.
+        // Keep the existing raw blob reference unchanged.
         Some(raw) => Made::Whole(new_body(storage, mime::parse_message(&raw), None)?),
         None => match stale.html.as_deref().map(mime::sanitized_html) {
             Some((html, images)) => Made::Html(Some(html), images),
@@ -82,15 +81,13 @@ fn make(storage: &Storage, id: MessageId) -> Result<Option<Rebuilt>> {
     Ok(Some(Rebuilt { stale, made }))
 }
 
-/// Rebuilds the body of a message being opened, which an older content version made.
-/// A failure leaves the stored body, sanitized as it was before.
+/// Rebuilds a single stale message when opened; errors leave the existing body intact.
 pub(crate) async fn on_open(engine: &Arc<Engine>, id: MessageId) {
     rebuild(engine, vec![id]).await;
 }
 
-/// Rebuilds every stale body, `delay` after the engine opened, batch by batch, holding
-/// the engine only during a batch. Once is enough: whatever is stored meanwhile is made
-/// by the current version.
+/// Rebuilds all stale bodies once after `delay`, batch by batch, holding only a weak
+/// engine reference between batches.
 pub(crate) async fn run(engine: Weak<Engine>, delay: Duration, mut closing: Closing) {
     tokio::select! {
         () = tokio::time::sleep(delay) => {}
@@ -130,9 +127,8 @@ pub(crate) async fn run(engine: Weak<Engine>, delay: Duration, mut closing: Clos
     tracing::info!(rebuilt, failed, "rebuilt bodies");
 }
 
-/// Makes the bodies of `ids` again, skipping (and logging) those that fail, stores them
-/// in one transaction, then announces the folders whose lists show them changed
-/// (snippets and attachment markers). Returns how many were stored and how many failed.
+/// Rebuilds `ids` (skipping individual failures), commits them together, and emits folder
+/// change events; returns `(stored, failed)` counts.
 async fn rebuild(engine: &Arc<Engine>, ids: Vec<MessageId>) -> (usize, usize) {
     let count = ids.len();
     let done = blocking({
@@ -156,7 +152,8 @@ async fn rebuild(engine: &Arc<Engine>, ids: Vec<MessageId>) -> (usize, usize) {
                 let mut stored = 0;
                 for rebuilt in &made {
                     if rebuilt.store(&messages)? {
-                        // Its location, and on Gmail the labels (and Starred) showing it.
+                        // Notify the message's folder plus any Gmail labels (and Starred)
+                        // displaying it.
                         let account = rebuilt.stale.account;
                         changed.insert((account, rebuilt.stale.folder));
                         let labels = messages.touched_labels();

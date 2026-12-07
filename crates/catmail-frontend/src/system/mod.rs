@@ -1,11 +1,15 @@
-//! The app on the system, around its windows: one app per data directory ([`instance`]),
-//! whether it opens a window and what it does once the last one is gone ([`resident`]),
-//! the tray icon ([`tray`]), the app's icon as a file on Windows (`app_icon`),
-//! opening at login ([`autostart`]), giving the memory the windows used back ([`memory`]),
-//! and updating the Flatpak ([`update`]).
+//! OS integration models around application windows:
+//!
+//! - [`instance`]: single-instance locking and request handoff per data directory
+//! - [`resident`]: background residency and quit coordination
+//! - [`tray`]: tray icon rendering and menu commands
+//! - `app_icon`: Windows `.ico` file generation
+//! - [`autostart`]: launch-at-login integration
+//! - [`memory`]: returning freed heap memory to the OS when windows close
+//! - [`update`]: in-app update monitoring and restarts
 
-/// The app's icon, in its light version (`assets/app-icon/`, 512 × 512): the one every
-/// system shows for the app (its packages draw theirs from it).
+/// Light variant of the application icon (`assets/app-icon/`, 512 × 512), used by all
+/// platforms and package icon generators.
 pub const APP_ICON: &str = include_str!("../../assets/app-icon/catmail-light.svg");
 
 #[cfg(windows)]

@@ -1,29 +1,31 @@
-//! What the tray and the notifications ask of the main window's mailbox, which there may
-//! be none of (running with no window): kept for the next to open, with where the last
-//! one was.
+//! Pending actions requested by the tray or notifications for the main window's mailbox.
+//!
+//! If no main window is open, requests wait in a queue and replay when the next window
+//! opens, along with the place the last window left off.
 
 use futures_channel::mpsc;
 
 use super::{Destination, Place};
 
-/// What the tray or a notification asks of the main window's mailbox.
+/// Action requested of the main window's mailbox by the tray or a notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// Go there, once the folders are read.
+    /// Navigate to this destination once folders finish loading.
     GoTo(Destination),
-    /// A new message, from the account shown.
+    /// Open a new compose window for the currently selected account.
     Compose,
 }
 
-/// The asks on their way to the main window's mailbox, or waiting for one. The app keeps
-/// one for the process: windows come and go.
+/// Process-wide queue of [`Ask`] requests for the main window's mailbox.
+///
+/// Buffers requests while no main window is open so the next window can handle them.
 #[derive(Debug)]
 pub struct Asks {
-    /// The main window's mailbox, while it follows them.
+    /// Sender to the currently open main window's mailbox.
     mailbox: Option<mpsc::UnboundedSender<Ask>>,
-    /// Asked while there was none: the next takes them.
+    /// Requests queued while no main window was open.
     waiting: Vec<Ask>,
-    /// Where the last one was, for the next to open there.
+    /// Last place shown in the previous main window, restored on the next open.
     left_at: Option<Place>,
 }
 
@@ -42,8 +44,7 @@ impl Asks {
         }
     }
 
-    /// Hands `ask` to the mailbox, or keeps it for the next if there is none (or it has
-    /// stopped following).
+    /// Delivers `ask` to the open mailbox, or queues it if no mailbox is listening.
     pub fn ask(&mut self, ask: Ask) {
         let sent = self
             .mailbox
@@ -55,9 +56,10 @@ impl Asks {
         }
     }
 
-    /// For the main window's mailbox, as it opens: what was asked of it while there was
-    /// none, starting with where the last one was (unless a notification asked for
-    /// elsewhere), and what is asked from now on.
+    /// Registers a newly opened main window's mailbox.
+    ///
+    /// Returns queued requests (prepending `left_at` unless a queued `GoTo` already targets
+    /// a destination) and a receiver for subsequent requests.
     pub fn follow(&mut self) -> (Vec<Ask>, mpsc::UnboundedReceiver<Ask>) {
         let (mailbox, asks) = mpsc::unbounded();
         self.mailbox = Some(mailbox);
@@ -70,12 +72,12 @@ impl Asks {
         (waiting, asks)
     }
 
-    /// The main window's mailbox shows `place`: the next opens there.
+    /// Records the `place` shown in the main window so the next window opens there.
     pub fn left_at(&mut self, place: Option<Place>) {
         self.left_at = place;
     }
 
-    /// The main window's mailbox is gone: what is asked from now on waits for the next.
+    /// Detaches the closed main window so future requests wait for the next one.
     pub fn closed(&mut self) {
         self.mailbox = None;
     }
@@ -95,7 +97,7 @@ mod tests {
     #[test]
     fn asks_wait_for_a_mailbox_which_starts_where_the_last_was() {
         let mut asks = Asks::new();
-        // None asked, none left: nothing to do.
+        // Empty queue and no saved place: nothing to replay.
         assert_eq!(asks.follow().0, []);
         asks.closed();
 
@@ -111,12 +113,12 @@ mod tests {
                 Ask::Compose,
             ]
         );
-        // Taken: the mailbox following gets the next as they come.
+        // Active mailbox receives new asks immediately on the stream.
         asks.ask(Ask::GoTo(INBOX));
         assert_eq!(later.try_recv(), Ok(Ask::GoTo(INBOX)));
         assert!(later.try_recv().is_err(), "nothing more");
 
-        // Where it was is forgotten with nothing shown.
+        // Clearing `left_at` drops the remembered place for the next window.
         asks.left_at(None);
         asks.closed();
         asks.ask(Ask::Compose);
@@ -136,13 +138,13 @@ mod tests {
     fn asks_wait_once_the_mailbox_has_stopped_following() {
         let mut asks = Asks::new();
         let (_, later) = asks.follow();
-        // Its view gone before the window said so.
+        // Receiver dropped before `closed()` was called.
         drop(later);
         asks.ask(Ask::Compose);
         let (asked, _later) = asks.follow();
         assert_eq!(asked, [Ask::Compose]);
 
-        // Closed: the next mailbox takes what is asked meanwhile, not this one.
+        // After `closed()`, new asks wait for the next mailbox rather than the old one.
         asks.closed();
         asks.ask(Ask::GoTo(INBOX));
         assert_eq!(asks.follow().0, [Ask::GoTo(INBOX)]);

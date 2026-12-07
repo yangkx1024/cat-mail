@@ -1,4 +1,4 @@
-//! Setup shared by the unit tests.
+//! Shared test fixtures for CLI unit tests.
 
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use catmail_core::test_support::{TestSecrets, add_synced_account, client_builder
 use catmail_core::{AccountId, Identity, MailClient, NewIdentity, ServerConfig, Verify};
 use catmail_testkit::FakeImap;
 
-/// A client on `dir`, without accounts.
+/// Opens a client in `dir` with no accounts.
 pub(crate) fn client(dir: &std::path::Path) -> (MailClient, Arc<TestSecrets>) {
     let secrets = Arc::new(TestSecrets::default());
     (
@@ -15,12 +15,12 @@ pub(crate) fn client(dir: &std::path::Path) -> (MailClient, Arc<TestSecrets>) {
     )
 }
 
-/// A client on `dir` with alice@example.com on the fake server, synced once.
+/// Opens a client in `dir` with `alice@example.com` synced once against `fake`.
 pub(crate) async fn synced(fake: &FakeImap, dir: &std::path::Path) -> (MailClient, AccountId) {
     synced_with_smtp(fake, fake.port(), dir).await
 }
 
-/// Like [`synced`], sending through the SMTP server on `smtp_port`.
+/// Like [`synced`], using `smtp_port` for outbound SMTP.
 pub(crate) async fn synced_with_smtp(
     fake: &FakeImap,
     smtp_port: u16,
@@ -31,8 +31,7 @@ pub(crate) async fn synced_with_smtp(
     (client, account)
 }
 
-/// Adds `user`@example.com with password "pw", on the IMAP server on `imap_port` and
-/// sending through `smtp_port`, and syncs it once.
+/// Adds `{user}@example.com` (password `"pw"`) on `imap_port`/`smtp_port` and syncs it.
 pub(crate) async fn add_synced(
     client: &MailClient,
     imap_port: u16,
@@ -42,7 +41,7 @@ pub(crate) async fn add_synced(
     add_synced_account(client, local_account(user, imap_port, smtp_port), "pw").await
 }
 
-/// Adds news@example.org, logging in to `smtp` as `resend`, without checking the login.
+/// Adds `news@example.org` (SMTP login `resend`) without verifying credentials.
 pub(crate) async fn add_news_identity(
     client: &MailClient,
     account: AccountId,

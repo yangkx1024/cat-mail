@@ -1,5 +1,5 @@
-//! Settings › Accounts without its widgets: what removing an account or a sending address
-//! asks, and what the forms for an address start with.
+//! View helpers for Settings › Accounts: removal prompts, auth subtitles, and identity
+//! form defaults.
 
 use catmail_core::{Account, AccountAuth, Identity, IdentityId};
 
@@ -19,8 +19,8 @@ pub fn remove_account(entry: &AccountEntry) -> Confirm {
     }
 }
 
-/// Under the account's address: how it signs in, its IMAP server for a password, which
-/// the user doesn't choose with a provider.
+/// Returns the subtitle under an account address: the IMAP host for password auth, or the
+/// OAuth provider name.
 pub fn signs_in(account: &Account) -> Text {
     match account.auth {
         AccountAuth::Password => (&account.imap.host).into(),
@@ -30,10 +30,10 @@ pub fn signs_in(account: &Account) -> Text {
     }
 }
 
-/// Removing one of the account's addresses, asked first; `None` if it is gone.
+/// Builds a confirmation prompt to remove an identity, or `None` if it no longer exists.
 pub fn remove_identity(entry: &AccountEntry, id: IdentityId) -> Option<Confirm> {
     let identity = identity(entry, id)?;
-    // The default is listed first.
+    // Default identity is listed first.
     let default = entry
         .identities
         .first()
@@ -57,8 +57,7 @@ pub fn new_identity_title(entry: &AccountEntry) -> Text {
     Text::key("settings.accounts.new_address_title").arg("email", &entry.account.email)
 }
 
-/// The name a new address of the account starts with: the default's, most often the
-/// user's own.
+/// Returns the default identity's display name to prefill a new identity.
 pub fn new_identity_name(entry: &AccountEntry) -> Option<String> {
     entry
         .identities

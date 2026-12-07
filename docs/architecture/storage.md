@@ -19,10 +19,7 @@
     多了（删除账户、UIDVALIDITY 重建）FTS5 会很快合并这些段；零星删掉的一封要等后面的写入带来合并，
     没有期限（实测：删一封后词仍在文件里，再存入一万封后消失）。目前接受：要立刻清掉只能
     `'optimize'` 重写整个索引。正文、主题这些存在表里的原文不受影响，随删除清零。
-- `journal_size_limit` 64 MiB：checkpoint 只把 WAL 的内容写回库，不截短文件，WAL 一直保持自上次截短以来最大
-  那个事务撑到的大小，直到进程退出。删除一个账户时被释放的页都清零写进 WAL（实测 660 MB 的库删一个账户，WAL
-  涨到 619 MB），`release_free_pages` 搬页也经过 WAL，GUI 一开就是很多天。有了上限，checkpoint 之后的第一次
-  提交把文件截回 64 MiB（实测 124 MB → 67 MB；没有上限时保持 124 MB）。
+- `journal_size_limit` 64 MiB：SQLite 的 checkpoint 只把 WAL 内容写回主库文件，但默认不截短 WAL 文件；如果不设上限，WAL 会一直保持进程期间最大那次事务撑开的大小直到退出（例如删除账户时清零空闲页会全量经过 WAL，实测 660 MB 的库删一个账户会使 WAL 涨到 619 MB；`release_free_pages` 搬页也经过 WAL，而 GUI 常驻会连续运行很多天）。设置 64 MiB 上限后，每次 checkpoint 之后的下一次提交会把 WAL 截回 64 MiB 以内（实测 124 MB → 67 MB；未设上限时始终保持 124 MB）。
 - `auto_vacuum=INCREMENTAL`：SQLite 默认把删除腾出的页留在文件里等以后的写入用，文件只增不减，删掉一个
   账户，它占的空间永远不还给磁盘。这个模式多记一份每页归谁的指针表，平时不搬动任何页；
   `Store::release_free_pages` 把空闲页交还文件系统（每次 16 MiB、各自一个事务，中间让别的写入先走），
@@ -36,21 +33,12 @@
   - 计数与 `rusqlite_migration` 相同，两者可以互换：这是约束，不要改成别的记法。
   - 迁移在事务里，`PRAGMA foreign_keys` 在其中无效。重建表的迁移关不掉外键，弄坏的引用由提交前的
     检查拦下。
-- **设置快照**（`Store::snapshot_settings`，备份用）：在专门开的一个只读连接上，把服务器上没有的表（`schema/backup.rs`
-  的 `KEPT`）逐行拷进一个最新 schema 的新库，`sqlite_sequence` 一并带上，同步游标清空。有测试枚举 schema 里所有的
-  表，新迁移加的表必须归到"带"或"缓存"。`Store::check`（`integrity_check`、`foreign_key_check`，`auto_vacuum`
-  不对就 `VACUUM`）和 `Store::close`（不留 WAL）给恢复暂存的库用。见[备份与恢复](backup.md)。
-- **完整快照**（`Store::snapshot_full`，带邮件的备份用）：同样在专门开的只读连接上 `VACUUM INTO`，整个库原样
-  拷成一个文件；连接上的 progress handler 让它能中途停下。
-- 约定：时间为 unix 秒；枚举列为 TEXT 不加 CHECK（新增变体无需重建表）；地址列表为 JSON；外部可见
-  的 ID（accounts / folders / messages / drafts）用 `AUTOINCREMENT`，删除后不复用。
-- **大文本列放在表的最后**（`message_bodies` 的正文，`drafts` 的正文、引文，HTML 又排在纯文本之后）。
-  一行超过一页时后半截存在溢出页里，SQLite 要读排在它后面的列，得顺着溢出页链一页页走过去：小列排在
-  前面，读它们就不碰正文。排在后面时，草稿列表和上传检查每次都要走过每篇草稿的 HTML，GC 列出正文引用的
-  blob 要把整张正文表读一遍（4 万封、各 38 KB HTML 的库：读 1.8 GB；换序后 164 MB，加上
-  `message_bodies_raw` 索引只读索引本身）。列的顺序发布后只能重建表才能改，新表照此排列；以后
-  `ADD COLUMN` 加的列只能排在最后，会被经常读的小列若落在大文本后面，给它建索引（如
-  `message_bodies_version`）。`messages` 的行很少超过一页，不讲究。
+- **备份用的快照接口**：
+  - `Store::snapshot_settings`：在独立的只读连接上，把非缓存表（`schema/backup.rs` 的 `KEPT`）及 `sqlite_sequence` 逐行拷入最新 schema 的新库，并清空同步游标；测试会枚举全库所有表，确保新迁移加入的表明确归类到保留表或缓存表。
+  - `Store::snapshot_full`：在独立的只读连接上通过 `VACUUM INTO` 原样拷贝整个库，并挂上 progress handler 以支持中途取消。
+  - 恢复暂存库校验由 `Store::check`（检查 `integrity_check`、`foreign_key_check` 与 `auto_vacuum`）和 `Store::close`（不留 WAL）完成。备份容器格式与恢复流程见[备份与恢复](backup.md)。
+- 约定：时间为 unix 秒；枚举列为 TEXT 不加 CHECK（新增变体无需重建表）；地址列表为 JSON；外部可见的 ID（accounts / folders / messages / drafts）用 `AUTOINCREMENT`，删除后不复用。
+- **大文本列放在表的最后**（`message_bodies` 的正文，以及 `drafts` 的正文与引文，其中 HTML 排在纯文本之后）：当一行数据超过一个 SQLite 页时，后半截会被放进溢出页，而 SQLite 读取排在它后面的列时必须顺着溢出页链表逐页向后扫描。把小列排在前面，读取元数据或状态时就能完全避开正文溢出页；否则草稿列表、上传检查每次都要扫过每篇草稿的 HTML，GC 枚举正文引用的 blob 也要扫描整张正文表（实测在 4 万封、各 38 KB HTML 的库上，调整列序前扫描全表读取 1.8 GB，调整后降至 164 MB，配合 `message_bodies_raw` 部分索引后更只需读索引本身）。由于表列顺序发布后只能重建表才能改变，新建表须遵循此排列；后续 `ADD COLUMN` 新增的列只能追加在表尾，如果频繁读取的小列不幸落在大文本列之后，应为该小列建索引（如 `message_bodies_version`）。`messages` 表的行很少超过一页，无此顾虑。
 
 ## Repository 与级联
 
@@ -58,14 +46,9 @@
 `db.drafts()`……）绑在同一个事务上，跨表的改动要么全部提交，要么全不提交。repository 之间的调用只有一个
 方向：
 
-- **查询顺着外键**：一个 repository 只调用它的行引用的那些（草稿查身份和文件夹，操作查邮件和文件夹，邮件
-  查文件夹），从不调用引用它的。例外是附件：它是正文的一部分，`messages` 存正文时一并写附件，
-  `Attachments` 不认识 `messages`。SQL 照样可以 JOIN 别的表，这条规则管的是 repository 之间的调用。
-- **级联在上面一层**：一处改动要接着改到另一个 repository 管的东西时，写成 `Db` 的方法（`cascade.rs`），
-  依次调用各方，各方只做自己那部分。例如删除文件夹（`Db::remove_folder`）要带走按它的 UID 记的操作和草稿
-  副本，删除身份（`Db::delete_identity`）先把草稿交给账户的默认身份，发完的草稿随发件箱条目一起删除
-  （`Db::finish_outbox`）。要知道一处改动会波及哪些表，看 `cascade.rs` 就够了。
-- **大家都用的在下面**：`Touched`（一处改动改了哪些列表，给事件用）、`columns`。
+- **调用方向顺着外键**：每个 repository 只能调用它自身外键所指向的下游 repository（例如草稿调用身份和文件夹，操作调用邮件和文件夹，邮件调用文件夹），绝不反向调用引用它的上游。唯一的例外是附件：附件从属于正文，`messages` 在保存正文时一并写入附件，而 `Attachments` 不认识 `messages`。SQL 查询本身仍可按需 `JOIN` 其他表，此规则只约束 repository 之间的代码依赖。
+- **跨表级联放在上一层**：当一处改动需要连带修改引用它的其他表时，逻辑写在 `Db` 的方法（`cascade.rs`）中，由它依次协调各个 repository，各方只负责自己的部分。例如删除文件夹（`Db::remove_folder`）时连带清除按该文件夹 UID 记录的操作与草稿副本，删除身份（`Db::delete_identity`）时先把使用该身份的草稿转给默认身份，发件箱发送完成后随条目删除对应草稿（`Db::finish_outbox`）。排查一处改动会波及哪些表，直接看 `cascade.rs` 即可。
+- **公共基础设施在最下层**：所有 repository 共用 `Touched`（记录改动波及的列表供事件通知使用）与 `columns`。
 
 ```text
 Db 的级联方法（cascade）
@@ -129,12 +112,7 @@ touched、columns
 放弃索引的范围查找，从文件夹的第一行走起，和 OFFSET 一样越翻越慢。所以排序键是虚拟生成列
 `list_date`（`date`，没有日期时为 `i64::MIN`），从不为空。
 
-文件夹的一页是 `messages_folder_date (folder_id, list_date)` 上的两次定位（倒着读；索引末尾本来就带着
-rowid 即 `id`，不必再列一次）：先取游标那个日期里 `id` 更小的（`Page::same_date`，定位到
-`folder_id, list_date, rowid`），不够一页再取更早的日期（`Page::older`）。一个行值条件
-`(list_date, id) < (…)` 看似等价，但 SQLite 只用 `list_date` 定位，要逐行跨过同一日期里 `id` 更大的
-所有行：几万封同一时间（或都没有日期）的邮件里，越往后翻每页越慢，比 OFFSET 还慢。没有游标时绑定
-`(i64::MAX, i64::MAX)`。有测试比较翻到一组同日期邮件末尾和开头时 `list` 走的 VM 步数。
+文件夹的一页数据通过在 `messages_folder_date (folder_id, list_date)` 索引上做两次倒序定位取得（该索引末尾隐含 `rowid` 即 `id`，无需重复建列）：首先定位游标当前日期下 `id` 更小的行（`Page::same_date`，定位键为 `(folder_id, list_date, rowid)`），如果不足一页，再定位更早日期的行（`Page::older`）；首次查询没有游标时绑定 `(i64::MAX, i64::MAX)`。没有合并写成单个行值条件 `(list_date, id) < (…)`，是因为 SQLite 面对该条件时只会用 `list_date` 做索引定位，然后逐行扫描并跳过同日期下所有 `id` 更大的行——当文件夹里有几万封同一时间戳（或都缺少日期）的邮件时，越往后翻页越慢，甚至慢于 `OFFSET`。测试套件包含对同日期邮件列表头尾翻页 SQLite 虚拟机步数的直接对比。
 
 **按标记过滤。** All、Read、Unflagged 取的是大多数行，照上面在列表自己的索引上分页，读到一页就停。Unread、
 Flagged 通常只取几行：不足一页时，列表的索引要读到头才知道没有更多了，20 万封的文件夹每次重读约 44 ms。
@@ -219,20 +197,8 @@ id 和 `list_date`，截到一页之后才为这一页取摘要（标签子查�
   - 兜底：一个文件夹的邮件全部命中时，用同样的写法再搜一次谁都没有的随机文字（UUID），也有命中就说明服务器
     无视文字，这个账户不再问。没用"把条件取反再搜"：QQ 连 `NOT` 也无视，正常的搜索会被误判。一条连接上通过
     一次就不再查（小文件夹常常全部命中，Gmail 上每次要 300 多毫秒）。
-  问候语说不能按文字搜的，连接时就记进 `accounts.searches_text`（`connection::connect`，同步、预取、发送、
-  添加账户谁先连上谁记，每次连接重写，服务器换了问候语也会改过来），`searched_on_server` 不列出这个账户，
-  搜索不连接、不登录，引擎重启后也一样（#223）。考虑过把连接和登录拆开、搜索先只看问候语，但那要改所有连接
-  共用的入口，只为搜索一个调用方。对照搜索发现的无视文字只记在 `SearchSlot` 里，引擎运行期间不再问：它不是
-  问候语认出来的，不存进数据库。
-- **只搜 ASCII 的服务器**（Exchange，含 Outlook.com，#463）：带 `CHARSET UTF-8` 的 SEARCH 回
-  `NO [BADCHARSET (US-ASCII)]`（[MS-STANXIMAP] SEARCH 一节写明只支持 US-ASCII），中文搜不了；英文照常。proto 把
-  `BADCHARSET` 认成 `imap::Error::BadCharset`，搜索记进 `SearchSlot`（`Searches::Ascii`），引擎运行期间含非 ASCII
-  字符的搜索（`needs_charset`）不再问这个账户，一条命令也不发，规则的预览和应用也一样；只含 ASCII 的照常问。凭
-  `BADCHARSET` 这个标准回答认，不凭问候语认 Exchange：别的服务器这样回答也适用。和无视文字一样只记在 `SearchSlot`，
-  不存进数据库：不是问候语认出来的。**不能退回不带 CHARSET 或声明 US-ASCII 再发中文**：Exchange 那样不报错、答空，
-  规则会把"搜不到"当作"确认不含"，对没下载正文的邮件动手（#462 担心的那种误判）。考虑过对 Microsoft 账户改用 Graph 的 `$search`（支持
-  Unicode），要多申请 `Mail.Read`，搜索另走一套、结果还要对回 IMAP 的 UID，先不做。界面不单独提示：Coremail
-  不能按文字搜也不提示，本地结果照常显示。
+  - **持久记忆与运行时记忆**：在连接阶段通过服务器问候语即可识别出的"不支持文字搜索"标记，会写入数据库 `accounts.searches_text`（在 `connection::connect` 中更新，无论同步、预取、发信还是添加账户，谁先连上谁写入，服务器更换问候语时自动覆盖）。之后 `searched_on_server` 会直接排除该账户，搜索不会为其建立连接或登录，重启引擎依然有效（#223）。我们没有选择把连接和登录拆开让搜索先偷看问候语，因为不值得只为搜索一个调用方去重构所有连接共用的入口。相对地，通过兜底对照搜索才发现的无视文字行为不依赖问候语，只记在内存 `SearchSlot` 中，在当前引擎生命周期内不再询问该账户，不写进数据库。
+- **只搜 ASCII 的服务器**（Exchange，含 Outlook.com，#463）：带 `CHARSET UTF-8` 的 SEARCH 会返回 `NO [BADCHARSET (US-ASCII)]`（[MS-STANXIMAP] 写明只支持 US-ASCII），无法搜中文而英文照常。proto 将 `BADCHARSET` 识别为 `imap::Error::BadCharset`，搜索层记入内存 `SearchSlot`（`Searches::Ascii`），当前引擎运行期间含非 ASCII 字符的搜索（`needs_charset`）不再向该账户发命令（规则的预览与应用同样适用，见[规则与屏蔽](rules.md#条件)），纯 ASCII 搜索照常发送。识别依据是标准的 `BADCHARSET` 响应码而不是服务器问候语，因此适用于任何有同样行为的服务器，同样只在内存中记住而不落库。**严禁退回不带 CHARSET 或声明 US-ASCII 再发中文**：那样 Exchange 不报错而直接返回空结果，导致规则误判（见[规则与屏蔽](rules.md#条件)）。我们暂不改用 Microsoft Graph 的 `$search`（支持 Unicode）：那需要额外申请 `Mail.Read` 权限，且 Graph 结果需要再映射回 IMAP UID。界面对此类服务器不做单独提示（Coremail 不支持文字搜索也不提示），本地 FTS 结果照常显示。
 - **服务器不支持也不算错。** 拒绝 SEARCH（`BADCHARSET` 或 NO / BAD）就不再搜这个账户的其他文件夹（每个都会拒）；
   打不开的文件夹跳过；连不上、断线只记日志。登录被拒或超限的账户不去问（每次都算一次失败的登录）：同步记下的看
   `Engine::waits_out`，搜索自己遇到的（同步之后密码才失效）记在 `SearchSlot` 里，等之后一次完整同步成功才再问，和预取
@@ -285,11 +251,13 @@ mtime。宽限期要远大于任何写事务的时长；`put` 遇到已存在的
 （`MailClientBuilder::collect_garbage_every`，`gc.rs`）：打开后最多 5 分钟第一次（不与启动时的同步
 抢，也赶在只开一会儿的窗口关掉之前），之后按给定间隔。GUI 和 `catmail watch` 每 6 小时一次。
 
-**备份。** 设置备份带上草稿附件和发件箱快照引用的 blob，完整备份带上全部被引用的：对库的快照求引用，拷贝
-期间钉住 blob（`BlobStore::pinned`，一个计数）：这期间来的 GC 一个都不删，留给下一轮。不是一直拿着读锁：
-完整备份要几分钟，等写锁的 GC 会把 `put`、`refresh` 一起挡住。GC 在写锁下删之前看计数，计数在读锁下加。
-恢复时每个 blob 经 `put` 进暂存目录，哈希和条目名不符就拒绝整个文件。
-见[备份与恢复](backup.md#备份)。
+**备份配合。** 备份读取数据库快照引用的 blob 期间会通过 `BlobStore::pinned` 计数钉住 blob，阻止同时运行的 GC 删除任何文件（完整备份耗时数分钟，使用计数而非长期持有读锁，避免阻塞正文的并发 `put` 和 `refresh`）；恢复校验与钉住机制详见[备份与恢复](backup.md#备份)。
+
+## 数据目录权限与交接文件
+
+- **目录所有权与权限**：新建数据目录时仅允许本用户访问（Unix 上为 `0700`）。对于已存在的目录，不强行修改权限（可能是用户自定义位置），但权限宽于 `0700` 时记一条警告；目录必须属于当前用户，否则拒绝打开（`Error::DataDirNotOwned`），防止他人在共享目录提前放置符号链接（指向本人目录的符号链接照常可用）。
+- **内部文件收紧**：不依赖外层目录权限。`catmail.db` 及其 WAL 文件权限为 `0600`；`blobs/`、`blobs/tmp`、`handoff/`、`remote-images/` 为 `0700`（已存在时在打开阶段收紧），blob 文件与交接文件本身为 `0600`。Windows 平台继承父目录 ACL。
+- **`handoff/` 清理**：前端不直接写该目录，而是调用 `MailClient::hand_off` 创建 `0600` 文件（供系统浏览器打开邮件页面等）并顺手清理超过 10 分钟的旧文件。`MailClient::open` 拿到独占锁后会清空并重建 `handoff/`（持锁保证此时没有前端在写；不在关闭时清理是因为外部程序可能仍在读取，且 macOS 退出时不执行析构）。
 
 ## 凭据
 

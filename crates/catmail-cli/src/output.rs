@@ -1,6 +1,6 @@
-//! Terminal output for people: escaping text from strangers, aligned tables, and how
-//! each command shows its results (`json.rs` is the same for scripts). How dates,
-//! sizes and names read is `catmail_core::display`, shared with the GUI.
+//! Human-readable terminal output: sanitizing untrusted text, Unicode-aware tables,
+//! and command formatters (`json.rs` handles `--json`). Date, size, and name formatting
+//! live in `catmail_core::display`.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ use catmail_core::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Like `println!`, but a closed stdout is no failure: see [`write_stdout`].
+/// Like `println!`, ignoring a closed stdout pipe (see [`write_stdout`]).
 macro_rules! outln {
     () => {
         $crate::output::write_line(format_args!(""))
@@ -27,8 +27,8 @@ macro_rules! outln {
 }
 pub(crate) use outln;
 
-/// Like `eprintln!`, but a closed stderr loses the line rather than panicking: no one
-/// reads it, as after `2>&1 | head`.
+/// Like `eprintln!`, ignoring write errors so a closed stderr (e.g., `2>&1 | head`)
+/// never panics.
 macro_rules! errln {
     ($($arg:tt)*) => {
         $crate::output::write_error_line(format_args!($($arg)*))
@@ -36,17 +36,16 @@ macro_rules! errln {
 }
 pub(crate) use errln;
 
-/// Whether stdout was found closed: whoever read it stopped, as `| head` does once it
-/// has its lines.
+/// Tracks whether stdout has hit `BrokenPipe` (downstream closed early, e.g., `| head`).
 static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn stdout_closed() -> bool {
     STDOUT_CLOSED.load(Ordering::Relaxed)
 }
 
-/// [`outln!`]'s line.
+/// Prints a formatted line via [`write_stdout`].
 pub(crate) fn write_line(line: fmt::Arguments<'_>) -> Result<()> {
-    // The test harness captures only what `print!` and its kin print.
+    // `cargo test` captures only `print!` / `println!` output, not raw `io::stdout()`.
     #[cfg(test)]
     {
         println!("{line}");
@@ -56,7 +55,7 @@ pub(crate) fn write_line(line: fmt::Arguments<'_>) -> Result<()> {
     write_stdout(|stdout| writeln!(stdout, "{line}"))
 }
 
-/// Writes `bytes` to stdout as they are, such as a whole message or an attachment.
+/// Writes raw `bytes` (e.g., a raw message or attachment) directly to stdout.
 pub(crate) fn write_bytes(bytes: &[u8]) -> Result<()> {
     write_stdout(|stdout| {
         stdout.write_all(bytes)?;
@@ -64,10 +63,8 @@ pub(crate) fn write_bytes(bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// Writes to stdout with `write`, unless it was found closed. A closed stdout is no
-/// failure: the command goes on with its work (a message it sends is sent, the draft's
-/// copy on the server goes), what it prints is lost, and it exits as `exit::code`
-/// says. Any other error writing is a failure.
+/// Writes to stdout unless `BrokenPipe` was already observed. A closed pipe is not an
+/// error so commands complete their work and exit via `exit::code`; other I/O errors fail.
 fn write_stdout(write: impl FnOnce(&mut io::StdoutLock<'static>) -> io::Result<()>) -> Result<()> {
     if stdout_closed() {
         return Ok(());
@@ -75,8 +72,7 @@ fn write_stdout(write: impl FnOnce(&mut io::StdoutLock<'static>) -> io::Result<(
     closed_is_no_failure(write(&mut io::stdout().lock()), &STDOUT_CLOSED)
 }
 
-/// What writing stdout with `written` means for the command; `closed` notes a broken
-/// pipe.
+/// Records `BrokenPipe` in `closed` instead of failing; propagates any other I/O error.
 fn closed_is_no_failure(written: io::Result<()>, closed: &AtomicBool) -> Result<()> {
     match written {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
@@ -87,12 +83,12 @@ fn closed_is_no_failure(written: io::Result<()>, closed: &AtomicBool) -> Result<
     }
 }
 
-/// [`errln!`]'s line.
+/// Prints a formatted line to stderr.
 pub(crate) fn write_error_line(line: fmt::Arguments<'_>) {
     write_error(format_args!("{line}\n"));
 }
 
-/// Asks on stderr, for the answer to follow on the same line.
+/// Prints a prompt to stderr without a trailing newline.
 pub(crate) fn prompt(question: &str) {
     write_error(format_args!("{question}"));
 }
@@ -100,7 +96,7 @@ pub(crate) fn prompt(question: &str) {
 fn write_error(text: fmt::Arguments<'_>) {
     #[cfg(test)]
     eprint!("{text}");
-    // Nowhere to tell of it.
+    // Best-effort stderr write; nothing to report if stderr itself fails.
     #[cfg(not(test))]
     {
         let mut stderr = io::stderr().lock();
@@ -108,23 +104,20 @@ fn write_error(text: fmt::Arguments<'_>) {
     }
 }
 
-/// Whose login an error was about, as far as the command can tell.
+/// Identifies which account or sending identity an auth error belongs to.
 #[derive(Clone, Copy)]
 pub(crate) enum Login<'a> {
-    /// Some account's or sending address's.
+    /// Owner is unknown (e.g., top-level error or credentials just entered).
     Unknown,
-    /// The account's own: reading its mail, or sending as its own address.
+    /// The account's own login (IMAP or default identity).
     Account(&'a Account),
-    /// Sending as this address of the account.
+    /// A specific sending identity belonging to an account.
     Sending(&'a Account, &'a Identity),
 }
 
-/// Under an error of `kind` about that login, the command that gets it working, when
-/// only the user giving it again does: signing in to the provider again, or the password
-/// (the server turned it down, or the keyring has none, as after restoring a backup on
-/// another computer). None for a provider's sign-in the server turned down: that isn't
-/// the sign-in's to fix. None either for a password whose owner the command doesn't
-/// know: the error may be about one just typed.
+/// Returns the CLI command to fix an auth or reauthorization error for `login`, if any.
+/// Returns `None` for OAuth `Auth` errors (server rejected a valid token; reauth won't
+/// help) and for `Auth` errors with `Login::Unknown`.
 pub(crate) fn login_hint(kind: ErrorKind, login: Login<'_>) -> Option<String> {
     let password = |of: PasswordOf| match of {
         PasswordOf::Account(id) => format!("`catmail account password {id}`"),
@@ -152,12 +145,12 @@ pub(crate) fn login_hint(kind: ErrorKind, login: Login<'_>) -> Option<String> {
     }
 }
 
-/// Under [`Error::NoPassword`](catmail_core::Error::NoPassword) from a command that
-/// doesn't know whose it is: both commands that take one again.
+/// Generic hint for [`Error::NoPassword`](catmail_core::Error::NoPassword) when the
+/// specific account or identity is unknown.
 pub(crate) const NO_PASSWORD_HINT: &str = "`catmail account password <account>` takes it again \
      (`catmail identity password <id>` for a sending address with a login of its own)";
 
-/// Shortens to at most `width` terminal columns, marking the cut with `…`.
+/// Truncates `s` to at most `width` terminal columns, appending `…` when cut.
 pub(crate) fn truncate(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();
@@ -176,9 +169,8 @@ pub(crate) fn truncate(s: &str, width: usize) -> String {
     out
 }
 
-/// Escapes characters that a terminal would act on rather than show: C0/C1 controls
-/// (ESC sequences, line breaks) and bidi overrides that reorder the rest of the line.
-/// Subjects, names and server messages come from strangers.
+/// Escapes C0/C1 control characters and bidi overrides from untrusted strings (subjects,
+/// display names, server messages) so they cannot inject terminal escapes or reorder text.
 pub(crate) fn printable(s: &str) -> Cow<'_, str> {
     if !s.chars().any(is_unsafe) {
         return Cow::Borrowed(s);
@@ -194,8 +186,8 @@ pub(crate) fn printable(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Left-aligned columns, padded by display width so CJK text lines up. Cells are
-/// escaped with [`printable`] before measuring.
+/// Prints left-aligned columns padded by display width (handling CJK widths). Cells are
+/// sanitized with [`printable`] before measuring.
 pub(crate) fn print_table(header: &[&str], rows: Vec<Vec<String>>) -> Result<()> {
     let rows: Vec<Vec<String>> = rows
         .into_iter()
@@ -229,8 +221,7 @@ pub(crate) fn print_table(header: &[&str], rows: Vec<Vec<String>>) -> Result<()>
     Ok(())
 }
 
-/// C0/C1 controls and bidi overrides: what a terminal would act on or reorder rather
-/// than show.
+/// Returns true for C0/C1 control characters and Unicode bidi overrides.
 fn is_unsafe(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -252,7 +243,7 @@ pub(crate) fn printable_text(s: &str) -> String {
     out
 }
 
-/// Each with its identities: SMTP is its default's.
+/// Prints accounts with their default identity's SMTP configuration.
 pub(crate) fn print_accounts(accounts: &[(Account, Vec<Identity>)]) -> Result<()> {
     if accounts.is_empty() {
         outln!("No accounts. Add one with `catmail account add`.")?;
@@ -278,8 +269,8 @@ fn server(s: &ServerConfig) -> String {
     format!("{}:{} ({})", s.host, s.port, s.security)
 }
 
-/// The account's identities. SAVES SENT: whether the server saves what goes out to Sent
-/// itself, "(auto)" when guessed.
+/// Prints an account's sending identities (`SAVES SENT` indicates whether the SMTP
+/// server auto-saves sent mail, marked `(auto)` when inferred).
 pub(crate) fn print_identities(account: &Account, identities: &[Identity]) -> Result<()> {
     if identities.is_empty() {
         outln!("No identities. Add one with `catmail identity add`.")?;
@@ -357,13 +348,12 @@ pub(crate) fn print_sync_report(report: &SyncReport) -> Result<()> {
     Ok(())
 }
 
-/// Why a Gmail account's labels are synced as folders, and how to have labels again.
+/// Notice shown when Gmail's All Mail folder is hidden from IMAP.
 pub(crate) const ALL_MAIL_HIDDEN: &str = "Gmail's All Mail is hidden from IMAP, so its labels \
     are synced as folders. Turn on \"Show in IMAP\" for All Mail in Gmail's settings.";
 
-/// An account's folders. Gmail's labels hidden from IMAP in its settings are left out,
-/// as the GUI leaves them out; a KIND column tells labels from folders, on an account
-/// that has them.
+/// Prints an account's listed folders (omitting IMAP-hidden Gmail labels, matching the
+/// GUI). Adds a `KIND` column when Gmail labels are present.
 pub(crate) fn print_folders(folders: &[Folder]) -> Result<()> {
     let (header, rows) = folder_table(folders);
     print_table(&header, rows)
@@ -382,7 +372,7 @@ fn folder_table(folders: &[Folder]) -> (Vec<&'static str>, Vec<Vec<String>>) {
             };
             let mut row = vec![f.name.clone()];
             if kinds {
-                // In words people use; `--json` has the engine's (`location`).
+                // Human-friendly labels; `--json` outputs the core enum (`location`).
                 let kind = match f.kind {
                     FolderKind::Label => "label",
                     FolderKind::Location => "folder",
@@ -402,8 +392,8 @@ fn folder_table(folders: &[Folder]) -> (Vec<&'static str>, Vec<Vec<String>>) {
     (header, rows)
 }
 
-/// The names of the message's user labels ([`Folder::is_user_label`]) but `except`,
-/// sorted; `folders` are its account's.
+/// Returns sorted names of a message's user labels ([`Folder::is_user_label`]),
+/// excluding `except`.
 pub(crate) fn user_labels(
     message: &MessageSummary,
     folders: &HashMap<FolderId, Folder>,
@@ -421,9 +411,8 @@ pub(crate) fn user_labels(
     names
 }
 
-/// `folders` are the messages' accounts'. The messages of one folder, `listed_in`, or
-/// from anywhere (search results), which adds a FOLDER column. A LABELS column, when any
-/// has a user label, leaves out `listed_in`: every message has it.
+/// Prints a message summary table. Omits `FOLDER` when `listed_in` is given (single-folder
+/// view) and adds `LABELS` if any message has user labels outside `listed_in`.
 pub(crate) fn print_message_table(
     messages: &[MessageSummary],
     folders: &HashMap<FolderId, Folder>,
@@ -491,7 +480,7 @@ fn header(name: &str, value: &str) -> Result<()> {
     outln!("{name:<9}{}", printable(value))
 }
 
-/// `labels` are the names of its user labels.
+/// Prints a full message with headers, body, and non-inline attachments.
 pub(crate) fn print_message(message: &Message, labels: &[String], html: bool) -> Result<()> {
     let m = &message.summary;
     header("From:", &display::addresses(&m.from))?;
@@ -537,7 +526,7 @@ pub(crate) fn print_message(message: &Message, labels: &[String], html: bool) ->
     Ok(())
 }
 
-/// `folders` are those the changes are in or move to.
+/// Prints pending local message operations, resolving folder IDs via `folders`.
 pub(crate) fn print_ops(ops: &[PendingOp], folders: &HashMap<FolderId, Folder>) -> Result<()> {
     if ops.is_empty() {
         outln!("No changes waiting for the server.")?;
@@ -618,7 +607,7 @@ pub(crate) fn print_drafts(drafts: &[DraftSummary]) -> Result<()> {
     print_table(&["ID", "CHANGED", "SERVER", "TO", "", "SUBJECT"], rows)
 }
 
-/// `from` is the identity it is sent as.
+/// Prints a single draft, optionally including its sending identity in `From:`.
 pub(crate) fn print_draft(draft: &Draft, from: Option<&Identity>) -> Result<()> {
     let c = &draft.content;
     if let Some(from) = from {
@@ -657,8 +646,7 @@ pub(crate) fn print_draft(draft: &Draft, from: Option<&Identity>) -> Result<()> 
     Ok(())
 }
 
-/// Whether the server has the draft's copy: `on_server`, or refused it with
-/// `upload_error`.
+/// Formats the server sync state of a draft (`saved`, `refused`, or empty if pending).
 fn server_status(on_server: bool, upload_error: Option<&String>) -> &'static str {
     match (on_server, upload_error) {
         (true, _) => "saved",
@@ -719,8 +707,7 @@ mod tests {
         let news = add_news_identity(&client, id, smtp).await;
         let hint = |kind, login| login_hint(kind, login).unwrap_or_default();
 
-        // A password the server turned down, or one the keyring doesn't have: its
-        // owner's command, which for the account's own address is the account's.
+        // Password errors on accounts/identities map to the command that updates them.
         let password = format!("`catmail account password {id}` takes its password again");
         assert_eq!(hint(ErrorKind::Auth, Login::Account(&account)), password);
         assert_eq!(
@@ -734,11 +721,10 @@ mod tests {
                 news.id
             )
         );
-        // Not knowing whose: none, the error may be about one just typed.
+        // Unknown owner returns no hint because the error may be from newly typed input.
         assert_eq!(login_hint(ErrorKind::Auth, Login::Unknown), None);
 
-        // A provider's sign-in has no password to take, and is signed in to again when
-        // the provider says so.
+        // OAuth accounts have no password; only `Reauthorize` suggests `reauth`.
         let oauth = Account {
             auth: AccountAuth::OAuth(OAuthProvider::Google),
             ..account.clone()
@@ -755,7 +741,7 @@ mod tests {
             reauth
         );
         assert!(hint(ErrorKind::Reauthorize, Login::Unknown).contains("reauth <account>"));
-        // Nothing the user's login fixes.
+        // Non-auth errors produce no login hint.
         assert_eq!(
             login_hint(ErrorKind::Network, Login::Account(&account)),
             None
@@ -800,8 +786,9 @@ mod tests {
         }
     }
 
-    /// INBOX (1) and Important (2) are system labels, Work (3) and Personal (4) the user's,
-    /// Hidden (5) hidden from IMAP; All Mail (6) is where messages are.
+    /// Builds a sample Gmail folder set: INBOX (1) and Important (2) are system labels,
+    /// Work (3) and Personal (4) are user labels, Hidden (5) is unlisted, and All Mail
+    /// (6) is the storage location.
     fn gmail() -> Vec<Folder> {
         let label = FolderKind::Label;
         let mut hidden = folder(5, "Hidden", None, label);
@@ -856,7 +843,7 @@ mod tests {
                 ("[Gmail]/All Mail", "folder"),
             ]
         );
-        // Without labels, no column for them.
+        // Standard accounts omit the KIND column when no labels exist.
         let standard = [folder(
             1,
             "INBOX",
@@ -873,12 +860,12 @@ mod tests {
     fn messages_show_their_user_labels() {
         let folders: HashMap<_, _> = gmail().into_iter().map(|f| (f.id, f)).collect();
         let messages = [message(1, &[1, 2, 3, 4, 5]), message(2, &[3])];
-        // In Work: the other user labels; not INBOX, Important or the hidden one.
+        // In Work: shows other user labels, excluding INBOX, Important, and hidden labels.
         let (header, rows) = message_table(&messages, &folders, Some(FolderId(3)));
         assert_eq!(header, ["ID", "", "DATE", "FROM", "LABELS", "SUBJECT"]);
         assert_eq!(rows[0][4], "Personal");
         assert_eq!(rows[1][4], "");
-        // Search results: every user label, and the folder.
+        // Search results: includes FOLDER and all user labels.
         let (header, rows) = message_table(&messages, &folders, None);
         assert_eq!(
             header,
@@ -886,7 +873,7 @@ mod tests {
         );
         assert_eq!(rows[0][3], "[Gmail]/All Mail");
         assert_eq!(rows[0][5], "Personal, Work");
-        // No user labels, no column.
+        // Omit LABELS column when no message has a user label.
         let (header, _) = message_table(&[message(3, &[1])], &folders, Some(FolderId(1)));
         assert_eq!(header, ["ID", "", "DATE", "FROM", "SUBJECT"]);
     }

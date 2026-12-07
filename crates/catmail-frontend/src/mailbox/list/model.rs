@@ -1,7 +1,7 @@
-//! The list's rows and their reads: what is listed and how it is laid out ([`Listing`]),
-//! and the reads that fill it ([`ListModel`]): one at a time, those of a source shown
-//! before dropped, a page more or the rows shown again, and where the selection goes once
-//! they come, with the messages the user moved or a notification asked for.
+//! Message list data model and async read orchestration:
+//!
+//! - [`Listing`]: rows, flag filter, day-grouped layout, and stable line keys
+//! - [`ListModel`]: coalesced reads, stale-fetch rejection, pagination, and selection updates
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -18,41 +18,39 @@ use crate::format::Calendar;
 use crate::i18n::Text;
 use crate::mailbox::{Place, Source};
 
-/// What the list shows: a source's rows (those of its messages the filter takes), grouped
-/// by day, and the lines they are laid out as. The lines refer to the rows and the days, so
-/// a page more only adds lines.
+/// Current list state: filtered rows grouped by day and flattened into layout lines.
+/// Lines index into `rows` and `days` so appending a page only appends lines.
 #[derive(Debug, Clone, Default)]
 pub struct Listing {
     source: Option<Source>,
     filter: FlagFilter,
     rows: Vec<Row>,
-    /// What the days are of: the user's zone, and today.
+    /// Time zone and current day used to compute day headings.
     calendar: Option<Calendar>,
     days: Days,
     lines: Vec<LineAt>,
     has_more: bool,
 }
 
-/// A line of the list, by where its day or row is.
+/// Index into either `days` or `rows` for a rendered list item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineAt {
     Day(usize),
     Row(usize),
 }
 
-/// A line of the list: a day's heading or one of its rows.
+/// Rendered list item: either a day section header or a row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
     Day(Text),
     Row(Row),
 }
 
-/// A line's identity, across reads.
+/// Stable identifier for a list line across reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LineKey {
-    /// A day's heading, by its date (none for rows without one) and how many runs of it
-    /// came before (a day can head two runs, when the rows aren't by date): it keeps its
-    /// identity as rows come and go above it, so it moves with them.
+    /// Day heading keyed by date (`None` for undated rows) and 0-based run index.
+    /// Including the run index keeps keys unique if out-of-order dates split a day.
     Day(Option<Date>, usize),
     Row(RowId),
 }
@@ -69,8 +67,8 @@ impl Listing {
         self.source.as_ref()
     }
 
-    /// Which of the source's messages are listed. Rows a change took out of it since they
-    /// were read stay until it changes, or another source is shown.
+    /// Returns the active flag filter. Messages already shown stay visible across
+    /// refreshes even after their flags change, until the filter or source changes.
     pub fn filter(&self) -> FlagFilter {
         self.filter
     }
@@ -91,7 +89,7 @@ impl Listing {
         self.messages().find(|m| m.id == id)
     }
 
-    /// The messages checked, top to bottom.
+    /// Returns checked messages in list order (top to bottom).
     pub fn checked(&self, checked: &HashSet<MessageId>) -> Vec<MessageSummary> {
         if checked.is_empty() {
             return Vec::new();
@@ -100,7 +98,8 @@ impl Listing {
         checked.cloned().collect()
     }
 
-    /// What a command from a key acts on: the messages checked, or else the one selected.
+    /// Returns the target messages for a keyboard command: checked messages if any,
+    /// otherwise the selected message.
     pub fn keyed(
         &self,
         checked: &HashSet<MessageId>,
@@ -132,7 +131,7 @@ impl Listing {
         })
     }
 
-    /// Each line's identity, top to bottom.
+    /// Returns stable line keys in display order (top to bottom).
     pub fn keys(&self) -> Vec<LineKey> {
         let mut runs: HashMap<Option<Date>, usize> = HashMap::new();
         let key = |line: &LineAt| match *line {
@@ -152,8 +151,8 @@ impl Listing {
         self.lines.iter().position(|&line| line == LineAt::Row(row))
     }
 
-    /// Whether the rows are under `calendar`'s days, or there are none: if not,
-    /// [`regroup`](Self::regroup) them.
+    /// Returns whether rows are already grouped under `calendar` (or the list is empty).
+    /// Call [`regroup`](Self::regroup) when false.
     pub fn grouped_by(&self, calendar: &Calendar) -> bool {
         self.rows.is_empty() || self.grouped_by_only(calendar)
     }
@@ -162,8 +161,8 @@ impl Listing {
         self.calendar.as_ref() == Some(calendar)
     }
 
-    /// Puts the rows under `calendar`'s days: the user's time zone changed, or another day
-    /// began, and with it what Today is.
+    /// Recomputes day headings and layout lines for `calendar` (for example, after a
+    /// time-zone change or midnight rollover).
     pub fn regroup(&mut self, calendar: &Calendar) {
         self.days = Days::new(&self.rows, calendar);
         self.calendar = Some(calendar.clone());
@@ -177,8 +176,8 @@ impl Listing {
         self.regroup(calendar);
     }
 
-    /// The page starts after the last row shown, whatever came or went above it since;
-    /// the refresh such a change brings updates those.
+    /// Appends the next page after the current last row; concurrent changes above are
+    /// reconciled by the subsequent refresh.
     fn append(&mut self, rows: Vec<Row>, more: bool, calendar: &Calendar) {
         let from = self.rows.len();
         self.rows.extend(rows);
@@ -191,7 +190,7 @@ impl Listing {
         }
     }
 
-    /// Adds the lines of `rows[from..]`: the rest of the last day, then the days after.
+    /// Appends layout lines for `rows[from..]`, continuing the previous day section if needed.
     fn lay_out(&mut self, from: usize) {
         for (ix, day) in self.days.iter().enumerate() {
             let end = day.start + day.len;
@@ -207,7 +206,7 @@ impl Listing {
     }
 }
 
-/// A read of the list for [`ListModel::loaded`]: which rows of which source.
+/// Parameters for an in-flight list query passed to [`ListModel::loaded`].
 #[derive(Debug, Clone)]
 pub struct Fetch {
     source: Source,
@@ -215,14 +214,14 @@ pub struct Fetch {
     found_on_server: Rc<[MessageId]>,
     limit: u32,
     after: Option<MessageCursor>,
-    /// The source's, counted when it is shown.
+    /// Source generation counter captured when the fetch started.
     generation: u64,
-    /// The number of a read of the rows shown, not of a page more.
+    /// Monotonic read ID for full refreshes (`None` for Load More page appends).
     read: Option<u64>,
 }
 
 impl Fetch {
-    /// Reads the rows, and whether there may be more.
+    /// Executes the fetch and returns `(rows, has_more)`.
     pub async fn run(&self, client: &MailClient) -> catmail_core::Result<(Vec<Row>, bool)> {
         let (source, found) = (&self.source, &self.found_on_server);
         fetch(
@@ -237,16 +236,15 @@ impl Fetch {
     }
 }
 
-/// A change of the search field, counted, for [`ListModel::paused`].
+/// Token identifying a search field edit for debouncing in [`ListModel::paused`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Typed(u64);
 
-/// Asking the servers about the search shown (`MailClient::search_server`), for what
-/// local search can't find.
+/// Parameters for a delayed server-side IMAP search (`MailClient::search_server`).
 #[derive(Debug, Clone)]
 pub struct ServerSearch {
     text: String,
-    /// The source's, as [`Fetch`]'s.
+    /// Source generation counter matching [`Fetch::generation`].
     generation: u64,
 }
 
@@ -258,25 +256,24 @@ impl ServerSearch {
     }
 }
 
-/// What a read of the list changes.
+/// State updates returned after a [`Fetch`] completes.
 #[derive(Debug, PartialEq)]
 pub struct Loaded {
-    /// The rows to show; nothing if they are as shown, or the read failed.
+    /// Row update to apply, or `None` if rows are unchanged or the fetch failed.
     pub rows: Option<Rows>,
     pub select: Select,
-    /// The messages still checked, if any of those checked are gone (moved, deleted, or
-    /// expunged on the server).
+    /// Updated set of checked message IDs if any checked messages disappeared.
     pub checked: Option<HashSet<MessageId>>,
-    /// Read the rows shown again: something changed while they were read.
+    /// True if a refresh was requested mid-fetch and should start now.
     pub again: bool,
 }
 
-/// Rows a read brought, for the listing.
+/// Row transition produced by a completed [`Fetch`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rows {
-    /// The rows shown, read again: in place of them.
+    /// Replace currently displayed rows with a fresh snapshot.
     Replace(Vec<Row>, bool),
-    /// A page more, after them.
+    /// Append a newly fetched page to the end of the list.
     Append(Vec<Row>, bool),
 }
 
@@ -289,32 +286,29 @@ impl Rows {
     }
 }
 
-/// The reads of the list. Not what it shows: that is the [`Listing`], which the frontend
-/// keeps where its views read it, and hands in.
+/// Coordinates async reads, pagination, search debouncing, and selection tracking.
+/// The frontend owns the [`Listing`] state and passes it in on each operation.
 #[derive(Debug, Default)]
 pub struct ListModel {
-    /// Counted when the source changes, so rows read for the one before are dropped.
+    /// Incremented whenever the source changes so stale fetches from prior sources drop.
     generation: u64,
-    /// One read at a time; the engine reporting a change meanwhile reads again after it.
+    /// Ensures at most one fetch runs at a time and queues one follow-up refresh.
     reading: Coalesce,
-    /// Search results the servers found that local search can't, by their text: read
-    /// with every page of the results.
+    /// Additional message IDs found by server search for the current query.
     found_on_server: Rc<[MessageId]>,
-    /// Keys typed in the search field so far.
+    /// Keystroke sequence counter for search debouncing.
     typed: u64,
-    /// Reads of the rows shown started so far (not of more pages).
+    /// Monotonic counter of full-list reads started (excludes Load More appends).
     reads: u64,
-    /// The message the user moved or deleted: once it is gone while still selected, the
-    /// next row still there opens.
+    /// Tracks a user-removed message so selection advances once it disappears.
     removal: Removal,
-    /// The message a notification was about, to open once the rows have it.
+    /// Tracks a notification target message to open once it appears in the list.
     reveal: Reveal,
 }
 
 impl ListModel {
-    /// Shows `source` from the top, only the messages `filter` takes, or nothing: the
-    /// listing to show, and its first read. Whatever was waited for of the source before
-    /// is no longer.
+    /// Switches to `source` with `filter`, returning a fresh [`Listing`] and its initial
+    /// fetch. Clears any pending removal or reveal state from the previous source.
     pub fn show(&mut self, source: Option<Source>, filter: FlagFilter) -> (Listing, Option<Fetch>) {
         self.generation += 1;
         self.reading = Coalesce::default();
@@ -333,20 +327,17 @@ impl ListModel {
         self.reading.is_running()
     }
 
-    /// The rows `listing` shows (at least a page), read again after the engine reported
-    /// a change, keeping the selected row selected. During a sync changes come faster
-    /// than a page is read: at most one read runs, and one more follows if asked for
-    /// meanwhile ([`Loaded::again`]). A page more than is shown is read, so that messages
-    /// that arrived don't push the last rows out ([`loaded`](Self::loaded) cuts it after
-    /// them).
+    /// Starts a refresh of all currently displayed rows (plus one extra [`PAGE`] so newly
+    /// arrived messages do not push the bottom rows out; [`loaded`](Self::loaded) trims the
+    /// excess). Coalesces rapid sync events into a single follow-up read ([`Loaded::again`]).
     pub fn refresh(&mut self, listing: &Listing) -> Option<Fetch> {
         let shown = u32::try_from(listing.rows.len()).unwrap_or(u32::MAX);
         self.start(listing, shown.max(PAGE).saturating_add(PAGE), None)
     }
 
-    /// The next page, when the list is scrolled to its end: only of messages (folders,
-    /// the inboxes and search results), only if there may be more, and not while the list
-    /// is being read, which leaves it to a later scroll.
+    /// Fetches the next page when scrolled to the bottom.
+    /// Returns `None` if no more rows exist, a read is already running, or the source is
+    /// not paginated (drafts/outbox).
     pub fn more(&mut self, listing: &Listing) -> Option<Fetch> {
         if !listing.has_more || self.reading.is_running() {
             return None;
@@ -355,16 +346,14 @@ impl ListModel {
         self.start(listing, PAGE, Some(after))
     }
 
-    /// The search field changed, or was cleared: a pause that follows searches, unless
-    /// another key comes first ([`paused`](Self::paused)).
+    /// Records a search field edit and returns a token for [`paused`](Self::paused).
     pub fn typed(&mut self) -> Typed {
         self.typed += 1;
         Typed(self.typed)
     }
 
-    /// The pause after `typed` is over, with `text` in the search field: the source to
-    /// show, if it changes. The results for the text, or with nothing typed what `place`
-    /// lists. Nothing if another key came since, or that source is shown already.
+    /// Resolves the target source once the search debounce timer fires for `typed`.
+    /// Returns `None` if another edit occurred since `typed` or the source is unchanged.
     pub fn paused(
         &self,
         typed: Typed,
@@ -384,9 +373,9 @@ impl ListModel {
         (listing.source() != source.as_ref()).then_some(source)
     }
 
-    /// For search results `listing` shows: the servers to ask about the text once they
-    /// showed for [`SERVER_SEARCH_DELAY`](super::SERVER_SEARCH_DELAY). A search the user
-    /// moves on from by then isn't asked about ([`is_shown`](Self::is_shown)).
+    /// Builds a delayed server search for `listing` after
+    /// [`SERVER_SEARCH_DELAY`](super::SERVER_SEARCH_DELAY). Check [`is_shown`](Self::is_shown)
+    /// when the delay expires or results return.
     pub fn server_search(&self, listing: &Listing) -> Option<ServerSearch> {
         let Some(Source::Search(text)) = listing.source() else {
             return None;
@@ -397,13 +386,13 @@ impl ListModel {
         })
     }
 
-    /// Whether `search`'s results are still shown.
+    /// Returns whether `search` still belongs to the currently displayed source.
     pub fn is_shown(&self, search: &ServerSearch) -> bool {
         search.generation == self.generation
     }
 
-    /// The servers found `found` for `search`: the read of `listing`, its results, with
-    /// them, if they found any and the results are still shown.
+    /// Merges server-side search matches into `listing` and triggers a refresh if `found` is
+    /// non-empty and `search` is still current.
     pub fn found_on_server(
         &mut self,
         search: &ServerSearch,
@@ -431,8 +420,8 @@ impl ListModel {
             self.reads += 1;
             self.reads
         });
-        // Read again, the rows shown stay, whatever changed about them since: a message
-        // opened in Unread is read now, and leaving would close it.
+        // Keep already-shown messages visible across refreshes even if their flags no
+        // longer match the filter (for example, opening an unread message in Unread view).
         let mut filter = ListFilter::new(listing.filter);
         if read.is_some() && listing.filter != FlagFilter::All {
             filter.also = listing.messages().map(|m| m.id).collect();
@@ -448,9 +437,8 @@ impl ListModel {
         })
     }
 
-    /// `fetch` came back with rows and whether there may be more, or `None` if it failed,
-    /// while `listing` is shown with `selected` selected and `checked` checked. Nothing if
-    /// another source is shown since.
+    /// Applies the result of `fetch` against `listing`, `selected`, and `checked`.
+    /// Returns `None` if the source changed while the fetch was in flight.
     pub fn loaded(
         &mut self,
         fetch: &Fetch,
@@ -476,9 +464,9 @@ impl ListModel {
             loaded.rows = Some(Rows::Append(rows, more));
             return Some(loaded);
         };
-        // Down to the last row shown, wherever arrivals moved it, or to as many rows as
-        // were shown if it is gone: what follows is the next page's. Drafts and the
-        // outbox are read whole and have no next page, so they keep every row.
+        // Trim paged sources back to the previous last visible row (or `listing.rows.len()`
+        // if that row vanished, with a minimum of one page) so arrivals do not drop tail
+        // rows; anything beyond belongs to the next page. Drafts and outbox load whole.
         let paged = !matches!(fetch.source, Source::Drafts(_) | Source::Outbox(_));
         let page = PAGE as usize;
         let keep = listing
@@ -492,7 +480,7 @@ impl ListModel {
             more = true;
         }
         self.removal.read(read, &rows);
-        // A sync's events often bring nothing this list shows.
+        // Sync events often leave the visible rows unchanged.
         let unchanged = !rows.is_empty() && listing.rows == rows && listing.has_more == more;
         if !unchanged {
             loaded.select = self.removal.reselect(selected, &listing.rows, &rows);
@@ -503,7 +491,7 @@ impl ListModel {
         }
         let shown = if unchanged { &listing.rows } else { &rows };
         if let Select::Open(_) = loaded.select {
-            // The user's move wins over a notification clicked before.
+            // Advancing from a user-removed message takes precedence over a pending reveal.
             self.reveal.forget();
         } else if let Some(at) = self.reveal.read(read, shown) {
             loaded.select = Select::Open(shown[at].id());
@@ -514,19 +502,18 @@ impl ListModel {
         Some(loaded)
     }
 
-    /// The user opened a row (or the list moved on to it): a message a notification asked
-    /// for before is no longer waited for.
+    /// Cancels any pending notification reveal when the user manually opens a row.
     pub fn opened(&mut self) {
         self.reveal.forget();
     }
 
-    /// Selects message `id` of the source shown: now if `listing` has it, or else once
-    /// the rows read from now on have it (it may have just arrived). Returns the row to
-    /// open now, and whether to read the rows again for it. Nothing happens if the next
-    /// read doesn't have it, if another source is shown first, or if the user opens a row
-    /// meanwhile.
+    /// Requests opening message `id` in the current source.
+    ///
+    /// Returns `(Some(row), false)` if `id` is already in `listing`, or `(None, true)`
+    /// to trigger a refresh and open it once loaded. Cancels if the next read still lacks
+    /// `id`, the source changes, or the user opens another row first.
     pub fn reveal(&mut self, id: MessageId, listing: &Listing) -> (Option<RowId>, bool) {
-        // The next read starts after now, once one running is done.
+        // Expect `id` by the next refresh read after any currently running read.
         self.reveal.ask(id, self.reads + 1);
         let open = self
             .reveal
@@ -535,10 +522,9 @@ impl ListModel {
         (open, self.reveal.is_waiting())
     }
 
-    /// `ids` are about to be moved or deleted: if `selected` is among them, the next row
-    /// is selected once it goes away. Only the selected message's removal is waited for:
-    /// another's (a row's own command) must not take the place of one pending for it.
-    /// Returns the removal's number, for [`removal_settled`](Self::removal_settled).
+    /// Records that `ids` are about to be moved or deleted, returning a removal token if
+    /// `selected` is among them so selection can advance once it disappears.
+    /// Non-selected row actions must not overwrite a pending wait for the selected row.
     pub fn expect_removal(&mut self, selected: Option<RowId>, ids: &[MessageId]) -> Option<u64> {
         let Some(RowId::Message(id)) = selected else {
             return None;
@@ -546,11 +532,10 @@ impl ListModel {
         ids.contains(&id).then(|| self.removal.expect(id))
     }
 
-    /// The change behind `removal`, which may take the message out of the list, was made
-    /// locally (`made`), or failed: whether to read the rows again, which say whether it
-    /// left (`Removal::settled`).
+    /// Notifies the model whether `removal` committed (`made = true`) or failed.
+    /// Returns `true` when a refresh should run to check whether the message left the list.
     pub fn removal_settled(&mut self, removal: u64, made: bool) -> bool {
-        // A read running may have started before the change: the next one shows it.
+        // An in-flight read may predate the local commit, so require the next read.
         self.removal.settled(removal, made, self.reads + 1)
     }
 }
@@ -578,8 +563,7 @@ mod tests {
 
     const FOLDER: Source = Source::Folder(FolderId(1));
 
-    /// The model and the listing as a frontend keeps them, and what is selected and
-    /// checked.
+    /// Bundles `ListModel`, `Listing`, `selected`, and `checked` to mirror frontend state.
     struct List {
         model: ListModel,
         listing: Listing,
@@ -588,7 +572,7 @@ mod tests {
     }
 
     impl List {
-        /// `FOLDER` shown, with its first read on its way.
+        /// Creates a `List` viewing `FOLDER` with its initial fetch in flight.
         fn new() -> (Self, Fetch) {
             let mut model = ListModel::default();
             let (listing, fetch) = model.show(Some(FOLDER), FlagFilter::All);
@@ -601,7 +585,7 @@ mod tests {
             (list, fetch.unwrap())
         }
 
-        /// `fetch` came back with `ids`; applies what it changes, as a frontend does.
+        /// Applies a completed `fetch` with `ids` to the list state.
         fn load(&mut self, fetch: &Fetch, ids: &[i64]) -> Option<Loaded> {
             let loaded = self.model.loaded(
                 fetch,
@@ -637,7 +621,7 @@ mod tests {
     #[test]
     fn a_read_asked_for_meanwhile_follows_and_another_sources_are_dropped() {
         let (mut list, first) = List::new();
-        // Changes while the first page is on its way: one more read after it.
+        // Multiple refresh requests during an active read coalesce into one follow-up read.
         assert!(list.model.refresh(&list.listing).is_none());
         assert!(list.model.refresh(&list.listing).is_none());
         assert!(list.model.is_reading());
@@ -647,7 +631,7 @@ mod tests {
         let again = list.model.refresh(&list.listing).unwrap();
         assert!(!list.load(&again, &[1, 2]).unwrap().again);
 
-        // Another source shown: what was read for this one is dropped.
+        // Switching sources drops stale in-flight fetches from the previous source.
         let stale = list.model.refresh(&list.listing).unwrap();
         let (listing, next) = list.model.show(Some(Source::Inboxes), FlagFilter::All);
         list.listing = listing;
@@ -658,7 +642,7 @@ mod tests {
         );
         list.load(&next.unwrap(), &[3]);
         assert_eq!(list.ids(), [m(3)]);
-        // Nothing shown: nothing read.
+        // Switching to `None` clears the list without starting a fetch.
         let (nothing, fetch) = list.model.show(None, FlagFilter::All);
         assert!(fetch.is_none());
         assert!(list.model.refresh(&nothing).is_none());
@@ -672,7 +656,7 @@ mod tests {
         list.open(m(2));
         list.checked.insert(MessageId(3));
 
-        // From the top, of the same source, only what it takes.
+        // Applying a flag filter resets to page 1 of the same source with only matching rows.
         let (listing, fetch) = list
             .model
             .show(list.listing.source().cloned(), FlagFilter::Unread);
@@ -684,8 +668,7 @@ mod tests {
         list.listing = listing;
         list.load(&fetch, &[1, 3]);
 
-        // Read again: the rows shown stay, though no longer unread. A page more is
-        // only of what the filter takes.
+        // Refresh keeps already-shown rows pinned via `filter.also`, while Load More does not.
         let again = list.model.refresh(&list.listing).unwrap();
         assert_eq!(again.filter.flags, FlagFilter::Unread);
         assert_eq!(again.filter.also, [MessageId(1), MessageId(3)]);
@@ -693,7 +676,7 @@ mod tests {
         let page = list.model.more(&list.listing);
         assert!(page.is_none(), "no more after a short page");
 
-        // Another source: every message again.
+        // Switching to another source resets the flag filter to All.
         let (listing, fetch) = list.model.show(Some(Source::Inboxes), FlagFilter::All);
         assert_eq!(listing.filter(), FlagFilter::All);
         assert_eq!(fetch.unwrap().filter, ListFilter::default());
@@ -719,7 +702,7 @@ mod tests {
             list.model.more(&list.listing).is_none(),
             "one read at a time"
         );
-        // A refresh while the page is read waits for it.
+        // A refresh requested while a page append is in flight queues `again = true`.
         assert!(list.model.refresh(&list.listing).is_none());
         let loaded = list.load(&page, &[3]).unwrap();
         assert!(matches!(loaded.rows, Some(Rows::Append(..))) && loaded.again);
@@ -729,7 +712,7 @@ mod tests {
             "no more after that"
         );
 
-        // Read again, the same: nothing to change. At least a page, or what is shown.
+        // An identical refresh returns `rows = None` and requests at least one page beyond shown.
         let again = list.model.refresh(&list.listing).unwrap();
         assert_eq!(again.limit, 2 * PAGE);
         assert_eq!(list.load(&again, &[1, 2, 3]).unwrap().rows, None);
@@ -742,7 +725,7 @@ mod tests {
         list.load(&first, &shown);
         let last = m(i64::from(PAGE));
         list.open(last);
-        // One arrived, and the folder goes on after what is shown.
+        // New mail arrived at index 0; trim after the previous last visible row and set `has_more`.
         let read: Vec<i64> = (0..=i64::from(PAGE) + 50).collect();
         let again = list.model.refresh(&list.listing).unwrap();
         let loaded = list.load(&again, &read).unwrap();
@@ -761,7 +744,7 @@ mod tests {
             FlagFilter::All,
         );
         let fetch = fetch.unwrap();
-        // Read whole, with no next page to load the rest from.
+        // Outbox is not paginated, so all rows beyond `PAGE` stay visible.
         let entries: Vec<Row> = (1..=i64::from(PAGE) + 1)
             .map(|id| Row::Outbox(outbox_entry(id, 1, OutboxStatus::Queued)))
             .collect();
@@ -789,21 +772,20 @@ mod tests {
             .model
             .expect_removal(list.selected, &[MessageId(2)])
             .unwrap();
-        // A read started before the change still has it: it stays selected. The read
-        // the change asks for follows it.
+        // An earlier read started before the commit still includes message 2, so keep waiting.
         let before = list.model.refresh(&list.listing).unwrap();
         assert!(list.model.removal_settled(removal, true));
         assert!(list.model.refresh(&list.listing).is_none());
         let loaded = list.load(&before, &[1, 2, 3]).unwrap();
         assert!(loaded.again);
         assert_eq!(list.selected, Some(m(2)));
-        // The read after the change: on to the next, and it is no longer checked.
+        // The post-commit read drops message 2, advancing selection and pruning `checked`.
         let after = list.model.refresh(&list.listing).unwrap();
         let loaded = list.load(&after, &[1, 3]).unwrap();
         assert_eq!(loaded.select, Select::Open(m(3)));
         assert_eq!(list.checked, HashSet::from([MessageId(3)]));
 
-        // Gone by itself: nothing is selected.
+        // If the selected row vanishes without a user removal, clear selection.
         let again = list.model.refresh(&list.listing).unwrap();
         assert_eq!(list.load(&again, &[1]).unwrap().select, Select::Clear);
         assert_eq!(list.selected, None);
@@ -813,12 +795,12 @@ mod tests {
     fn a_message_a_notification_asked_for_opens_once_listed() {
         let (mut list, first) = List::new();
         list.load(&first, &[1, 2]);
-        // Listed: at once.
+        // Already present in the listing: open immediately without refreshing.
         assert_eq!(
             list.model.reveal(MessageId(2), &list.listing),
             (Some(m(2)), false)
         );
-        // Not yet: the next read has it.
+        // Missing from listing: trigger refresh and open once loaded.
         assert_eq!(list.model.reveal(MessageId(5), &list.listing), (None, true));
         let next = list.model.refresh(&list.listing).unwrap();
         assert_eq!(
@@ -826,14 +808,14 @@ mod tests {
             Select::Open(m(5))
         );
 
-        // The read has it, but the rows are as shown: still opens.
+        // Even if the listing already got the row via an earlier replace, open it on load.
         list.model.reveal(MessageId(6), &list.listing);
         let next = list.model.refresh(&list.listing).unwrap();
         list.listing.replace(rows(&[6, 5, 1, 2]), false, &utc());
         let loaded = list.load(&next, &[6, 5, 1, 2]).unwrap();
         assert_eq!((loaded.rows, loaded.select), (None, Select::Open(m(6))));
 
-        // The user opens another row first: it isn't waited for.
+        // Manually opening another row cancels the pending reveal.
         list.model.reveal(MessageId(7), &list.listing);
         list.open(m(1));
         let next = list.model.refresh(&list.listing).unwrap();
@@ -841,7 +823,7 @@ mod tests {
             list.load(&next, &[7, 6, 5, 1, 2]).unwrap().select,
             Select::Keep
         );
-        // Nor once a read that should have had it didn't.
+        // If the expected read finishes without the message, stop waiting for it.
         list.model.reveal(MessageId(8), &list.listing);
         let next = list.model.refresh(&list.listing).unwrap();
         list.load(&next, &[7, 6, 5, 1, 2]);
@@ -882,10 +864,10 @@ mod tests {
         assert!(keyed(&list).is_empty());
         list.open(m(2));
         assert_eq!(keyed(&list), [2]);
-        // Top to bottom, whatever order they were checked in.
+        // Checked rows stay ordered top to bottom regardless of insertion order.
         list.checked = HashSet::from([MessageId(3), MessageId(1)]);
         assert_eq!(keyed(&list), [1, 3]);
-        // A draft selected isn't a message.
+        // Selecting a draft does not target message commands.
         list.checked.clear();
         list.selected = Some(RowId::Draft(catmail_core::DraftId(2)));
         assert!(keyed(&list).is_empty());
@@ -897,7 +879,7 @@ mod tests {
         list.load(&first, &[1, 2, 3]);
         assert_eq!(list.model.expect_removal(None, &[MessageId(1)]), None);
         list.open(m(2));
-        // A row's own command, on another message.
+        // Hover command on an unselected row does not wait to advance selection.
         assert_eq!(
             list.model.expect_removal(list.selected, &[MessageId(1)]),
             None
@@ -914,13 +896,13 @@ mod tests {
         let (listing, fetch) = model.show(Some(Source::Search("lunch".into())), FlagFilter::All);
         let search = model.server_search(&listing).unwrap();
         assert_eq!(search.text, "lunch");
-        // Nothing found: nothing to read again.
+        // Empty server results do not trigger a refresh.
         assert!(
             model
                 .found_on_server(&search, Vec::new(), &listing)
                 .is_none()
         );
-        // Found while the first page is read: with the read that follows it.
+        // Server results arriving during an active read trigger a follow-up refresh.
         let found = vec![MessageId(4)];
         assert!(
             model
@@ -932,12 +914,12 @@ mod tests {
         let again = model.refresh(&listing).unwrap();
         assert_eq!(&*again.found_on_server, [MessageId(4)]);
         model.loaded(&again, None, &listing, None, &HashSet::new());
-        // At once, when nothing is read.
+        // When idle, server results start a refresh immediately.
         let at_once = model
             .found_on_server(&search, found.clone(), &listing)
             .unwrap();
         model.loaded(&at_once, None, &listing, None, &HashSet::new());
-        // The user moved on: not asked, and not read with what was found.
+        // Navigating away invalidates in-flight server results for the old query.
         model.show(Some(FOLDER), FlagFilter::All);
         assert!(!model.is_shown(&search));
         assert!(model.found_on_server(&search, found, &listing).is_none());
@@ -951,13 +933,13 @@ mod tests {
         let search = |text: &str| Some(Some(Source::Search(text.into())));
         let first = model.typed();
         let second = model.typed();
-        // Another key came: the pause after the first doesn't search.
+        // Superseded debounce tokens are ignored once newer typing happens.
         assert_eq!(model.paused(first, "lun", place, &listing), None);
         assert_eq!(
             model.paused(second, " lunch ", place, &listing),
             search("lunch")
         );
-        // Nothing typed: the place, which is shown already.
+        // Blank search text restores `place`, returning `None` if already showing `place`.
         assert_eq!(model.paused(second, "  ", place, &listing), None);
         let (results, _) = model.show(Some(Source::Search("lunch".into())), FlagFilter::All);
         let typed = model.typed();
@@ -1018,8 +1000,8 @@ mod tests {
         );
         assert_eq!(listing.line_of(m(3)), Some(4));
         assert_eq!(listing.line_of(m(9)), None);
-        // A day's heading keeps its key as rows come above it, so it moves with them; a
-        // day heading a second run has a key of its own.
+        // Day headings keep their keys across insertions above, and repeated dates get
+        // distinct run indices.
         listing.replace(
             vec![
                 dated(5, "2020-03-01"),
@@ -1069,7 +1051,7 @@ mod tests {
             [day("format.yesterday"), l.clone(), e.clone()]
         );
 
-        // The same moment in Beijing: the later one is today there.
+        // In Beijing (+08:00), 23:30 UTC on Oct 18 falls on Oct 19 (Today).
         let beijing = calendar("2026-10-19T18:00:00+08:00[+08:00]");
         assert!(!listing.grouped_by(&beijing));
         listing.regroup(&beijing);
@@ -1083,13 +1065,13 @@ mod tests {
         assert_eq!(lines(&listing), in_beijing);
         assert_eq!(listing.line_of(m(2)), Some(3));
 
-        // A page read before the zone changed comes after: all the rows go by the new one.
+        // Appending a page after a time-zone change regroups all rows under the new calendar.
         let mut listing = Listing::new(Some(FOLDER));
         listing.replace(vec![late], true, &london);
         listing.append(vec![earlier], false, &beijing);
         assert_eq!(lines(&listing), in_beijing);
 
-        // Past midnight there, today is another day.
+        // After midnight in Beijing, headings advance to the new calendar day.
         let next_day = calendar("2026-10-20T00:00:30+08:00[+08:00]");
         assert!(!listing.grouped_by(&next_day));
         listing.regroup(&next_day);

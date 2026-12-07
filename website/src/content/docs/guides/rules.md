@@ -5,9 +5,9 @@ sidebar:
   order: 3
 ---
 
-Rules sort mail arriving in each account's Inbox automatically. Blocked senders send mail from
-chosen addresses or domains straight to Junk across every account. Both run locally on your
-device and sync the resulting changes to your mail servers — nothing is configured on the server,
+Rules sort mail arriving in each account's Inbox automatically. Blocking a sender moves mail from
+chosen addresses or domains straight to Junk across all your accounts. Both run locally on your
+device and sync the changes back to your mail servers. Nothing is configured on the server,
 and rules never forward messages or delete them permanently.
 
 ## Create a rule
@@ -25,21 +25,20 @@ Fill in at least one condition — every filled-in condition must match:
 - **Subject**, **Has the words** and **Doesn't have**: words to match or exclude across the
   message, including its body.
 - **Has an attachment**, **Larger than** and **Smaller than**: sizes take units such as `5 MB` or
-  `500 KB` (a bare number means megabytes).
+  `500 KB` (a number without a unit means megabytes).
 
 Then choose what matching mail should do: **Skip the Inbox** (archive), **Mark as read**,
-**Flag**, **Move to** a folder (on Gmail, **Add label**), **Move to Junk** or **Move to Trash**.
-A rule can send a message to one place only — Skip the Inbox, a folder, Junk or Trash — though on
-Gmail you can combine Skip the Inbox with a label.
+**Flag**, **Move to** a folder (on Gmail, **Add label**), **Move to Junk**, or **Move to Trash**.
+Each rule can send a message to only one destination (Skip the Inbox, a folder, Junk, or Trash).
+On Gmail, you can combine Skip the Inbox with a label.
 
 As you edit, catmail counts how many messages in the Inbox match and previews the newest three.
 Check **Also apply to mail already in the Inbox** to sort matching messages right away.
 
 ## How rules run
 
-Rules belong to a single account and run in order from top to bottom in **Settings › Rules** (use
-the menu on a rule to **Move up** or **Move down**, toggle its switch to pause it, or edit and
-delete it).
+Rules belong to a single account and run from top to bottom in **Settings › Rules**. Use each
+rule's menu to **Move up**, **Move down**, edit, or delete it, or toggle its switch to pause it.
 
 - Rules run on new mail arriving in the Inbox during sync, including mail that arrived while
   catmail was closed. Initial sync never runs rules, so existing mail isn't moved unexpectedly.
@@ -65,9 +64,9 @@ draft rules and preview what they would match. A draft does nothing until you ap
 
 1. When an agent proposes a rule, catmail notifies you and shows a count beside the settings
    button.
-2. Open **Settings › Rules** under **Waiting for review** to inspect the conditions, actions (and
-   any changes to an existing rule) and Inbox preview.
-3. Click **Apply** to activate the rule (optionally on mail already in the Inbox too) or
+2. Open **Settings › Rules** and look under **Waiting for review** to check the conditions,
+   actions, and Inbox preview. If the proposal edits an existing rule, catmail highlights what changed.
+3. Click **Apply** to turn on the rule (and optionally sort mail already in the Inbox), or click
    **Discard** to reject it.
 
 ## Command line

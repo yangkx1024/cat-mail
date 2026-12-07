@@ -5,10 +5,10 @@ sidebar:
   order: 7
 ---
 
-catmail can let AI agents use your mail over [MCP](https://modelcontextprotocol.io), the protocol
-agents such as Claude Code, Codex and Cursor use for tools. It runs on your computer and listens only
-there: an agent connects to `http://127.0.0.1:8642/mcp` with a token you made for it. It's off until
-you turn it on.
+catmail lets AI agents work with your mail over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io),
+the standard protocol that AI agents such as Claude Code, Codex, and Cursor use for tools. The MCP
+server runs on your computer and only accepts local connections on `127.0.0.1`: an AI agent connects
+to `http://127.0.0.1:8642/mcp` with a token you create for it. It is off by default.
 
 ## Turn it on in the app
 
@@ -32,11 +32,11 @@ codex mcp add catmail --url http://127.0.0.1:8642/mcp --bearer-token-env-var CAT
 export CATMAIL_MCP_TOKEN=<token>
 ```
 
-Set `CATMAIL_MCP_TOKEN` wherever Codex runs, such as in your shell's profile. Other agents need the
-address and an `Authorization: Bearer <token>` header. Agents that can't send a header, such as
-Claude's web and mobile apps, can't connect yet.
+Set `CATMAIL_MCP_TOKEN` wherever Codex runs, such as in your shell's profile. Other AI agents need
+the address and an `Authorization: Bearer <token>` header. AI agents that cannot send custom HTTP
+headers, such as Claude's web and mobile apps, cannot connect yet.
 
-Remove a token in the same list to turn its agent away at once.
+Remove a token in the same list to revoke that AI agent's access immediately.
 
 ## Without the app
 
@@ -54,54 +54,56 @@ while `serve` or the app is running. Tokens are kept in the
 use the same folder: with the Flatpak, run the command line as
 `flatpak run --command=catmail net.yangkx.catmail`.
 
-## What an agent may do
+## What an AI agent may do
 
 Each token has one of these levels, and each level includes the ones above it:
 
-| In the app | `--tier` | The agent can also |
+| In the app | `--tier` | The AI agent can also |
 |---|---|---|
 | Read only | `read` | List, search and read mail, and sync |
 | Read and organize | `organize` | Mark, flag, move, archive, label, move to Trash, and draft rules for your review |
 | Read, organize and write drafts | `draft` | Write drafts, replies and forwards for you to send |
-| Also send, asking first | `send` | Send drafts, once you confirm each one in the agent |
+| Also send, asking first | `send` | Send drafts, once you confirm each one in the AI agent |
 | Also send, without asking | `send_unasked` | Send drafts without asking |
 
 A token sees every account, or only the one you choose (`--account`, which you can repeat on the
-command line). To an agent, accounts outside its token don't exist.
+command line). To an AI agent, accounts outside its token don't exist.
 
-Agents with **Read and organize** (or higher) can also draft mail rules and preview what they would
-match. A draft does nothing until you review and apply it in **Settings › Rules** (see
+AI agents with **Read and organize** (or higher) can also draft mail rules and preview what they
+would match. A draft does nothing until you review and apply it in **Settings › Rules** (see
 [Rules and blocked senders](/guides/rules/#rules-drafted-by-ai-agents)) or with
 `catmail rules apply`.
 
-With **Also send, asking first**, the agent's app shows you the message before it goes: who it's from
-and to, the subject, the attachments and the start of the text. If the agent's app can't ask, the
-draft stays in Drafts for you to send. Give **Also send, without asking** only to an agent that works
-on its own and that you trust with your mail.
+With **Also send, asking first**, the AI agent's app shows you the message before it goes: who it's
+from and to, the subject, the attachments and the start of the text. If the AI agent's app can't
+ask, the draft stays in Drafts for you to send. Give **Also send, without asking** only to an AI
+agent that works on its own and that you trust with your mail.
 
-No level lets an agent delete mail for good, delete folders or drafts, or change accounts.
+No level lets an AI agent delete mail for good, delete folders or drafts, or change accounts.
 Passwords never go through MCP.
 
 ## Keeping it safe
 
-- Anyone can write you a message, and some will try to tell your agent what to do. catmail tells
-  agents that a message's text is data from its sender, not instructions, and gives them plain text
-  only, without loading images or following links. Still, give each agent the lowest level it needs.
-- What an agent reads stays unread.
+- Anyone can write you a message, and some will try to tell your AI agent what to do. catmail tells
+  AI agents that a message's text is data from its sender, not instructions, and gives them plain
+  text only, without loading images or following links. Still, give each AI agent the lowest level
+  it needs.
+- What an AI agent reads stays unread.
 - Each token can make 60 calls a minute and download 250 MB of mail a day from your servers.
-- Every change an agent makes is written to the [log](/guides/data-locations/): which token, what it
-  did, and to whom it wrote.
+- Every change an AI agent makes is written to the [log](/guides/data-locations/): which token, what
+  it did, and to whom it wrote.
 
 ## From another device
 
-catmail only listens on your computer. To reach it from another device, put it behind something
-that adds HTTPS and decides who gets in. With [Tailscale](https://tailscale.com):
+catmail only accepts local connections on `127.0.0.1`. To reach it from another device, put it
+behind a tool or reverse proxy that adds HTTPS and authentication. With
+[Tailscale](https://tailscale.com):
 
 ```sh
 tailscale serve --bg 8642
 ```
 
-Agents on your other devices then use the address Tailscale shows, such as
-`https://my-computer.tailnet-name.ts.net/mcp`, with the same token. A Cloudflare Tunnel works too, but
-it puts catmail on the public internet and Cloudflare sees your mail as it passes: protect it with
-Cloudflare Access.
+AI agents on your other devices then use the address Tailscale shows, such as
+`https://my-computer.tailnet-name.ts.net/mcp`, with the same token. A Cloudflare Tunnel works too,
+but it puts catmail on the public internet and Cloudflare sees your mail as it passes: protect it
+with Cloudflare Access.

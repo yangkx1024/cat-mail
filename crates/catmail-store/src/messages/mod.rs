@@ -1,10 +1,13 @@
-//! The messages' rows: one for each message on the server, where it is there and what of
-//! it is stored here. [`Messages`] is in four parts: what sync stores, changes and
-//! deletes ([`sync`]); the lists, searches and messages read ([`lists`]); which messages
-//! rules take ([`matching`]); and the bodies, with their attachments and the search index
-//! ([`bodies`]). Beside it, what
-//! hangs off the rows: their attachments, the text the search index is made of, and what
-//! the prefetch of bodies keeps.
+//! Stored messages, headers, bodies, and search index.
+//!
+//! [`Messages`] spans four submodules:
+//! - `sync`: inserting, updating flags/labels, and deleting synced messages
+//! - `lists`: paging folder/label lists, searching, and loading message details
+//! - `matching`: evaluating rule criteria against local messages
+//! - `bodies`: storing, rebuilding, and locating message bodies
+//!
+//! Sibling modules cover attachments (`attachments`), FTS5 text segmentation (`fts`), and
+//! background body prefetch state (`prefetch`).
 
 mod attachments;
 mod bodies;
@@ -31,14 +34,13 @@ pub use matching::{Candidates, WordsFound};
 pub use prefetch::{Prefetch, Usage};
 pub use sync::{NewMessage, Upserted};
 
-/// Joins a message `m` to the pending move `o` that put it where it is, if it has no
-/// UID yet: the server still has it at the move's (folder, UIDVALIDITY, UID).
+/// Joins message `m` to its pending move `o` when `m.uid` is `NULL`; the server still
+/// holds it at `o`'s `(folder_id, uidvalidity, uid)`.
 pub(crate) const MOVING: &str = "LEFT JOIN pending_ops o ON m.uid IS NULL AND o.message_id = m.id
      AND o.kind = 'move' AND o.status = 'pending'";
 
-/// The folders that show message `id` besides its location, as (account, folder): its
-/// labels, and Starred if it is flagged, or `flagged` (it was, or is about to be). None
-/// on a standard account. A change to the message changes their lists too.
+/// Returns `(account_id, folder_id)` for folders showing message `id` besides its location
+/// (its labels, plus `Starred` when flagged or `flagged` is `true`). Empty on standard accounts.
 pub(crate) fn shown(
     conn: &Connection,
     id: i64,
@@ -58,8 +60,8 @@ pub(crate) fn shown(
 
 pub struct Messages<'c> {
     conn: &'c Connection,
-    /// The label folders (Starred too) whose lists the changes made through this have
-    /// changed; see [`touched_labels`](Self::touched_labels).
+    /// Label and `Starred` folders whose lists changed through this [`Messages`] instance
+    /// (see [`touched_labels`](Self::touched_labels)).
     touched: RefCell<BTreeSet<FolderId>>,
 }
 
@@ -71,20 +73,19 @@ impl<'c> Messages<'c> {
         }
     }
 
-    /// On Gmail, the label folders whose lists the changes made through this so far
-    /// changed, besides the locations changed (a label shows messages of All Mail, Starred
-    /// the flagged ones), and forgets them. Covers [`upsert`](Self::upsert),
-    /// [`update_flags`](Self::update_flags), `delete_uids`,
-    /// [`delete_gone`](Self::delete_gone) and the
-    /// bodies stored ([`store_body`](Self::store_body), [`rebuild_body`](Self::rebuild_body),
-    /// [`refresh_html`](Self::refresh_html)): snippets and attachment markers show there
-    /// too. Only this `Messages`' changes: another from [`Db::messages`](crate::Db::messages)
-    /// knows none of them.
+    /// Returns and clears Gmail label folders (including `Starred`) affected by changes made
+    /// through this [`Messages`] handle.
+    ///
+    /// Covers [`upsert`](Self::upsert), [`update_flags`](Self::update_flags), `delete_uids`,
+    /// [`delete_gone`](Self::delete_gone), and body updates ([`store_body`](Self::store_body),
+    /// [`rebuild_body`](Self::rebuild_body), [`refresh_html`](Self::refresh_html)) because
+    /// snippets and attachment indicators also appear in label lists. Scoped to this handle;
+    /// a new handle from [`Db::messages`](crate::Db::messages) starts with an empty set.
     pub fn touched_labels(&self) -> Vec<FolderId> {
         self.touched.take().into_iter().collect()
     }
 
-    /// Notes the folders that show the message besides its location ([`shown`]).
+    /// Records folders showing message `id` besides its location ([`shown`]).
     fn note_shown(&self, id: i64, flagged: bool) -> Result<()> {
         let shown = shown(self.conn, id, flagged)?;
         self.touched
@@ -93,11 +94,11 @@ impl<'c> Messages<'c> {
         Ok(())
     }
 
-    /// Notes the folders that show the messages at `uids` in `folder` (all of them if
-    /// `None`) besides their location, as [`shown`] does, in one query.
+    /// Records folders showing messages at `uids` in `folder` (or all messages in `folder`
+    /// when `None`) in a single query.
     fn note_shown_in(&self, folder: FolderId, uids: Option<&[u32]>) -> Result<()> {
-        // Two statements, so that a few UIDs are looked up by (folder, UID) rather than
-        // among every row of the folder: this runs for each message a sync removes.
+        // Keep two query forms so small UID lists use the `(folder_id, uid)` index rather than
+        // scanning the whole folder during per-message sync deletions.
         let which = match uids {
             Some(_) => "AND uid IN (SELECT value FROM json_each(?2))",
             None => "AND ?2 IS NULL",

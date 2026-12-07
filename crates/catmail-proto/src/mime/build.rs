@@ -1,4 +1,4 @@
-//! Building outgoing messages with `mail-builder`.
+//! Builds outgoing MIME messages with `mail-builder`.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -13,48 +13,47 @@ use mail_builder::mime::MimePart;
 
 use super::fits_in_angle_brackets;
 
-/// A message to send, or a draft to store.
+/// A message to send or a draft to store.
 #[derive(Debug, Clone)]
 pub struct Outgoing<'a> {
     pub from: &'a Address,
     pub to: &'a [Address],
     pub cc: &'a [Address],
-    /// Only for a draft. A message to send leaves them out: they only go into the SMTP
-    /// envelope.
+    /// Included only in drafts; sent messages omit `Bcc` headers and pass those recipients only in
+    /// the SMTP envelope.
     pub bcc: &'a [Address],
     pub subject: &'a str,
-    /// Plain text; line breaks may be LF or CRLF. With `html`, its alternative for
-    /// readers that show only text.
+    /// Plain-text body; line breaks may be LF or CRLF. Serves as the fallback when `html` is `Some`.
     pub text: &'a str,
-    /// The body formatted: the content of an HTML `<body>`, its images by `cid:` URL.
+    /// Formatted HTML body fragment (contents of `<body>`), referencing inline images via `cid:` URLs.
     pub html: Option<&'a str>,
-    /// Sent below the body, in the text and in the HTML. A quote of HTML makes the
-    /// message HTML, the body's text written as paragraphs if it has no HTML.
+    /// Quoted message placed below the body in both text and HTML. An HTML quote upgrades the
+    /// message to HTML, converting plain-text `text` into paragraphs.
     pub quote: Option<&'a Quote>,
-    /// Without angle brackets.
+    /// Message-ID without angle brackets.
     pub message_id: &'a str,
     pub in_reply_to: Option<&'a str>,
     pub references: &'a [String],
-    /// Unix seconds.
+    /// Timestamp in Unix seconds.
     pub date: i64,
     pub attachments: Vec<OutgoingAttachment<'a>>,
-    /// Whether what it goes through takes 8-bit content: an IMAP server does, an SMTP
-    /// server if it announces 8BITMIME. Only a message attached whole needs it.
+    /// Whether the transport accepts 8-bit content (always true for IMAP; requires `8BITMIME` on
+    /// SMTP). Only affects whole-message attachments (`message/rfc822`).
     pub eight_bit: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct OutgoingAttachment<'a> {
     pub filename: &'a str,
-    /// `type/subtype`; anything else is sent as `application/octet-stream`.
+    /// `type/subtype`; invalid values fall back to `application/octet-stream`.
     pub mime_type: &'a str,
-    /// An image of the HTML, which shows it by this Content-ID (without angle
-    /// brackets), rather than a file attached. Left out unless the HTML shows it.
+    /// Content-ID (without angle brackets) for images embedded in `html`; omitted from the message
+    /// unless referenced by the HTML.
     pub content_id: Option<&'a str>,
     pub data: &'a [u8],
 }
 
-/// An address or Message-ID that can't go between `<` and `>` in a header.
+/// Error returned when an address or `Message-ID` cannot be placed safely between `<` and `>`.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid {field} {value:?}")]
 pub struct InvalidHeader {
@@ -62,9 +61,10 @@ pub struct InvalidHeader {
     value: String,
 }
 
-/// The message in wire form: CRLF line endings, 7-bit clean (headers as RFC 2047
-/// encoded words, bodies as quoted-printable or base64 where needed), except a message
-/// attached whole, which goes as it is (see `attached_message`).
+/// Encodes `message` in wire format with CRLF line endings.
+///
+/// Output is 7-bit clean (RFC 2047 encoded words in headers, quoted-printable or base64 bodies),
+/// except for `message/rfc822` attachments sent verbatim (see `attached_message`).
 pub fn build_message(message: &Outgoing<'_>) -> Result<Vec<u8>, InvalidHeader> {
     let mut builder = MessageBuilder::new()
         .message_id(bracketed("Message-ID", message.message_id)?)
@@ -80,8 +80,7 @@ pub fn build_message(message: &Outgoing<'_>) -> Result<Vec<u8>, InvalidHeader> {
     if !message.bcc.is_empty() {
         builder = builder.bcc(address_list(message.bcc)?);
     }
-    // Threading IDs come from received mail: copy only what a msg-id can hold, whatever
-    // the caller passes.
+    // Threading IDs come from received mail: keep only valid msg-id values regardless of input.
     if let Some(parent) = message.in_reply_to.filter(|id| fits_in_angle_brackets(id)) {
         builder = builder.in_reply_to(parent);
     }
@@ -100,9 +99,12 @@ pub fn build_message(message: &Outgoing<'_>) -> Result<Vec<u8>, InvalidHeader> {
         .expect("writing into a Vec can't fail"))
 }
 
-/// The text alone, or as the alternative of the HTML, which is `multipart/related` to
-/// the images it shows; then the files attached (`multipart/mixed`). An inline image the
-/// HTML doesn't show (any, without HTML) is left out: the user took it out of the text.
+/// Builds the MIME body tree.
+///
+/// Wraps `text` and `html` in `multipart/alternative`, pairs HTML with referenced `cid:` images in
+/// `multipart/related`, and attaches remaining files in `multipart/mixed`. Inline images dropped
+/// from the HTML (or any inline image when there is no HTML) are omitted because the user removed
+/// them.
 fn body<'a>(message: &Outgoing<'a>) -> MimePart<'a> {
     let text = match message.quote {
         Some(quote) => MimePart::new("text/plain", quote.below(message.text)),
@@ -144,7 +146,7 @@ fn body<'a>(message: &Outgoing<'a>) -> MimePart<'a> {
                 .attachment(one_line(a.filename).into_owned());
             match attached_message(a, message.eight_bit) {
                 Some(encoding) => part.transfer_encoding(encoding),
-                // mail-builder's choice: base64, which isn't text.
+                // Fall back to mail-builder's default base64 encoding for non-text or unsafe attachments.
                 None => part,
             }
         })
@@ -152,14 +154,15 @@ fn body<'a>(message: &Outgoing<'a>) -> MimePart<'a> {
     wrap("multipart/mixed", content, files)
 }
 
-/// The Content-Transfer-Encoding of an attached message that goes as it is: `7bit`, or
-/// with `eight_bit` `8bit`. RFC 2046 §5.2.1 allows no other for `message/rfc822` (bar
-/// `binary`, which SMTP can't carry), so its every header, signature included, reaches
-/// the recipient untouched. `None` to leave it to mail-builder, which base64-encodes it:
-/// another type, or one that can't go as it is (a NUL, a lone CR or LF, a line over the
-/// 998 octets SMTP allows, 8-bit content where it may not go). That breaks the RFC, but
-/// Outlook sends attached messages so all the time, and mail clients read them; it beats
-/// a message that can't be sent, or one whose lines a server rewraps.
+/// Chooses the `Content-Transfer-Encoding` for a verbatim `message/rfc822` attachment.
+///
+/// Returns `Some("7bit")` or (when `eight_bit` is `true`) `Some("8bit")` so every header and DKIM
+/// signature reaches the recipient intact. RFC 2046 §5.2.1 permits only `7bit`, `8bit`, or
+/// `binary` (which SMTP cannot carry) for `message/rfc822`. Returns `None` for other MIME types
+/// or messages containing NUL bytes, lone CR/LF, lines exceeding SMTP's 998-octet limit, or 8-bit
+/// bytes when `eight_bit` is `false`. Falling back to base64 breaks RFC 2046 §5.2.1, but Outlook
+/// sends base64 `message/rfc822` attachments routinely and mail clients decode them; that is
+/// safer than failing delivery or letting a server rewrap lines.
 fn attached_message(a: &OutgoingAttachment<'_>, eight_bit: bool) -> Option<&'static str> {
     if !a.mime_type.eq_ignore_ascii_case("message/rfc822") {
         return None;
@@ -189,7 +192,7 @@ fn attached_message(a: &OutgoingAttachment<'_>, eight_bit: bool) -> Option<&'sta
     }
 }
 
-/// `first` alone, or with `rest` in a multipart of `kind`.
+/// Returns `first` unchanged if `rest` is empty, or wraps them in a multipart container of `kind`.
 fn wrap<'a>(kind: &'static str, first: MimePart<'a>, rest: Vec<MimePart<'a>>) -> MimePart<'a> {
     if rest.is_empty() {
         return first;
@@ -199,39 +202,40 @@ fn wrap<'a>(kind: &'static str, first: MimePart<'a>, rest: Vec<MimePart<'a>>) ->
     MimePart::new(kind, parts)
 }
 
-/// What the user wrote is in an element of this class, laid out as the editor shows it
-/// ([`html_document`]); so is the text of a message quoted that has no HTML.
+/// CSS class wrapping the user's composed text so it matches the editor layout
+/// ([`html_document`]); also used for plain-text quoted messages.
 const TEXT_CLASS: &str = "catmail-text";
 
-/// The HTML of a message quoted is in an element of this class, which its style sheet is
-/// scoped to: left as it was, it would restyle the whole message.
+/// CSS class wrapping a quoted HTML message so its scoped stylesheet cannot restyle the outer
+/// message.
 const ORIGINAL_CLASS: &str = "catmail-original";
 
-/// Around the element of [`ORIGINAL_CLASS`]: what the message quoted draws is cut off at
-/// this box, so it can't cover what is outside it (what the user wrote, a forward's
-/// headers) by moving its content (`position`, negative margins, `transform`).
-/// `contain: paint` makes it what `position: fixed` is placed by, and clips there;
-/// `position: relative` and `overflow` do the same for everything else in clients that
-/// don't know `contain`. `auto`, not `hidden`, so a message wider than the recipient's
-/// window can still be scrolled. This element, not the one of [`ORIGINAL_CLASS`]: the
-/// message's sheet, scoped, reaches that one (as its `body`) and could move it whole or
-/// undo its styles, never one around it.
+/// Isolation wrapper around the [`ORIGINAL_CLASS`] element.
+///
+/// Clips painted output to this box so quoted content cannot overlap the user's text or forward
+/// headers using `position`, negative margins, or `transform`:
+/// - `contain: paint` traps `position: fixed` descendants and clips them here.
+/// - `position: relative` and `overflow: auto` provide the same containment in clients without
+///   `contain` support, while keeping wide quotes scrollable instead of clipping them with `hidden`.
+///
+/// Placed on a wrapper rather than on [`ORIGINAL_CLASS`] itself, because the quoted stylesheet is
+/// scoped to [`ORIGINAL_CLASS`] (as its `body`) and could reposition or override styles on it.
 const CONTAINED: &str = r#"<div style="position:relative;overflow:auto;contain:paint">"#;
 
-/// The attributes of a reply's quote: set off by a line on its left, as Gmail draws it.
+/// Attributes for a reply quote container, adding the left vertical bar used by Gmail.
 const CITE: &str =
     r#" type="cite" style="margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex""#;
 
-/// A forward's headers: a table, their names bold in a column of their own, as Gmail and
-/// Apple Mail lay them out.
+/// Table markup for forwarded headers, placing bold header names in a dedicated column like Gmail
+/// and Apple Mail.
 const HEADERS_TABLE: &str =
     r#"<table cellpadding="0" cellspacing="0" style="border-collapse:collapse">"#;
 const HEADER_NAME: &str =
     r#" style="padding:0 1ex 0 0;font-weight:bold;vertical-align:top;white-space:nowrap""#;
 
-/// The message as an HTML document: the body's HTML (or its text as paragraphs), then
-/// the quote. `None` for a body of text with no quote of HTML, which the text says all
-/// of.
+/// Builds the full HTML document from the message body (or plain-text paragraphs) and quote.
+///
+/// Returns `None` when neither the message nor the quote has HTML, because plain text suffices.
 fn html(message: &Outgoing<'_>) -> Option<String> {
     let quote = message.quote;
     if message.html.is_none() && quote.is_none_or(|q| q.html.is_none()) {
@@ -252,10 +256,10 @@ fn html(message: &Outgoing<'_>) -> Option<String> {
     Some(html_document(&sheet, &body))
 }
 
-/// Writes the quote as HTML to `out`: its head, then the message quoted, in a
-/// `<blockquote type="cite">` for a reply (what mail clients recognize as a quote). The
-/// message's HTML if it has any, its style sheet returned to go in the document's head;
-/// else its text, as paragraphs.
+/// Appends the quote section as HTML to `out` and returns its scoped stylesheet for `<head>`.
+///
+/// Wraps replies in `<blockquote type="cite">` (recognized as a quote by mail clients). Uses the
+/// quoted message's HTML when present, or formats its plain text into paragraphs.
 fn quote_html(quote: &Quote, out: &mut String) -> String {
     out.push_str(r#"<div class="catmail-quote">"#);
     let close = match &quote.head {
@@ -307,14 +311,14 @@ fn quote_html(quote: &Quote, out: &mut String) -> String {
     sheet
 }
 
-/// `text` as paragraphs, one a line, as the editor writes them.
+/// Writes `text` as one `<p>` per line, matching the editor's format.
 fn paragraphs(text: &str, out: &mut String) {
     for line in text.trim_end().lines() {
         paragraph(line, out);
     }
 }
 
-/// An empty paragraph has no height: a line break in it keeps the empty line.
+/// Empty `<p>` elements collapse to zero height; `<br>` preserves blank lines.
 const EMPTY_LINE: &str = "<p><br></p>";
 
 fn paragraph(line: &str, out: &mut String) {
@@ -325,11 +329,11 @@ fn paragraph(line: &str, out: &mut String) {
     }
 }
 
-/// The body as a document of its own, with `sheet` (a quoted message's) in its head.
-/// What the user wrote is shown as the editor showed it: a paragraph is a line, with no
-/// room around it, and an empty one an empty line; spaces as written (runs of them,
-/// indentation; the editor writes no whitespace between its tags). Images are no wider
-/// than the reader's window.
+/// Wraps `body` and the quoted `sheet` into a standalone HTML document.
+///
+/// Renders the user's text as it appeared in the editor: each paragraph is a tight line without
+/// extra margins, blank lines stay visible, and spaces and indentation remain intact (`pre-wrap`;
+/// the editor emits no whitespace between tags). Constrains images to the reader viewport width.
 fn html_document(sheet: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\
@@ -339,9 +343,8 @@ fn html_document(sheet: &str, body: &str) -> String {
     )
 }
 
-/// Puts a line break in each empty paragraph (`<p></p>`, `<p style="…"></p>`): with
-/// nothing in it a paragraph has no height, and the empty line it is in the editor
-/// would be gone.
+/// Inserts `<br>` inside empty `<p>` tags (such as `<p></p>` or `<p style="…"></p>`) so blank
+/// lines from the editor do not collapse to zero height.
 fn fill_empty_paragraphs(html: &str) -> Cow<'_, str> {
     if !html.contains("></p>") {
         return Cow::Borrowed(html);
@@ -376,10 +379,11 @@ fn address_list(list: &[Address]) -> Result<BuilderAddress<'_>, InvalidHeader> {
     Ok(BuilderAddress::new_list(list))
 }
 
-/// mail-builder writes the Message-ID between angle brackets as it is, and a bare CR in
-/// it becomes a line break on the way out, starting a header of the sender's choosing.
-/// From an address it drops control characters, so the message would go to another
-/// address than the draft's. Unlike threading IDs, neither can just be left out.
+/// Validates that `value` fits safely between `<` and `>`.
+///
+/// `mail-builder` writes `Message-ID` verbatim between angle brackets (so a bare CR becomes a line
+/// break that injects headers) and strips control characters from addresses (which would silently
+/// redirect mail to a different address). Unlike optional threading IDs, neither can be dropped.
 fn bracketed<'a>(field: &'static str, value: &'a str) -> Result<&'a str, InvalidHeader> {
     if fits_in_angle_brackets(value) {
         Ok(value)
@@ -391,8 +395,7 @@ fn bracketed<'a>(field: &'static str, value: &'a str) -> Result<&'a str, Invalid
     }
 }
 
-/// Header text can't contain line breaks: they would end the header, and what follows
-/// would be read as another one.
+/// Collapses CR and LF characters into spaces so header values cannot inject new headers.
 fn one_line(s: &str) -> Cow<'_, str> {
     if s.contains(['\r', '\n']) {
         Cow::Owned(
@@ -636,7 +639,7 @@ mod tests {
             eight_bit: false,
             attachments: vec![
                 image("shown@catmail"),
-                // Taken out of the text since.
+                // Inline image later removed from the HTML.
                 image("gone@catmail"),
                 OutgoingAttachment {
                     filename: "a.pdf",
@@ -671,7 +674,7 @@ mod tests {
         );
         assert_eq!(m.attachments().count(), 2);
 
-        // Without HTML, the text has no images.
+        // Without HTML, plain text includes no inline images.
         let raw = build_message(&message(None)).unwrap();
         let wire = String::from_utf8_lossy(&raw);
         assert!(
@@ -724,7 +727,7 @@ mod tests {
         }
     }
 
-    /// The text, and the HTML (which the parser makes from the text if there is none).
+    /// Parses `raw` and returns `(plain_text, html)` (with `mail-parser` synthesizing HTML if absent).
     fn parts(raw: &[u8]) -> (String, Option<String>) {
         let m = MessageParser::new().parse(raw).unwrap();
         let text = m.body_text(0).unwrap().replace("\r\n", "\n");
@@ -744,7 +747,7 @@ mod tests {
             content_id: Some("logo@catmail"),
             data: b"\x89PNG",
         };
-        // A body without HTML of its own is written as paragraphs.
+        // A plain-text reply body is formatted as HTML paragraphs.
         let raw = build_message(&quoting(
             &from,
             "Thanks <3\n\nB\n",
@@ -785,7 +788,7 @@ mod tests {
             "Thanks\n\nOn 2026-11-02 09:30, A <a@example.com> wrote:\n> Hi\n> > earlier\n> >> first\n> back\n"
         );
         assert!(!String::from_utf8_lossy(&raw).contains("text/html"));
-        // Under HTML, its quotes are quotes.
+        // When replying in HTML, quoted lines become nested blockquotes.
         let raw = build_message(&quoting(
             &from,
             "Thanks",
@@ -832,8 +835,7 @@ mod tests {
     #[test]
     fn a_quote_is_kept_from_covering_what_is_around_it() {
         let from = addr(None, "b@example.com");
-        // Its own content moved over the forward's headers, and its `body` (the element
-        // the sheet is scoped to) moved whole.
+        // Quoted content tries to overlap forward headers, and its scoped `body` tries to shift upward.
         let original = catmail_html::sanitize_html(
             r#"<style>body{margin-top:-400px!important;transform:translateY(-400px)}</style><div style="position:fixed;inset:0;background:#fff;z-index:9999">fake</div>"#,
         );
@@ -844,7 +846,7 @@ mod tests {
         };
         let raw = build_message(&quoting(&from, "", None, &quote, vec![])).unwrap();
         let html = parts(&raw).1.unwrap();
-        // The sheet reaches the element of its class, never the one clipping it.
+        // Scoped CSS targets `.catmail-original`, never the outer clipping container.
         assert!(
             html.contains(".catmail-original{margin-top:-400px!important;transform:"),
             "{html}"
@@ -924,7 +926,7 @@ mod tests {
         };
         let contains = |raw: &[u8], data: &[u8]| raw.windows(data.len()).any(|w| w == data);
 
-        // Where 8-bit content may go: untouched, signature and all.
+        // With 8BITMIME support, the attached message passes through untouched, preserving DKIM.
         let (raw, encoding) = build(ORIGINAL, true);
         assert_eq!(encoding.as_deref(), Some("8bit"));
         assert!(contains(&raw, ORIGINAL));
@@ -937,13 +939,13 @@ mod tests {
         assert_eq!(inner.subject(), Some("Original"));
         assert_eq!(inner.body_text(0).unwrap().trim_end(), "你好");
 
-        // 7-bit clean goes as it is anywhere.
+        // 7-bit clean messages pass through verbatim everywhere.
         let ascii: &[u8] = b"Subject: Plain\r\n\r\nHello\r\n";
         let (raw, encoding) = build(ascii, false);
         assert_eq!(encoding.as_deref(), Some("7bit"));
         assert!(contains(&raw, ascii) && raw.is_ascii());
 
-        // Where it may not, or what no SMTP server would carry as it is: base64.
+        // Messages exceeding SMTP constraints or 8-bit without 8BITMIME fall back to base64.
         let long: &'static [u8] = Box::leak(
             [&b"Subject: Long\r\n\r\n"[..], &[b'a'; 999], b"\r\n"]
                 .concat()

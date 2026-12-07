@@ -1,10 +1,10 @@
-//! Splits what the server sends into whole responses: a line, and any literals it
-//! announces with the lines that follow them. imap-proto parses only whole responses.
+//! Frames raw server byte streams into complete IMAP responses (lines plus any announced
+//! literals) for `imap-proto`.
 
 use std::collections::VecDeque;
 
-/// The largest response taken. One whole message is the largest we ask for; past this the
-/// server is broken or hostile.
+/// Maximum bytes allowed for a single response (our largest request is one whole message; anything
+/// larger indicates a broken or hostile server).
 pub(crate) const MAX_RESPONSE: usize = 100 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -14,7 +14,7 @@ pub(crate) struct TooLarge;
 pub(crate) struct Framer {
     current: Vec<u8>,
     announcing: Announcing,
-    /// Bytes of the current literal still to come.
+    /// Remaining bytes expected for the active literal.
     literal: usize,
     ready: VecDeque<Vec<u8>>,
     max: usize,
@@ -37,9 +37,10 @@ impl Framer {
         }
     }
 
-    /// Takes bytes from the server. Literals pass through untouched: they are message
-    /// content, and their announced length must stay right. A line ending in a bare LF
-    /// gets its CR, which servers occasionally leave out and the parser requires.
+    /// Buffers incoming server bytes into complete responses.
+    ///
+    /// Preserves literal bytes verbatim so announced lengths stay accurate, and normalizes bare LF
+    /// line endings to CRLF for `imap-proto`.
     pub fn push(&mut self, mut input: &[u8]) -> Result<(), TooLarge> {
         while !input.is_empty() {
             if self.literal > 0 {
@@ -75,7 +76,7 @@ impl Framer {
                     Some(n) => {
                         self.literal = n as usize;
                         self.check_size()?;
-                        // Grown once, not doubled again and again as a large one arrives.
+                        // Reserve the full literal upfront to avoid repeated reallocations.
                         self.current.reserve(self.literal);
                     }
                     None => self.ready.push_back(std::mem::take(&mut self.current)),
@@ -91,7 +92,7 @@ impl Framer {
     }
 
     fn check_size(&self) -> Result<(), TooLarge> {
-        // The literal still to come counts: no point reading 1 GiB announced to drop it.
+        // Include the announced literal length so a 1 GiB claim is rejected immediately.
         if self.current.len().saturating_add(self.literal) > self.max {
             return Err(TooLarge);
         }
@@ -99,8 +100,8 @@ impl Framer {
     }
 }
 
-/// How far a line is into announcing a literal (`{n}` or `{n+}`, then CRLF or LF), byte by
-/// byte: the announcement can be any length (`{0000…5}`), and arrive split across reads.
+/// Tracks a literal announcement (`{n}` or `{n+}` before CRLF or LF) byte by byte across
+/// arbitrary read boundaries and announcement lengths.
 #[derive(Debug, Clone, Copy, Default)]
 enum Announcing {
     #[default]
@@ -113,8 +114,8 @@ enum Announcing {
 }
 
 impl Announcing {
-    /// The state after `byte`, or at the end of the line the length of the literal it
-    /// announced, if any.
+    /// Advances one byte and returns `Err(Some(len))` at end-of-line for a literal or `Err(None)`
+    /// for a plain line.
     fn next(self, byte: u8) -> Result<Self, Option<u32>> {
         use Announcing::*;
         Ok(match (self, byte) {
@@ -125,7 +126,7 @@ impl Announcing {
             (_, b'\r') => Cr(None),
             (_, b'{') => Open,
             (Open, b'0'..=b'9') => Digits(u32::from(byte - b'0')),
-            // Past u32 it is no announcement, and what follows is read as lines.
+            // Values overflowing `u32` are not valid literal lengths; resume normal line scanning.
             (Digits(n), b'0'..=b'9') => n
                 .checked_mul(10)
                 .and_then(|n| n.checked_add(u32::from(byte - b'0')))
@@ -171,7 +172,7 @@ mod tests {
 
     #[test]
     fn literal_bytes_are_not_lines() {
-        // A literal with a line break and what looks like an announcement inside.
+        // Literal containing a newline and text resembling a literal announcement.
         let literal = b"a {5}\nb";
         let mut input = format!("* 1 FETCH (BODY[] {{{}}}\r\n", literal.len()).into_bytes();
         input.extend_from_slice(literal);
@@ -188,7 +189,7 @@ mod tests {
                 b"* OK [UIDNEXT 4] x\r\n".to_vec()
             ]
         );
-        // Also on a line that announces a literal; the literal itself stays as sent.
+        // Normalize bare LF on the literal-announcing line while keeping literal bytes intact.
         assert_eq!(
             frame(&[b"* 1 FETCH (BODY[] {2}\na\n)\n"]),
             [b"* 1 FETCH (BODY[] {2}\r\na\n)\r\n".to_vec()]
@@ -215,7 +216,7 @@ mod tests {
         );
     }
 
-    /// The literal `line` announces, if it is one whole line.
+    /// Returns the literal length announced by a single complete line, if any.
     fn announced(line: &[u8]) -> Option<u32> {
         let (last, body) = line.split_last()?;
         let state = body

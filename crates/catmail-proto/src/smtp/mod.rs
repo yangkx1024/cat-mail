@@ -1,11 +1,9 @@
-//! SMTP submission client (RFC 5321, RFC 6409): just enough to hand one message after
-//! another to the account's server.
+//! SMTP submission client (RFC 5321, RFC 6409) for sequential message delivery.
 //!
-//! A transaction is split so the caller can tell the two halves of a failure apart:
-//! up to and including [`Session::write_message`] the server has not seen the end of
-//! the message and discards it, so sending again is safe; once
-//! [`Session::end_message`] starts, the server may accept the message at any moment, and
-//! a failure without a reply means the outcome is unknown.
+//! Transactions are split so callers can distinguish safe retries from ambiguous failures:
+//! through [`Session::write_message`], the server has not seen the terminating dot and discards the
+//! message on failure; once [`Session::end_message`] starts, the server may accept the message at
+//! any moment, so a missing reply leaves the outcome unknown.
 
 mod error;
 mod session;

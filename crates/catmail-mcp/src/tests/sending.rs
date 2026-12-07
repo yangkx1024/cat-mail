@@ -1,12 +1,12 @@
-//! Sending drafts: asking the user through the agent's client first, or not.
+//! End-to-end tests for sending drafts with elicitation confirmation or `SendUnasked`.
 
 use super::*;
 
-/// The protocol version with multi round-trip requests, which asking needs.
+/// MCP protocol version supporting stateless multi-round-trip requests (`input_required`).
 const ASKING_VERSION: &str = "2026-07-28";
 
 impl Fixture {
-    /// A token of `tier` for every account.
+    /// Creates a token with `tier` and unrestricted account access.
     fn token_of(&self, name: &str, tier: Tier) -> String {
         self.token(
             name,
@@ -33,9 +33,8 @@ impl Fixture {
         draft["id"].as_i64().unwrap()
     }
 
-    /// `send_draft` of `draft` with `secret`, from a client on the protocol version that
-    /// can ask its user (elicitation), with `retry` added to the call's params (the
-    /// answer, and the state to echo). The JSON-RPC reply's `result`, or its `error`.
+    /// Calls `send_draft` using a client that supports stateless elicitation, optionally
+    /// merging `retry` (the user's `inputResponses` and `requestState`).
     async fn send_asking(&self, secret: &str, draft: i64, retry: Option<Value>) -> Value {
         let mut params = json!({
             "name": "send_draft",
@@ -67,7 +66,7 @@ impl Fixture {
     }
 }
 
-/// The answer to the question `asked` put, with the state to echo.
+/// Builds `inputResponses` and `requestState` to reply to an `asked` prompt.
 fn answer(asked: &Value, action: &str) -> Option<Value> {
     Some(json!({
         "inputResponses": {"send": {"action": action}},
@@ -110,7 +109,7 @@ async fn a_send_goes_out_once_the_user_confirms_it() {
     assert!(message.contains("To: Bob <bob@example.com>\n"), "{message}");
     assert!(message.contains("Subject: Plans\n"), "{message}");
     assert!(message.ends_with("\n\nShall we?"), "{message}");
-    // Asking sends nothing.
+    // Asking for confirmation does not queue the send yet.
     assert!(f.outbox().await.is_empty());
 
     let sent = f
@@ -130,7 +129,7 @@ async fn a_send_goes_out_once_the_user_confirms_it() {
             .is_empty()
     );
 
-    // The answer is used up.
+    // Confirmation handle is single-use.
     let again = f
         .send_asking(&secret, draft, answer(&asked, "accept"))
         .await;
@@ -160,7 +159,7 @@ async fn only_what_the_user_was_shown_is_sent() {
     let secret = f.token_of("laptop", Tier::Send);
     let draft = f.draft_to_bob().await;
 
-    // Changed between the question and the answer.
+    // Rejects send if the draft was modified after the confirmation prompt was shown.
     let asked = f.send_asking(&secret, draft, None).await;
     f.call(
         "update_draft",
@@ -175,7 +174,7 @@ async fn only_what_the_user_was_shown_is_sent() {
     assert!(text.starts_with("conflict: "), "{text}");
     assert!(f.outbox().await.is_empty());
 
-    // An answer to no question, or to another token's, is asked again.
+    // Unknown or cross-token `requestState` handles trigger a fresh confirmation prompt.
     let made_up = answer(&json!({"requestState": "0123"}), "accept");
     let asked_again = f.send_asking(&secret, draft, made_up).await;
     assert_eq!(asked_again["resultType"], "input_required", "{asked_again}");

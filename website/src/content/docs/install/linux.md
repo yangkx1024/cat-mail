@@ -37,12 +37,18 @@ Download `catmail-<version>-<arch>-linux.tar.gz` and put `catmail` somewhere on 
 
 ## Passwords
 
-Passwords and sign-in tokens are saved in your desktop's keyring (such as GNOME Keyring or KeePassXC). Most Linux desktops include one already.
+Passwords and sign-in tokens are stored using Linux's Secret Service (your desktop's standard credential store, such as GNOME Keyring or KeePassXC). Most Linux desktops include one already.
 
 ## Uninstall
+
+Remove the app while keeping your mail and settings (in `~/.var/app/net.yangkx.catmail/`):
 
 ```sh
 flatpak uninstall --user net.yangkx.catmail
 ```
 
-Your mail and settings stay in `~/.var/app/net.yangkx.catmail/`. Add `--delete-data` to remove them too.
+To remove your mail and settings as well:
+
+```sh
+flatpak uninstall --user --delete-data net.yangkx.catmail
+```

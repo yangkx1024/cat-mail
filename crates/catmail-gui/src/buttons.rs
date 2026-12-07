@@ -1,6 +1,5 @@
-//! The buttons the panes and windows share: icon buttons (a toolbar's or a row's), the
-//! primary one, a text one, the separator between groups of them, their tooltip, and the
-//! items of a sidebar's menu (the mailbox's, the settings dialog's).
+//! Shared buttons, tooltips, separators, and sidebar menu items used across panes and
+//! windows.
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -8,7 +7,7 @@ use nsh_core::prelude::*;
 use crate::icons::{Icon, icon};
 use crate::shell::i18n::Label;
 
-/// How big the buttons are: a toolbar's, or a row's.
+/// Button dimensions for toolbars and list rows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Size {
     Bar,
@@ -39,8 +38,8 @@ pub fn separator(size: Size) -> View {
         .bg(move || theme().border)
 }
 
-/// An icon that does `press`; its name shows as a tooltip and is what screen readers
-/// say. Disabled, it is dimmed and does nothing.
+/// Creates an icon button that calls `press` and shows `name` as its tooltip and
+/// accessibility label. Disabled buttons appear dimmed and ignore clicks.
 pub fn icon_button(
     which: impl Fn() -> Icon + 'static,
     name: impl Label,
@@ -52,8 +51,7 @@ pub fn icon_button(
         .child(icon(which, size.icon_size()).text_color(move || theme().foreground))
 }
 
-/// An [`icon_button`] whose chevron folds and unfolds something: it turns down while
-/// `open`.
+/// Creates an [`icon_button`] with a chevron that rotates downward while `open` is true.
 pub fn fold_button(
     open: impl Fn() -> bool + 'static,
     name: impl Label,
@@ -65,8 +63,8 @@ pub fn fold_button(
     )
 }
 
-/// An [`icon_button`] that shows macOS's spinner in place of its icon while `busy`: it
-/// does nothing then, but isn't dimmed, the spinner saying why.
+/// Creates an [`icon_button`] that replaces its icon with a spinner while `busy` is true.
+/// The button ignores clicks while busy without dimming, because the spinner shows why.
 pub fn busy_icon_button(
     which: impl Fn() -> Icon + Copy + 'static,
     name: impl Label,
@@ -83,8 +81,8 @@ pub fn busy_icon_button(
     ))
 }
 
-/// `which`, `size` points, or the spinner a little smaller in its place while `busy`.
-/// Made again only when `busy` turns, not when what it reads otherwise changes.
+/// Renders `which` at `size` points, or a smaller spinner while `busy` is true.
+/// Rebuilds only when `busy` changes, not when other reactive dependencies change.
 fn busy_glyph(
     which: impl Fn() -> Icon + Copy + 'static,
     busy: impl Fn() -> bool + Copy + 'static,
@@ -105,8 +103,8 @@ fn busy_glyph(
     .into_element()
 }
 
-/// An icon button's box, without the icon: it does `press` while `active`, and is dimmed
-/// unless `lit`.
+/// Builds an icon button container that calls `press` when `active` and dims when `lit` is
+/// false.
 fn button_box(
     name: impl Fn() -> String + Clone + 'static,
     active: impl Fn() -> bool + Copy + 'static,
@@ -140,20 +138,20 @@ fn button_box(
         .tooltip(tooltip(name))
 }
 
-/// macOS's spinner, `size` points square, turning while shown: a spoke at a time, as
-/// AppKit's does.
+/// Renders a 12-spoke spinner (`size` points square) that steps one spoke at a time like
+/// AppKit's progress indicator.
 pub fn spinner(size: f32) -> Svg {
     const SPOKES: u32 = 12;
     const TURN_MS: f32 = 1000.0;
     let angle = animated_value(0.0);
     let steps = Easing::Steps(SPOKES, StepPosition::JumpEnd);
     let turning = Animation::timing(&angle, 360.0, Timing::new(TURN_MS, steps)).looped(None);
-    // Nothing waits on it ending: it ends with the spinner.
+    // The looped animation stops automatically when the spinner element is dropped.
     let _ = turning.start();
     icon(|| Icon::Spinner, size).bind_rotate(&angle)
 }
 
-/// What is being waited for, after the spinner: "Loading the message…".
+/// Renders a spinner next to a status message (such as "Loading message…").
 pub fn busy_note(note: impl Label) -> View {
     view()
         .flex_row()
@@ -167,8 +165,8 @@ pub fn busy_note(note: impl Label) -> View {
         )
 }
 
-/// The narrow chevron beside a button that opens a menu of other ways to do what the
-/// button does (`open` shows it): one control with it, as far as hover goes.
+/// Renders a narrow dropdown chevron next to an action button to open a menu of alternate
+/// actions via `open`.
 pub fn menu_button(name: impl Label, size: Size, open: impl Fn() + 'static) -> View {
     let name = name.into_label();
     view()
@@ -188,8 +186,8 @@ pub fn menu_button(name: impl Label, size: Size, open: impl Fn() + 'static) -> V
         )
 }
 
-/// The button of the main thing to do where it is (Compose, Send, Edit): filled, round,
-/// with an icon and a label.
+/// Renders a filled pill button with an icon and label for a view's primary action (such
+/// as Compose, Send, or Edit).
 pub fn primary_button(
     which: Icon,
     label: impl Label,
@@ -225,8 +223,7 @@ pub fn primary_button(
         )
 }
 
-/// A button that says what it does: outlined when it is the likeliest choice, plain
-/// otherwise.
+/// Renders a text button, outlined when `outlined` is true and borderless otherwise.
 pub fn text_button(label: impl Label, outlined: bool, press: impl Fn() + 'static) -> View {
     let label = label.into_label();
     view()
@@ -284,8 +281,8 @@ pub fn labelled_button(
         .child(label_text(label))
 }
 
-/// A [`labelled_button`] whose icon and label change, which shows the spinner in place of
-/// its icon while `busy`: it does nothing then, but isn't dimmed, the spinner saying why.
+/// Renders a [`labelled_button`] whose icon and label update dynamically, showing a spinner
+/// while `busy` is true without dimming the button.
 pub fn busy_labelled_button(
     glyph: impl Fn() -> Icon + Copy + 'static,
     label: impl Label,
@@ -298,8 +295,8 @@ pub fn busy_labelled_button(
         .child(label_text(label))
 }
 
-/// A labelled button's box, without its icon and label: it does `press` while `active`,
-/// and is dimmed unless `lit`.
+/// Builds the container for a labelled button that calls `press` when `active` and dims
+/// when `lit` is false.
 fn labelled_box(
     label: impl Fn() -> String + 'static,
     outlined: bool,
@@ -347,8 +344,9 @@ fn label_text(label: impl Fn() -> String + 'static) -> Text {
         .text_color(move || theme().foreground)
 }
 
-/// An item of a sidebar menu, the mailbox's or the settings'. Selected, the icon fills
-/// and the icon and label take the primary color; the label keeps its weight.
+/// Renders a sidebar menu row (used in the mailbox and settings sidebars). When `selected`
+/// is true, the icon switches to its filled variant and both icon and label use the primary
+/// accent color.
 pub fn menu_item(
     which: impl Fn() -> Icon + 'static,
     label: impl IntoReactive<SharedString>,
@@ -363,7 +361,7 @@ pub fn menu_item(
         .rounded(px(6.0))
         .bg(menu_item_background(selected, false))
         .hover(move |s| s.bg(menu_item_background(selected, true)))
-        // As large as the label's text.
+        // Match the label's text size.
         .child(
             icon(
                 move || if selected() { which().solid() } else { which() },
@@ -380,7 +378,8 @@ pub fn menu_item(
         )
 }
 
-/// A menu item's background: `hovered` for the hover style's.
+/// Returns the background color closure for a sidebar menu item, applying hover styling when
+/// `hovered` is true.
 pub fn menu_item_background(
     selected: impl Fn() -> bool + 'static,
     hovered: bool,

@@ -1,8 +1,8 @@
 //! Domain types shared by every catmail layer.
 //!
-//! This crate is pure data: no IO, no async, no storage details. Storage and protocol
-//! crates map their own representations into these types, and frontends only ever see
-//! these types (re-exported through `catmail-core`).
+//! This crate contains pure data with no IO, async code, or storage details. Storage and
+//! protocol crates convert their internal types into these domain types, and frontends
+//! only use these types (re-exported through `catmail-core`).
 
 #![forbid(unsafe_code)]
 

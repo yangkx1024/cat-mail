@@ -1,5 +1,4 @@
-//! What sync stores of the messages, changes and deletes: rows, flags and Gmail's labels,
-//! as the server has them.
+//! Message ingestion, flag/label updates, and deletion during IMAP sync.
 
 use std::collections::HashMap;
 
@@ -11,12 +10,12 @@ use crate::Result;
 use crate::columns::{to_id_list, to_json};
 use crate::folders::Folders;
 
-/// A message as first seen during sync: header summary plus its current flags.
+/// Message headers and flags fetched during initial sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewMessage {
     pub state: FlagState,
-    /// INTERNALDATE. Stored as it is too, like `in_reply_to` and `gm_thrid`: nothing
-    /// reads them yet, but a message's headers are fetched once.
+    /// `INTERNALDATE`. Stored alongside `in_reply_to` and `gm_thrid` during header sync even
+    /// though nothing reads them yet, because headers are fetched only once.
     pub internal_date: Option<i64>,
     pub size: Option<u32>,
     pub message_id: Option<String>,
@@ -27,38 +26,35 @@ pub struct NewMessage {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub reply_to: Vec<Address>,
-    /// The Date header; INTERNALDATE is used when it is missing.
+    /// `Date` header value; falls back to `INTERNALDATE` when missing.
     pub date: Option<i64>,
     pub has_attachments: bool,
-    /// X-GM-MSGID and X-GM-THRID, on Gmail.
+    /// Gmail `X-GM-MSGID` and `X-GM-THRID`.
     pub gm_msgid: Option<u64>,
     pub gm_thrid: Option<u64>,
-    /// The server's preview came with it (see [`Messages::store_previews`]), as this
-    /// snippet.
+    /// `true` if the server returned an initial `PREVIEW` snippet (see [`Messages::store_previews`]).
     pub previewed: bool,
     pub snippet: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Upserted {
-    /// Rows inserted, in the order given.
+    /// Newly inserted row IDs, in input order.
     pub added: Vec<MessageId>,
-    /// On Gmail, rows that moved here from another location, and the locations they
-    /// left.
+    /// On Gmail, count and source folders of existing rows relocated here by `X-GM-MSGID`.
     pub moved: usize,
     pub moved_from: Vec<FolderId>,
-    /// On Gmail, messages left out because their row is being moved locally from
-    /// somewhere else: not stored here, though the server has them here.
+    /// On Gmail, messages skipped because their local row is mid-move from another folder.
     pub held: usize,
 }
 
 impl Messages<'_> {
-    /// UIDs stored for `folder`, ascending.
+    /// Lists stored UIDs in `folder`, ascending.
     pub fn uids(&self, folder: FolderId) -> Result<Vec<u32>> {
         self.uids_from(folder, 0)
     }
 
-    /// UIDs from `first` on, ascending.
+    /// Lists stored UIDs in `folder` starting at `first`, ascending.
     pub fn uids_from(&self, folder: FolderId, first: u32) -> Result<Vec<u32>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT uid FROM messages WHERE folder_id = ?1 AND uid >= ?2 ORDER BY uid",
@@ -76,14 +72,14 @@ impl Messages<'_> {
         )?)
     }
 
-    /// Inserts messages, or refreshes the flags of ones already stored (a repeated batch
-    /// after an interrupted sync). Immutable header fields are never rewritten. A
-    /// message moved or deleted locally, whose op is still pending, is not brought back.
+    /// Inserts new messages into `folder` or refreshes flags on existing rows (for example,
+    /// when re-fetching a batch after an interrupted sync). Never overwrites immutable header
+    /// fields or resurrects messages with a pending local move or delete.
     ///
-    /// On Gmail a row is one X-GM-MSGID: a message stored in another location (moved
-    /// there by another client) moves here with its row, keeping its body, attachments
-    /// and index entry. One whose row is being moved locally is left out (`held`): until
-    /// the move is replayed, the row says where the server had it.
+    /// On Gmail, rows are keyed by `X-GM-MSGID`: a message moved to `folder` by another client
+    /// relocates its existing row (preserving its body, attachments, and FTS entry), while a
+    /// message currently moving locally is skipped (`held`) so its row keeps its server location
+    /// until replay finishes.
     pub fn upsert(
         &self,
         account: AccountId,
@@ -119,7 +115,7 @@ impl Messages<'_> {
             .prepare_cached("UPDATE messages SET folder_id = ?2, uid = ?3 WHERE id = ?1")?;
         let mut done = Upserted::default();
         let mut labels = LabelFolders::new(self.conn, account);
-        // Refreshed in one go: `update_flags` reads the folder's pending flag ops each call.
+        // Refresh existing rows in one batch because `update_flags` reads pending ops per folder.
         let mut existing = Vec::new();
         for m in messages {
             let uid = m.state.uid;
@@ -137,15 +133,15 @@ impl Messages<'_> {
                     continue;
                 }
                 Some((_, _, None)) => {
-                    // Moved here locally: this is where the move is from.
+                    // Locally moved into `folder`: ignore if moving out from here, otherwise count `held`.
                     if !moving_from_here.exists(params![folder.0, uid])? {
                         done.held += 1;
                     }
                     continue;
                 }
                 Some((id, from, Some(_))) => {
-                    // Its labels show it no more, or again; flags and labels as here are
-                    // refreshed with the others.
+                    // Mark labels showing this row before relocating it; `update_flags` refreshes its flags
+                    // and labels afterward.
                     self.note_shown(id, false)?;
                     relocate.execute(params![id, folder.0, uid])?;
                     done.moved += 1;
@@ -185,7 +181,7 @@ impl Messages<'_> {
                 let id = self.conn.last_insert_rowid();
                 done.added.push(MessageId(id));
                 self.reindex(id)?;
-                // Its labels are noted as they are set; Starred shows it if flagged.
+                // `set_labels` marks label folders; also mark `Starred` if `\Flagged` is set.
                 if let Some(names) = &m.state.labels {
                     self.set_labels(id, &labels.ids(names)?)?;
                 }
@@ -202,10 +198,9 @@ impl Messages<'_> {
         Ok(done)
     }
 
-    /// Applies the server's flags, and labels where given, to stored messages; UIDs not
-    /// stored are ignored. Flag changes made locally and not yet replayed are applied on
-    /// top, so a sync doesn't undo them. Returns how many rows' flags, keywords or labels
-    /// changed.
+    /// Applies server flags and optional Gmail labels to stored messages in `folder`,
+    /// ignoring unknown UIDs. Re-applies pending local flag changes on top so sync does not
+    /// overwrite them. Returns the number of rows whose flags, keywords, or labels changed.
     pub fn update_flags(&self, folder: FolderId, states: &[FlagState]) -> Result<usize> {
         let mut local: HashMap<u32, Vec<(Flags, Flags)>> = HashMap::new();
         let mut pending = self.conn.prepare_cached(
@@ -246,15 +241,14 @@ impl Messages<'_> {
             });
             let keywords = to_json(&s.keywords);
             let differs = (old_flags, &old_keywords) != (flags.bits(), &keywords);
-            // A new MODSEQ alone is no change worth counting (a message moved here locally
-            // has none until the server reports it).
+            // A `MODSEQ` update alone (such as after a local move settles) does not count as a change.
             let modseq = match s.modseq {
                 Some(m) => Some(m as i64),
                 None if differs => None,
                 None => old_modseq,
             };
             if differs {
-                // Starred shows it before or after.
+                // `Starred` shows the message if it was flagged before or after.
                 let flagged = (Flags::from_bits(old_flags) | flags).contains(Flags::FLAGGED);
                 self.note_shown(id, flagged)?;
             }
@@ -276,10 +270,9 @@ impl Messages<'_> {
         Ok(changed)
     }
 
-    /// Makes the labels of message `id` the label folders the server reports, with the
-    /// changes still queued for it made on top (as for flags: the server doesn't have them
-    /// yet), adding and removing only what differs, and notes those and the rest of its
-    /// labels. Returns whether that changed any.
+    /// Sets Gmail labels for `id` to the server list plus pending local label changes (so
+    /// sync does not revert un-replayed edits), updating only differences and recording affected
+    /// label folders. Returns `true` if any label changed.
     fn set_labels(&self, id: i64, labels: &[FolderId]) -> Result<bool> {
         let mut labels: Vec<i64> = labels.iter().map(|f| f.0).collect();
         let mut queued = self.conn.prepare_cached(
@@ -312,21 +305,20 @@ impl Messages<'_> {
                 changed = true;
             }
         }
-        // Its other labels list it, with its labels.
+        // Also notify other labels that display this message.
         if changed {
             self.note_shown(id, false)?;
         }
         Ok(changed)
     }
 
-    /// Notes the folders that show any message of `folder` besides it, before a change to
-    /// all of them that goes around this, as a new UIDVALIDITY makes; see
-    /// [`touched_labels`](Self::touched_labels).
+    /// Records all label/Starred folders showing messages in `folder` before bulk operations
+    /// such as a `UIDVALIDITY` reset (see [`touched_labels`](Self::touched_labels)).
     pub fn note_folder_shown(&self, folder: FolderId) -> Result<()> {
         self.note_shown_in(folder, None)
     }
 
-    /// Those of `uids` still stored in `folder`, ascending.
+    /// Returns stored UIDs in `folder` from `uids`, ascending.
     pub fn stored(&self, folder: FolderId, uids: &[u32]) -> Result<Vec<u32>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT uid FROM messages
@@ -336,8 +328,8 @@ impl Messages<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Returns how many rows were deleted. Callers go through
-    /// [`delete_uids_of`](Self::delete_uids_of), which checks the UIDVALIDITY.
+    /// Deletes `uids` in `folder` and returns the deleted count. Callers should use
+    /// [`delete_uids_of`](Self::delete_uids_of) to verify `UIDVALIDITY`.
     pub(crate) fn delete_uids(&self, folder: FolderId, uids: &[u32]) -> Result<usize> {
         self.note_shown_in(folder, Some(uids))?;
         let mut delete = self
@@ -350,8 +342,7 @@ impl Messages<'_> {
         Ok(deleted)
     }
 
-    /// `delete_uids`, if `folder` is still at `uidvalidity`: the
-    /// UIDs of another generation name other messages.
+    /// Deletes `uids` in `folder` only if `folder`'s `UIDVALIDITY` still equals `uidvalidity`.
     pub fn delete_uids_of(
         &self,
         folder: FolderId,
@@ -370,11 +361,9 @@ impl Messages<'_> {
         self.delete_uids(folder, uids)
     }
 
-    /// Deletes the message the server no longer has at `location`, as a sync would, if
-    /// the row is still that (folder, UIDVALIDITY, UID) on the server. Not one moved
-    /// locally, whose location is where the move is from, nor one whose move was made
-    /// since `location` was looked up: it is in another folder now, though maybe under
-    /// the same UID and UIDVALIDITY. Returns whether it was deleted.
+    /// Deletes a message if it still resides at `location` on the server. Skips locally moved
+    /// messages (whose `location` points to the source folder) and messages moved away since
+    /// `location` was read (even if the new folder shares the same UID and `UIDVALIDITY`).
     pub fn delete_gone(&self, location: &MessageLocation) -> Result<bool> {
         self.note_shown_in(location.server_folder, Some(&[location.uid]))?;
         let deleted = self.conn.execute(
@@ -392,8 +381,7 @@ impl Messages<'_> {
     }
 }
 
-/// The label folders of an account by the labels X-GM-LABELS names, each looked up once:
-/// an account has tens of labels, a batch of messages hundreds.
+/// Per-account cache mapping `X-GM-LABELS` values to folder IDs across a batch.
 struct LabelFolders<'c> {
     folders: Folders<'c>,
     account: AccountId,
@@ -416,7 +404,7 @@ impl<'c> LabelFolders<'c> {
         Ok(Self::new(conn, AccountId(account)))
     }
 
-    /// The folders of `labels`, each once, in their order; those without one left out.
+    /// Resolves `labels` to unique folder IDs in order, omitting unmapped labels.
     fn ids(&mut self, labels: &[GmailLabel]) -> Result<Vec<FolderId>> {
         let mut ids = Vec::with_capacity(labels.len());
         for label in labels {
@@ -489,7 +477,7 @@ mod tests {
         assert_eq!(
             kept,
             [
-                // INTERNALDATE beside the Date header, not only in its place.
+                // Stores `INTERNALDATE` alongside `Date` rather than only as a fallback.
                 (
                     Some(500),
                     Some(1_001),
@@ -533,7 +521,7 @@ mod tests {
         let list = store
             .read(|db| db.messages().list(folder.id, &ListQuery::new(10)))
             .unwrap();
-        // UID 2 has no Date header and sorts by its INTERNALDATE (1002).
+        // UID 2 lacks a `Date` header and falls back to `INTERNALDATE` (1002).
         let order: Vec<_> = list
             .iter()
             .map(|m| (m.subject.clone().unwrap(), m.date))
@@ -654,13 +642,13 @@ mod tests {
                 .unwrap()
         };
 
-        // Moved locally: its location is where it is moving from.
+        // Moved locally: `location` points to the source folder.
         store
             .write(|db| db.ops().move_messages(&[ids[1]], None, f["Kept"], 0))
             .unwrap();
         let moving = location(ids[1]);
         assert!(!delete(&moving));
-        // The move made since, its new UID and UIDVALIDITY the same as where it was.
+        // After the move replays, `Kept` may even reuse the same UID and `UIDVALIDITY`.
         store
             .write(|db| {
                 db.conn.execute(
@@ -695,7 +683,7 @@ mod tests {
         );
     }
 
-    /// (total, unread) of every folder of the account, checked against counting anew.
+    /// Returns `(total, unread)` per folder after verifying against full list counts.
     fn counts(store: &Store, account: AccountId) -> HashMap<String, (u32, u32)> {
         store
             .read(|db| {
@@ -740,7 +728,7 @@ mod tests {
                         labelled(3, Flags::FLAGGED, vec![user("Hidden")]),
                     ],
                 )?;
-                // Trashed messages keep their labels, but labels don't show them.
+                // Trashed messages keep their labels in the DB, but labels hide them.
                 db.messages().upsert(
                     account,
                     f["[Gmail]/Trash"],
@@ -758,7 +746,7 @@ mod tests {
         assert_eq!(subjects(&store, f["[Gmail]/Important"]), s(&[1]));
         assert_eq!(subjects(&store, f["[Gmail]/Starred"]), s(&[3, 2]));
         assert_eq!(subjects(&store, f["[Gmail]/All Mail"]), s(&[3, 2, 1]));
-        // Each row says which labels it has, wherever it is listed.
+        // Each row reports its labels regardless of which folder lists it.
         let listed = store
             .read(|db| db.messages().list(f["Work"], &ListQuery::new(10)))
             .unwrap();
@@ -770,7 +758,7 @@ mod tests {
         let one = store.read(|db| db.messages().get(listed[1].id)).unwrap();
         assert_eq!(one.unwrap().summary.labels.len(), 3);
         assert_eq!(listed[0].labels, [f["Work"]]);
-        // A label X-GM-LABELS names that LIST doesn't is kept, not shown.
+        // Labels in `X-GM-LABELS` missing from `LIST` are stored as unlisted folders.
         let hidden = store
             .read(|db| db.folders().find_by_name(account, "Hidden"))
             .unwrap()
@@ -785,7 +773,7 @@ mod tests {
         assert_eq!(counted["[Gmail]/Starred"], (2, 1));
         assert_eq!(counted["[Gmail]/Trash"], (1, 1));
 
-        // Labels change with flags; only a change counts.
+        // Update flags and labels together; only actual changes increment the count.
         let state = |uid, flags, labels: Vec<GmailLabel>| FlagState {
             uid,
             flags,
@@ -808,7 +796,7 @@ mod tests {
         assert_eq!(subjects(&store, f["Work"]), s(&[3, 2]));
         assert_eq!(subjects(&store, hidden.id), s(&[3, 1]));
         assert!(subjects(&store, f["[Gmail]/Important"]).is_empty());
-        // A label added: the labels that list it already show its labels, so they change.
+        // Adding a label notifies existing labels that list this message.
         let touched = store
             .write(|db| {
                 let messages = db.messages();
@@ -825,7 +813,7 @@ mod tests {
         expected.sort();
         assert_eq!(touched, expected);
         update(&refreshed[..1]);
-        // Labels left alone where none are given.
+        // Leave labels untouched when `FlagState::labels` is `None`.
         let flags_only = FlagState {
             labels: None,
             ..state(3, Flags::SEEN | Flags::FLAGGED, vec![])
@@ -836,7 +824,7 @@ mod tests {
         assert_eq!(counted["Work"], (2, 0));
         assert_eq!(counted["[Gmail]/Starred"], (2, 0));
 
-        // Its body stored or rebuilt: its snippet and attachment marker show there too.
+        // Storing or rebuilding a body notifies labels and `Starred` to update snippets.
         let three = store
             .read(|db| {
                 Ok(MessageId(db.conn.query_row(
@@ -863,7 +851,7 @@ mod tests {
             .unwrap();
         assert_eq!(touched, [showing.clone(), showing]);
 
-        // Moved to Trash and back, as sync will move a row by its X-GM-MSGID.
+        // Moving to `Trash` and back hides and restores the message in its labels.
         let to = |folder: FolderId| {
             store
                 .write(|db| {
@@ -882,7 +870,7 @@ mod tests {
         assert_eq!(subjects(&store, f["Work"]), s(&[3, 2]));
         assert_eq!(counts(&store, account)["[Gmail]/Starred"], (2, 1));
 
-        // Gone from the server, and with it from its labels, whose lists change.
+        // Deleting a message removes it from its labels and notifies their lists.
         let gone = store
             .read(|db| {
                 let messages = db.messages();
@@ -909,8 +897,8 @@ mod tests {
         assert_eq!(counted["Hidden"], (1, 0));
         assert_eq!(counted["[Gmail]/Starred"], (1, 0));
 
-        // A message is one X-GM-MSGID: found in another location (another client moved
-        // it), its row moves there, and the labels that showed it no longer do.
+        // On Gmail, a message is keyed by `X-GM-MSGID`: finding it in another location moves
+        // its row there and drops it from its labels.
         let trash = f["[Gmail]/Trash"];
         let id = |folder| {
             store
@@ -945,7 +933,7 @@ mod tests {
         assert_eq!(subjects(&store, f["Work"]), Vec::<String>::new());
         assert_eq!(counts(&store, account)["[Gmail]/Starred"], (0, 0));
 
-        // A folder deleted however it is takes its messages out of the labels first.
+        // Deleting a folder removes its messages from their labels before cascading.
         store
             .write(|db| {
                 db.conn
@@ -958,9 +946,8 @@ mod tests {
         assert_eq!(counted["[Gmail]/Starred"], (0, 0));
     }
 
-    /// A message moved locally to Trash, not yet on the server, is where the move is from
-    /// until replayed: sync finds it there, or (moved by another client) in Trash, and
-    /// leaves its row alone either way.
+    /// Verifies that a locally moved message stays at its source location until replay, so
+    /// sync ignores it in both the source and destination folders.
     #[test]
     fn a_row_moving_locally_stays_until_the_move_is_replayed() {
         let store = test_util::store();
@@ -1004,8 +991,8 @@ mod tests {
         );
     }
 
-    /// Starred counts what is flagged in All Mail, also when it is listed only once
-    /// messages are stored: Gmail lets it be hidden from IMAP.
+    /// Verifies that `Starred` counts flagged messages in `All Mail` even when hidden from
+    /// `LIST` and unhidden later.
     #[test]
     fn starred_listed_later_counts_what_is_flagged() {
         let store = test_util::store();
@@ -1060,7 +1047,7 @@ mod tests {
             .unwrap();
         assert_eq!(counts(&store, account)["[Gmail]/Starred"], (1, 0));
 
-        // Likewise a folder that takes on the role.
+        // Reassigning the `Flagged` role updates folder counts the same way.
         let renamed: Vec<_> = all
             .iter()
             .map(|f| RemoteFolder {

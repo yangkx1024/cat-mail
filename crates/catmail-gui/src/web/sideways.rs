@@ -1,9 +1,10 @@
-//! The bar of a page wider than its web view, at the bottom of the pane it is in
-//! (`catmail_frontend::html::Sideways`): the web view is as tall as its page, so the
-//! body's own sideways scroller, which the page hides, would be at the end of the
-//! message. It looks and comes and goes as the pane's own indicator at the side: shown
-//! while the page or the pane scrolls, and as the mouse moves over the pane (on Linux,
-//! over its thumb), then faded; dragged, or pressed beside its thumb, it scrolls the page.
+//! Overlay horizontal scrollbar for a web view wider than its pane
+//! (`catmail_frontend::html::Sideways`).
+//!
+//! Because the web view matches its page's full height, the page's built-in horizontal
+//! scrollbar sits at the bottom of the message. This bar pins to the bottom of the
+//! enclosing scroll pane instead, matching native scroll indicator visibility, fading, and
+//! drag behavior.
 
 use std::time::Duration;
 
@@ -12,47 +13,44 @@ use nsh_core::element::ElementRef;
 use nsh_core::prelude::*;
 use nsh_core::time::{Instant, now};
 
-/// How long it stays after the last scroll, then how long it takes to fade (ms): the
-/// scroll views' indicators'.
+/// Delay after the last scroll (ms) and fade-out duration matching native scroll indicators.
 const HOLD: u64 = 700;
 const FADE: f32 = 300.0;
 
-/// The thumb's thickness: the scroll views' indicators', which macOS draws thicker.
+/// Scrollbar thumb thickness matching native scroll indicators (thicker on macOS).
 #[cfg(target_os = "macos")]
 const THICK: f32 = 6.0;
 #[cfg(not(target_os = "macos"))]
 const THICK: f32 = nsh_core::scroll::INDICATOR_THICK.0;
 
-/// The space between the thumb and the pane's edges.
+/// Padding between the scrollbar thumb and pane edges.
 const EDGE: f32 = 2.0;
 
-/// How tall the bar is, the thumb at its bottom: a pointer is less precise than the
-/// thumb is thick.
+/// Hit-target height along the bottom edge, wider than the visible thumb for easier grabbing.
 const GRAB: f32 = 12.0;
 
-/// How far beside the thumb the mouse reveals it on Linux: the scroll views'.
+/// Horizontal hover reveal margin around the thumb on Linux, matching native scrollbars.
 #[cfg(not(target_os = "macos"))]
 const SLOP: f32 = 4.0;
 
-/// A web view's page scrolled sideways, and its bar ([`Self::around`]). One per web view.
+/// State and overlay bar ([`Self::around`]) for a single web view's horizontal scroll.
 #[derive(Clone, Copy)]
 pub struct Sideways {
-    /// The web view, which the bar scrolls.
+    /// Target web view scrolled via injected JS.
     pub(super) web: ElementRef,
-    /// What the page said last.
+    /// Latest horizontal scroll metrics reported by the page.
     at: Signal<html::Sideways>,
-    /// The thumb's room along the bar.
+    /// Available horizontal track width in points.
     rail: Signal<f32>,
-    /// The page or the pane scrolled a moment ago.
+    /// True while scrolling or briefly afterward.
     active: Signal<bool>,
     over: Signal<bool>,
-    /// The pane's height, the bar at its bottom: where the mouse reveals it on Linux.
+    /// Enclosing pane height for bottom-edge hit testing on Linux.
     #[cfg(not(target_os = "macos"))]
     height: Stored<f32>,
-    /// The offset a drag of the thumb started at.
+    /// Starting scroll offset while dragging the thumb.
     drag: Signal<Option<f32>>,
-    /// When the bar hides, unless something shows it first: one timer at a time, waiting
-    /// again while it moved on (scrolls come every frame).
+    /// Deadline to hide the bar; updated on each scroll while a single timer runs.
     hides_at: Stored<Option<Instant>>,
     opacity: AnimatedValue,
 }
@@ -73,9 +71,9 @@ impl Sideways {
         }
     }
 
-    /// What the page says: a page scrolled (not the first word of one, nor a resize)
-    /// shows the bar. While the thumb is dragged, the page's word on where it is trails
-    /// the drag, which the thumb follows.
+    /// Updates horizontal metrics from the page and reveals the bar when scroll offset
+    /// changes. Preserves the local drag offset so lagging page reports do not pull the
+    /// thumb backward.
     pub(super) fn said(self, now: html::Sideways) {
         let before = self.at.get_untracked();
         let mut now = now;
@@ -88,15 +86,14 @@ impl Sideways {
         }
     }
 
-    /// The pane scrolled: the bar shows too, as both of a view's indicators do.
+    /// Reveals the horizontal bar when the enclosing pane scrolls vertically.
     fn scrolled(self) {
         if self.at.with_untracked(|s| s.scrolls()) {
             self.show();
         }
     }
 
-    /// The mouse moved over the pane, at `e.position` in it: the bar shows where the
-    /// pane's own indicator does. Not a drag, as AppKit's: that is a press's.
+    /// Reveals the bar on hover when matching platform scroll-indicator behavior.
     fn hovered(self, e: &MouseEvent) {
         if e.pressed_button.is_none()
             && self.at.with_untracked(|s| s.scrolls())
@@ -106,8 +103,8 @@ impl Sideways {
         }
     }
 
-    /// Anywhere on the pane, as AppKit's overlay scroll bars and so nsh's indicators:
-    /// unless the user wants them only while scrolling.
+    /// Reveals anywhere over the pane on macOS unless `AppleShowScrollBars` is set to
+    /// `WhenScrolling`.
     #[cfg(target_os = "macos")]
     fn reveals(self, _at: Point<Points>) -> bool {
         use objc2_foundation::{NSUserDefaults, ns_string};
@@ -116,7 +113,7 @@ impl Sideways {
             .is_some_and(|setting| setting.isEqualToString(ns_string!("WhenScrolling")))
     }
 
-    /// Only on its thumb, as nsh's indicators on Linux: moving over the page doesn't.
+    /// Reveals on Linux only when the pointer hovers near the bottom thumb.
     #[cfg(not(target_os = "macos"))]
     fn reveals(self, at: Point<Points>) -> bool {
         let Some((start, len)) = self
@@ -129,7 +126,7 @@ impl Sideways {
         at.y.0 >= self.height.get() - GRAB && (start - SLOP..=start + len + SLOP).contains(&x)
     }
 
-    /// Shows the bar until [`HOLD`] after the last call.
+    /// Shows the bar and resets its auto-hide timer to [`HOLD`] ms from now.
     fn show(self) {
         self.active.set(true);
         let hold = Duration::from_millis(HOLD);
@@ -153,8 +150,7 @@ impl Sideways {
         });
     }
 
-    /// Scrolls the page to `offset`; the thumb goes there at once, not when the page
-    /// says so.
+    /// Scrolls the web page to `offset` and updates the thumb position immediately.
     fn scroll_to(self, offset: f32) {
         let at = self.at.get_untracked();
         if at.offset == offset {
@@ -164,8 +160,8 @@ impl Sideways {
         self.at.set(html::Sideways { offset, ..at });
     }
 
-    /// A press at `x` on the bar: on the thumb, a drag moves it from there; beside it,
-    /// its middle jumps there first.
+    /// Handles a pointer press at `x`: starts dragging if on the thumb, or jumps the thumb
+    /// center to `x` first if on the track.
     fn press(self, x: f32) {
         let (at, rail) = (self.at.get_untracked(), self.rail.get_untracked());
         let Some((start, len)) = at.thumb(rail) else {
@@ -182,7 +178,7 @@ impl Sideways {
         self.drag.set(Some(from));
     }
 
-    /// The drag moved `by` points since the press.
+    /// Updates horizontal scroll position from a thumb drag delta of `by` points.
     fn drag_by(self, by: f32) {
         let Some(from) = self.drag.get_untracked() else {
             return;
@@ -201,7 +197,7 @@ impl Sideways {
         }
     }
 
-    /// The pane, a scroll view with the web view in it, with the bar at its bottom.
+    /// Wraps `pane` (containing the web view) with the pinned bottom scrollbar overlay.
     pub fn around(self, pane: Scroll) -> impl IntoElement {
         let around = view()
             .flex_1()
@@ -216,8 +212,7 @@ impl Sideways {
             .child(self.bar())
     }
 
-    /// The bar, at the bottom of the view it is put in (over the pane's scroll view,
-    /// which it is a sibling of).
+    /// Builds the overlay bar positioned at the bottom of the enclosing container.
     fn bar(self) -> impl IntoElement {
         let shown = computed(move || {
             self.at.with(|s| s.scrolls())
@@ -235,7 +230,7 @@ impl Sideways {
                 .with(|s| s.thumb(self.rail.get()))
                 .unwrap_or_default()
         };
-        // The scroll views' indicators' colors.
+        // Match nsh's native scroll indicator colors.
         let color = || AdaptiveColor {
             light: hsla(0.0, 0.0, 0.0, 0.45),
             dark: hsla(0.0, 0.0, 1.0, 0.55),
@@ -264,12 +259,12 @@ impl Sideways {
             .z_index(1)
             .flex_row()
             .pl(px(EDGE))
-            // Clear of the pane's own indicator at the side, as a view's two are.
+            // Leave room at the trailing edge for the vertical scroll indicator.
             .pr(px(EDGE + THICK + EDGE))
             .pb(px(EDGE))
             .overflow_hidden()
             .bind_opacity(&self.opacity)
-            // Hidden, it lets the pointer through to the page under it.
+            // Pass pointer events through to the page while hidden.
             .pointer_events(move || {
                 if shown.get() {
                     PointerEvents::Auto
@@ -283,7 +278,7 @@ impl Sideways {
                 self.show();
             })
             .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
-            // The pane's scroll view doesn't take the drag over.
+            // Prevent the enclosing vertical scroll pane from stealing horizontal thumb drags.
             .keep_touches(true)
             .on_responder_grant(move |e: &ResponderEvent| self.press(e.location.x.0))
             .on_responder_move(move |e: &ResponderEvent| self.drag_by(e.gesture.delta.x.0))

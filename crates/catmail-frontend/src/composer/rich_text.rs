@@ -1,6 +1,8 @@
-//! The composer's formatted text, without the editor: the HTML a plain draft opens as,
-//! the plain text sent with the HTML, and the images, which the editor shows from files
-//! and the draft refers to by Content-ID. Remote images it doesn't show at all.
+//! Rich-text conversion and image filtering for the composer.
+//!
+//! - Converts plain text drafts and quotes into editor HTML.
+//! - Extracts plain text from the editor's ProseMirror JSON document for multipart messages.
+//! - Resolves local `cid:` images for display and strips unsendable images on paste, while blocking remote images.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -11,10 +13,11 @@ use serde_json::Value;
 use catmail_core::html::{escape, quoted_text_html, remote_image_url, without_sheet};
 use catmail_core::{FORWARD_SEPARATOR, Quote, QuoteHead};
 
-/// The images of a draft's HTML: the file each one's content is in
-/// ([`DraftEditor::images`](catmail_core::DraftEditor::images)), by Content-ID. The
-/// editor's document has the draft's URLs, as they are sent (`cid:` ones for these);
-/// what it shows of each is [`Self::shown`].
+/// Maps Content-IDs of a draft's inline images to their local files
+/// ([`DraftEditor::images`](catmail_core::DraftEditor::images)).
+///
+/// The editor stores outgoing `cid:` URLs in the document and calls [`Self::shown`] to
+/// resolve safe display sources.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Images {
     paths: HashMap<String, PathBuf>,
@@ -29,12 +32,10 @@ impl Images {
         self.paths.get(content_id).map(PathBuf::as_path)
     }
 
-    /// What the editor shows an image of `src` from: the file of one of the draft's
-    /// images (`cid:`), or a `data:` URL. Nothing else: the editor would load it from
-    /// where it points, outside the reader's rules, and a quote answered in (or a draft
-    /// that has one, or what is pasted from a web page) would tell its sender, through a
-    /// tracking pixel, that it was read. Those show as an empty box, and are sent as they
-    /// are.
+    /// Resolves a safe local source URL for `src` (`cid:` draft images or `data:` URLs).
+    ///
+    /// Remote URLs return `None` so the editor does not fetch tracking pixels when displaying
+    /// quotes or pasted web content; they render as empty boxes and stay untouched when sent.
     pub fn shown(&self, src: &str) -> Option<String> {
         if let Some(id) = src.strip_prefix("cid:") {
             return Some(self.path(id)?.to_string_lossy().into_owned());
@@ -42,11 +43,11 @@ impl Images {
         src.starts_with("data:").then(|| src.to_owned())
     }
 
-    /// Takes out of content pasted into the editor (ProseMirror's JSON of a slice) the
-    /// images the draft can't send: `cid:` ones of another message's parts, the reader's
-    /// [`IMAGE_SCHEME`](crate::html::IMAGE_SCHEME) ones, files on this computer. The
-    /// recipient would see a broken image, or this computer's paths. The draft's own
-    /// images stay, `data:` ones, and web ones (not shown, [`Self::shown`]).
+    /// Strips unsendable image nodes from a pasted ProseMirror JSON slice.
+    ///
+    /// Retains this draft's `cid:` images, `data:` URLs, and remote URLs (which [`Self::shown`]
+    /// hides), while removing local file paths, reader [`IMAGE_SCHEME`](crate::html::IMAGE_SCHEME)
+    /// URLs, and `cid:` references from other messages.
     pub fn drop_unsendable(&self, slice: &mut Value) {
         retain_images(slice, &mut |src| match src.strip_prefix("cid:") {
             Some(id) => self.paths.contains_key(id),
@@ -55,8 +56,7 @@ impl Images {
     }
 }
 
-/// Takes out of `doc`'s content (ProseMirror's JSON) the images whose `src` `keep` says
-/// no to.
+/// Removes image nodes from a ProseMirror JSON node tree when `keep(src)` returns `false`.
 fn retain_images(doc: &mut Value, keep: &mut dyn FnMut(&str) -> bool) {
     let Some(Value::Array(content)) = doc.get_mut("content") else {
         return;
@@ -73,19 +73,17 @@ fn retain_images(doc: &mut Value, keep: &mut dyn FnMut(&str) -> bool) {
     });
 }
 
-/// The HTML a plain text opens as in the editor: a paragraph per line. A `>` the user
-/// typed is theirs, not a quote.
+/// Converts plain text into editor HTML with one `<p>` element per line, escaping literal `>` characters.
 pub fn text_to_html(text: &str) -> String {
     text.lines()
         .map(|line| format!("<p>{}</p>", escape(line)))
         .collect()
 }
 
-/// The HTML a quote goes into the editor as, when the user answers in it: its head (a
-/// forward's headers a paragraph each, their names bold), then the message quoted (in a
-/// quote, for a reply), what of its HTML the editor can hold (without its style sheet,
-/// which the editor has no place for), or its text, a paragraph a line, nested as it
-/// quotes in turn.
+/// Converts a [`Quote`] into editor HTML for inline replies or forwards.
+///
+/// Renders the quote header, then inserts either the message HTML without its `<style>` sheet
+/// or its plain text with nested `<blockquote>` elements.
 pub fn quote_to_html(quote: &Quote) -> String {
     let mut html = String::from("<p></p>");
     let (open, close) = match &quote.head {
@@ -110,9 +108,9 @@ pub fn quote_to_html(quote: &Quote) -> String {
     html
 }
 
-/// The plain text sent with the editor's document (ProseMirror's JSON), for readers
-/// that show only text: a line per paragraph, `> ` before quoted lines. List items start
-/// with `* ` or their number, a link's address follows its text, images are left out.
+/// Serializes a ProseMirror JSON document to plain text for the `text/plain` message part.
+///
+/// Formats paragraphs, `> ` quote prefixes, bulleted or numbered lists, and link targets, and omits images.
 pub fn doc_to_text(doc: &Value) -> String {
     let mut lines = Vec::new();
     for block in children(doc) {
@@ -180,7 +178,7 @@ fn block_lines(block: &Value, lines: &mut Vec<String>) {
             }
         }
         "horizontalRule" => lines.push("---".to_owned()),
-        // A textblock (paragraph, heading, code), or one this doesn't know: its text.
+        // Extract inline text from text blocks (paragraphs, headings, code) or unknown leaf blocks.
         _ if children(block).iter().all(|c| !is_block(c)) => {
             let mut text = String::new();
             for inline in children(block) {
@@ -221,10 +219,10 @@ fn inline_text(node: &Value, out: &mut String) {
     }
 }
 
-/// The address a link goes to, as typed in the link dialog: `None` for nothing (the
-/// link comes off). An address without a scheme gets one, as browsers' address bars
-/// do: `mailto:` for an email address, else `https://`. Whether a scheme may be a link
-/// at all (`javascript:` may not) is the editor's to say.
+/// Normalizes a user-entered link target, returning `None` for empty input to remove the link.
+///
+/// Adds `mailto:` for bare email addresses or `https://` when no scheme is present; the
+/// editor validates which schemes are allowed.
 pub fn link_href(typed: &str) -> Option<String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -236,9 +234,8 @@ pub fn link_href(typed: &str) -> Option<String> {
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
-    // `localhost:8080`, `intranet:8080/help` and `example.com:443/x` are a host and a
-    // port, not a scheme: up to five digits, no more than 65535, ending the address or
-    // its host. The numbers of `tel:5551234` and `tel:110` are not ports.
+    // Treat `host:port` values (such as `localhost:8080`) as hosts rather than schemes, except
+    // for `tel:`, `sms:`, and `fax:` URIs whose trailing numbers are phone numbers.
     let port = typed.split_once(':').is_some_and(|(host, rest)| {
         let digits = rest
             .find(|c: char| !c.is_ascii_digit())
@@ -381,7 +378,7 @@ mod tests {
         );
         let data = "data:image/png;base64,aGk=";
         assert_eq!(images.shown(data).as_deref(), Some(data));
-        // Loaded from nowhere, not even a file the editor shows another image from.
+        // External, unmapped, and local file sources must never be resolved.
         for src in [
             "cid:other@x",
             "https://example.com/x.png",
@@ -406,7 +403,7 @@ mod tests {
             "HTTP://t.example/b.gif",
         ];
         let unsendable = [
-            // Another message's part, the reader's, files.
+            // Unsendable sources: other messages' parts, reader URLs, and local files.
             "cid:other@x",
             "catmail-image://app/3/cid/a%40b",
             "catmail-image://app/3/remote/https%3A%2F%2Fx%2Fa.gif",

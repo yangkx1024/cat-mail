@@ -1,5 +1,5 @@
-//! `catmail account`: adding, listing and removing accounts, and signing in to one again
-//! (in the browser, or with its password given again).
+//! `catmail account`: manage mail accounts and re-authenticate via browser OAuth or
+//! updated passwords.
 
 mod sign_in;
 
@@ -17,61 +17,59 @@ use crate::output::{outln, print_accounts};
 
 #[derive(Subcommand)]
 pub(crate) enum AccountCommand {
-    /// Add an account, once its servers accept the login: with a password and its IMAP
-    /// and SMTP servers, or by signing in to Microsoft or Google in the browser (--oauth)
+    /// Add an account using a password and IMAP/SMTP servers, or via browser OAuth
+    /// (--oauth)
     Add(AddAccount),
     /// List accounts
     List,
-    /// Sign in in the browser again to an account that signs in with Microsoft or Google,
-    /// once the provider wants it
+    /// Re-authenticate a Microsoft or Google OAuth account in the browser
     Reauth {
-        /// Account id or email address
+        /// Account ID or email address
         account: String,
     },
-    /// Give an account that signs in with a password its password again, once its server
-    /// accepts it: changed at the provider, or missing from this machine's keyring
+    /// Update the password for a password-based account (verified against the server
+    /// first)
     Password {
-        /// Account id or email address
+        /// Account ID or email address
         account: String,
         #[command(flatten)]
         login: Login,
     },
-    /// Remove an account and all local data for it
+    /// Remove an account and all of its local data
     Remove {
-        /// Account id or email address
+        /// Account ID or email address
         account: String,
     },
 }
 
 #[derive(Args)]
-// The SMTP server is wanted unless signing in with OAuth, which knows it.
+// `--smtp-host` is required unless `--oauth` is provided (OAuth discovers server settings).
 #[command(mut_arg("smtp_host", |a| a.required(false).required_unless_present("oauth")))]
 pub(crate) struct AddAccount {
-    /// The address to send as [with --oauth: one the account was found to send as,
-    /// asked for if there are several]
+    /// Email address to send as [for --oauth: discovered from the provider, prompted if
+    /// multiple]
     #[arg(long, required_unless_present = "oauth")]
     email: Option<String>,
-    /// Display name used in the From header [with --oauth: the provider's]
+    /// Display name used in the From header [for --oauth: from the provider]
     #[arg(long, conflicts_with = "oauth")]
     name: Option<String>,
 
-    /// Sign in to microsoft or google in the browser, instead of a password and servers.
-    /// Where there is no browser, open the address it prints on any machine and paste
-    /// back the one the browser ends up on
+    /// Sign in via browser OAuth (`microsoft` or `google`) instead of password and server
+    /// settings; if headless, open the printed URL elsewhere and paste the final redirect URL
     #[arg(long, value_name = "PROVIDER", conflicts_with_all = [
         "username", "imap_host", "imap_port", "imap_security", "SmtpServer", "password_stdin",
     ])]
     oauth: Option<OAuthProvider>,
 
-    /// Login name [default: the email address]
+    /// Login username [default: the email address]
     #[arg(long)]
     username: Option<String>,
     #[arg(long, required_unless_present = "oauth")]
     imap_host: Option<String>,
-    /// [default: 993 for tls, 143 otherwise]
+    /// IMAP port [default: 993 for tls, 143 otherwise]
     #[arg(long)]
     imap_port: Option<u16>,
-    /// tls | starttls | plain
+    /// IMAP connection security (tls | starttls | plain)
     #[arg(long, default_value = "tls")]
     imap_security: Security,
 
@@ -81,16 +79,17 @@ pub(crate) struct AddAccount {
     login: Login,
 }
 
-/// What `account add` adds.
+/// Parsed account configuration produced by `account add`.
 enum Adding {
-    /// With a password, on these servers.
+    /// Password-authenticated account with explicit server settings.
     Password(NewAccount),
-    /// By signing in to the provider, sending as the address if given.
+    /// Browser OAuth account with an optional explicit sending address.
     OAuth(OAuthProvider, Option<String>),
 }
 
 impl AddAccount {
-    /// What to add, and how: clap has made sure the servers are there without --oauth.
+    /// Validates and splits arguments into password vs. OAuth flow (clap enforces required
+    /// server fields when `--oauth` is omitted).
     fn adding(self) -> Result<(Adding, Login)> {
         if let Some(provider) = self.oauth {
             return Ok((Adding::OAuth(provider, self.email), self.login));
@@ -116,15 +115,15 @@ impl AddAccount {
     }
 }
 
-/// The SMTP server of `account add` and `identity add`.
+/// Shared SMTP server flags for `account add` and `identity add`.
 #[derive(Args)]
 pub(crate) struct SmtpServer {
     #[arg(long)]
     pub(crate) smtp_host: String,
-    /// [default: 465 for tls, 587 for starttls, 25 for plain]
+    /// SMTP port [default: 465 for tls, 587 for starttls, 25 for plain]
     #[arg(long)]
     pub(crate) smtp_port: Option<u16>,
-    /// tls | starttls | plain
+    /// SMTP connection security (tls | starttls | plain)
     #[arg(long, default_value = "tls")]
     pub(crate) smtp_security: Security,
 }
@@ -141,14 +140,13 @@ impl SmtpServer {
     }
 }
 
-/// How `account add`, `identity add` and their `password` get the password, and whether
-/// they log in first.
+/// Shared password-input and verification flags for `account` and `identity` commands.
 #[derive(Args)]
 pub(crate) struct Login {
     /// Read the password from the first line of stdin instead of prompting
     #[arg(long)]
     pub(crate) password_stdin: bool,
-    /// Skip logging in first, e.g. while offline
+    /// Skip server login verification (e.g., while offline)
     #[arg(long)]
     pub(crate) no_verify: bool,
 }
@@ -162,7 +160,7 @@ impl Login {
         }
     }
 
-    /// The `what` added, with a hint about `--no-verify` if it failed after logging in.
+    /// Unwraps `added`, suggesting `--no-verify` when verification failed.
     pub(crate) fn added<T>(&self, what: &str, added: catmail_core::Result<T>) -> Result<T> {
         if self.no_verify {
             return Ok(added?);
@@ -172,8 +170,7 @@ impl Login {
         })
     }
 
-    /// The password stored, with a hint about `--no-verify` if it wasn't after logging
-    /// in.
+    /// Unwraps `stored`, suggesting `--no-verify` when password verification failed.
     pub(crate) fn stored(&self, stored: catmail_core::Result<()>) -> Result<()> {
         if self.no_verify {
             return Ok(stored?);
@@ -235,7 +232,7 @@ pub(crate) async fn account(client: &MailClient, cmd: AccountCommand, json: bool
         }
         AccountCommand::Remove { account } => {
             let account = resolve_account(client, &account).await?;
-            // As it was: it is gone afterwards.
+            // Snapshot account and identities before removal so JSON output has them.
             let (account, identities) = with_identities(client, account).await?;
             client.remove_account(account.id).await?;
             if json {
@@ -248,8 +245,8 @@ pub(crate) async fn account(client: &MailClient, cmd: AccountCommand, json: bool
     Ok(())
 }
 
-/// Logs in first, unless told not to, so that a mistyped password leaves nothing
-/// behind: no account, no keyring entry.
+/// Verifies credentials before persisting so a mistyped password leaves no orphan
+/// account or keyring entry.
 async fn add(
     client: &MailClient,
     new: NewAccount,
@@ -262,8 +259,8 @@ async fn add(
     print_added(client, account, json).await
 }
 
-/// Signs in to `provider` in the browser, and adds the account, sending as `email` or as
-/// one of the addresses it was found to send as.
+/// Runs browser OAuth for `provider` and adds the account using `email` or a discovered
+/// sending address.
 async fn add_oauth(
     client: &MailClient,
     provider: OAuthProvider,
@@ -272,7 +269,7 @@ async fn add_oauth(
     console: &mut Console,
     json: bool,
 ) -> Result<()> {
-    // The address fills in the provider's page: an alias signs in too.
+    // Pre-fill login hint on the provider page; aliases still work.
     let sign_in = client.oauth_sign_in(provider, email.clone()).await?;
     let grant = console.signed_in(sign_in).await?;
     let email = console.send_as(&grant, email).await?;
@@ -293,15 +290,14 @@ async fn print_added(client: &MailClient, account: Account, json: bool) -> Resul
     Ok(())
 }
 
-/// Signs in to `account` again in the browser, as the account's login name.
+/// Re-authenticates `account` in the browser using its stored login name.
 async fn reauth(client: &MailClient, account: &Account, console: &mut Console) -> Result<()> {
     let sign_in = client.oauth_sign_in_again(account.id).await?;
     let grant = console.signed_in(sign_in).await?;
     Ok(client.reauthorize(account.id, grant).await?)
 }
 
-/// The command that gives the account's own login again: its password, or signing in to
-/// its provider.
+/// Returns the CLI command used to refresh `account`'s credentials.
 pub(crate) fn login_again(account: &Account) -> String {
     let command = match account.auth {
         AccountAuth::Password => "password",
@@ -310,7 +306,7 @@ pub(crate) fn login_again(account: &Account) -> String {
     format!("catmail account {command} {}", account.id)
 }
 
-/// Fails, before a password is asked for, for an account that signs in with a provider.
+/// Rejects OAuth accounts before prompting for a password.
 fn takes_password(account: &Account) -> Result<()> {
     if let AccountAuth::OAuth(provider) = account.auth {
         bail!(
@@ -323,8 +319,8 @@ fn takes_password(account: &Account) -> Result<()> {
     Ok(())
 }
 
-/// Logs in to the IMAP server with it first, unless told not to, so that a mistyped one
-/// doesn't take the place of the one stored.
+/// Verifies the new password against IMAP before overwriting the keyring entry (unless
+/// `--no-verify` is set).
 async fn set_password(
     client: &MailClient,
     account: &Account,
@@ -367,7 +363,7 @@ mod tests {
     use super::*;
     use crate::test_support::client;
 
-    /// What `catmail account add …` parses to, or clap's error.
+    /// Parses `catmail account add ...` arguments for tests.
     fn parse(args: &[&str]) -> Result<AddAccount, clap::Error> {
         #[derive(clap::Parser)]
         struct Cli {
@@ -388,7 +384,7 @@ mod tests {
         }
     }
 
-    /// Adds alice@example.com with `password`, on the servers on these ports.
+    /// Adds `alice@example.com` with `password` on the given IMAP/SMTP ports.
     async fn add_alice(
         client: &MailClient,
         (imap, smtp): (u16, u16),
@@ -431,7 +427,7 @@ mod tests {
 
         let err = add_alice(&client, ports, "typo", false).await.unwrap_err();
         assert!(format!("{err:#}").contains("--no-verify"), "{err:#}");
-        // Nor does a server for sending that doesn't take it.
+        // SMTP login failure also aborts without leaving an account or keyring entry.
         smtp.state().faults.reject_login = true;
         let err = add_alice(&client, ports, "pw", false).await.unwrap_err();
         assert!(format!("{err:#}").contains("SMTP"), "{err:#}");
@@ -442,7 +438,7 @@ mod tests {
         add_alice(&client, ports, "pw", false).await.unwrap();
         assert_eq!(client.list_accounts().await.unwrap().len(), 1);
 
-        // Without asking the server, as before.
+        // `--no-verify` skips server checks and saves directly.
         client
             .remove_account(client.list_accounts().await.unwrap()[0].id)
             .await
@@ -482,7 +478,7 @@ mod tests {
         assert_eq!(secrets.values(), ["newer"]);
         client.sync_account(account.id).await.unwrap();
 
-        // Without asking the server.
+        // `--no-verify` skips server checks.
         let offline = Login {
             password_stdin: true,
             no_verify: true,
@@ -521,8 +517,8 @@ mod tests {
         with_password(add);
     }
 
-    /// Fake servers taking an access token for alice@example.com, as `provider`'s would,
-    /// and a client signing in to them against [`OAuthFakes`].
+    /// Fake IMAP/SMTP servers accepting an access token for `alice@example.com`, paired
+    /// with a client configured against [`OAuthFakes`].
     struct OAuthEnv {
         oauth: OAuthFakes,
         client: MailClient,
@@ -544,7 +540,7 @@ mod tests {
         }
     }
 
-    /// The user at the terminal: gets the address opened in the browser, and types.
+    /// Simulated terminal user receiving browser URLs and typing responses on stdin.
     struct User {
         lines: mpsc::UnboundedSender<String>,
         opened: mpsc::UnboundedReceiver<String>,
@@ -558,14 +554,14 @@ mod tests {
     }
 
     impl User {
-        /// Signs in on the provider's page, the browser going back to this machine.
+        /// Completes the OAuth flow in the simulated browser via loopback redirect.
         async fn in_the_browser(&mut self, endpoint: &FakeTokenEndpoint) {
             let url = self.opened.recv().await.unwrap();
             endpoint.approve_in_the_browser(&url).await;
         }
 
-        /// Signs in on another machine, pasting the address the browser ends up on after
-        /// `before`; then types `after`.
+        /// Simulates remote browser login by pasting the redirect URL after `before`, then
+        /// typing `after`.
         async fn pasting(&mut self, endpoint: &FakeTokenEndpoint, before: &[&str], after: &[&str]) {
             let url = self.opened.recv().await.unwrap();
             let back = endpoint.approve(&url);

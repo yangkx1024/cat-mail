@@ -36,7 +36,8 @@ async fn login(fake: &FakeSmtp) -> Session {
     session
 }
 
-/// Starts with a dot and has a lone LF, which must not end the message early.
+/// Message body starting with a leading dot and containing a bare LF, which must be
+/// dot-stuffed and normalized instead of terminating `DATA` early.
 const MESSAGE: &[u8] = b"From: alice@example.com\r\nSubject: hi\r\n\r\n.leading dot\n.\nend\r\n";
 
 async fn send(session: &mut Session, rcpts: &[&str]) -> Result<(), Error> {
@@ -110,8 +111,9 @@ async fn xoauth2_logs_in_with_an_access_token() {
 
 #[tokio::test]
 async fn xoauth2_refusals_end_in_535() {
-    // Microsoft refuses at once; Gmail first sends the reason with 334, which an empty
-    // answer gets past. Either may come after the server asked for the response apart.
+    // Microsoft rejects XOAUTH2 immediately; Gmail sends the error reason in a 334
+    // challenge first, which an empty client reply advances to 535. Both may occur with
+    // either pipelined or separate initial responses.
     for (challenge, apart) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut state = SmtpState::xoauth2("alice@example.com", "token");
         state.faults.xoauth2_challenge = challenge;
@@ -295,9 +297,10 @@ async fn end_of_message_verdicts() {
     let fake = FakeSmtp::start(state).await;
     let mut session = login(&fake).await;
 
-    // Any positive completion is an acceptance.
+    // Any 2xx completion reply means the server accepted the message.
     send(&mut session, &["bob@example.com"]).await.unwrap();
-    // Neither acceptance nor refusal: not something to take as "not delivered".
+    // An intermediate reply (3xx) is neither acceptance nor rejection; treat it as
+    // ambiguous instead of "not delivered".
     let err = send(&mut session, &["bob@example.com"]).await.unwrap_err();
     assert!(!matches!(err, Error::Reply { .. }), "{err:?}");
     assert!(err.is_fatal() && !err.is_permanent(), "{err:?}");

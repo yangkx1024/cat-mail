@@ -1,14 +1,13 @@
-//! A page wider than its web view, scrolled sideways: where it is, and the thumb of the
-//! bar the reader shows for it under the pane.
+//! Computes horizontal scrollbar geometry for wide message bodies.
 //!
-//! The web view is as tall as its page and sits in the pane's scroll view, so the body's
-//! own sideways scroller would be at the end of the message, seen only once it is
-//! scrolled to. The page hides it ([`super::page`]) and says how it is scrolled
-//! ([`FromPage::Sideways`](super::FromPage::Sideways)); the reader shows a bar of its
-//! own for it at the bottom of the pane, as its scroll view shows its own at the side.
+//! Because the web view grows to match the full page height inside the pane's scroll view,
+//! the body's native horizontal scrollbar sits at the end of the message rather than the
+//! bottom of the pane. The page hides its native scrollbar (`page`) and reports scroll
+//! metrics ([`FromPage::Sideways`](super::FromPage::Sideways)) so the reader can draw a
+//! synced bar at the bottom of the pane.
 
-/// How a page is scrolled sideways, in points: as the body's `scrollLeft`,
-/// `clientWidth` and `scrollWidth` say.
+/// Horizontal scroll metrics from `document.body` (`scrollLeft`, `clientWidth`,
+/// `scrollWidth`) in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sideways {
     pub offset: f32,
@@ -16,8 +15,8 @@ pub struct Sideways {
     pub content: f32,
 }
 
-/// The thumb's shortest, as the scroll views' own indicators: short enough to see where
-/// it is on a very wide page, long enough to see and to grab.
+/// Minimum thumb length in points so the thumb stays visible and grabbable on very wide
+/// pages.
 const MIN_THUMB: f32 = 32.0;
 
 impl Sideways {
@@ -25,20 +24,18 @@ impl Sideways {
         (self.content - self.view).max(0.0)
     }
 
-    /// How far it is scrolled, within its range: past the ends (WebKit's rubber band),
-    /// at them.
+    /// Clamps the scroll offset to `[0, range()]`, ignoring WebKit rubber-band overscroll.
     pub fn here(self) -> f32 {
         self.offset.clamp(0.0, self.range())
     }
 
-    /// Whether there is anything to scroll to: more than a point, as a page laid out to
-    /// a fraction of a pixel may be a pixel wider than the view.
+    /// Returns `true` when content overflows by more than 1 point, ignoring subpixel layout
+    /// rounding.
     pub fn scrolls(self) -> bool {
         self.range() > 1.0
     }
 
-    /// The thumb on a rail `rail` points long: where it starts and how long it is; none
-    /// when the page fits.
+    /// Returns `(start, length)` for the thumb along `rail`, or `None` when the page fits.
     pub fn thumb(self, rail: f32) -> Option<(f32, f32)> {
         if !self.scrolls() || rail <= 0.0 {
             return None;
@@ -47,8 +44,7 @@ impl Sideways {
         Some(((rail - len) * self.here() / self.range(), len))
     }
 
-    /// The offset that moving the thumb `by` points from where it was at offset `from`
-    /// gives: the thumb's travel spans the whole range.
+    /// Computes the scroll offset after dragging the thumb by `by` points from `from`.
     pub fn dragged(self, rail: f32, from: f32, by: f32) -> f32 {
         let Some((_, len)) = self.thumb(rail) else {
             return 0.0;
@@ -60,8 +56,7 @@ impl Sideways {
         (from + by * self.range() / travel).clamp(0.0, self.range())
     }
 
-    /// The offset that puts the thumb's middle at `at` on the rail: a press on the rail
-    /// beside the thumb.
+    /// Computes the scroll offset that centers the thumb at `at` on the rail.
     pub fn pressed(self, rail: f32, at: f32) -> f32 {
         let Some((start, len)) = self.thumb(rail) else {
             return 0.0;
@@ -100,7 +95,7 @@ mod tests {
         assert_eq!(page(0.0).thumb(400.0), Some((0.0, 100.0)));
         assert_eq!(page(600.0).thumb(400.0), Some((150.0, 100.0)));
         assert_eq!(page(1200.0).thumb(400.0), Some((300.0, 100.0)));
-        // Past the ends (WebKit's rubber band), it stays at them.
+        // Clamps WebKit rubber-band overscroll past the ends.
         assert_eq!(page(-30.0).thumb(400.0), Some((0.0, 100.0)));
         assert_eq!(page(1300.0).thumb(400.0), Some((300.0, 100.0)));
     }
@@ -113,14 +108,14 @@ mod tests {
             content: 40_000.0,
         };
         assert_eq!(wide.thumb(400.0), Some((0.0, MIN_THUMB)));
-        // But never longer than the rail.
+        // Never longer than the rail.
         assert_eq!(wide.thumb(20.0), Some((0.0, 20.0)));
     }
 
     #[test]
     fn dragging_the_thumb_moves_the_page_across_its_whole_range() {
         let p = page(0.0);
-        // The thumb travels 300 points for the page's 1200.
+        // Thumb travels 300 points across a 1200-point scroll range.
         assert_eq!(p.dragged(400.0, 0.0, 75.0), 300.0);
         assert_eq!(p.dragged(400.0, 300.0, -75.0), 0.0);
         assert_eq!(p.dragged(400.0, 0.0, 1000.0), 1200.0);

@@ -1,16 +1,16 @@
-//! What the engine keeps between runs: the database, the blob store and the cache of
-//! remote images, all in the data directory, and the passwords, in the keyring.
+//! Persistent state managed by the engine: the SQLite database, blob store, and remote
+//! image cache in the data directory, plus passwords in the OS keyring.
 //!
-//! Rows refer to what is kept outside the database, blobs and keyring entries, so that is
-//! written first and the row second: whoever can see the row finds what it refers to.
-//! What no row refers to any more is cleaned up after: a keyring entry as its row is
-//! deleted ([`forget_secret`](Storage::forget_secret)), a blob by garbage collection once
-//! it is old enough ([`collect_garbage`](Storage::collect_garbage)), since another row may
-//! come to refer to it meanwhile (see [`BlobStore`]).
+//! External resources (blobs and keyring entries) are written before the database rows
+//! that reference them so any reader that sees a row can always find its target. Orphaned
+//! entries are cleaned up afterward: keyring entries are deleted right after their row is
+//! removed ([`forget_secret`](Storage::forget_secret)), and unreferenced blobs are removed
+//! by garbage collection once old enough ([`collect_garbage`](Storage::collect_garbage))
+//! so concurrent writes have time to commit their references (see [`BlobStore`]).
 //!
-//! Blocking work takes a [`Storage`] rather than the whole engine. Each handle holds the
-//! data directory locked, so nothing writes into it once another engine may have it: the
-//! lock goes with the last handle ([`released`](Storage::released)).
+//! Blocking tasks clone [`Storage`] instead of holding the full engine. Each handle keeps
+//! the data directory locked, and the lock drops only when the last handle does
+//! ([`released`](Storage::released)).
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -29,11 +29,11 @@ use crate::engine::secrets::SecretStore;
 use crate::task::{Closing, lock};
 use crate::{Config, DataDirLock, Result};
 
-/// How long an unreferenced blob survives. Far longer than the gap between storing a
-/// blob and committing the row that refers to it, which is what GC must not cut into.
+/// Grace period before an unreferenced blob can be deleted. This gives callers plenty of
+/// time to commit the database row referencing a newly stored blob.
 const BLOB_GRACE: Duration = Duration::from_secs(60 * 60);
 
-/// A handle on what the engine keeps; clones share it. Its methods block.
+/// Shared handle to persistent storage. Its methods perform blocking I/O.
 #[derive(Clone)]
 pub(crate) struct Storage(Arc<Kept>);
 
@@ -42,26 +42,26 @@ struct Kept {
     blobs: BlobStore,
     images: ImageCache,
     secrets: Arc<dyn SecretStore>,
-    /// One engine per data directory, so sync workers, the outbox and events are never
-    /// split across processes. Other frontends will reach the running engine over IPC.
+    /// Enforces one engine per data directory so sync workers, outbox, and events are never
+    /// split across processes. Additional frontends connect over IPC.
     lock: DataDirLock,
-    /// Held while a backup is read into the data directory to be restored: one at a
-    /// time, the later one replacing the earlier.
+    /// Serializes restore staging into the data directory so a newer restore replaces an
+    /// earlier one cleanly.
     staging: Mutex<()>,
-    /// Never sent to: dropped with the last handle (see [`Storage::released`]).
+    /// Never receives a value; closes when the last `Storage` handle drops (see
+    /// [`Storage::released`]).
     released: watch::Sender<()>,
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        // The last line of a clean exit: without it, the log ending means the process was
-        // killed or crashed.
+        // Final log line on a clean exit; its absence indicates a crash or forced kill.
         tracing::info!("engine closed");
     }
 }
 
-/// A keyring entry's name for a `kind` (`account`, `identity`) with that address, which
-/// no entry has: random, so that data directories sharing a keyring stay apart.
+/// Generates a unique keyring entry name for `kind` (`"account"` or `"identity"`) and
+/// `email`. The random suffix isolates multiple data directories sharing one keyring.
 pub(crate) fn new_secret_key(kind: &str, email: &str) -> String {
     format!("{kind}:{email}:{}", Uuid::new_v4().simple())
 }
@@ -85,25 +85,26 @@ impl Storage {
         }))
     }
 
-    /// Ends once every handle is dropped, and with them the lock on the data directory:
-    /// another engine can open it then.
+    /// Resolves when every `Storage` handle has dropped and released the data directory
+    /// lock so another engine can open it.
     pub fn released(&self) -> Closing {
         Closing::new(self.0.released.subscribe())
     }
 
-    /// The data directory this is in.
+    /// Returns the configuration for this data directory.
     pub fn config(&self) -> &Config {
         self.0.lock.config()
     }
 
-    /// Held by whoever stages a restore in the data directory.
+    /// Acquires the mutex serializing backup restore staging in the data directory.
     pub fn staging(&self) -> MutexGuard<'_, ()> {
         lock(&self.0.staging)
     }
 
-    /// Writes a copy of the database for a backup of that `scope` to the new file `dest`
-    /// and runs `f` on it: what no server has ([`Store::snapshot_settings`]), or all of it
-    /// ([`Store::snapshot_full`], which takes a while and gives up once `stop` says so).
+    /// Writes a backup database snapshot for `scope` to `dest` and runs `f` on it.
+    /// [`BackupScope::Settings`] copies local-only state ([`Store::snapshot_settings`]),
+    /// while [`BackupScope::Full`] copies everything ([`Store::snapshot_full`]) until
+    /// complete or cancelled via `stop`.
     pub fn snapshot<T>(
         &self,
         scope: BackupScope,
@@ -118,7 +119,7 @@ impl Storage {
         }?)
     }
 
-    /// Runs `f` with no blob deleted meanwhile; see [`BlobStore::pinned`].
+    /// Runs `f` while pinning blobs against garbage collection; see [`BlobStore::pinned`].
     pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> T {
         self.0.blobs.pinned(f)
     }
@@ -127,12 +128,13 @@ impl Storage {
         Ok(self.0.store.read(f)?)
     }
 
-    /// Emit events after this returns.
+    /// Runs a database write transaction. Callers should emit change events after this
+    /// returns.
     pub fn write<T>(&self, f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T>) -> Result<T> {
         Ok(self.0.store.write(f)?)
     }
 
-    /// [`write`](Self::write), on disk even across a power cut; see
+    /// Runs a durable write transaction guaranteed to survive power loss; see
     /// [`Store::write_durable`].
     pub fn write_durable<T>(
         &self,
@@ -141,20 +143,21 @@ impl Storage {
         Ok(self.0.store.write_durable(f)?)
     }
 
-    /// Puts `data` in the blob store, for a row committed soon after to refer to: GC
-    /// takes it otherwise. One stored already has its grace period restarted.
+    /// Writes `data` to the blob store. The caller must commit a referencing row promptly
+    /// before GC runs; existing blobs have their grace period refreshed.
     pub fn put(&self, data: impl Read) -> Result<BlobHash> {
         Ok(self.0.blobs.put(data)?)
     }
 
-    /// [`put`](Self::put), of data in memory: content stored already is only hashed.
+    /// Variant of [`put`](Self::put) for in-memory bytes; skips writing if the content
+    /// already exists.
     pub fn put_bytes(&self, data: &[u8]) -> Result<BlobHash> {
         Ok(self.0.blobs.put_bytes(data)?)
     }
 
-    /// Puts `data` in the blob store, then records it with `record` in a write
-    /// transaction. `None` if `record` says the row it belongs to is gone: the blob is
-    /// left for GC.
+    /// Writes `data` to the blob store and records its hash in a write transaction.
+    /// Returns `None` if `record` returns `false` (meaning the parent row disappeared),
+    /// leaving the unreferenced blob for GC.
     pub fn keep(
         &self,
         data: &[u8],
@@ -164,7 +167,7 @@ impl Storage {
         Ok(self.write(|db| record(db, &hash))?.then_some(hash))
     }
 
-    /// The blob's content, `None` if it has gone missing from disk.
+    /// Reads the blob for `hash`, returning `None` if missing from disk.
     pub fn blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>> {
         match self.0.blobs.read(hash) {
             Ok(data) => Ok(Some(data)),
@@ -173,21 +176,21 @@ impl Storage {
         }
     }
 
-    /// The blob's size, its GC grace period restarted, as [`put`](Self::put) would; `None`
-    /// if it has gone missing from disk.
+    /// Refreshes the blob's GC grace period (as [`put`](Self::put) does) and returns its
+    /// size, or `None` if missing from disk.
     pub fn refresh(&self, hash: &BlobHash) -> Result<Option<u64>> {
         Ok(self.0.blobs.refresh(hash)?)
     }
 
-    /// The file the blob's content is in, which stays as it is while a row refers to it.
+    /// Returns the file path for `hash`, which remains immutable while any row references it.
     pub fn blob_path(&self, hash: &BlobHash) -> PathBuf {
         self.0.blobs.path(hash)
     }
 
-    /// Deletes the blobs no row refers to that are older than [`BLOB_GRACE`], and gives
-    /// the space deleted rows left in the database back to the file system.
+    /// Deletes unreferenced blobs older than [`BLOB_GRACE`] and returns free SQLite pages
+    /// to the filesystem.
     pub fn collect_garbage(&self) -> Result<GcReport> {
-        // References first: see BlobStore::collect_garbage.
+        // Query DB references before scanning blobs (see `BlobStore::collect_garbage`).
         let referenced = self.read(|db| db.blob_references())?;
         let report = self.0.blobs.collect_garbage(&referenced, BLOB_GRACE)?;
         let released = self.0.store.release_free_pages()?;
@@ -197,11 +200,10 @@ impl Storage {
         Ok(report)
     }
 
-    /// Stores `password` in the keyring under a new key for a `kind` (`account`,
-    /// `identity`) with that address, then runs `insert`, which stores the row naming the
-    /// key; deletes the key again if that fails. Secret first, row second: whoever can see
-    /// the row can also see its secret, so a concurrent removal always finds and deletes
-    /// it. The random key keeps data directories apart.
+    /// Stores `password` in the keyring under a fresh random key, then runs `insert` to
+    /// save the database row naming that key. Deletes the keyring entry if `insert` fails.
+    /// Writing the secret first guarantees any concurrent removal finds and cleans it up,
+    /// while the random key keeps separate data directories isolated.
     pub fn insert_with_secret<T>(
         &self,
         kind: &str,
@@ -220,30 +222,28 @@ impl Storage {
         inserted
     }
 
-    /// The keyring itself, for a restore to put a backup's passwords in.
+    /// Returns the secret store directly so backup restore can import passwords.
     pub fn secrets(&self) -> &dyn SecretStore {
         &*self.0.secrets
     }
 
-    /// The password in the keyring entry `key`.
+    /// Reads the secret stored under `key`.
     pub fn secret(&self, key: &str) -> Result<Option<SecretString>> {
         self.0.secrets.get(key)
     }
 
-    /// Replaces what the keyring entry `key`, which a row names already, holds: a
-    /// refresh token the provider replaced, or one from signing in again. The caller
-    /// keeps a removal of the row from deleting the entry first (the account's token
-    /// slot); [`replace_secret`](Self::replace_secret) where nothing does.
+    /// Overwrites an existing keyring entry `key` (such as a rotated refresh token). Callers
+    /// must hold synchronization (for example, the account's token lock) so row removal
+    /// cannot delete the entry first; otherwise use [`replace_secret`](Self::replace_secret).
     pub fn set_secret(&self, key: &str, secret: &SecretString) -> Result<()> {
         self.0.secrets.set(key, secret)
     }
 
-    /// [`set_secret`](Self::set_secret) for a row that may be removed meanwhile (a
-    /// password given again, an account's or an identity's); `named` reads the key the
-    /// row names now. A removal deletes the row, then the entry: one
-    /// that deleted the entry before this wrote it had deleted the row already, so
-    /// nothing names what was just written, and it is deleted again. Whether the row
-    /// still has it.
+    /// Variant of [`set_secret`](Self::set_secret) when the owning row may be deleted
+    /// concurrently (for example, updating an account or identity password). `named`
+    /// queries the current row's secret key afterward: if the row is gone or uses another
+    /// key, this deletes `key` to avoid leaving an orphan after removal already ran.
+    /// Returns whether the row still references `key`.
     pub fn replace_secret(
         &self,
         key: &str,
@@ -258,15 +258,14 @@ impl Storage {
         Ok(kept)
     }
 
-    /// Deletes the keyring entry of a row already deleted: left behind, it would only be
-    /// clutter.
+    /// Deletes the keyring entry for an already-deleted row so no unused secret remains.
     pub fn forget_secret(&self, key: &str) {
         if let Err(e) = self.0.secrets.delete(key) {
             tracing::warn!(error = %e, "failed to delete stored password");
         }
     }
 
-    /// Those of `urls` whose images are cached.
+    /// Returns all cached images matching `urls`.
     pub fn cached_images(&self, urls: &[String]) -> Vec<(String, RemoteImage)> {
         self.0.images.get_many(urls)
     }
@@ -275,8 +274,8 @@ impl Storage {
         Ok(self.0.images.put(url, image)?)
     }
 
-    /// Drops the images used longest ago, down to [`MAX_CACHE_BYTES`]; returns the bytes
-    /// freed.
+    /// Evicts least-recently-used cached images down to [`MAX_CACHE_BYTES`] and returns
+    /// bytes freed.
     pub fn trim_images(&self) -> Result<u64> {
         Ok(self.0.images.trim(MAX_CACHE_BYTES)?)
     }
@@ -285,7 +284,7 @@ impl Storage {
         Ok(self.0.images.size()?)
     }
 
-    /// Returns the bytes freed.
+    /// Clears all cached remote images and returns bytes freed.
     pub fn clear_images(&self) -> Result<u64> {
         Ok(self.0.images.clear()?)
     }

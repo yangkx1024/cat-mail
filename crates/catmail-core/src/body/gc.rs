@@ -1,7 +1,5 @@
-//! Deleting stored bodies and attachments nothing refers to any more: on request
-//! ([`MailClient::collect_garbage`](crate::MailClient::collect_garbage)), and now and then
-//! in the background for long-running frontends, which keep the data directory locked
-//! so that nothing else can do it.
+//! Background and on-demand garbage collection for unreferenced body and attachment
+//! blobs (see [`MailClient::collect_garbage`](crate::MailClient::collect_garbage)).
 
 use std::sync::Weak;
 use std::time::Duration;
@@ -9,17 +7,16 @@ use std::time::Duration;
 use crate::engine::Engine;
 use crate::task::{Closing, blocking};
 
-/// What long-running frontends pass to
+/// Default interval passed to
 /// [`collect_garbage_every`](crate::MailClientBuilder::collect_garbage_every).
 pub(crate) const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// The first background collection waits at most this long after the engine opens:
-/// not at once, where it would compete with the first sync, but before a frontend
-/// opened only briefly is closed again.
+/// Delay before the first background GC run so startup syncs finish first while still
+/// catching short sessions.
 const FIRST_DELAY: Duration = Duration::from_secs(5 * 60);
 
-/// Collects every `every` for as long as the engine exists, holding its storage only
-/// while collecting.
+/// Runs periodic blob GC every `every` interval while the engine lives, holding `Storage`
+/// only during each run.
 pub(crate) async fn run(engine: Weak<Engine>, every: Duration, mut closing: Closing) {
     let mut wait = every.min(FIRST_DELAY);
     loop {

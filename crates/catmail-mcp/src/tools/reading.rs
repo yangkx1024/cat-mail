@@ -1,5 +1,5 @@
-//! The read tier's tools: accounts, folders, listing, searching and reading mail, and
-//! syncing.
+//! Read-tier tools: listing accounts, folders, messages, drafts, outbox, and pending
+//! operations; searching; reading messages and attachments; and syncing.
 
 use std::collections::HashMap;
 use std::future::ready;
@@ -29,54 +29,55 @@ const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
 const DEFAULT_MAX_CHARS: usize = 20_000;
 const MAX_MAX_CHARS: usize = 200_000;
-/// The largest attachment `read_attachment` hands over.
+/// Maximum attachment size returned by `read_attachment`.
 const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AccountParam {
-    /// Account id, from `list_accounts`.
+    /// Account ID from `list_accounts`.
     pub account: i64,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct MaybeAccountParam {
-    /// Only this account (id, from `list_accounts`); every account if left out.
+    /// Account ID from `list_accounts`; omit to include all accounts.
     pub account: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ListMessagesParams {
-    /// Folder id, from `list_folders`. Left out: every account's INBOX together.
+    /// Folder ID from `list_folders`; omit to list all accounts' INBOXes together.
     pub folder: Option<i64>,
-    /// How many, at most 100 [default: 25].
+    /// Maximum messages to return, up to 100 [default: 25].
     pub limit: Option<u32>,
-    /// The `next_after` of the previous page; pass the same `only` again.
+    /// `next_after` cursor from the previous page; pass the same `only` filter.
     pub after: Option<i64>,
-    /// Only the unread, read, flagged or unflagged messages [default: all].
+    /// Filter by flag: `unread`, `read`, `flagged`, or `unflagged` [default: all].
     pub only: Option<Only>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SearchParams {
-    /// Terms that must all match: words, "quoted phrases", or either after `from:`,
-    /// `to:` (Cc too) or `subject:`. Chinese, Japanese and Korean match as substrings.
+    /// Search query where all terms must match: words, "quoted phrases", or `from:`,
+    /// `to:` (includes Cc), or `subject:` prefixes. CJK terms match as substrings.
     pub query: String,
-    /// Only this account.
+    /// Restrict search to this account ID.
     pub account: Option<i64>,
-    /// Only this folder.
+    /// Restrict search to this folder ID.
     pub folder: Option<i64>,
-    /// How many, at most 100 [default: 25].
+    /// Maximum results to return, up to 100 [default: 25].
     pub limit: Option<u32>,
-    /// The `next_after` of the previous page; pass the same `ask_servers` again.
+    /// `next_after` cursor from the previous page; pass the same `ask_servers` value.
     pub after: Option<i64>,
-    /// Also ask the mail servers, for messages whose bodies aren't downloaded here.
-    /// Slower [default: false].
+    /// Also query mail servers for messages whose bodies are not downloaded locally
+    /// (slower) [default: false].
     pub ask_servers: Option<bool>,
-    /// Only the unread, read, flagged or unflagged matches [default: all].
+    /// Filter matches by flag: `unread`, `read`, `flagged`, or `unflagged` [default:
+    /// all].
     pub only: Option<Only>,
 }
 
-/// Which messages to list, by their flags.
+/// Flag filter for listing or searching messages.
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Only {
@@ -100,19 +101,19 @@ impl Only {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ReadParams {
-    /// Message id.
+    /// Message ID.
     pub id: i64,
-    /// Cut the body after this many characters [default: 20000].
+    /// Truncate body text after this many characters [default: 20000].
     pub max_chars: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ReadAttachmentParams {
-    /// Message id.
+    /// Message ID.
     pub message: i64,
-    /// Attachment id, from `read_message`.
+    /// Attachment ID from `read_message`.
     pub attachment: i64,
-    /// Cut a text file after this many characters [default: 20000].
+    /// Truncate text attachments after this many characters [default: 20000].
     pub max_chars: Option<usize>,
 }
 
@@ -141,7 +142,7 @@ impl Mail {
         })
     }
 
-    /// The names of the accounts' folders and labels, for messages to say where they are.
+    /// Loads folder and label names for `accounts` so messages can include display names.
     pub(super) async fn folder_names(
         &self,
         mut accounts: Vec<AccountId>,
@@ -174,16 +175,16 @@ impl Mail {
     }
 }
 
-/// The attachment as the agent reads it: text as text (cut at `max_chars`), an image as
-/// one, anything else as a blob; after a line that says what it is.
+/// Formats an attachment for the agent: text (truncated at `max_chars`), image, or
+/// binary resource blob, prefixed with a provenance header.
 fn attachment_contents(
     attachment: &Attachment,
     content: Vec<u8>,
     max_chars: usize,
 ) -> Vec<ContentBlock> {
     let mime = attachment.mime_type.as_str();
-    // Ours first; the name and type, which the sender wrote, after it and quoted, so that
-    // neither can pass for what the server says.
+    // Emit server provenance first, then JSON-quote sender-controlled filename and MIME
+    // type so neither can spoof server framing.
     let quoted = |text: &str| serde_json::to_string(text).expect("a string serializes");
     let size = display::size(content.len() as u64);
     let about = |cut_after: Option<usize>| {
@@ -414,7 +415,7 @@ impl Mail {
         &self,
         Parameters(p): Parameters<MaybeAccountParam>,
     ) -> Result<Json<Synced>, Failed> {
-        // Each account on its own connection, all at once.
+        // Sync each account concurrently on its own connection.
         let accounts = self.accounts(p.account).await?;
         let reports = join_all(accounts.iter().map(|a| self.client.sync_account(a.id))).await;
         let accounts = accounts
@@ -479,7 +480,7 @@ impl Mail {
         }
         let cost = attachment_cost(&attachment);
         let download = self.client.attachment_content(attachment.id);
-        // A download that fails has stored nothing.
+        // Failed downloads store nothing.
         let content = self.downloading(cost, download, ready(cost)).await?;
         if content.len() > MAX_ATTACHMENT_BYTES {
             return Err(too_large());

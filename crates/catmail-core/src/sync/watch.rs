@@ -1,23 +1,21 @@
-//! Keeping accounts up to date in the background
+//! Background sync worker
 //! ([`MailClientBuilder::sync_in_background`](crate::MailClientBuilder::sync_in_background)).
 //!
-//! One task per account, with one connection, started when the engine opens or the
-//! account is added. It syncs every folder now and then, and in
-//! between watches INBOX: with IDLE the server says when something changes, without it
-//! INBOX is checked at an interval. Queued local changes, and changes to drafts, wake
-//! it to make them on the server at once; a changed draft only once it has been left
-//! alone for the engine's draft upload delay, while it may still be being written. Its work takes the account's sync permit
-//! like any sync, but its waiting doesn't: a sync or replay the user asks for meanwhile
-//! runs on a connection of its own. A sync of every account asked for
-//! ([`MailClient::sync_now`](crate::MailClient::sync_now)) is made by these tasks.
+//! Spawns one long-lived task per account with a dedicated connection when the engine
+//! starts or an account is added. Each worker periodically runs a full folder sync,
+//! monitors INBOX in between (via `IDLE` if supported, or periodic polling), and replays
+//! queued local changes immediately when woken. Draft edits wait until they remain
+//! untouched for `draft_upload_delay`.
 //!
-//! After the computer slept ([`Engine::resume`]) a task drops a connection made before,
-//! which is likely dead, without a word, and syncs every folder unless a sync of them all
-//! began since. Failing then, it tries again sooner than after other failures, as the
-//! network may not be back yet ([`SyncSchedule::retry_after_wake`]).
+//! Workers acquire the account's sync permit only during active sync steps—never while
+//! waiting—so explicit user syncs or replays run promptly on their own connections.
+//! Explicit [`MailClient::sync_now`](crate::MailClient::sync_now) requests also drive
+//! full syncs through these workers.
 //!
-//! The tasks hold the engine weakly, so dropping the last client ends them, and with
-//! them their connections.
+//! Across system sleep ([`Engine::resume`]), each worker discards pre-sleep connections
+//! without waiting for `DONE`, triggers a full sync, and retries with shorter post-wake
+//! backoff ([`SyncSchedule::retry_after_wake`]) while the network reconnects. Workers hold
+//! weak `Engine` references and exit when the last client drops.
 
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -34,16 +32,16 @@ use crate::engine::status::Activity;
 use crate::task::{Cancellation, backoff};
 use crate::{Error, Result, engine::connection, sync, sync::ops};
 
-/// Starts keeping `account` in sync, if the engine syncs in the background. Call from
-/// inside the engine runtime.
+/// Spawns the background sync task for `account` if background sync is enabled. Must be
+/// called on the engine runtime.
 pub(crate) fn spawn(engine: &Arc<Engine>, account: AccountId) {
     if let Some(schedule) = engine.settings().sync_in_background {
         tokio::spawn(task(engine, account, schedule));
     }
 }
 
-/// The task that keeps `account` in sync, the account shown as syncing already for its
-/// first sync of every folder.
+/// Builds the background sync future for `account` and marks it syncing for its initial
+/// full sync.
 pub(crate) fn task(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -53,65 +51,62 @@ pub(crate) fn task(
     run(Arc::downgrade(engine), account, schedule)
 }
 
-/// An IDLE that loses its connection sooner than this after it began counts towards
-/// backing off; so does one that ends with a change this soon, past [`BUSY`].
+/// Duration threshold below which an `IDLE` drop or immediate update counts toward
+/// backoff/throttling.
 const SHORT_IDLE: Duration = Duration::from_secs(60);
 
-/// IDLEs in a row that may end with a change soon after they began before syncing INBOX
-/// waits a little in between. Without it, a server that reports something at once every
-/// time (or sends a line that can't be parsed, which counts as a change) would have
-/// INBOX synced in a loop.
+/// Number of consecutive rapid `IDLE` updates or early `NOOP` wakeups before throttling
+/// INBOX syncs, preventing tight sync loops when a server emits updates or unparsable
+/// lines continuously.
 const BUSY: u32 = 10;
 
-/// IDLEs in a row the server may end on its own as soon as they began, without a change,
-/// before INBOX is checked at intervals instead.
+/// Number of consecutive immediate server-terminated `IDLE` commands before falling back
+/// to interval polling.
 const CUT_SHORT: u32 = 3;
 
 enum Idled {
-    /// The server reported a change: these messages' flags changed.
+    /// Server reported mailbox updates; includes any specific flag-changed UIDs.
     Changed(ChangedFlags),
-    /// Local changes are queued, the account is removed or the engine is gone, or the
-    /// next step is due (every folder to be synced, or a held-back draft to be uploaded).
+    /// Interrupted by queued local changes, account/engine shutdown, or a scheduled full
+    /// sync or draft upload.
     Stopped,
-    /// The server ends each IDLE as soon as it begins.
+    /// Server terminated `IDLE` immediately without reporting changes.
     CutShort,
 }
 
-/// What the connection does between steps.
+/// Wait strategy between sync steps.
 enum Wait {
-    /// IDLE on INBOX, which the step left selected.
+    /// Enter `IDLE` on the currently selected INBOX.
     Idle,
-    /// Check INBOX again later; the step left it selected.
+    /// Sleep until the next poll interval with INBOX selected.
     Poll,
-    /// The account has no INBOX to watch; check again later.
+    /// Account has no INBOX; sleep until the next scheduled step.
     NoInbox,
-    /// As `Poll`, but INBOX couldn't be synced: flag changes reported earlier are still
-    /// to be fetched.
+    /// Like `Poll`, except INBOX sync failed, so pending flag changes remain un-fetched.
     InboxFailed,
 }
 
 impl Wait {
-    /// Whether INBOX was synced and left selected, so keepalive NOOPs while polling can
-    /// check it for changes.
+    /// Returns whether INBOX was synced and left selected so keepalive `NOOP`s can poll
+    /// it for changes.
     fn watches_inbox(&self) -> bool {
         matches!(self, Self::Idle | Self::Poll)
     }
 }
 
 enum KeepAlive {
-    /// The connection answered and stays open; `changed`, the messages whose flags
-    /// changed, if the server reported a change to INBOX (only asked when polling it).
+    /// Connection answered and stays open; `changed` holds INBOX flag updates when polling.
     Alive { changed: Option<ChangedFlags> },
-    /// The connection was closed (died, from before a sleep, or cancelled).
+    /// Connection died, came from before system sleep, or was cancelled.
     Closed,
-    /// The server said the account went over its download limit.
+    /// Server reported the account exceeded its download limit.
     OverLimit(catmail_proto::imap::Error),
 }
 
-/// Keeps one account in sync until it is removed or the engine is gone.
+/// Runs the background sync loop for `account` until the account is removed or the engine
+/// drops.
 async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
-    // An idle connection if there is one: adding an account leaves the one that checked
-    // the password.
+    // Reuse a pooled connection if available (such as the one left by account setup).
     let Some((wake, resume, mut cancellation, mut session)) = engine.upgrade().map(|e| {
         let session = e.pool(account).take();
         (
@@ -123,14 +118,13 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
     }) else {
         return;
     };
-    // IDLEs in a row that the connection was lost in soon after they began.
+    // Consecutive IDLE runs that dropped shortly after starting.
     let mut idle_losses = 0;
-    // IDLEs in a row that ended with a change soon after they began, or keepalive NOOPs
-    // in a row that woke polling early.
+    // Consecutive short IDLE updates or keepalive NOOP wakeups.
     let mut busy = 0;
-    // Cleared if the server refuses IDLE even though it offers it, or cuts it short.
+    // Set false if the server rejects IDLE or terminates it immediately.
     let mut idle_works = true;
-    // Flags in INBOX that IDLE reported changed and no step has fetched yet.
+    // INBOX flag changes reported during IDLE/poll that have not been fetched yet.
     let mut changed_flags = ChangedFlags::default();
     loop {
         let Some(strong) = engine.upgrade() else {
@@ -145,16 +139,16 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
             changed_flags = ChangedFlags::default();
         }
         let failures = strong.report(account, Activity::SyncBegun(began), &result);
-        // Drafts held back while they are being written are uploaded once they settle:
-        // the step runs again by then, at once for one that settled while it ran.
+        // Schedule the next step for either the full sync interval or the earliest held
+        // draft that settles first.
         let full = full_sync_in(&strong, account, &schedule);
         let due = strong
             .next_draft_due(account)
             .map_or(full, |drafts| full.min(drafts));
         drop(strong);
 
-        // `poll_inbox`: check INBOX for changes in keepalive NOOPs only between normal
-        // polls of INBOX, never during backoff, after INBOX failed, or without an INBOX.
+        // Only poll INBOX in keepalive NOOPs during normal polling, not during backoff,
+        // after INBOX sync failure, or when no INBOX exists.
         let (pause, poll_inbox) = match result {
             Ok(_) if due.is_zero() => continue,
             Ok(wait) => match (wait, session.as_mut()) {
@@ -164,7 +158,7 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
                         idled = idle(s, &engine, account, &wake, &mut cancellation, &schedule, due) => Some(idled),
                         () = slept_through(&engine, &resume, opened) => None,
                     };
-                    // Not ended with DONE: after a sleep the answer may never come.
+                    // Drop pre-sleep connections directly without sending DONE, which could hang.
                     let Some(idled) = idled else {
                         tracing::debug!(%account, "IDLE connection from before a sleep; starting over");
                         session = None;
@@ -197,8 +191,7 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
                             idle_works = false;
                             continue;
                         }
-                        // Neither a refused IDLE nor a lost connection: nothing works on
-                        // the account until it lifts, as for a step that fails so.
+                        // Over-limit replies require waiting out the penalty just like a failed step.
                         Err(e) if e.is_over_limit() => {
                             session = None;
                             (went_over_limit(&engine, account, e, &schedule), false)
@@ -209,10 +202,8 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
                             idle_works = false;
                             continue;
                         }
-                        // Servers and NAT boxes close connections that idled a while:
-                        // reconnect at once. One lost again and again soon after
-                        // IDLE begins backs off like a failure, or this would log
-                        // in and sync in a loop.
+                        // Reconnect immediately after a normal idle timeout, but back off if
+                        // connections repeatedly drop right after starting IDLE.
                         Err(e) => {
                             session = None;
                             let short = start.elapsed() < SHORT_IDLE;
@@ -235,9 +226,8 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
             Err(e) => {
                 session = None;
                 let delay = match e {
-                    // Each try is another rejected login, which servers count towards
-                    // locking the account; or the sign-in is over, which only the user
-                    // can change.
+                    // Avoid repeating failed logins (which can lock accounts) or retrying
+                    // expired OAuth grants until the user re-authenticates.
                     _ if e.login_rejected() => schedule.full_sync,
                     Error::OverLimit(_) => schedule.over_limit,
                     _ => failures.retry_in(
@@ -300,9 +290,8 @@ async fn run(engine: Weak<Engine>, account: AccountId, schedule: SyncSchedule) {
     }
 }
 
-/// Reports that the server said the account went over its download limit outside a
-/// step (in IDLE, or answering a keepalive NOOP), as for a step that fails so; returns
-/// how long to wait for it to lift.
+/// Logs and reports a download-limit error encountered outside a sync step (during
+/// `IDLE` or keepalive `NOOP`) and returns the over-limit backoff duration.
 fn went_over_limit(
     engine: &Weak<Engine>,
     account: AccountId,
@@ -318,14 +307,13 @@ fn went_over_limit(
     schedule.over_limit
 }
 
-/// Sends the connection background sync waits on a NOOP, so that the server doesn't
-/// close it as idle before the next step: NetEase does after a minute, and offers no
-/// IDLE, so that each check of INBOX would log in again. With `poll_inbox`, also checks
-/// the answer for changes to INBOX ([`pool::poll`]). Closes one that died, or one from
-/// before a sleep (see [`Engine::usable`]); reports if the server said the account went
-/// over its download limit. Queued changes and waking from sleep don't cut the NOOP
-/// short, which would leave its answer half read: their signals keep a permit, so the
-/// wait after it ends at once.
+/// Sends a keepalive `NOOP` so servers with short idle timeouts (like NetEase's 1-minute
+/// limit when `IDLE` is unavailable) keep the connection open between polls.
+///
+/// With `poll_inbox` enabled, checks the response for INBOX updates ([`pool::poll`]).
+/// Closes dead or pre-sleep sessions ([`Engine::usable`]) and reports over-limit errors.
+/// Wakes and sleep signals do not interrupt an in-flight `NOOP` (which would leave the
+/// response unread); instead, the wait loop exits immediately afterward.
 async fn keep_alive(
     engine: &Weak<Engine>,
     account: AccountId,
@@ -336,7 +324,7 @@ async fn keep_alive(
     let Some(session) = slot.as_mut() else {
         return KeepAlive::Closed;
     };
-    // The task ends at its next look if the engine is gone.
+    // Exit on the next loop check if the engine already dropped.
     let Some(usable) = engine.upgrade().map(|e| e.usable(session)) else {
         return KeepAlive::Closed;
     };
@@ -364,10 +352,9 @@ async fn keep_alive(
     }
 }
 
-/// Returns once `signal` is notified while `ignored` doesn't hold, or the engine is gone:
-/// neither queued changes nor waking from sleep bring on another rejected login, nor do
-/// queued changes add to an account over its limit (see [`Engine::wake`]), not even when
-/// notified before that was known.
+/// Waits until `signal` fires while `ignored` is `false` (or the engine drops), ensuring
+/// queued wakes do not trigger extra rejected logins or over-limit requests even if
+/// notified before the restriction took effect.
 async fn unless(engine: &Weak<Engine>, signal: &Notify, ignored: impl Fn(&Engine) -> bool) {
     loop {
         signal.notified().await;
@@ -377,8 +364,8 @@ async fn unless(engine: &Weak<Engine>, signal: &Notify, ignored: impl Fn(&Engine
     }
 }
 
-/// Returns once the computer woke from sleep since the connection `opened` (see
-/// [`Engine::resume`]), or the engine is gone.
+/// Resolves when the system wakes from sleep after `opened` (see [`Engine::resume`]) or
+/// when the engine drops.
 async fn slept_through(engine: &Weak<Engine>, resume: &Notify, opened: Instant) {
     loop {
         resume.notified().await;
@@ -388,11 +375,9 @@ async fn slept_through(engine: &Weak<Engine>, resume: &Notify, opened: Instant) 
     }
 }
 
-/// IDLEs until the server reports a change, local changes are queued (unless background
-/// sync ignores them for now, see [`Engine::ignores_wakes`]), the account is removed or
-/// the engine is gone, or the next step is due (in `due`: every folder to be synced, or a
-/// draft to be uploaded). An IDLE that ends quietly is started over: its round trip
-/// showed the connection alive.
+/// Runs `IDLE` until the server reports a change, queued local changes wake sync (unless
+/// [`Engine::ignores_wakes`] applies), the account or engine stops, or `due` elapses.
+/// Restarts `IDLE` cleanly when the server or `schedule.idle` ends it quietly.
 async fn idle(
     session: &mut Session,
     engine: &Weak<Engine>,
@@ -418,7 +403,7 @@ async fn idle(
         if stop || start.elapsed() >= due {
             return Ok(Idled::Stopped);
         }
-        // Ended quietly long before it was due: by the server.
+        // Track IDLE commands terminated early by the server with no changes.
         cut_short = if began.elapsed() < SHORT_IDLE.min(max / 2) {
             cut_short + 1
         } else {
@@ -430,8 +415,7 @@ async fn idle(
     }
 }
 
-/// Resolves once local changes are queued that background sync doesn't ignore, the
-/// account is removed or the engine is gone.
+/// Resolves when an unignored wake arrives, the account is removed, or the engine drops.
 async fn stopped(
     engine: &Weak<Engine>,
     account: AccountId,
@@ -444,7 +428,7 @@ async fn stopped(
     }
 }
 
-/// Adds flag changes IDLE or polling `reported` to those no step has fetched yet.
+/// Merges `reported` flag updates into `pending`.
 fn add_changed_flags(pending: &mut ChangedFlags, reported: ChangedFlags) {
     match (&mut *pending, reported) {
         (ChangedFlags::Uids(uids), ChangedFlags::Uids(more)) => {
@@ -457,17 +441,16 @@ fn add_changed_flags(pending: &mut ChangedFlags, reported: ChangedFlags) {
     }
 }
 
-/// How long until every folder is due to be synced again; zero if it is.
+/// Returns how long until the next full sync is due, or zero if due now.
 fn full_sync_in(engine: &Engine, account: AccountId, schedule: &SyncSchedule) -> Duration {
     engine.synced(account).map_or(Duration::ZERO, |t| {
         schedule.full_sync.saturating_sub(t.elapsed())
     })
 }
 
-/// Syncs every folder if that is due, else makes queued local changes on the server
-/// (changed drafts included); then syncs INBOX, refreshing the flags `changed_flags`
-/// names. On the connection there, or a new one (see
-/// [`on_session`](connection::on_session)).
+/// Runs one background sync step on `session` (reconnecting via
+/// [`on_session`](connection::on_session) if needed): syncs all folders if due, otherwise
+/// replays queued local changes and settled drafts, then syncs INBOX with `changed_flags`.
 async fn step(
     engine: &Arc<Engine>,
     session: &mut Option<Session>,
@@ -475,8 +458,8 @@ async fn step(
     schedule: SyncSchedule,
     changed_flags: &ChangedFlags,
 ) -> Result<Wait> {
-    // Connected before taking the permit: waiting for an unreachable server shouldn't
-    // hold up syncs the user asks for.
+    // Connect before acquiring the sync permit so unreachable servers do not block
+    // user-initiated syncs.
     connection::on_session(engine, account, session, {
         let (engine, changed_flags) = (engine.clone(), changed_flags.clone());
         async move |s| work(&engine, s, account, &schedule, &changed_flags).await
@@ -491,26 +474,24 @@ async fn work(
     schedule: &SyncSchedule,
     changed_flags: &ChangedFlags,
 ) -> Result<Wait> {
-    // The drafts that settled by now are uploaded below; those that settle later keep
-    // the next step due.
+    // Upload drafts that already settled; newer edits stay held for a subsequent step.
     engine.forget_settled_drafts(account);
     let full = full_sync_in(engine, account, schedule).is_zero();
     if full {
-        // Takes the permit folder by folder, so syncs asked for meanwhile go in between.
+        // Acquires the sync permit folder-by-folder so explicit syncs can interleave.
         sync::run(engine, session, account, Uploads::Settled).await?;
     }
     let permit = engine.sync_permit(account).await;
     permit
         .run(async {
-            // A full sync replayed them first.
+            // Full sync already replayed queued ops before syncing folders.
             if !full {
                 let mut replayed = Default::default();
                 ops::replay_queued(engine, session, account, Uploads::Settled, &mut replayed)
                     .await?;
             }
-            // Last, so that it is the selected mailbox to IDLE on (or poll with NOOP).
-            // Only the flags the server said changed are fetched: without CONDSTORE the
-            // rest would be every message's, too much for each new one.
+            // Sync INBOX last so it stays selected for IDLE or NOOP polling. Fetch only
+            // reported flag changes when CONDSTORE is absent to avoid scanning all flags.
             match sync::sync_inbox(engine, session, account, changed_flags).await {
                 Ok(true) if session.can_idle() => Ok(Wait::Idle),
                 Ok(true) => Ok(Wait::Poll),

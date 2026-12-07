@@ -21,11 +21,7 @@
   - **图片是内嵌附件**：`draft_attachments.content_id` 不为空的附件，HTML 用 `cid:` 引用它（`DraftEditor::attach_image`
     添加，Content-ID 随机生成；文件名要是图片的类型）。和别的附件一样计入大小上限。发信时只带 HTML 实际显示的
     图片（`catmail_html::cid_image_ids`），没有 HTML 时一张也不带：用户已经把它从正文里删掉了。
-  - **删掉的图片何时删附件**：编辑器保存时不删，它的撤销还能把图片带回来，那时附件已经没了；关窗时（`Steps::run`
-    在最后一次保存之后，什么都存好了也一样经过这一步）调 `DraftEditor::drop_unshown_images`，删掉 HTML 不再显示的；
-    删不掉只记日志，不挡关窗，下次关窗再删。发送时不删：发出去的只带 HTML 显示的图片，草稿发出后也会删掉，而
-    发送失败时窗口和它的撤销都还在。只给纯文本、
-    清掉了 HTML 的修改（agent、CLI）在同一个写事务里删掉全部内嵌附件。删了就和别的修改一样加 `revision`。
+  - **删掉的图片何时删附件**：编辑器保存时不删，因为用户撤销操作还能把图片带回来，删了就会丢失附件；关窗时（`Steps::run` 在最后一次保存之后，即使内容未变也会经过这一步）调用 `DraftEditor::drop_unshown_images`，删掉 HTML 中不再显示的内嵌图片附件。删除失败时只记日志，不阻止关窗，留待下次关窗再删。发送时也不删：发出的邮件只包含 HTML 实际引用的图片，整份草稿会在发送成功后删除；而若发送失败，窗口和撤销历史仍完整保留。若是由非编辑器调用（agent、CLI）提交的纯文本修改并清空了 HTML，则在同一个写事务里直接删掉全部内嵌附件。删除内嵌图片与普通修改一样会递增 `revision`。
 - **附件**在添加时复制进 BlobStore（`draft_attachments`），原文件之后改动或删除都不影响。
   一封草稿的附件合计有上限（见下），超出报 `InvalidInput`：复制前按文件大小先拒一次，复制最多读到
   剩余额度多一个字节，超出额度就拒绝（文件读的时候变大也一样），不存下截断的内容：期间草稿腾出了空间
@@ -109,18 +105,13 @@ From、Date、Subject、To、Cc，有的才有）。措辞只在 `catmail-types`
   HTML 整块放进引文，它们的编辑器是 contenteditable；移动端（Gmail、Outlook 的 app）把引文放在编辑器外面，
   发信时接上。catmail 走后一种：编辑器只放用户写的，原信原样发出。也省得每次保存把整封原信序列化一遍。
   放弃的方案：按 schema 能表达的保留（丢格式）；把原信作为编辑器里不可编辑的节点（要自定义节点和序列化）。
-- **怎么发出**（`catmail_proto::mime::build`）：纯文本是正文、空一行、引文的头，再接原信的文本，回复每行加
-  `> `（`Quote::below`，CLI、MCP 显示的也是它）。HTML 是正文的 HTML（正文是纯文本就一行一段）、引文的头（转发的头部是表格），再接
-  原信：回复放在 `<blockquote type="cite">` 里（收信端认它为引文，左边一条线），转发不缩进。原信有 HTML
-  就用它，样式表改写成只作用于它所在的元素（`catmail_html::nested`：选择器前加 `.catmail-original`，`html`、
-  `body`、`:root` 就是那个元素），放进文档头，否则原信的 `body { background }`、`p { … }` 会改掉整封信。那个元素
-  外面再包一层 `position:relative;overflow:auto;contain:paint` 的 div，原信画出这个框的部分被裁掉：清洗不限制
-  属性，原信能用 `position: fixed`、负外边距、`transform` 把内容挪到用户写的字和转发的头部上（伪造 From、
-  Date）。框是外面那层，不是 `.catmail-original` 本身，因为原信的样式表能选中后者（它的 `body`），整个挪走或盖掉
-  它的样式，却选不中外层。没在清洗时丢掉 `position`（Gmail 的做法）：那只堵一种写法，还会改阅读区的显示；没有 HTML
-  就把文本按行转成段落，`>` 开头的行按层数转成嵌套的引用（RFC 3676 的引用层级，`catmail_html::quoted_text_html`，
-  写信窗口"在引文里回复"也用它）。这是唯一把 `>` 读作引用的地方：用户自己写的 `>` 只是文字。正文和原信都没有 HTML 时只发纯文本。正文的编辑器样式（`white-space:
-  pre-wrap`、段落无边距）只作用于 `.catmail-text`，不碰原信。
+- **怎么发出**（`catmail_proto::mime::build`）：
+  - **纯文本形式**：依次拼接正文、空行、引文头和原信文本；回复时原信每行加上 `> ` 前缀（`Quote::below`，CLI 和 MCP 查看草稿也用这一输出）。
+  - **HTML 形式**：如果正文和原信都没有 HTML，就只发纯文本。否则将正文 HTML（纯文本正文按行转段落）放在 `.catmail-text` 容器中（编辑器样式 `white-space: pre-wrap` 和段落无边距只作用于该容器，不波及原信），随后接上引文头（转发头部排成表格）和原信内容（回复包进收信端识别的 `<blockquote type="cite">`，转发不缩进）。
+  - **原信 HTML 样式与布局隔离**：原信有 HTML 时，先用 `catmail_html::nested` 重写其样式表（每个选择器前加 `.catmail-original`，并将 `html`、`body`、`:root` 映射到该元素）再放进文档头，防止原信的 `body { background }` 或 `p { … }` 样式污染整封信。`.catmail-original` 外面再包一层带 `position:relative;overflow:auto;contain:paint` 的外层 `div`，裁掉越界绘制的内容。
+    - 之所以套两层，是因为清洗器不禁止定位和变换属性，原信可以用 `position: fixed`、负外边距或 `transform` 把内容移到用户正文或转发头部上方（从而伪造 `From` 或 `Date`）；而原信自己的样式表能选中 `.catmail-original`（它自己的 `body`）并覆盖其样式，却选不中外层包裹的 `div`。
+    - 我们没有像 Gmail 那样在清洗阶段直接剥离 `position`：那样只能堵住单一写法，还会破坏读信区的原信排版。
+  - **纯文本原信转 HTML**：原信没有 HTML 时按行转为段落，并只在这里把 `>` 开头的行按层数转为嵌套引用（RFC 3676 的引用层级，`catmail_html::quoted_text_html`，写信窗口"在引文里回复"也复用同一函数）；用户自己输入的 `>` 一律视为普通文本。
 - **图片**：原信 HTML 里 `cid:` 显示的图片复制成草稿的内嵌附件，换新的 Content-ID（在发出的信里唯一，草稿的
   图片也按它区分），HTML 随之改写（`catmail_html::rename_cid_images`）；没下载的先下载。取不到的、加上就超过
   附件上限的不复制，引文里那张显示为缺失，回复照样建出来：引文是顺带的，不该因为原信的图片让回复失败。
@@ -153,33 +144,17 @@ From、Date、Subject、To、Cc，有的才有）。措辞只在 `catmail-types`
   不给就不动，在存它的那个写事务里读出草稿再换上（`drafts::update`）。编辑器保存的是它显示的全部
   （`DraftChanges::all`）；只改一部分的调用方（MCP 的 `update_draft`、CLI 的 `draft edit`）不必先读出整份再写回，
   它读出之后编辑器存下的其他部分不会被旧值覆盖。
-- **编辑器开着时只有它改**：`MailClient::edit_draft` 把草稿记为正在编辑并读出它，返回 `DraftEditor` 和
-  `EditMark`；编辑器的保存、附加、移除附件都经 `DraftEditor` 做（只算它自己那份草稿的）。`EditMark` 在的时候，别处的 `update_draft`、`attach_file`、`remove_draft_attachment` 得
-  `Conflict`（在做修改的写事务里查 `Engine::editing`）。否则用户发出去的是没看到的内容（agent 加的附件不显示在
-  编辑器里），或编辑器下一次保存把别处的修改写回旧值。记下和读出在同一个写事务里：别处的修改要么在之前、
-  读得到，要么在之后、被拒绝。按次数记，同一草稿的两个编辑器（一个窗口还在关、又开了一个）都关了才算关。
-  两样分开：`EditMark` 不能复制，由窗口的主人拿着，丢掉即放开（GUI 外壳放在 `COMPOSERS` 里，窗口移走就丢，不等
-  视图线程）；`DraftEditor` 可以复制，给视图用。移除附件被拒时整个事务回滚（返回错误），不必先另查附件属于哪份草稿。只锁这三样和发送：编辑器自己发经 `DraftEditor::send`，别处的 `send_draft`（agent 的）在排进发件箱的写事务里同样得 `Conflict`；删除只有用户做（MCP 没有这个工具）；GUI 开着时 CLI 打不开引擎。放弃的方案：让
-  编辑器跟随草稿的变化、合并两边的修改：要处理正在输入的正文框、两边改同一字段、附件列表和发送前的空隙，
-  以后真需要同时改时再做。
-- **别人代发要先给用户看**：agent 发信（MCP 的 `send_draft`）分两步：`preview_send` 读出草稿此时要发出去的样子
-  （身份、收件人、正文、附件，以及草稿的 `DraftRevision`），检查与 `send_draft` 相同（不在发件箱里、有收件人、
-  地址可用、没有编辑器开着）；用户确认之后 `send_previewed(id, revision)` 才交给发件箱，只在草稿仍是那个
-  revision 时（与编辑器一样在排进发件箱的写事务里查）。用户确认的就是发出去的：两步之间草稿改了（agent 自己
-  `update_draft`、用户在别处改）就拒绝，要重新确认。`revision` 不透明，只能来自 `preview_send`。
-- **换到另一个账户**：`update_draft` 给的是别的账户的身份时，草稿在同一个事务里搬过去
-  （`Drafts::move_to`）：改 `account_id` 和 `identity_id`，旧账户 Drafts 里的副本转成一条没有草稿的上传
-  （按 Message-ID 找到后删除，和删除草稿一样），还没结算的上传也解除关联（`draft_id` 置空，结算时删掉它做出的
-  副本：结算看的是 `draft_uploads` 行此时的 `draft_id`，不是读出时的），清掉 `remote_*` 和
-  `upload_error`，由新账户的同步上传到它的 Drafts。旧账户正在进行的一轮上传可能在列出草稿之后、读草稿
-  之前遇到搬走，读到的是搬走后的版本：`begin_upload` 只在草稿仍属于目标文件夹的账户时记下上传，否则跳过，
-  不会违反 `(folder_id, account_id)` 外键让这一轮失败。两个账户都发 `DraftsChanged`。附件上限不重新检查，
-  超出新服务器的 `SIZE` 时由发送报错。**回复不能换账户**（`InvalidInput`）：它回答的那封信在原账户里，
-  发出后要在那里加 `\Answered`，而 `reply_to_message_id` 只引用本账户的邮件；判断依据是
-  `reply_to_message_id` 或 `in_reply_to` 不为空（原信被删后 In-Reply-To 还在）。转发和新邮件可以换。
-  `MailClient::draft_senders` 列出一封草稿可选的身份：回复只有本账户的，其余是所有账户的，按账户排列，
-  每个账户的默认身份在前。CLI 的 `draft edit --from` 同样在 `draft_senders` 中按地址查找（先草稿自己的
-  账户，再依次其他账户，见 [CLI](cli.md#添加账户与发件身份)），选了别的账户的身份同样会把草稿搬过去。
+- **编辑器开着时只允许它修改**：`MailClient::edit_draft` 在同一个写事务中将草稿记为"正在编辑"并读出草稿内容，返回 `DraftEditor` 和 `EditMark`（因此外部修改要么发生在此前从而被读出，要么发生在之后从而被拒绝）。具体分工与约束如下：
+  - 编辑器的保存、添加和移除附件都经由 `DraftEditor` 发起（只针对它自己持有的那份草稿）；发送也走 `DraftEditor::send`。在 `EditMark` 存在期间，其他入口调用 `update_draft`、`attach_file`、`remove_draft_attachment` 或 `send_draft`（如 MCP agent 的操作）会在写事务检查 `Engine::editing` 时直接返回 `Conflict`，避免发出用户没见过的附件，或出现编辑器下次保存把外部改动覆盖回旧值的情况。
+  - 按引用计数记录打开次数：如果同一份草稿同时开了两个编辑器（例如一个窗口正在关闭、另一个刚打开），必须等两个都关掉才解除锁定。
+  - `EditMark` 与 `DraftEditor` 分离：`EditMark` 不可复制，由窗口宿主持有（GUI 外壳存放在 `COMPOSERS` 里，窗口移除立即丢弃，不等待视图线程结束）；`DraftEditor` 可复制，交给视图线程使用。
+  - **移除附件与删除限制**：移除附件被拒绝时整个写事务回滚并返回错误，无需先额外查询附件归属；删除草稿只有用户能做（MCP 不提供删除工具），且 GUI 运行时 CLI 无法打开同一个数据目录的引擎。放弃的方案是让编辑器实时合并外部修改：要处理输入中的正文框、并发字段冲突、附件列表和发送瞬间的时间差，收益不值，以后真需要协同编辑再做。
+- **别人代发要先给用户看**：agent 发信（MCP 的 `send_draft`）分两步：`preview_send` 读出草稿此时要发出去的样子（身份、收件人、正文、附件，以及草稿的 `DraftRevision`），检查与 `send_draft` 相同（不在发件箱里、有收件人、地址可用、没有编辑器开着）；用户确认之后 `send_previewed(id, revision)` 才交给发件箱，只在草稿仍是那个 `revision` 时入队（与编辑器一样在排进发件箱的写事务里检查）。用户确认的就是发出去的：两步之间草稿改了（agent 自己 `update_draft`、用户在别处改）就拒绝，要重新确认。`revision` 不透明，只能来自 `preview_send`。
+- **换到另一个账户**：`update_draft` 传入其他账户的身份时，草稿在同一个事务里搬过去（`Drafts::move_to`）：
+  - **搬迁与旧副本清理**：更新草稿的 `account_id` 和 `identity_id`，把旧账户 Drafts 里的远端副本转成一条没有关联草稿的上传记录（结算时按 Message-ID 找到后删除，和删除草稿一样）。对于尚未结算的上传记录，将其 `draft_id` 置空以便结算时删掉它生成的副本（结算逻辑读取的是 `draft_uploads` 此刻最新的 `draft_id`，而不是开始上传时读出的旧值），并清空 `remote_*` 与 `upload_error`，由新账户的同步负责上传到新账户的 Drafts。两个账户都会触发 `DraftsChanged`。
+  - **并发上传竞态保护**：旧账户的同步任务可能在列出待上传草稿之后、实际读取草稿之前遇到草稿被搬走，导致读到搬走后的新账户数据。因此 `begin_upload` 只在草稿依然属于目标文件夹所在账户时才记下上传记录，否则直接跳过，避免触发 `(folder_id, account_id)` 复合外键错误让整轮同步失败。附件上限在搬迁时不重新检查，如果超出新服务器的 `SIZE` 限制，由实际发送时报错。
+  - **回复不能换账户**：回复针对的原信位于原账户中，发出后要在原账户中为原信加 `\Answered` 标记，而 `reply_to_message_id` 只引用同一账户的邮件（只要 `reply_to_message_id` 或 `in_reply_to` 非空就判定为回复，即使原信已删仍有 `In-Reply-To`）。因此回复切换跨账户身份直接返回 `InvalidInput`；新邮件和转发允许切换账户。
+  - **可选身份列表与 CLI 查找**：`MailClient::draft_senders` 返回草稿所有可选的发件身份：回复只列本账户身份，新邮件与转发列所有账户的身份（按账户排列，每个账户的默认身份在前）。CLI 的 `draft edit --from` 在 `draft_senders` 中按地址查找（先查草稿所属账户，再依次查其他账户，见 [CLI](cli.md#添加账户与发件身份)），选到其他账户的身份时同样触发跨账户搬迁。
 - **按地址找身份**只有一处：`Identities::by_email`（`MailClient::identity_by_address`），不分大小写；
   几个身份地址相同（经不同服务器）时默认的优先，其次最早添加的。回复和 CLI 的 `--from` 都用它。
 - **回复**用原信寄给的那个地址：在原信的 To、Cc 里按顺序找第一个是账户身份的地址；回复自己发出的信
@@ -250,11 +225,9 @@ outbox 里时，上传一份新的，再删除旧的：
 
 `send_draft` 把草稿冻结成 outbox 的一行：
 
-- 完整的 MIME 原文此时构建（mail-builder：7-bit（作为附件转发的原信除外，见下）、CRLF、RFC 2047 头、RFC 2231 文件名；
-  Message-ID 为 `<uuid@发件人域名>`，不泄露主机名；In-Reply-To / References 里的 msg-id 再按收信时
-  的规则检查一遍，不合规的丢掉；地址和本信的 Message-ID 丢不得，放不进 `<>`（裸 CR 等）就直接报错，
-  不靠调用方先校验）并存成 blob，
-  之后每次尝试都发这同一份字节，重试不再读草稿。
+- **构建完整 MIME 原文并存为 blob**：使用 `mail-builder` 按 CRLF、RFC 2047 邮件头和 RFC 2231 附件文件名规则生成正文（除作为附件转发的原信外，其余部分一律编成 7-bit），并在事务外写入 BlobStore；之后每次发送尝试都直接读取同一份字节，不再回读草稿。
+  - `Message-ID` 固定生成 `<uuid@发件人域名>`，不泄露本机主机名。
+  - `In-Reply-To` 与 `References` 中的 msg-id 会按收信时的同一套合法性规则再校验一次，不合规的直接丢弃；而收发地址与本信自己的 `Message-ID` 不能丢弃，若因包含裸 CR 等非法字符而放不进 `<>`，直接报错拒绝，不依赖调用方提前校验。
 - **作为附件转发的原信**（`message/rfc822`）原样放进去：RFC 2046 §5.2.1 只允许它用 7bit / 8bit / binary，原信的
   每个头、DKIM 签名才能一字不差地到收件人那里。全是 ASCII 的用 `7bit`；有 8 位内容的用 `8bit`，只要它去的地方收：
   Drafts 的副本（IMAP 收 8 位内容）总是，SMTP 服务器要上次连接时公布了 8BITMIME（RFC 6152；还没连过的当它公布了，
@@ -309,7 +282,7 @@ lettre 的 `send` 不暴露这一点；自己实现还能共用 `TlsConfig`、�
 `end_message`（结束标记并等答复，RFC 5321 允许服务器想 10 分钟），调用方在后两步之间提交 `unknown`。
 
 - 任何一个收件人被拒绝就 RSET 整个事务，错误里带上那个地址：不会一部分人收到、一部分人没收到。
-- 正文里孤立的 CR 或 LF 一律改成 CRLF 再做点填充，没有服务器能在别处看到结束标记（SMTP smuggling）。
+- **防止换行符注入结束标记（点填充与 SMTP smuggling）**：SMTP 协议以单独一行的 `.` 作为邮件正文结束标记。若正文某行本来就以 `.` 开头，发送端必须在该行首额外补一个 `.`（称为**点填充**，dot-stuffing），接收端会自动剥去这层前缀；但如果正文中混入未配对的孤立 CR 或 LF，部分服务器在识别行边界时可能产生分歧，从而在正文中间提前认出结束标记，即 **SMTP smuggling** 漏洞。因此发送前先把正文里所有孤立的 CR 或 LF 统一规范化为 CRLF，再做点填充，保证没有任何服务器能在正文内部误判出结束标记。
 - EHLO 用 `[127.0.0.1]`：地址字面量合法，又不暴露主机名和内网地址。
 - 服务器声明 SIZE 时，超出的邮件直接失败；有 SIZE 时在 MAIL FROM 带上大小。连上时记下 SIZE，用来限制
   草稿的附件（见[草稿](#草稿)），也记下是否声明 8BITMIME（见 [Outbox 快照](#outbox-快照)）。邮件不全是 ASCII

@@ -37,12 +37,18 @@ flatpak run --command=catmail net.yangkx.catmail --help
 
 ## パスワードの保存
 
-パスワードとサインイントークンは、デスクトップ環境のキーリング（GNOME Keyring や KeePassXC など）に保存されます。ほとんどの Linux デスクトップに標準で備わっています。
+パスワードとサインイントークンは、Linux 標準の認証情報ストレージである Secret Service（GNOME Keyring や KeePassXC などのキーリング）に保存されます。ほとんどの Linux デスクトップ環境に標準で備わっています。
 
 ## アンインストール
+
+メールと設定（`~/.var/app/net.yangkx.catmail/`）を残してアプリだけを削除する場合：
 
 ```sh
 flatpak uninstall --user net.yangkx.catmail
 ```
 
-メールと設定は `~/.var/app/net.yangkx.catmail/` に残ります。まとめて削除したい場合は `--delete-data` を付けてください。
+メールと設定もまとめて削除する場合：
+
+```sh
+flatpak uninstall --user --delete-data net.yangkx.catmail
+```

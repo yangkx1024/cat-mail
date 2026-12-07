@@ -1,5 +1,6 @@
-//! Settings › Accounts: each account, the addresses it sends as and which is the default,
-//! adding and removing them. Their wording is `catmail_frontend::settings::accounts`'.
+//! Settings › Accounts section: manages accounts, sending identities, and default senders.
+//!
+//! Dialog copy and formatting come from `catmail_frontend::settings::accounts`.
 
 use std::rc::Rc;
 
@@ -36,8 +37,8 @@ pub fn accounts_section(w: Window) -> impl IntoElement {
             accounts,
             |entry| entry.account.id,
             move |entry, _| {
-                // Built again when what it shows changes (a name, which address is the
-                // default), not when the account's counts or status do.
+                // Rebuild rows only when account details or identities change, not on unread
+                // count or sync status updates.
                 let shown =
                     computed(move || entry.with(|e| (e.account.clone(), e.identities.clone())));
                 dynamic(move || {
@@ -72,7 +73,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                 .items_start()
                 .gap(px(12.0))
                 .py(px(6.0))
-                // Under the account's email, past its icon.
+                // Indent identities beneath the account icon (20 px icon plus 12 px gap).
                 .pl(px(32.0))
                 .child(
                     icon(|| Icon::PaperAirplane, 16.0)
@@ -83,7 +84,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                     view()
                         .flex_1()
                         .gap(px(2.0))
-                        // As the From line has it: with its name.
+                        // Display the formatted address including its display name.
                         .child(
                             text(identity.address().to_string())
                                 .text_sm()
@@ -108,11 +109,11 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                             Size::Row,
                             move || rename_identity(w, account_id, id),
                         ))
-                        // Its own login's, when it has one.
+                        // Show password action only for identities with separate SMTP credentials.
                         .children(
                             PasswordOf::of_identity(identity).map(|of| change_password(w, of)),
                         )
-                        // Filled for the default, which stays so until another is made it.
+                        // Highlight the default identity with a filled star.
                         .child(icon_button(
                             move || if default { Icon::StarSolid } else { Icon::Star },
                             move || {
@@ -170,7 +171,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                         })),
                 )
                 .children(PasswordOf::of_account(account).map(|of| change_password(w, of)))
-                // The confirmation says what goes, and that the server keeps it all.
+                // Prompt for confirmation before removing local account data.
                 .child(icon_button(
                     || Icon::Trash,
                     i18n::key("settings.accounts.remove_account"),
@@ -196,7 +197,7 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
         .into_element()
 }
 
-/// Opens the dialog that takes the password again: changed at the provider, say.
+/// Renders a button that opens the password update prompt for `of`.
 fn change_password(w: Window, of: PasswordOf) -> AnyElement {
     icon_button(
         || Icon::Key,
@@ -246,8 +247,7 @@ fn make_default(w: Window, id: IdentityId) {
     });
 }
 
-/// Whether its server saves what it sends to Sent itself, as the user says now: the
-/// guess is not made again.
+/// Sets whether the SMTP server automatically saves sent messages for identity `id`.
 fn set_saves_sent(w: Window, id: IdentityId, saves: bool) {
     w.spawn(async move {
         if let Err(e) = client().set_identity_saves_sent(id, Some(saves)).await {
@@ -267,7 +267,7 @@ fn rename_identity(w: Window, account: AccountId, id: IdentityId) {
         w,
         NameRequest {
             title: accounts::rename_title(identity),
-            // Empty, the address goes alone.
+            // Pre-fill the current display name; leaving it blank sends only the email address.
             name: identity.display_name.clone().unwrap_or_default(),
             placeholder_key: Some("common.optional"),
             ok_key: "common.save",

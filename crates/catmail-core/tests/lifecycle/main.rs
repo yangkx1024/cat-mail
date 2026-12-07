@@ -1,5 +1,5 @@
-//! The data directory from one engine to the next: an engine letting go of it as it
-//! shuts down, and a backup of it put in its place before the next one opens it.
+//! Tests data directory lifecycle transitions across engine restarts: releasing the
+//! directory lock on shutdown and restoring backups before opening a new engine.
 
 mod backup;
 #[path = "../common/mod.rs"]

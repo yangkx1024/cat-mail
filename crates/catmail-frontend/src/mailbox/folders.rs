@@ -1,4 +1,4 @@
-//! The sidebar's folder hierarchy, built from the flat list the engine stores.
+//! Hierarchical folder tree for the sidebar, built from the engine's flat folder list.
 
 use catmail_core::{
     DeleteOutcome, Folder, FolderId, FolderRole, MessageSummary, MovePlan, Rule, RuleActions,
@@ -8,8 +8,7 @@ use catmail_core::{
 
 use crate::i18n::{self, Text};
 
-/// What a sidebar row draws, which the frontend maps to its icon set: a folder's role, a
-/// label, any other folder, and the places that aren't folders.
+/// Icon type displayed for a sidebar row and mapped to the frontend's icon set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FolderIcon {
     Role(FolderRole),
@@ -19,10 +18,9 @@ pub enum FolderIcon {
     Outbox,
 }
 
-/// A role's place among the folders with a role, which come first under an account in
-/// this order whatever their names and nesting (the role names them). Drafts
-/// has none: the sidebar's Drafts lists the drafts kept here, of which the server's Drafts
-/// folder holds copies.
+/// Returns the display order for role folders at the top of an account section.
+/// Drafts returns `None` because the sidebar displays local drafts instead of the
+/// server's Drafts folder.
 fn role_order(role: FolderRole) -> Option<u8> {
     Some(match role {
         FolderRole::Inbox => 0,
@@ -37,7 +35,7 @@ fn role_order(role: FolderRole) -> Option<u8> {
     })
 }
 
-/// The icon of a folder, a label or a hierarchy level the server didn't list (`None`).
+/// Returns the icon for a folder, label, or unlisted placeholder hierarchy node (`None`).
 pub fn icon(folder: Option<&Folder>) -> FolderIcon {
     match folder {
         Some(folder) if folder.is_user_label() => FolderIcon::Label,
@@ -48,21 +46,20 @@ pub fn icon(folder: Option<&Folder>) -> FolderIcon {
     }
 }
 
-/// An account's folders as the sidebar shows them.
+/// Account folders organized for display in the sidebar.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountFolders {
-    /// The account's folders as the engine lists them, which its rules about special
-    /// folders apply to.
+    /// Flat folder list from the engine, used when evaluating special-folder rules.
     folders: Vec<Folder>,
-    /// Folders with a role, in `role_order`, each with its own subfolders. On
-    /// Gmail the system labels (INBOX, Sent, Important) are among them.
+    /// Special-role folders in `role_order`, with their subfolders.
+    /// On Gmail, this includes system labels such as INBOX, Sent, and Important.
     pub roles: Vec<FolderNode>,
-    /// The rest of the folders, as nested on the server.
+    /// Remaining non-role folders, nested by server hierarchy.
     pub others: Vec<FolderNode>,
-    /// Gmail's user labels, as nested on the server. Those hidden from IMAP in Gmail's
-    /// settings aren't shown, here or anywhere.
+    /// Gmail user labels, nested by server hierarchy (excludes labels hidden from IMAP).
     pub labels: Vec<FolderNode>,
-    /// The folders named for their role rather than as on the server: the first of each.
+    /// First folder for each role, displayed by its localized role name rather than its
+    /// raw server name.
     named_for_role: Vec<FolderId>,
 }
 
@@ -78,8 +75,8 @@ impl AccountFolders {
         let mut roles = Vec::new();
         take_roles(&mut others, &mut roles);
         roles.sort_by_key(|node| node.role().and_then(role_order));
-        // The Drafts folder itself is replaced by the drafts kept here; its subfolders
-        // (rare) are ordinary folders.
+        // Replace the server Drafts folder with local drafts, but keep any subfolders
+        // under Drafts as regular folders.
         let mut kept = Vec::new();
         for node in roles {
             if node.role() == Some(FolderRole::Drafts) {
@@ -108,7 +105,7 @@ impl AccountFolders {
         }
     }
 
-    /// Every node, depth first.
+    /// Iterates over every node in depth-first sidebar order.
     pub fn nodes(&self) -> impl Iterator<Item = &FolderNode> {
         fn walk<'a>(nodes: &'a [FolderNode], out: &mut Vec<&'a FolderNode>) {
             for node in nodes {
@@ -123,8 +120,8 @@ impl AccountFolders {
         out.into_iter()
     }
 
-    /// The sidebar label of `node`: the role's name for the folder named for its role, else
-    /// the folder's own leaf name.
+    /// Returns the sidebar label for `node`: localized role name for primary role folders,
+    /// or the node's leaf name otherwise.
     pub fn node_label(&self, node: &FolderNode) -> Text {
         if let Some(folder) = &node.folder
             && let Some(role) = folder.role
@@ -135,10 +132,11 @@ impl AccountFolders {
         (&node.label).into()
     }
 
-    /// Every selectable folder in sidebar order, named for a flat list where the tree's
-    /// labels won't do (two may be alike, and subfolders of Drafts sit at the top): the
-    /// folder the sidebar names for a role by that name, the rest by their path on the
-    /// server (`Clients / Invoices`).
+    /// Returns every selectable folder in sidebar order with a flat-list display path.
+    ///
+    /// Primary role folders use their localized role name; all other folders use their
+    /// full server path (for example, `Clients / Invoices`) to disambiguate duplicates
+    /// and elevated Drafts subfolders.
     pub fn paths(&self) -> Vec<(&Folder, Text)> {
         self.nodes()
             .filter_map(FolderNode::selectable)
@@ -154,9 +152,8 @@ impl AccountFolders {
             .collect()
     }
 
-    /// The user labels shown, by the name [`paths`](Self::paths) gives them, in sidebar
-    /// order. A message shows these of its labels; the system labels are where it is
-    /// listed, not what it is about.
+    /// Returns visible user labels with their [`paths`](Self::paths)-style names in
+    /// sidebar order. Excludes system labels because those indicate storage locations.
     pub fn user_labels(&self) -> Vec<(FolderId, String)> {
         self.nodes()
             .filter_map(FolderNode::selectable)
@@ -165,7 +162,7 @@ impl AccountFolders {
             .collect()
     }
 
-    /// The folder the engine uses for this role, if the account has one.
+    /// Returns the primary folder assigned to `role`, if the account has one.
     pub fn with_role(&self, role: FolderRole) -> Option<&Folder> {
         special_folder(&self.folders, role)
     }
@@ -174,44 +171,41 @@ impl AccountFolders {
         DeleteOutcome::of(&self.folders, folder)
     }
 
-    /// Whether Archive does anything to the message: on Gmail, nothing to one that isn't
-    /// in INBOX.
+    /// Returns whether archiving `message` changes its location or labels.
+    /// On Gmail, messages outside INBOX cannot be archived.
     pub fn can_archive(&self, message: &MessageSummary) -> bool {
         MovePlan::archive(&self.folders, message.folder_id)
             .is_some_and(|plan| plan.changes(message.folder_id, &message.labels))
     }
 
-    /// Whether moving a message in `folder`, looked at in `shown_in`, to `to` does
-    /// anything.
+    /// Returns whether moving a message from `folder` (viewed in `shown_in`) to `to`
+    /// performs a non-empty change.
     pub fn can_move(&self, folder: FolderId, shown_in: Option<FolderId>, to: FolderId) -> bool {
         MovePlan::of(&self.folders, folder, shown_in, to).is_ok_and(|plan| !plan.is_empty())
     }
 
-    /// Why the account can't have this rule, if it can't ([`RuleSpec::check`]).
+    /// Validates `spec` against this account's folders ([`RuleSpec::check`]).
     pub(crate) fn check_rule(&self, spec: &RuleSpec) -> Result<(), RuleProblem> {
         spec.check(&self.folders)
     }
 
-    /// Whether the account can do all the rule says now ([`Rule::doable`]): one that
-    /// can't does nothing until it is edited.
+    /// Returns whether `rule` can run against the account's current folders ([`Rule::doable`]).
     pub(crate) fn can_run(&self, rule: &Rule) -> bool {
         rule.doable(&self.folders).is_ok()
     }
 
-    /// `actions` without those the account has no folder for ([`RuleActions::usable`]).
+    /// Filters `actions` to those supported by this account's folders ([`RuleActions::usable`]).
     pub(crate) fn rule_actions(&self, actions: &RuleActions) -> RuleActions {
         actions.usable(&self.folders)
     }
 
-    /// Whether the folders are Gmail's labels ([`is_gmail`]), as the engine reads them:
-    /// a rule adds one rather than move to it.
+    /// Returns whether the engine treats this account's folders as Gmail labels ([`is_gmail`]).
     pub(crate) fn are_labels(&self) -> bool {
         is_gmail(&self.folders)
     }
 
-    /// The folders a rule may move mail to, or on Gmail the labels it may add
-    /// ([`rule_folders`]), by the name [`paths`](Self::paths) gives them, in sidebar
-    /// order.
+    /// Returns valid rule target folders or Gmail labels ([`rule_folders`]) named as in
+    /// [`paths`](Self::paths) in sidebar order.
     pub(crate) fn rule_targets(&self) -> Vec<(FolderId, Text)> {
         let allowed: Vec<FolderId> = rule_folders(&self.folders).map(|f| f.id).collect();
         self.paths()
@@ -221,12 +215,12 @@ impl AccountFolders {
             .collect()
     }
 
-    /// Any of the account's folders, a level that holds no messages too.
+    /// Returns any folder by ID, including non-selectable hierarchy nodes.
     pub fn get(&self, id: FolderId) -> Option<&Folder> {
         self.folders.iter().find(|f| f.id == id)
     }
 
-    /// Whether the user may rename or delete the folder ([`can_change_folder`]).
+    /// Returns whether the user can rename or delete `id` ([`can_change_folder`]).
     pub fn can_change(&self, id: FolderId) -> bool {
         can_change_folder(&self.folders, id)
     }
@@ -240,17 +234,15 @@ impl AccountFolders {
             .is_some_and(|folder| self.folders.iter().any(|f| folder.is_above(f)))
     }
 
-    /// The node of the selectable folder.
+    /// Finds the node for a selectable folder by ID.
     pub fn find(&self, id: FolderId) -> Option<&FolderNode> {
         self.nodes()
             .find(|node| node.selectable().is_some_and(|f| f.id == id))
     }
 }
 
-/// Moves the selectable folders with a role, at any depth, from `nodes` to `roles`,
-/// subfolders first, so a Sent inside INBOX (`INBOX.Sent`) is found too. Parents left
-/// with nothing to show go, whether the server listed them (`\Noselect`, as Gmail's
-/// `[Gmail]`) or not.
+/// Extracts selectable role folders at any depth (post-order) from `nodes` into `roles`.
+/// Removes non-selectable parents that become empty (such as `[Gmail]`).
 fn take_roles(nodes: &mut Vec<FolderNode>, roles: &mut Vec<FolderNode>) {
     let mut ix = 0;
     while ix < nodes.len() {
@@ -266,8 +258,10 @@ fn take_roles(nodes: &mut Vec<FolderNode>, roles: &mut Vec<FolderNode>) {
     }
 }
 
-/// One level of a mailbox name. `folder` is `None` for a parent the server never listed
-/// (servers may omit them), which is shown but holds no messages, like `\Noselect`.
+/// One level in the folder hierarchy tree.
+///
+/// `folder` is `None` for intermediate path segments that the server omitted; those nodes
+/// are displayed for structure but cannot hold messages (like `\Noselect`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderNode {
     pub label: String,
@@ -276,7 +270,7 @@ pub struct FolderNode {
 }
 
 impl FolderNode {
-    /// The folder whose messages this node shows, if it can hold any.
+    /// Returns the underlying folder if it can hold messages.
     pub fn selectable(&self) -> Option<&Folder> {
         self.folder.as_ref().filter(|f| f.selectable)
     }
@@ -285,13 +279,13 @@ impl FolderNode {
         self.folder.as_ref().and_then(|f| f.role)
     }
 
-    /// The unread count worth showing ([`FolderRole::counts_unread`]).
+    /// Returns the unread count to display for this node ([`FolderRole::counts_unread`]).
     pub fn unread(&self) -> u32 {
         unread(self.selectable())
     }
 }
 
-/// The unread count of `folders` worth showing ([`FolderRole::counts_unread`]).
+/// Sums displayable unread counts across `folders` ([`FolderRole::counts_unread`]).
 pub fn unread<'a>(folders: impl IntoIterator<Item = &'a Folder>) -> u32 {
     folders
         .into_iter()
@@ -300,8 +294,8 @@ pub fn unread<'a>(folders: impl IntoIterator<Item = &'a Folder>) -> u32 {
         .sum()
 }
 
-/// Nests the folders by their hierarchy delimiter, keeping the engine's order (INBOX
-/// first) among siblings.
+/// Builds a folder tree by splitting names on each folder's hierarchy delimiter while
+/// preserving sibling order from the engine.
 fn folder_tree(folders: &[Folder]) -> Vec<FolderNode> {
     let mut roots = Vec::new();
     for folder in folders {
@@ -325,7 +319,7 @@ fn folder_tree(folders: &[Folder]) -> Vec<FolderNode> {
             };
             level = &mut level[ix].children;
         }
-        // A parent created as a placeholder for an earlier child takes the real folder.
+        // Replace an earlier placeholder parent node when the real folder arrives later.
         match level
             .iter_mut()
             .find(|n| n.label == *leaf && n.folder.is_none())
@@ -341,7 +335,7 @@ fn folder_tree(folders: &[Folder]) -> Vec<FolderNode> {
     roots
 }
 
-/// The folder's path on the server, its levels apart: `Clients / Invoices`.
+/// Formats a folder's server path with ` / ` between hierarchy segments (`Clients / Invoices`).
 fn server_path(folder: &Folder) -> String {
     match folder.delimiter {
         Some(delimiter) => folder.name.split(delimiter).collect::<Vec<_>>().join(" / "),
@@ -356,7 +350,7 @@ mod tests {
     use super::*;
     use crate::fixtures;
 
-    /// Of account 1; only INBOX has a role.
+    /// Account 1 folder where only INBOX has a role.
     fn folder(id: i64, name: &str, delimiter: Option<char>) -> Folder {
         Folder {
             delimiter,
@@ -373,7 +367,7 @@ mod tests {
         }
     }
 
-    /// The nodes as the sidebar names them ([`AccountFolders::node_label`]).
+    /// Formats `nodes` with their resolved sidebar labels ([`AccountFolders::node_label`]).
     fn shown(account: &AccountFolders, nodes: &[FolderNode]) -> Vec<(String, Option<i64>)> {
         nodes
             .iter()
@@ -460,7 +454,7 @@ mod tests {
                 ("Trash".into(), Some(2), 0),
             ]
         );
-        // Named for their role, whatever the server calls them.
+        // Role folders display their localized role name regardless of the server name.
         assert_eq!(
             shown(&account, &account.roles),
             [
@@ -474,18 +468,18 @@ mod tests {
             shape(&account.roles[0].children),
             [("Projects".into(), Some(3), 0)]
         );
-        // Drafts gives way to the local drafts; its subfolder stays.
+        // Server Drafts is omitted in favor of local drafts, but its subfolder remains.
         assert_eq!(
             shape(&account.others),
             [("Lists".into(), None, 1), ("Templates".into(), Some(6), 0)]
         );
         assert_eq!(account.with_role(FolderRole::Sent).unwrap().id, FolderId(4));
         assert!(account.with_role(FolderRole::Archive).is_none());
-        // Everything but Drafts, and the "Lists" placeholder.
+        // Excludes the Drafts folder node (replaced by local drafts), leaving 8 nodes.
         assert_eq!(account.nodes().count(), 8);
     }
 
-    /// A Gmail mailbox: All Mail, Trash and Spam are locations, the rest labels.
+    /// Builds a Gmail folder (All Mail, Trash, and Spam are locations; others are labels).
     fn gmail(id: i64, name: &str, role: Option<FolderRole>) -> Folder {
         fixtures::on_gmail(Folder {
             role,
@@ -511,7 +505,7 @@ mod tests {
             gmail(9, "Work/Clients", None),
             hidden,
         ]);
-        // The system labels and the locations go by their role, as on any account.
+        // System labels and locations are ordered and named by role.
         assert_eq!(
             shown(&account, &account.roles),
             [
@@ -523,7 +517,7 @@ mod tests {
             ]
         );
         assert!(account.others.is_empty(), "{:?}", shape(&account.others));
-        // The user's labels, as nested; not those hidden from IMAP.
+        // User labels preserve nesting and omit labels hidden from IMAP.
         assert_eq!(shape(&account.labels), [("Work".into(), Some(8), 1)]);
         assert_eq!(
             shape(&account.labels[0].children),
@@ -537,7 +531,7 @@ mod tests {
                 (FolderId(9), "Work / Clients".into())
             ]
         );
-        // Labels are where a message can be moved to, after the folders with a role.
+        // Move targets list role folders first, followed by user labels.
         let paths: Vec<_> = account.paths().into_iter().map(|(f, _)| f.id.0).collect();
         assert_eq!(paths, [1, 3, 5, 6, 7, 8, 9]);
     }
@@ -572,9 +566,8 @@ mod tests {
             .into_iter()
             .map(|(folder, path)| (folder.id.0, path))
             .collect();
-        // Placeholders and `\Noselect` folders aren't destinations, but name the way; so
-        // does Drafts, whose subfolder the sidebar shows at the top. A second folder with
-        // a role isn't the one the sidebar names for it.
+        // `\Noselect` and Drafts nodes are omitted as targets, but remain in child paths.
+        // Only the primary folder for a role uses its localized role name.
         assert_eq!(
             paths,
             [

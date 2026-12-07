@@ -10,24 +10,24 @@ sidebar:
 第一次開啟 catmail 時，選擇登入方式：
 
 - **使用 Google 登入** 或 **使用 Microsoft 登入**：在瀏覽器中安全登入，catmail 不會看到你的密碼。
-- **使用密碼登入**：輸入電子郵件地址、密碼與收發伺服器（IMAP / SMTP）。Gmail、iCloud、QQ 信箱與網易信箱請使用應用程式密碼或授權碼（見下方說明）。
+- **使用密碼登入**：輸入電子郵件地址、密碼與收發伺服器（收信 IMAP 與寄信 SMTP 伺服器）。Gmail、iCloud、QQ 信箱與網易信箱請使用應用程式密碼或授權碼（見下方說明）。
 
-確認收信與寄信皆正常後，catmail 才會儲存此帳號。日後若登入失效，側欄底部會出現 **重新登入** 提醒你重新登入；若伺服器不再接受密碼，那裡會出現 **輸入密碼**。
+確認收信與寄信皆正常後，catmail 才會儲存此帳號。日後若登入失效，側欄底部會出現 **重新登入** 提示；若伺服器不再接受密碼，那裡會出現 **輸入密碼**。
 
 :::note
-在 Google 完成審核前，Google 瀏覽器登入僅開放給測試名單；在此之前，可以先依下方步驟使用應用程式密碼登入 Gmail。部分 Microsoft 365 組織帳號在發佈者驗證完成前可能需要管理員同意。
+在 Google 完成審核前，Google 瀏覽器登入僅開放給測試名單；在此之前，可以先依下方步驟使用應用程式密碼登入 Gmail。部分 Microsoft 365 組織帳號在完成發佈者驗證（由 Microsoft 核實應用程式開發者身份）前，可能需要管理員同意。
 :::
 
 ## 常見信箱啟用應用程式密碼 / 授權碼
 
-以下信箱不允許在第三方郵件應用中直接使用主密碼，需要先啟用 IMAP 並產生專供用戶端使用的密碼（或授權碼），再填入 catmail 的密碼欄。
+以下信箱不允許在第三方郵件應用中直接使用主密碼，需要先啟用 IMAP 存取（讓第三方郵件應用程式同步你的郵件）並產生專供用戶端使用的密碼（或授權碼），再填入 catmail 的密碼欄。
 
 ### Gmail
 
 1. 若尚未啟用兩步驟驗證，請先前往 [Google 兩步驟驗證設定](https://myaccount.google.com/signinoptions/two-step-verification) 開啟。
 2. 前往 [Google 應用程式密碼頁面](https://myaccount.google.com/apppasswords)，輸入名稱（例如 `catmail`）並建立密碼。
 3. 複製產生的 16 碼密碼（空白可忽略），在 catmail 選擇 **使用密碼登入** 填入：
-   - 收信伺服器（IMAP）：`imap.gmail.com`，連接埠 `993`，TLS
+   - 收信伺服器（IMAP）：`imap.gmail.com`，連接埠 `993`，TLS（加密連線）
    - 寄信伺服器（SMTP）：`smtp.gmail.com`，連接埠 `465`，TLS（或連接埠 `587`，STARTTLS）
 
 官方說明：[Google 說明 — 使用應用程式密碼登入](https://support.google.com/accounts/answer/185833)。
@@ -50,7 +50,7 @@ sidebar:
    - 收信伺服器（IMAP）：`imap.qq.com`，連接埠 `993`，TLS
    - 寄信伺服器（SMTP）：`smtp.qq.com`，連接埠 `465`，TLS（或連接埠 `587`，STARTTLS）
 
-官方說明：[QQ 信箱幫助中心](https://service.mail.qq.com/)。
+官方說明：[QQ 信箱說明中心](https://service.mail.qq.com/)。
 
 ### 網易信箱（163 / 126 / yeah.net）
 
@@ -60,11 +60,11 @@ sidebar:
    - 收信伺服器（IMAP）：`imap.163.com`，連接埠 `993`，TLS
    - 寄信伺服器（SMTP）：`smtp.163.com`，連接埠 `465`，TLS
 
-官方說明：[網易信箱幫助中心](https://help.mail.163.com/)。
+官方說明：[網易信箱說明中心](https://help.mail.163.com/)。
 
 ## 設定
 
-管理帳號、寄件地址、閱讀偏好、規則與封鎖、佈景主題與 AI 助手串接，都在 **設定** 中（`Ctrl+,`，Mac 為 `Cmd+,`）。
+管理帳號、寄件地址、閱讀偏好、規則與封鎖、佈景主題與 AI 代理程式連線，都在 **設定** 中（`Ctrl+,`，Mac 為 `Cmd+,`）。
 
 ## 背景收信
 

@@ -1,84 +1,83 @@
-//! What a backup file says of itself, and what restoring one found.
+//! Metadata read from a backup file and summary counts produced when restoring it.
 
 use serde::{Deserialize, Serialize};
 
-/// A backup file's `manifest.json`, its first entry: what is in the file, for whoever is
-/// asked whether to restore it.
+/// Contents of `manifest.json` (the first entry in a backup archive), used to preview a
+/// backup before restoring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupManifest {
-    /// The version of the file's layout. A file with a later one is refused.
+    /// Backup archive layout version. Archives with a newer version are rejected.
     pub format: u32,
-    /// When it was made, in Unix seconds.
+    /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,
-    /// The catmail that made it, and the commit that one was built from if it knew.
+    /// Version of catmail that created the backup, plus its Git commit hash if available.
     pub catmail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// The schema of the database in it (`PRAGMA user_version`). One later than this
-    /// catmail's is refused; an earlier one is migrated as it is restored.
+    /// SQLite schema version (`PRAGMA user_version`) inside the backup. Newer versions
+    /// are rejected; older versions are migrated on restore.
     pub schema: u32,
     pub scope: BackupScope,
-    /// Whether any password is in it, which the file is then encrypted for: not so for
-    /// an encrypted one of accounts that have none. Never a provider's sign-in.
+    /// Whether the backup contains passwords and is encrypted. False for unencrypted
+    /// backups of passwordless accounts; OAuth tokens are never included.
     #[serde(default)]
     pub passwords: bool,
     pub accounts: Vec<BackupAccount>,
     pub counts: BackupCounts,
 }
 
-/// How much of the data directory a backup holds.
+/// Amount of data included in a backup archive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackupScope {
-    /// What the servers don't have: accounts, sending addresses, rules, blocked senders,
-    /// drafts and the outbox, with the folders those refer to. The mail comes back with
-    /// the first sync.
+    /// Server-independent data only: accounts, identities, rules, blocked senders,
+    /// drafts, outbox entries, and referenced folders. Messages are re-downloaded on the
+    /// first sync.
     #[default]
     Settings,
-    /// The mail kept on this computer too, as much of it as was downloaded, with the
-    /// changes to it that hadn't reached the server: nothing to download again after
-    /// restoring it, and the search works at once.
+    /// Settings plus locally cached messages and pending operations, enabling immediate
+    /// offline search without re-downloading mail.
     Full,
 }
 
-/// An account in a backup.
+/// Account entry recorded in a backup manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupAccount {
     pub email: String,
-    /// `password`, or the provider it signs in with: as
-    /// [`AccountAuth::as_str`](crate::AccountAuth::as_str). Text, so that a provider
-    /// this catmail doesn't know doesn't keep the manifest from being read.
+    /// Authentication method (`password` or an OAuth provider name from
+    /// [`AccountAuth::as_str`](crate::AccountAuth::as_str)). Stored as plain text so
+    /// unknown providers do not block manifest parsing.
     pub auth: String,
 }
 
-/// How many of each a backup holds.
+/// Item counts recorded in a backup manifest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupCounts {
-    /// Sending addresses, each account's own included.
+    /// Sending identities, including each account's default identity.
     pub identities: u64,
     pub rules: u64,
     pub blocked_senders: u64,
     pub drafts: u64,
-    /// Messages not sent, or not saved to Sent, when the backup was made.
+    /// Messages queued to send or awaiting upload to Sent when the backup was created.
     pub outbox: u64,
-    /// The files the rows refer to: attachments of drafts, messages waiting to be sent.
+    /// Blob files referenced by drafts and outbox entries.
     #[serde(default)]
     pub blobs: u64,
-    /// The messages kept on the computer that made it, in a backup that holds the mail.
+    /// Cached messages included in a full backup.
     #[serde(default)]
     pub messages: u64,
 }
 
-/// What restoring a backup put in the data directory's place.
+/// Summary of what was restored into the data directory from a backup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     pub manifest: BackupManifest,
-    /// Messages that were waiting to be sent when the backup was made, held back now:
-    /// the computer the backup came from has most likely sent them since.
+    /// Outbox messages withheld from automatic sending after restore, because the source
+    /// machine may have already sent them.
     pub withheld: u64,
-    /// Files the backup's rows refer to that the file didn't hold.
+    /// Referenced blob files that were missing from the backup archive.
     pub missing_blobs: u64,
-    /// Passwords the backup brought, put in this computer's keyring: accounts and
-    /// sending addresses that needn't be given theirs again.
+    /// Passwords imported into the local keyring so accounts and identities do not need
+    /// re-authentication.
     pub passwords: u64,
 }

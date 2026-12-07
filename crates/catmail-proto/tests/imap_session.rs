@@ -316,8 +316,8 @@ async fn xoauth2_logs_in_with_an_access_token() {
 
 #[tokio::test]
 async fn xoauth2_refusals_end_in_no() {
-    // Exchange refuses at once; Gmail first sends the reason in a challenge, which an
-    // empty answer gets past (a cancel would end in BAD, without the reason).
+    // Exchange rejects XOAUTH2 immediately; Gmail sends the reason in a challenge first,
+    // which an empty response completes (cancelling would yield BAD without the reason).
     for challenge in [false, true] {
         let mut state = ServerState::xoauth2("alice@example.com", "token");
         state.faults.xoauth2_challenge = challenge;
@@ -410,8 +410,8 @@ async fn starttls_ignores_plaintext_injection() {
 
 #[tokio::test]
 async fn mailbox_names_with_line_breaks_go_as_literals() {
-    // Names come from the server and are used as they are, so a CR LF in one must not
-    // end the command early: the rest would run as a command of its own.
+    // Server-supplied mailbox names are passed through verbatim, so embedded CR LF bytes
+    // must be sent as a literal rather than splitting the command into two.
     let name = "Inbox\r\nX";
     let mut state = sample_state();
     state.mailboxes.push(FakeMailbox::new(name));
@@ -420,16 +420,16 @@ async fn mailbox_names_with_line_breaks_go_as_literals() {
     let start = fake.state().log.len();
     session.examine(name).await.unwrap();
 
-    // The fake ends a command at a line break unless a literal carries it, so the name
-    // arriving whole, in one command, means it went as a literal.
+    // The fake server splits commands on raw line breaks unless sent as a literal, so a
+    // single intact command confirms literal encoding.
     let lines = fake.commands_since(start);
     assert_eq!(lines, [format!("EXAMINE \"{name}\" (CONDSTORE)")]);
 }
 
 #[tokio::test]
 async fn malformed_requested_items_make_answers_incomplete() {
-    // imap-proto reads a malformed item it knows as one it doesn't, so the line parses;
-    // an item that was asked for and is missing counts as unparsed all the same.
+    // `imap-proto` parses malformed known items as unknown extensions, so a missing
+    // requested item still makes the response incomplete.
     let mut state = sample_state();
     state.faults.broken_flags = vec![2];
     state.faults.broken_bodystructure = vec![2];
@@ -526,8 +526,8 @@ async fn starttls_is_required_when_configured() {
 
 #[tokio::test]
 async fn unparsable_lines_make_authoritative_answers_fail() {
-    // LIST, SEARCH and the flags FETCH describe the complete state; a missing line
-    // would read as a deleted folder, expunged messages or lost flag changes.
+    // LIST, SEARCH, and flag FETCH must be complete; dropping a line would look like a
+    // deleted folder, expunged messages, or missing flag updates.
     let garbled = |pattern: &'static str| async move {
         let mut state = sample_state();
         state.faults.garble = Some(pattern.into());
@@ -574,9 +574,9 @@ async fn unparsable_lines_make_authoritative_answers_fail() {
         "UID FETCH",
     );
 
-    // For summaries a lost line has the missing messages asked for again, without the
-    // BODYSTRUCTURE that usually makes an answer unparsable. What is still missing (here
-    // UID 9, which doesn't exist) is merely absent; the caller notices the gap.
+    // Summary FETCH retries missing UIDs without BODYSTRUCTURE (which commonly causes
+    // parse failures). UIDs still missing afterward (such as nonexistent UID 9) stay absent
+    // and the caller handles the gap.
     let (fake, mut session) = garbled("FETCH (UID 1 ").await;
     session.examine("INBOX").await.unwrap();
     let start = fake.state().log.len();
@@ -624,7 +624,7 @@ async fn examine_requires_a_complete_answer() {
             assert!(matches!(err, Error::Command { .. }), "{err:?}");
         }
         assert!(!err.is_fatal(), "only this folder fails");
-        // And nothing that depends on the selected mailbox runs on a stale one.
+        // Clear selection state so mailbox-dependent commands cannot run on stale state.
         assert!(session.uid_search_all().await.is_err());
         assert_eq!(session.examined("INBOX", 1), None);
     }
@@ -998,7 +998,7 @@ async fn changes_flags_moves_and_deletes() {
             uidnext: Some(2)
         }
     );
-    // NetEase answers with an empty list; that is for the caller to make do with.
+    // NetEase returns an empty STATUS response; the caller falls back cleanly.
     fake.state().faults.bare_status = true;
     assert_eq!(
         session.status("Archive").await.unwrap(),
@@ -1088,9 +1088,9 @@ async fn copies_and_deletes_without_move_or_uidplus() {
     );
 }
 
-/// A delete replayed after it was made (by the computer a backup was restored from, or
-/// before a crash): what it named is gone, and an EXPUNGE would only take what someone
-/// else marked.
+/// Replaying a delete after it already succeeded (for example, after restoring a backup
+/// or crashing mid-op) finds the UIDs gone; running `EXPUNGE` anyway would purge messages
+/// marked `\Deleted` by another client.
 #[tokio::test]
 async fn a_delete_of_messages_already_gone_expunges_nothing_without_uidplus() {
     let mut state = three_messages();
@@ -1656,8 +1656,8 @@ async fn searches_and_fetches_go_on_below_where_the_server_stopped() {
         .unwrap();
     assert_eq!(summaries.len(), 6);
 
-    // Where the server doesn't say where it stopped, the rest can't be asked for: a part
-    // taken for the whole would read as messages deleted, or flags unchanged.
+    // When the server omits where it stopped, we cannot ask for the remainder because
+    // treating partial data as complete would falsely drop older messages or flags.
     fake.state().faults.message_limit_without_uid = true;
     let err = session.uid_search_all().await.unwrap_err();
     assert!(
@@ -1784,9 +1784,9 @@ async fn a_server_that_stops_without_saying_where_fails_a_change() {
 
 #[tokio::test]
 async fn a_server_that_says_zero_where_it_stopped_fails_the_command() {
-    // `[MESSAGELIMIT 0 0]` isn't a code imap-proto knows (both are nonzero numbers): it
-    // still says the server stopped short, and where can't be read. The limit isn't
-    // advertised, so every command meets it.
+    // `[MESSAGELIMIT 0 0]` violates RFC 9738 (limits must be nonzero); it still signals
+    // truncation, though the cutoff cannot be parsed. Since no limit is advertised, every
+    // command hits it.
     let mut state = limited(true);
     state.faults.message_limit_zero = true;
     let fake = FakeImap::start(state).await;

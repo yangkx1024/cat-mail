@@ -1,13 +1,14 @@
-//! Files and directories readable by the user alone: they hold whole messages. On Unix
-//! that is 0600 / 0700; elsewhere they inherit the parent directory's ACL, which for the
-//! default data directory is the user profile's.
+//! Helpers for creating files and directories readable only by the current user, because
+//! they hold full messages. On Unix this sets mode `0600` or `0700`; on other platforms,
+//! entries inherit the parent directory's ACL (the user profile's ACL for the default data
+//! directory).
 
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
-/// Creates `dir` (its parent must exist) readable by the user alone. An existing
-/// directory is left as it is.
+/// Creates `dir` (whose parent must exist) readable only by the current user. Existing
+/// directories are left unchanged.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     let builder = {
@@ -24,8 +25,8 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Takes group and other access away from a file or directory, such as one made by a
-/// version that didn't restrict it. Does nothing if it doesn't exist, or outside Unix.
+/// Removes group and other permissions from a file or directory, such as one created by
+/// an older version. Does nothing if the path does not exist or on non-Unix platforms.
 pub(crate) fn make_private(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -46,9 +47,9 @@ pub(crate) fn make_private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Creates `path` empty for the user alone if it doesn't exist. Created with that mode
-/// rather than restricted afterwards: a reader that opens the file in between keeps
-/// reading it.
+/// Creates an empty file at `path` readable only by the current user if it does not exist.
+/// Sets the restrictive mode at creation rather than afterward so no other reader can open
+/// the file in the meantime.
 pub(crate) fn new_file(path: &Path) -> io::Result<()> {
     private_file_options()
         .write(true)
@@ -57,8 +58,8 @@ pub(crate) fn new_file(path: &Path) -> io::Result<()> {
         .map(drop)
 }
 
-/// Options that create a file for the user alone (see `new_file` for why at creation);
-/// the caller says how to open it.
+/// Returns `OpenOptions` that create a file readable only by the current user (see
+/// `new_file` for why the mode is set at creation). The caller chooses the access flags.
 pub fn private_file_options() -> fs::OpenOptions {
     let mut options = File::options();
     options.create(true);

@@ -1,23 +1,22 @@
-//! Text preparation for the `messages_fts` index.
+//! Text segmentation and query building for the `messages_fts` FTS5 index.
 //!
-//! FTS5's unicode61 tokenizer splits on spaces and punctuation, which leaves a run of
-//! Chinese, Japanese or Korean characters as one long token, and the trigram tokenizer
-//! can't match two-character words. So CJK runs are segmented here, identically for
-//! indexing and for queries: a run is indexed as its overlapping character pairs,
-//! followed by its single characters.
+//! FTS5's `unicode61` tokenizer splits only on spaces and punctuation, leaving CJK runs as
+//! single tokens, while `trigram` cannot match two-character words. To support arbitrary
+//! substring searches without losing short words, both indexing and queries segment CJK
+//! runs identically: overlapping character pairs followed by single characters when indexing.
 //!
 //! ```text
 //! 季度报告  →  季度 度报 报告 季 度 报 告
 //! ```
 //!
-//! A one-character query matches a single character, a two-character query matches a
-//! pair, and a longer one becomes a phrase of consecutive pairs (`季度 度报 报告`).
-//! Because the pairs of a run sit at consecutive positions, the phrase matches exactly
-//! the original substring. Everything else is left to unicode61.
+//! A 1-character query matches a single character, a 2-character query matches a pair, and
+//! longer queries become an ordered phrase of consecutive pairs (`季度 度报 报告`).
+//! Because indexed pairs sit at consecutive positions, the phrase matches the exact
+//! substring. Non-CJK text goes directly to `unicode61`.
 
 use catmail_types::{SearchField, SearchTerm};
 
-/// Rewrites `text` for indexing: CJK runs segmented, everything else unchanged.
+/// Rewrites `text` for indexing by segmenting CJK runs and folding full-width ASCII.
 pub(super) fn segment(text: &str) -> String {
     if !text.chars().any(|c| is_cjk(c) || is_wide(c)) {
         return text.to_owned();
@@ -36,21 +35,20 @@ pub(super) fn segment(text: &str) -> String {
     out
 }
 
-/// Builds an FTS5 MATCH expression from user input (see `SearchQuery` for the syntax).
-/// Returns `None` if nothing in it is searchable. Every term is quoted, so input can
-/// never be interpreted as FTS5 syntax.
+/// Builds an FTS5 `MATCH` expression from user input (see `SearchQuery` syntax), or `None`
+/// if nothing is searchable. Quotes every term so user input cannot inject FTS5 operators.
 pub(super) fn match_expression(input: &str) -> Option<String> {
     all_of(&SearchTerm::parse(input))
 }
 
-/// An FTS5 MATCH expression that every one of `terms` must match, `None` for none.
-/// Every term holds a letter or a digit, which some phrase keeps.
+/// Builds an FTS5 `MATCH` expression requiring all `terms` (`None` if empty). Every
+/// [`SearchTerm`] holds at least one alphanumeric character.
 pub(super) fn all_of(terms: &[SearchTerm]) -> Option<String> {
     let terms: Vec<String> = terms.iter().map(term_expression).collect();
     (!terms.is_empty()).then(|| terms.join(" AND "))
 }
 
-/// An FTS5 MATCH expression that one of `terms` at least must match, `None` for none.
+/// Builds an FTS5 `MATCH` expression matching at least one term (`None` if empty).
 pub(super) fn any_of(terms: &[SearchTerm]) -> Option<String> {
     let terms: Vec<String> = terms
         .iter()
@@ -69,7 +67,7 @@ fn term_expression(term: &SearchTerm) -> String {
     }
 }
 
-/// The index column a field is, if not all of them.
+/// Maps `field` to its FTS column name, or `None` to search all columns.
 fn column(field: SearchField) -> Option<&'static str> {
     match field {
         SearchField::Anywhere => None,
@@ -79,9 +77,8 @@ fn column(field: SearchField) -> Option<&'static str> {
     }
 }
 
-/// The quoted FTS5 strings a term must all match: one per stretch of CJK and of other
-/// text. Mixed stretches are matched separately rather than as one phrase, since a CJK
-/// run's single characters sit between its pairs and whatever follows it.
+/// Splits `term` into quoted FTS5 phrases, one per CJK or non-CJK run. Separate phrases
+/// prevent CJK single-character tokens from breaking adjacency with adjacent non-CJK text.
 fn phrases(term: &str) -> Vec<String> {
     let mut phrases = Vec::new();
     let mut other = String::new();
@@ -105,16 +102,16 @@ fn phrases(term: &str) -> Vec<String> {
     phrases
 }
 
-/// Quotes `text` as an FTS5 string, unless it holds nothing the tokenizer would index
-/// (an empty phrase is an error).
+/// Quotes `text` as an FTS5 phrase if it contains alphanumeric characters (empty phrases
+/// fail FTS5 syntax).
 fn push_phrase(phrases: &mut Vec<String>, text: String) {
     if text.chars().any(char::is_alphanumeric) {
         phrases.push(format!("\"{}\"", text.trim().replace('"', "\"\"")));
     }
 }
 
-/// Writes a CJK run as space-separated pairs, then (when indexing) its single
-/// characters. A one-character run is just that character.
+/// Appends a CJK run as space-separated pairs, plus single characters when `index` is
+/// `true`. Single-character runs emit only that character.
 fn flush_run(out: &mut String, run: &mut Vec<char>, index: bool) {
     if run.is_empty() {
         return;
@@ -143,8 +140,8 @@ fn is_wide(c: char) -> bool {
     fold_width(c) != c
 }
 
-/// Full-width ASCII (`ｉＰｈｏｎｅ`, `，`) as typed with CJK input methods, folded to
-/// its ASCII form so it matches either way.
+/// Folds full-width ASCII (`ｉＰｈｏｎｅ`, `，`) from CJK input methods to ASCII so
+/// searches match either form.
 fn fold_width(c: char) -> char {
     match c {
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xff01 + 0x21).unwrap_or(c),
@@ -153,7 +150,7 @@ fn fold_width(c: char) -> char {
     }
 }
 
-/// Han, kana, Hangul and Bopomofo: scripts written without spaces between words.
+/// Matches Han, kana, Hangul, and Bopomofo scripts written without word spaces.
 fn is_cjk(c: char) -> bool {
     matches!(c,
         '\u{1100}'..='\u{11ff}'     // Hangul Jamo
@@ -214,14 +211,14 @@ mod tests {
         );
         assert_eq!(match_expression("hel\0lo").unwrap(), r#""hel" AND "lo""#);
         assert_eq!(match_expression("\"a\0b\"").unwrap(), r#""a b""#);
-        // Injection attempts stay inside one string.
+        // FTS5 operator injection attempts remain quoted inside strings.
         assert_eq!(
             match_expression(r#"a"OR"b NEAR(x)"#).unwrap(),
             r#""aORb" AND "NEAR(x)""#
         );
     }
 
-    /// Runs queries against a real FTS5 table, as configured in the schema.
+    /// Runs `query` against an in-memory FTS5 table configured like the production schema.
     fn search(docs: &[&str], query: &str) -> Vec<i64> {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(

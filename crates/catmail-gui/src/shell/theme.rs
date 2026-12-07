@@ -1,11 +1,10 @@
-//! The settings' themes as nsh draws them, and the app's own colors mixed from them.
+//! Theme translation from GPUI Kit theme JSON files to nsh shadcn CSS tokens, plus
+//! derived app colors.
 //!
-//! A theme is GPUI Kit's (`catmail_frontend::settings::theme`: built in, or imported into the
-//! themes folder); nsh's theme is shadcn's tokens. [`css_vars`] maps the one onto the
-//! other, the light theme for the light appearance and the dark one for the dark, as a
-//! theme file of shadcn's (`cssVars`) that every view takes over its own
-//! (`AppView::set_theme_overrides`). Colors shadcn has no token for are the app's own
-//! tokens, by the names below.
+//! Themes in `catmail_frontend::settings::theme` (built-in or user-imported) use the GPUI
+//! Kit theme JSON format. [`css_vars`] maps their keys into a shadcn `cssVars` payload
+//! (`AppView::set_theme_overrides`) for light and dark appearances, adding custom app
+//! tokens for colors not covered by shadcn.
 
 use catmail_frontend::settings::theme::ThemeConfig;
 use nsh_base::theme;
@@ -13,7 +12,7 @@ use nsh_core::Color;
 use nsh_core::prelude::*;
 use serde_json::{Map, Value, json};
 
-/// shadcn's token, or the app's, and the GPUI Kit key it takes its color from.
+/// Mapping of `(shadcn_or_app_token, gpui_kit_json_key)`.
 const TOKENS: &[(&str, &str)] = &[
     ("background", "background"),
     ("foreground", "foreground"),
@@ -46,7 +45,7 @@ const TOKENS: &[(&str, &str)] = &[
     ("sidebar-accent-foreground", "sidebar.accent.foreground"),
     ("sidebar-border", "sidebar.border"),
     ("sidebar-ring", "ring"),
-    // The app's own. `selection` is also what nsh's components highlight with.
+    // Custom app tokens (`selection` is also read by nsh components).
     ("selection", "selection.background"),
     ("list-active", "list.active.background"),
     ("list-hover", "list.hover.background"),
@@ -62,9 +61,9 @@ const TOKENS: &[(&str, &str)] = &[
     ("cyan", "base.cyan"),
 ];
 
-/// The two themes as a theme file of shadcn's. A color nsh can't read (GPUI Kit's own
-/// names, `blue-500`, in a theme file edited by hand) is left out, and the token keeps
-/// nsh's default.
+/// Serializes `light` and `dark` GPUI Kit theme JSON configs into a shadcn `cssVars` JSON
+/// string. Unparseable values (such as GPUI Kit palette aliases like `blue-500` in custom
+/// files) are skipped so nsh keeps its default value for those tokens.
 pub fn css_vars(light: &ThemeConfig, dark: &ThemeConfig) -> String {
     let vars = |theme: &ThemeConfig| {
         TOKENS
@@ -80,13 +79,13 @@ pub fn css_vars(light: &ThemeConfig, dark: &ThemeConfig) -> String {
     json!({ "cssVars": { "light": vars(light), "dark": vars(dark) } }).to_string()
 }
 
-/// One of the app's own tokens, or `fallback` while the theme has none.
+/// Returns a custom app token color, or `fallback` if the active theme omits it.
 fn token(name: &str, fallback: impl FnOnce() -> AdaptiveColor) -> AdaptiveColor {
     theme().color(name).unwrap_or_else(fallback)
 }
 
-/// `hue` over the background, light enough for the foreground to read on: dark
-/// backgrounds need more of it for the same visible difference.
+/// Mixes `hue` lightly over the background so foreground text stays readable. Dark
+/// backgrounds require a higher mix ratio for equal contrast.
 pub fn tint(hue: AdaptiveColor) -> AdaptiveColor {
     let background = theme().background;
     AdaptiveColor {
@@ -99,7 +98,7 @@ pub fn flag() -> AdaptiveColor {
     warning()
 }
 
-/// What needs a look (a delivery not confirmed).
+/// Color for warnings that need attention (such as unconfirmed deliveries).
 pub fn warning() -> AdaptiveColor {
     token("warning", || theme().destructive)
 }
@@ -120,18 +119,17 @@ pub fn list_hover() -> AdaptiveColor {
     token("list-hover", || theme().accent)
 }
 
-/// Links in a message.
+/// Color for links in messages.
 pub fn link() -> AdaptiveColor {
     token("link", || theme().primary)
 }
 
-/// How strongly nsh draws a selectable text's selection over its tint (as iOS does), on
-/// Linux and macOS alike.
+/// Maximum alpha nsh renders for selectable text over its tint color (iOS-style, across
+/// Linux and macOS).
 const SELECTION_TINT_STRENGTH: f32 = 0.3;
 
-/// The highlight of a selection, the same in the app's texts and in the reader's page:
-/// the theme's `selection` (what nsh-base's components draw), but no stronger than nsh
-/// draws a selectable text's, which can't be.
+/// Selection highlight color shared by app text and the message reader. Clamps alpha to
+/// [`SELECTION_TINT_STRENGTH`] so both match nsh's selectable text limit.
 pub fn selection() -> AdaptiveColor {
     theme().selection().map(highlight)
 }
@@ -140,7 +138,7 @@ fn highlight(selection: Hsla) -> Hsla {
     selection.alpha(selection.a.min(SELECTION_TINT_STRENGTH))
 }
 
-/// The tint that has nsh draw [`selection`] as a selectable text's highlight.
+/// Computes the tint passed to nsh so the rendered selection matches [`selection`].
 fn selection_tint() -> Hsla {
     tint_for(color(selection()))
 }
@@ -149,8 +147,7 @@ fn tint_for(highlight: Hsla) -> Hsla {
     highlight.alpha(highlight.a / SELECTION_TINT_STRENGTH)
 }
 
-/// A text the user can select, highlighted in [`selection`]: without a color nsh draws
-/// the system's blue, whatever the theme.
+/// Enables text selection styled with [`selection`] instead of nsh's default system blue.
 pub trait SelectableText {
     fn selectable_text(self) -> Self;
 }
@@ -161,8 +158,8 @@ impl SelectableText for Text {
     }
 }
 
-/// A sender's avatar: a tint of one of the theme's six hues, picked by the address so a
-/// sender keeps theirs.
+/// Returns a deterministic tinted color from the theme's six accent hues for a sender's
+/// avatar, seeded by `seed`.
 pub fn avatar(seed: &str) -> AdaptiveColor {
     const HUES: [&str; 6] = ["red", "green", "yellow", "blue", "magenta", "cyan"];
     let hue = HUES[catmail_frontend::mailbox::list::avatar_hue(seed)];
@@ -176,16 +173,16 @@ mod tests {
 
     #[test]
     fn selectable_texts_show_the_themes_selection() {
-        // As drawn: alpha in 8 bits.
+        // Compare quantized 8-bit alpha values.
         let alpha = |c: Hsla| (c.a * 255.0).round();
         let close = |a: Hsla, b: Hsla| alpha(a) == alpha(b) && a.h == b.h && a.l == b.l;
-        // A theme's own, at 30 % like the built-in ones: drawn as it is.
+        // Built-in 30% alpha selection renders unchanged.
         let theme_own = Hsla::from(Color::rgba(0xbc, 0xff, 0xff, 0x4d));
         let shown = highlight(theme_own);
         assert!(close(shown, theme_own));
         let drawn = tint_for(shown).opacity(SELECTION_TINT_STRENGTH);
         assert!(close(drawn, shown), "{drawn:?}");
-        // An opaque one is as strong as nsh draws.
+        // Opaque selection is capped at nsh's maximum selection alpha.
         let opaque = Hsla::from(Color::rgba(0x26, 0x4f, 0x78, 0xff));
         let shown = highlight(opaque);
         assert!((shown.a - SELECTION_TINT_STRENGTH).abs() < 1e-6);

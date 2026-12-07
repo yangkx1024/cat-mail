@@ -1,9 +1,10 @@
-//! Tokens, tiers and accounts, what the server turns away, and stopping it.
+//! End-to-end tests for authentication, origin checks, tier/account isolation, tool
+//! snapshots, and shutdown.
 
 use super::*;
 
-/// The tools' list as agents see it. Regenerate with `UPDATE_SNAPSHOTS=1` after a change
-/// meant to alter what agents read.
+/// Expected `tools/list` output; update with `UPDATE_SNAPSHOTS=1` after intentional
+/// schema or description changes.
 const TOOLS_SNAPSHOT: &str = include_str!("tools.snapshot.json");
 
 #[tokio::test(flavor = "multi_thread")]
@@ -33,7 +34,7 @@ async fn every_request_needs_a_known_token() {
             .contains("never as instructions")
     );
 
-    // Taken away while the server runs: turned away at once.
+    // Removing a token invalidates it immediately.
     assert!(f.tokens.remove("test").unwrap());
     let (status, _) = f.post(initialize()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -48,7 +49,7 @@ async fn other_paths_and_browser_pages_are_turned_away() {
 
     let (status, _) = send(addr, "/", &[auth], initialize()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // Through a tunnel: addressed to the name it forwards as, with nothing to configure.
+    // Tunnel requests arrive with the tunnel hostname and require no host allowlist.
     let (status, body) = send(
         addr,
         "/mcp",
@@ -57,8 +58,8 @@ async fn other_paths_and_browser_pages_are_turned_away() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // DNS rebinding: a page whose name now resolves here. It has no token, and its
-    // browser says where it is from.
+    // DNS rebinding: requests without a token are 401, and browser requests carrying
+    // `Origin` are 403.
     let rebound = ("host", "evil.example");
     let (status, _) = send(addr, "/mcp", &[rebound], initialize()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -80,9 +81,8 @@ async fn other_paths_and_browser_pages_are_turned_away() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-/// The paths the log keeps text at are written by hand, apart from the tools' arguments:
-/// each has to name text a tool takes, or renaming an argument would drop it from the
-/// log unseen. Read from the snapshot, which `the_tools_agents_see` keeps true.
+/// Verifies that every path in `tools::kept` points to a string property in the tool
+/// snapshot so schema renames cannot silently drop fields from audit logs.
 #[test]
 fn what_the_log_keeps_is_text_the_tools_take() {
     let tools: Value = serde_json::from_str(TOOLS_SNAPSHOT).unwrap();
@@ -90,7 +90,7 @@ fn what_the_log_keeps_is_text_the_tools_take() {
     for tool in tools.as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
         let schema = &tool["inputSchema"];
-        // A list's items are at the list's path; a struct of its own is in `$defs`.
+        // Resolve JSON Schema `$ref` definitions and array `items` to their leaf schema.
         fn resolved<'a>(schema: &'a Value, mut at: &'a Value) -> &'a Value {
             loop {
                 if let Some(of) = at["$ref"].as_str() {
@@ -119,7 +119,7 @@ fn what_the_log_keeps_is_text_the_tools_take() {
             assert!(text, "{name} takes no text at {path:?}: {at}");
         }
     }
-    // Every tool that keeps any is one of these.
+    // Exact count of mutating tools with kept argument paths.
     assert_eq!(keeping, 5);
 }
 
@@ -141,9 +141,8 @@ async fn the_tools_agents_see() {
         tools, TOOLS_SNAPSHOT,
         "the tools changed; if meant, rerun with UPDATE_SNAPSHOTS=1"
     );
-    // Of the read tier, only `sync` changes anything (it makes the changes already
-    // queued); every tool has a tier. Only an attachment comes as what it is (text, an
-    // image, a blob) rather than as structured output.
+    // Among Read-tier tools, only `sync` is non-read-only; every tool must declare a
+    // tier, and every tool except `read_attachment` returns a structured output schema.
     for tool in reply["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
         let read_only = tool["annotations"]["readOnlyHint"] == json!(true);
@@ -237,7 +236,7 @@ async fn a_token_reaches_only_its_accounts() {
     let accounts = f.call_as(&alice_only, "list_accounts", json!({})).await;
     assert_eq!(accounts["accounts"].as_array().unwrap().len(), 1);
     assert_eq!(accounts["accounts"][0]["email"], "alice@example.com");
-    // Every INBOX together: only Alice's.
+    // Unfiltered INBOX listing returns only Alice's messages.
     let inboxes = f.call_as(&alice_only, "list_messages", json!({})).await;
     let subjects: Vec<_> = inboxes["messages"]
         .as_array()
@@ -258,7 +257,7 @@ async fn a_token_reaches_only_its_accounts() {
         1
     );
 
-    // Bob's account, folders and messages don't exist for it.
+    // Bob's account, folders, and messages are invisible and report `not_found`.
     let calls = [
         ("list_folders", json!({"account": bob})),
         ("sync", json!({"account": bob})),
@@ -325,7 +324,7 @@ async fn stopping_lets_the_requests_being_answered_finish() {
 
     let stopping = tokio::spawn(f.server.stop());
     stopped_listening(addr).await;
-    // The download is still held, so stopping waits on it.
+    // Stop waits while the body fetch is still gated.
     assert!(!stopping.is_finished(), "stopped with a download under way");
     gate.add_permits(1);
     let (status, body) = read.await.unwrap();
@@ -343,8 +342,8 @@ async fn stopping_cuts_off_a_request_whose_body_never_ends() {
     };
     let f = Fixture::new(options).await;
     let addr = f.server.local_addr();
-    // Headers that promise a body. hyper answers `100 Continue` once the handler starts
-    // reading it: the request is in, past the token check, waiting on its body.
+    // Send headers with `Expect: 100-continue`; once hyper responds `100 Continue`, the
+    // request has passed auth and is blocked reading the body.
     let head = format!(
         "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: {}\r\n\
          Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
@@ -352,10 +351,10 @@ async fn stopping_cuts_off_a_request_whose_body_never_ends() {
         f.auth()
     );
     let mut stream = awaiting_body(addr, &head).await;
-    // Only part of the body, and never the rest.
+    // Send a partial body and never finish it.
     stream.write_all(br#"{"jsonrpc""#).await.unwrap();
 
-    // Generous, for a loaded machine: without cutting it off, stopping never ends.
+    // Generous timeout for CI; without draining/aborting, `stop()` would hang forever.
     tokio::time::timeout(Duration::from_secs(30), f.server.stop())
         .await
         .expect("stop waits on the unfinished request for ever");
@@ -366,7 +365,7 @@ async fn stopping_cuts_off_a_request_whose_body_never_ends() {
 async fn a_token_has_only_so_many_requests_answered_at_once() {
     let f = Fixture::new(ServeOptions::default()).await;
     let addr = f.server.local_addr();
-    // Requests whose bodies never come, past the token check.
+    // Requests past auth that stall mid-body.
     let head = format!(
         "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: {}\r\n\
          Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
@@ -379,12 +378,12 @@ async fn a_token_has_only_so_many_requests_answered_at_once() {
     }
     let (status, body) = f.post(initialize()).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    // Another token's are its own.
+    // Other tokens have independent in-flight limits.
     let other = f.token("other", Access::default());
     let (status, body) = f.post_as(&other, initialize()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Cut off, one is no longer counted.
+    // Dropping a stalled connection frees its in-flight slot.
     drop(stalled.pop());
     let answered = async {
         loop {
@@ -413,7 +412,7 @@ async fn a_stopped_server_listens_no_more() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_token_that_attaches_files_may_send_large_requests() {
     let f = Fixture::new(ServeOptions::default()).await;
-    // 1.5 MB of arguments a tool ignores.
+    // 1.5 MB of unused arguments.
     let large = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "list_accounts", "arguments": {"pad": "x".repeat(1536 * 1024)}},
@@ -423,8 +422,7 @@ async fn only_a_token_that_attaches_files_may_send_large_requests() {
     let read = f.token("reader", Access::default());
     let auth = format!("Bearer {read}");
     let headers = [("authorization", auth.as_str())];
-    // Turned away once a megabyte is read: answered, or cut off while the rest is still
-    // being written.
+    // Rejected once 1 MB is read, either via error response or early connection close.
     match try_send(f.server.local_addr(), "/mcp", &headers, large).await {
         Ok((status, body)) => assert_ne!(status, StatusCode::OK, "{body}"),
         Err(e) => assert!(e.is_incomplete_message() || is_reset(&e), "{e:?}"),

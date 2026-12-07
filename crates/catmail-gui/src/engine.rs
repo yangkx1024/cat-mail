@@ -1,6 +1,7 @@
-//! The engine, the app's and not a window's: windows come and go, the engine runs until
-//! the app quits. It opens while the first window shows; views wait for it with
-//! [`opened`].
+//! Process-wide engine lifecycle shared across all windows.
+//!
+//! Windows open and close independently, while the engine runs until the app quits. Views
+//! await [`opened`] while the engine opens in the background.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -8,22 +9,20 @@ use catmail_core::{Error, MailClient, MailClientBuilder};
 use futures_channel::oneshot;
 
 enum State {
-    /// Still opening; each waiter is told when it's done.
+    /// Engine is still opening; notifies each waiter upon completion.
     Opening(Vec<oneshot::Sender<()>>),
     Open(MailClient),
-    /// Why it couldn't be opened, and what restores a backup in the place of what it
-    /// couldn't open, if that can help.
+    /// Startup failed with an error message and an optional builder for backup restore.
     Failed(String, Option<Box<MailClientBuilder>>),
-    /// Taken to shut down.
+    /// Taken during shutdown.
     Closed,
 }
 
-/// Why there is no engine.
+/// Details explaining why the engine failed to open.
 #[derive(Clone, PartialEq)]
 pub struct Failure {
     pub reason: String,
-    /// Whether a backup can take the place of what couldn't be opened
-    /// ([`restorer`]).
+    /// Whether a backup restore ([`restorer`]) may recover from this failure.
     pub restorable: bool,
 }
 
@@ -33,15 +32,14 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Ends the opening, with the engine or why there is none. `restorer` is the builder's
-/// ([`MailClientBuilder::restorer`]), kept if the engine didn't open.
+/// Completes engine startup with `result` and wakes all waiters. Keeps `restorer` if opening
+/// failed so the user can restore a backup.
 pub fn opened_with(result: catmail_core::Result<MailClient>, restorer: Option<MailClientBuilder>) {
     let next = match result {
         Ok(client) => State::Open(client),
         Err(e) => {
             tracing::error!(error = format!("{e:#}"), "couldn't open the engine");
-            // Another catmail has the mail data open, or it is another user's: not this
-            // one's to replace.
+            // Do not offer to replace data locked by another instance or owned by another user.
             let theirs = matches!(e, Error::AlreadyRunning(_) | Error::DataDirNotOwned(_));
             State::Failed(e.to_string(), restorer.filter(|_| !theirs).map(Box::new))
         }
@@ -51,12 +49,12 @@ pub fn opened_with(result: catmail_core::Result<MailClient>, restorer: Option<Ma
         _ => Vec::new(),
     };
     for waiter in waiters {
-        // A view that went away meanwhile doesn't wait anymore.
+        // Ignore waiters that were dropped while opening.
         let _ = waiter.send(());
     }
 }
 
-/// The engine once it is open, or why it couldn't be.
+/// Waits until the engine opens, or returns the [`Failure`] explaining why it could not.
 pub async fn opened() -> Result<MailClient, Failure> {
     loop {
         let wait = match &mut *state() {
@@ -83,7 +81,7 @@ pub async fn opened() -> Result<MailClient, Failure> {
     }
 }
 
-/// The open engine. The mailbox shows only once [`opened`] gave it, so it is there.
+/// Returns the open engine client. Panics if called before [`opened`] succeeds.
 pub fn client() -> MailClient {
     match &*state() {
         State::Open(client) => client.clone(),
@@ -91,7 +89,7 @@ pub fn client() -> MailClient {
     }
 }
 
-/// The engine if it is open: not while it opens, nor once the app is quitting.
+/// Returns the engine client if it is open, or `None` while opening or shutting down.
 pub fn open() -> Option<MailClient> {
     match &*state() {
         State::Open(client) => Some(client.clone()),
@@ -99,8 +97,8 @@ pub fn open() -> Option<MailClient> {
     }
 }
 
-/// What stages a backup in the place of the mail data the engine couldn't open
-/// ([`MailClientBuilder::stage_restore`]); one for each try.
+/// Returns a builder configured to stage a backup restore ([`MailClientBuilder::stage_restore`])
+/// over the data directory that failed to open.
 pub fn restorer() -> Option<MailClientBuilder> {
     match &*state() {
         State::Failed(_, Some(builder)) => Some(builder.restorer()),
@@ -108,12 +106,13 @@ pub fn restorer() -> Option<MailClientBuilder> {
     }
 }
 
-/// Whether there is an engine to run without a window: open, or still opening.
+/// Reports whether the engine is still usable (open or currently opening) so the app can run
+/// in the background without windows.
 pub fn usable() -> bool {
     matches!(&*state(), State::Opening(_) | State::Open(_))
 }
 
-/// The engine, to shut it down as the app quits.
+/// Takes the engine client out of global state for shutdown.
 pub fn take() -> Option<MailClient> {
     match std::mem::replace(&mut *state(), State::Closed) {
         State::Open(client) => Some(client),
