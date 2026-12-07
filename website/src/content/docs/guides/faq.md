@@ -35,9 +35,9 @@ or menu bar to keep your mail in sync and tell you about new mail. Quit it from 
 
 ## The command line says another catmail is already using the folder
 
-Only one catmail can use your mail at a time, and the app is running, perhaps in the background.
-Quit it, or let your scripts use the app over [MCP](/guides/ai-agents/).
-`catmail mcp token` works either way.
+Only one catmail instance can open your mail folder at a time. The app is already running,
+possibly in the background. Quit it first, or let your scripts use the running app over
+[MCP](/guides/ai-agents/). `catmail mcp token` works either way.
 
 ## A message in the outbox says "Delivery not confirmed"
 
@@ -47,9 +47,9 @@ Check with a recipient, then choose **Mark as sent**, or **Send again** if it di
 
 ## catmail can't save my password on Linux
 
-catmail keeps passwords in your desktop's keyring, through the Secret Service. Most desktops include
-one; on a minimal setup, install GNOME Keyring or KeePassXC (with its Secret Service integration
-turned on).
+catmail keeps passwords in your desktop's keyring using Linux's Secret Service keyring protocol.
+Most desktops include one. On a minimal setup, install GNOME Keyring or KeePassXC (with its
+Secret Service integration turned on).
 
 ## Windows warns me about the installer
 
@@ -60,4 +60,4 @@ The installer isn't code-signed yet, so SmartScreen may warn you: click **More i
 
 Open an issue on [GitHub](https://github.com/yangkx1024/cat-mail/issues). The log, `logs/catmail.log`
 in the [data folder](/guides/data-locations/), helps. It doesn't contain your messages, but it may
-name your accounts, so look through it before you attach it.
+contain your email addresses, so look through it before you attach it.

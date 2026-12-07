@@ -37,12 +37,18 @@ flatpak run --command=catmail net.yangkx.catmail --help
 
 ## 密码存放
 
-密码和登录凭据保存在系统自带的密码管理工具中（如 GNOME 密钥环或 KeePassXC），大多数桌面环境都已自带。
+密码和登录凭据保存在系统的密钥环中（通过 Linux 标准的 Secret Service 凭据服务，如 GNOME 密钥环或 KeePassXC）。大多数 Linux 桌面环境都已自带。
 
 ## 卸载
+
+仅卸载应用，保留邮件和设置（位于 `~/.var/app/net.yangkx.catmail/`）：
 
 ```sh
 flatpak uninstall --user net.yangkx.catmail
 ```
 
-卸载后，邮件和设置会保留在 `~/.var/app/net.yangkx.catmail/`；加上 `--delete-data` 会一并删除。
+如果要连同邮件和设置一起删除：
+
+```sh
+flatpak uninstall --user --delete-data net.yangkx.catmail
+```

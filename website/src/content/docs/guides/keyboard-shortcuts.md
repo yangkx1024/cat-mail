@@ -19,7 +19,7 @@ On a Mac, use `Cmd` instead of `Ctrl`.
 | Labels (Gmail) | `L` |
 | Mark read or unread | `Ctrl+Shift+U` |
 | Flag | `Ctrl+Shift+L` |
-| Select several messages | `X` |
+| Select multiple messages | `X` |
 | Rename a folder | `F2` |
 | Search | `Ctrl+F` |
 | Sync now | `F5` or `Ctrl+Shift+N` |

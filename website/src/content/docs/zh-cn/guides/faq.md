@@ -19,7 +19,7 @@ Gmail 允许 IMAP 访问“所有邮件”时，catmail 会把 Gmail 的标签�
 
 ## 邮件里的图片不显示
 
-打开邮件时，catmail 不会从网上加载任何内容：远程图片可以让寄件人知道你何时、在哪里读了信。要看图片，在邮件里选 **显示远程图片**。
+打开邮件时，catmail 不会从网上加载任何内容：远程图片可以让发件人知道你何时、在哪里读了信。要看图片，在邮件里选 **显示远程图片**。
 
 ## 关了窗口，catmail 还在运行
 
@@ -27,7 +27,7 @@ Gmail 允许 IMAP 访问“所有邮件”时，catmail 会把 Gmail 的标签�
 
 ## 命令行提示另一个 catmail 正在使用这个文件夹
 
-同一时间只能有一个 catmail 使用你的邮件数据，而应用正在运行，可能是在后台。退出应用，或者让脚本通过 [MCP](/zh-cn/guides/ai-agents/) 使用应用。`catmail mcp token` 任何时候都能用。
+同一时间只能有一个 catmail 打开你的邮件目录，说明应用已经在运行了（可能在后台）。先退出应用，或者让脚本通过 [MCP](/zh-cn/guides/ai-agents/) 调用正在运行的应用。`catmail mcp token` 任何时候都能用。
 
 ## 发件箱里的邮件显示“未确认是否送达”
 
@@ -35,7 +35,7 @@ Gmail 允许 IMAP 访问“所有邮件”时，catmail 会把 Gmail 的标签�
 
 ## Linux 上 catmail 保存不了密码
 
-catmail 通过 Secret Service 把密码存在桌面环境的密钥环里。大多数桌面环境都自带；精简的系统上可以安装 GNOME Keyring，或者 KeePassXC（并开启它的 Secret Service 集成）。
+catmail 通过 Linux 的 Secret Service 密钥环协议把密码存在桌面环境的密钥环里。大多数桌面环境都自带；精简的系统上可以安装 GNOME Keyring，或者 KeePassXC（并开启它的 Secret Service 集成）。
 
 ## Windows 提示安装包有风险
 
@@ -43,4 +43,4 @@ catmail 通过 Secret Service 把密码存在桌面环境的密钥环里。大�
 
 ## 遇到问题去哪里反馈？
 
-在 [GitHub](https://github.com/yangkx1024/cat-mail/issues) 上提 issue。附上[数据目录](/zh-cn/guides/data-locations/)里的日志 `logs/catmail.log` 会很有帮助。日志里没有邮件内容，但可能有你的账户地址，附上之前请先看一遍。
+在 [GitHub](https://github.com/yangkx1024/cat-mail/issues) 上提 issue。附上[数据目录](/zh-cn/guides/data-locations/)里的日志 `logs/catmail.log` 会很有帮助。日志里没有邮件内容，但可能包含你的邮箱地址，附上之前请先看一遍。

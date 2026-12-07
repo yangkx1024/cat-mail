@@ -10,24 +10,24 @@ sidebar:
 The first time you open catmail, pick how to sign in:
 
 - **Sign in with Google** or **Sign in with Microsoft** opens your browser to log in safely — catmail never sees your password.
-- **Sign in with password** lets you connect any email account with your address, password, and mail servers (IMAP and SMTP). For Gmail, iCloud, QQ Mail and NetEase Mail, use an app password or authorization code (see below).
+- **Sign in with password** lets you connect any email account with your address, password, and mail servers (incoming IMAP and outgoing SMTP servers). For Gmail, iCloud, QQ Mail and NetEase Mail, use an app password or authorization code (see below).
 
-catmail only saves the account after checking that both receiving and sending work. If a sign-in ever expires later, **Sign in again** appears at the bottom of the sidebar; if the server stops accepting a password, **Enter password** does.
+catmail only saves the account after checking that both receiving and sending work. If a sign-in ever expires later, **Sign in again** appears at the bottom of the sidebar. If the server stops accepting a password, **Enter password** appears.
 
 :::note
-Google sign-in is limited to test users while Google reviews catmail. Until then, you can connect Gmail right away with an app password below. Some Microsoft 365 work accounts may need an admin's approval until publisher verification finishes.
+Google sign-in is limited to test users while Google reviews catmail. Until then, you can connect Gmail right away with an app password below. Some Microsoft 365 work accounts may need an admin's approval until Microsoft completes publisher verification (verifying the app developer's identity).
 :::
 
 ## App passwords for common providers
 
-Many providers don't accept your regular account password in third-party mail apps. Instead, turn on IMAP and generate an app password (or authorization code) to paste into catmail's password field.
+Many providers don't accept your regular account password in third-party mail apps. Instead, turn on IMAP access (so third-party mail apps can sync your mail) and generate an app password (or authorization code) to paste into catmail's password field.
 
 ### Gmail
 
 1. Turn on [Google 2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification) if it isn't enabled yet.
 2. Open [Google App Passwords](https://myaccount.google.com/apppasswords), enter a name such as `catmail`, and click **Create**.
 3. Copy the 16-character password (spaces don't matter) and paste it into **Sign in with password** in catmail:
-   - Incoming (IMAP): `imap.gmail.com`, port `993`, TLS
+   - Incoming (IMAP): `imap.gmail.com`, port `993`, TLS (encrypted)
    - Outgoing (SMTP): `smtp.gmail.com`, port `465`, TLS (or port `587`, STARTTLS)
 
 More details: [Google Help — Sign in with app passwords](https://support.google.com/accounts/answer/185833).
@@ -64,7 +64,7 @@ More details: [NetEase Mail Help Center](https://help.mail.163.com/).
 
 ## Settings
 
-Accounts, sender addresses, reading preferences, rules, themes, and AI assistant access are all in **Settings** (`Ctrl+,`, or `Cmd+,` on a Mac).
+Accounts, sender addresses, reading preferences, rules, themes, and AI agent access are all in **Settings** (`Ctrl+,`, or `Cmd+,` on a Mac).
 
 ## Background sync
 

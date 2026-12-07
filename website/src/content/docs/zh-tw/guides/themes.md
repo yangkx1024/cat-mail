@@ -16,10 +16,10 @@ catmail 可以直接使用終端機的配色方案。每個佈景主題都由背
 1. 在 **設定 › 外觀** 中點 **匯入佈景主題**，選擇檔案。
 2. catmail 會顯示這個佈景主題；檔案裡有多個佈景主題時逐一列出。點 **匯入**。
 
-只匯入一個佈景主題時，它會立即套用到相應的淺色或深色外觀。匯入的佈景主題在清單中標示為 **已匯入**。
+匯入單個佈景主題時，catmail 會立即將它套用到相應的淺色或深色模式。匯入的佈景主題在清單中標示為 **已匯入**。
 
 catmail 能讀取 Alacritty（`.toml`）、kitty（`.conf`）、Ghostty、WezTerm（`.toml`）、Windows Terminal（`.json`）、iTerm2（`.itermcolors`）、foot（`.ini`）、Xresources、base16 和 base24（`.yaml`）的配色方案，以及 GPUI Kit 的佈景主題（`.json`）。它依檔案內容辨識格式，與檔名無關。
 
 ## 佈景主題資料夾
 
-匯入的佈景主題會以檔案形式儲存在 catmail [設定目錄](/zh-tw/guides/data-locations/)下的 `themes` 資料夾中，**開啟佈景主題資料夾** 可以直接開啟它。你可以在裡面手動修改或刪除佈景主題，catmail 啟動時會讀取這個資料夾。
+匯入的佈景主題會以檔案形式儲存在 catmail [設定目錄](/zh-tw/guides/data-locations/)下的 `themes` 資料夾中，點選 **開啟佈景主題資料夾** 可以直接開啟它。你可以在裡面手動修改或刪除佈景主題，catmail 啟動時會讀取這個資料夾。

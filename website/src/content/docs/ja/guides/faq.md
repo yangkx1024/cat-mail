@@ -27,7 +27,7 @@ catmail はメールを開いてもインターネットから何も読み込み
 
 ## コマンドラインで、別の catmail がフォルダを使用中と表示される
 
-メールのデータを同時に使える catmail は 1 つだけで、アプリが（バックグラウンドかもしれませんが）起動しています。アプリを終了するか、スクリプトから [MCP](/ja/guides/ai-agents/) 経由でアプリを使ってください。`catmail mcp token` はどちらの場合でも使えます。
+メールフォルダを同時に開ける catmail は 1 つだけです。アプリはすでに起動しており、バックグラウンドで動いている可能性があります。アプリを終了するか、スクリプトから [MCP](/ja/guides/ai-agents/) 経由で実行中のアプリを使ってください。`catmail mcp token` はどちらの場合でも使えます。
 
 ## 送信トレイのメールに「送信を確認できませんでした」と表示される
 
@@ -35,7 +35,7 @@ catmail はメールを開いてもインターネットから何も読み込み
 
 ## Linux でパスワードを保存できない
 
-catmail はパスワードを Secret Service 経由でデスクトップのキーリングに保存します。ほとんどのデスクトップ環境に標準で備わっていますが、最小構成の環境では GNOME Keyring か KeePassXC（Secret Service 連携をオンにして）をインストールしてください。
+catmail は Linux の Secret Service キーリングプロトコルを通じて、デスクトップのキーリングにパスワードを保存します。ほとんどのデスクトップ環境に標準で備わっていますが、最小構成の環境では GNOME Keyring か KeePassXC（Secret Service 連携をオンにして）をインストールしてください。
 
 ## Windows でインストーラーに警告が出る
 
@@ -43,4 +43,4 @@ catmail はパスワードを Secret Service 経由でデスクトップのキ�
 
 ## 問題はどこに報告すればよいですか？
 
-[GitHub](https://github.com/yangkx1024/cat-mail/issues) で issue を作成してください。[データフォルダ](/ja/guides/data-locations/)にあるログ `logs/catmail.log` があると調査に役立ちます。ログにメールの内容は含まれませんが、アカウントのアドレスが含まれることがあるので、添付する前に目を通してください。
+[GitHub](https://github.com/yangkx1024/cat-mail/issues) で issue を作成してください。[データフォルダ](/ja/guides/data-locations/)にあるログ `logs/catmail.log` があると調査に役立ちます。ログにメールの内容は含まれませんが、メールアドレスが含まれることがあるので、添付する前に目を通してください。

@@ -5,16 +5,16 @@ sidebar:
   label: macOS
 ---
 
-Requires an Apple silicon Mac running macOS 12 or later (opening at login requires macOS 13+).
+Requires an Apple silicon Mac running macOS 12 or later (opening at login requires macOS 13 or later).
 
 ## Desktop app
 
-1. Download `catmail-<version>-aarch64.dmg` from [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest). It's signed and notarized by Apple.
+1. Download `catmail-<version>-aarch64.dmg` from [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest). The disk image is signed and notarized by Apple.
 2. Open the file and drag **catmail** into **Applications**.
 
 ### Updates
 
-On your second launch, catmail asks whether to check for updates automatically. When a new version is ready, it shows what changed and installs only when you agree. You can also check anytime from the app menu.
+On your second launch, catmail asks whether to check for updates automatically. When a new version is ready, it shows the release notes and installs only after you confirm. You can also check anytime from the app menu.
 
 ## Command line
 

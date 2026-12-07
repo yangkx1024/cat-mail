@@ -12,24 +12,27 @@ A backup is one file (`.catmailbackup`) with what no mail server keeps for you:
 - drafts and the outbox, with their attachments;
 - settings, imported themes and MCP tokens.
 
-It holds **no mail** unless you [include it](#including-downloaded-mail): your mail is on the servers and
-comes back when the accounts sync. It holds
-**no passwords** unless you [include them](#including-passwords), and never a sign-in with Google or
-Microsoft: those stay in the system keyring. A backup without passwords isn't encrypted, and whoever
-opens it can read your drafts and addresses (and your mail, if it is included), so keep it somewhere private.
+By default, a backup contains **no mail**. Your messages stay on your mail servers and return when you
+sync, unless you choose to [include downloaded mail](#including-downloaded-mail).
+
+A backup also contains **no passwords** unless you choose to [include passwords](#including-passwords).
+Google and Microsoft sign-in tokens are never included; they stay in your system keyring.
+
+Backups without passwords are not encrypted. Anyone who opens the file can read your drafts and
+addresses (and your mail, if included), so store it somewhere private.
 
 ## Back up
 
 - In the app: **Settings › General › Back up**, then choose where to save the file.
 - On the command line: `catmail backup ~/Backups` writes `catmail-<date>-<time>.catmailbackup` in that
-  folder; give a file name instead to choose it yourself. It never writes over a file that is there.
+  folder; give a file name instead to choose it yourself. It never overwrites an existing file.
 
 ### Including downloaded mail
 
 A backup can take along the mail catmail has downloaded to this computer, so that after restoring
 nothing has to download again and search works at once. The file is then about as large as
-catmail's data folder and takes a while to write: catmail shows how far it is, and **Cancel** (`Ctrl+C`
-on the command line) stops it with nothing written.
+catmail's data folder and takes a while to write: catmail shows progress while writing, and
+**Cancel** (`Ctrl+C` on the command line) stops it without writing a file.
 
 - In the app: choose **Back up** and turn on **Include downloaded mail** in the dialog.
 - On the command line: `catmail backup --full FILE`.
@@ -47,8 +50,9 @@ whole file is then encrypted with a passphrase you choose:
   (`--passphrase-stdin` reads it from standard input instead).
 
 Restoring takes the same passphrase, and **a forgotten passphrase can't be recovered**. Sign-ins with
-Google or Microsoft are never in a backup: you sign in again after restoring. The file is in the
-[age](https://age-encryption.org) format, so the `age` tool can open it too.
+Google or Microsoft are never in a backup: you sign in again after restoring. Encrypted backups use
+the [age](https://age-encryption.org) encryption format, so you can also open them with the `age`
+tool.
 
 ## Restore
 
@@ -62,8 +66,8 @@ the outbox, the settings, and the mail stored here.
   what is in it, changing nothing.
 - An encrypted backup asks for its passphrase first (on the command line, `--passphrase-stdin` reads
   it from standard input).
-- A backup with mail in it takes a while to read: catmail shows how far it is, and cancelling leaves
-  everything as it was.
+- A backup with mail in it takes a while to read: catmail shows progress while reading, and
+  cancelling leaves everything as it was.
 
 If the app can't open its data any more (damaged, or left by a newer catmail), its window says why and offers **Restore from a backup** right there; `catmail restore` works then too.
 
@@ -75,9 +79,10 @@ If the backup's settings can't be written back, catmail says so before it restar
   there at once, and only what arrived since downloads.
 - Passwords that were in the backup are put in this computer's keyring: those accounts need nothing
   more.
-- Without them, on the same computer the keyring usually still has your passwords and nothing more is needed. A
-  password kept here is used only for the server it was saved for: if the backup names another, or
-  catmail's data couldn't be opened to compare, the account asks for it again. On another computer, each account asks once: **Enter password** in the sidebar (or
+- Without them, on the same computer the keyring usually still has your passwords and nothing more
+  is needed. Saved passwords are tied to the server address they were created for: if the server
+  address changed, or catmail could not read its previous data to compare, you will be asked for the
+  password again. On another computer, each account asks once: **Enter password** in the sidebar (or
   `catmail account password`), and **Sign in again** for an account signed in with Google or
   Microsoft.
 - Messages that were waiting in the outbox aren't sent on their own: the computer the backup was

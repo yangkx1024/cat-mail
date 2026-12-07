@@ -19,11 +19,11 @@ catmail 没有自有账户，也不提供邮件托管服务器。你需要自行
 
 - 你添加的邮箱账户、发出的邮件内容以及本地数据的备份；
 - 妥善保管你的设备、系统密钥环，以及你创建的本机 MCP 令牌；
-- 你主动接入本机 MCP 服务的 AI 助手所执行的任何操作。
+- 你主动接入本机 MCP 服务的 AI 智能体（AI 助手）所执行的任何操作。
 
 ## 第三方服务
 
-catmail 从你的设备直接连接你添加的邮件服务商（如 Google、Microsoft、iCloud、QQ 邮箱、网易邮箱或自建 IMAP/SMTP 服务器）。你允许的 AI 助手是在你的设备上连接 catmail，而不是 catmail 去连接它。你对这些第三方服务的使用受其各自的条款和政策约束，与 catmail 无关。catmail 会连接的全部地址见[隐私政策](/zh-cn/privacy/)。
+catmail 从你的设备直接连接你添加的邮件服务商（如 Google、Microsoft、iCloud、QQ 邮箱、网易邮箱或自建 IMAP/SMTP 服务器）。你允许的 AI 智能体是在你的设备上连接 catmail，而不是 catmail 去连接它。你对这些第三方服务的使用受其各自的条款和政策约束，与 catmail 无关。catmail 会连接的全部地址见[隐私政策](/zh-cn/privacy/)。
 
 ## 自动更新与本网站
 

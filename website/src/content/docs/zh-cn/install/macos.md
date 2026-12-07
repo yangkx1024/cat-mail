@@ -9,12 +9,12 @@ sidebar:
 
 ## 桌面应用
 
-1. 从 [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) 下载 `catmail-<版本>-aarch64.dmg`（已通过 Apple 签名和公证）。
+1. 从 [GitHub Releases](https://github.com/yangkx1024/cat-mail/releases/latest) 下载 `catmail-<版本>-aarch64.dmg`（磁盘映像已通过 Apple 签名和公证）。
 2. 打开安装包，把 **catmail** 拖进“应用程序”。
 
 ### 更新
 
-第二次打开时，catmail 会询问是否开启自动检查更新。发现新版本后会先展示更新说明，经你同意再安装。你也可以随时在应用菜单里手动检查。
+第二次打开时，catmail 会询问是否开启自动检查更新。发现新版本后会先展示更新说明，经你确认再安装。你也可以随时在应用菜单里手动检查。
 
 ## 命令行
 

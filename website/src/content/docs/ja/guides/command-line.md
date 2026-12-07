@@ -7,7 +7,7 @@ sidebar:
 
 `catmail` コマンドは、アプリと同じことをターミナルで行えます。アカウントの追加、同期、閲覧、検索、メールの作成と整理です。Flatpak に同梱されているほか（`flatpak run --command=catmail net.yangkx.catmail`）、OS ごとに単体でもダウンロードできます。[ダウンロード](/ja/download/)を参照してください。
 
-すべてのオプションは `catmail --help` または `catmail <コマンド> --help` で確認できます。メールは `catmail ls` が表示する id で指定します。アカウントが複数ある場合は、必要なコマンドで `-a <アドレス>` を付けてアカウントを指定します。
+すべてのオプションは `catmail --help` または `catmail <コマンド> --help` で確認できます。メールは `catmail ls` に表示される ID で指定します。アカウントが複数ある場合は、指定が必要なコマンドで `-a <アドレス>` を渡してアカウントを選びます。
 
 ## アカウント
 
@@ -19,9 +19,9 @@ catmail account list
 
 パスワードで追加する場合、`account add` はパスワードの入力を求めます。`--password-stdin` を付けると標準入力の 1 行目から読み取ります。サーバーは特に指定しなければ TLS、ポート 993 と 465 を使います（`--imap-security`、`--smtp-security`、`--imap-port`、`--smtp-port` で変更できます）。サーバーがログインを受け付けてから、アカウントが保存されます。プロバイダーでパスワードを変更したあとは、`catmail account password <アカウント>` で新しいパスワードを入力します。
 
-`--oauth google` または `--oauth microsoft` はブラウザでサインインします。ブラウザのないマシンでは、表示されたアドレスを任意の端末で開き、最後にブラウザが移動した先のアドレスを貼り付けます。サインインの期限が切れたら `catmail account reauth <アカウント>` で再サインインします。
+`--oauth google` または `--oauth microsoft` はブラウザを開いてサインインします。このコンピューターにブラウザがない場合（リモートサーバーなど）は、表示された URL を別の端末のブラウザで開き、サインイン完了後にブラウザが最後に移動した先の URL をターミナルへ貼り付けてください。サインインの期限が切れたら `catmail account reauth <アカウント>` で再サインインします。
 
-`catmail identity add` で送信アドレスを追加でき、`catmail identity password <id>` でそのパスワードや API キーを変更できます。そのほかの操作は `catmail identity --help` を参照してください。
+`catmail identity add` で別の送信元アドレスを追加でき、`catmail identity password <id>` でそのパスワードや SMTP API キーを設定できます。そのほかの操作は `catmail identity --help` を参照してください。
 
 ## 同期と閲覧
 
@@ -37,8 +37,8 @@ catmail search from:山田 四半期報告
 
 - `sync` はフォルダとメールの一覧を 1 回同期します。`watch` は `Ctrl+C` を押すまで、すべてのアカウントを同期し続けます。
 - `ls` はフォルダを指定しないとフォルダの一覧を表示します。メールの一覧では、`*` が未読、`!` がフラグ、`@` が添付ファイルありを表します。`--only` には `unread`、`read`、`flagged`、`unflagged` を指定でき、`search` でも使えます。
-- `read` は必要に応じてメールをダウンロードし、本文を表示します。既読にはしないので、既読にするには `catmail mark 42 --read` を使います。`--save` は添付ファイルをフォルダに保存します。
-- `search` は件名、アドレス、ダウンロード済みの本文を検索します。すべての語に一致する必要があり、`from:`、`to:`、`subject:` で 1 つの項目だけを検索します。中国語・日本語・韓国語は部分一致で検索します。`--server` を付けると、本文が未ダウンロードのメールについてサーバーにも問い合わせます。
+- `read` は必要に応じてメールをダウンロードし、本文を表示します。メールを読んでも既読にはなりません。既読にするには `catmail mark 42 --read` を実行してください。`--save` は添付ファイルをフォルダに保存します。
+- `search` は件名、アドレス、ダウンロード済みの本文を検索します。すべての語に一致する必要があり、`from:`、`to:`、`subject:` で 1 つの項目だけを検索します。中国語・日本語・韓国語は、語句の一部だけでも一致する部分一致で検索します。`--server` を付けると、本文が未ダウンロードのメールについてサーバーにも問い合わせます。
 
 ## メールの作成と送信
 
@@ -91,10 +91,10 @@ catmail backup ~/Backups                 # ここに catmail-<日付>-<時刻>.c
 catmail backup --full ~/Backups          # ここにダウンロード済みのメールも含める
 catmail backup --passwords ~/Backups     # パスワードも含め、尋ねられたパスフレーズで暗号化する
 catmail restore --check FILE             # ファイル全体を読んで内容を表示する
-catmail restore FILE                     # このコンピュータの内容を置き換える。--replace は確認しない
+catmail restore FILE                     # このコンピューターの内容を置き換える。--replace は確認しない
 ```
 
-バックアップにはアカウント、ルール、下書き、送信トレイ、設定が入ります。メールは `--full` を付けたときだけ、パスワードは `--passwords` を付けたときだけ入ります（復元時にパスフレーズを尋ねます。`--passphrase-stdin` で標準入力から渡せます）。[バックアップと復元](/ja/guides/backup/)を参照してください。別のコンピュータで復元したあと、`catmail sync` がどのアカウントに `catmail account password` や `catmail account reauth` が必要かを示します。
+バックアップにはアカウント、ルール、下書き、送信トレイ、設定が入ります。メールは `--full` を付けたときだけ、パスワードは `--passwords` を付けたときだけ入ります（復元時にパスフレーズを尋ねます。`--passphrase-stdin` は標準入力から読み取ります）。[バックアップと復元](/ja/guides/backup/)を参照してください。別のコンピューターで復元したあと、`catmail sync` がどのアカウントに `catmail account password` や `catmail account reauth` が必要かを示します。
 
 ## スクリプトで使う
 
@@ -105,11 +105,11 @@ catmail restore FILE                     # このコンピュータの内容を�
 | `0` | 完了 |
 | `1` | 失敗 |
 | `2` | 使い方の誤り |
-| `3` | まだ終わっていないが記録済み：`catmail sync`、`ops flush`、`outbox flush` で実行される |
+| `3` | ローカルで待機中：`catmail sync`、`ops flush`、`outbox flush` のいずれかで完了します |
 | `4` | メールが届いたかどうか不明：`catmail outbox` を参照 |
 
 ## アプリが起動しているとき
 
-メールのデータを同時に使える catmail は 1 つだけです。アプリの起動中（バックグラウンド常駐を含む）は、コマンドラインから同じデータを開けず、その旨が表示されます。先にアプリを終了するか、スクリプトやエージェントから [MCP](/ja/guides/ai-agents/) 経由でアプリを使ってください。アプリのないマシンでメールを同期し続けるには `catmail watch` を、MCP も提供するには `catmail serve` を実行します。
+メールのデータフォルダを同時に開ける `catmail` プロセスは 1 つだけです。アプリの起動中（バックグラウンド常駐を含む）は、コマンドラインから同じデータフォルダを開けずエラーになります。先にアプリを終了するか、スクリプトや AI エージェントから [MCP](/ja/guides/ai-agents/) 経由でアプリに接続してください。デスクトップアプリのないコンピューターで同期を保つには `catmail watch` を実行し、MCP も提供する場合は `catmail serve` を実行します。
 
-`--data-dir` と `--config-dir`（または `CATMAIL_DATA_DIR`、`CATMAIL_CONFIG_DIR`）で、コマンドラインに別のフォルダを使わせることができます。[データの保存場所](/ja/guides/data-locations/)を参照してください。
+`--data-dir` と `--config-dir`（または `CATMAIL_DATA_DIR`、`CATMAIL_CONFIG_DIR`）を指定すると、コマンドラインで別のフォルダを使用できます。[データの保存場所](/ja/guides/data-locations/)を参照してください。
