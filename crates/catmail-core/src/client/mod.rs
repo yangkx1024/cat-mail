@@ -1244,8 +1244,8 @@ impl MailClient {
     /// rejected login until given again ([`set_account_password`](Self::set_account_password),
     /// [`oauth_sign_in_again`](Self::oauth_sign_in_again)).
     ///
-    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes it, and
-    /// fails with [`Error::WrongPassphrase`] on another. The passwords in it go into the
+    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes the key the
+    /// passphrase opened it with ([`backup::unlock`]). The passwords in it go into the
     /// keyring now, in entries of their own, and out of it again if the restore is given
     /// up on.
     ///
@@ -1258,7 +1258,7 @@ impl MailClient {
     pub async fn stage_restore(
         &self,
         file: impl Into<PathBuf>,
-        passphrase: Option<SecretString>,
+        key: Option<backup::Key>,
         job: backup::Job,
     ) -> Result<StagedRestore> {
         let storage = self.engine()?.storage();
@@ -1273,7 +1273,7 @@ impl MailClient {
                     secrets: Some(storage.secrets()),
                     job: &job,
                 };
-                backup::stage(&file, passphrase.as_ref(), to)
+                backup::stage(&file, key.as_ref(), to)
             })
             .await
     }

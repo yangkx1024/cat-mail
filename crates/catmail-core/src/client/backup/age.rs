@@ -205,45 +205,40 @@ impl<W: Write> Write for Writer<W> {
     }
 }
 
-/// Reads what a [`Writer`] sealed. Fails with `InvalidData` or `UnexpectedEof` where the
-/// file was changed or cut short; nothing of a chunk is given out before the whole of it
-/// is known to be what was written.
-pub(super) struct Reader<R: BufRead> {
-    input: R,
-    key: LessSafeKey,
-    counter: u64,
-    /// The chunk being read out, and how far it has been.
-    chunk: Zeroizing<Vec<u8>>,
-    read: usize,
-    ended: bool,
+/// The key an encrypted file's payload is under, taken out of its header with the
+/// passphrase ([`unlock`]): what reads the file from then on, without the passphrase
+/// and the second stretching it takes.
+#[derive(Clone)]
+pub(super) struct FileKey(Secret<FILE_KEY>);
+
+/// Opens the header `input` begins with, which takes about a second. Fails with
+/// [`Error::WrongPassphrase`], or with [`Error::Backup`] for a file that isn't one a
+/// passphrase opens.
+pub(super) fn unlock(mut input: impl BufRead, passphrase: &SecretString) -> Result<FileKey> {
+    Header::read(&mut input)?.file_key(passphrase)
 }
 
-impl<R: BufRead> Reader<R> {
-    /// Reads the header from `input` and opens it with the passphrase, which takes about
-    /// a second. Fails with [`Error::WrongPassphrase`], or with [`Error::Backup`] for a
-    /// file that isn't one a passphrase opens.
-    pub fn new(mut input: R, passphrase: &SecretString) -> Result<Self> {
+/// A file's header as read, nothing of it believed yet.
+struct Header {
+    salt: [u8; SALT],
+    work_factor: u8,
+    wrapped: [u8; FILE_KEY + TAG],
+    /// What the MAC covers: the header up to the footer's dashes, not what follows.
+    covered: Vec<u8>,
+    mac: [u8; 32],
+}
+
+impl Header {
+    fn read(input: &mut impl BufRead) -> Result<Self> {
         let mut header = Vec::new();
-        let line = |input: &mut R, header: &mut Vec<u8>| -> Result<String> {
-            let start = header.len();
-            let read = input.by_ref().take(LINE).read_until(b'\n', header);
-            read.map_err(super::damaged)?;
-            match header[start..].split_last() {
-                Some((b'\n', line)) => {
-                    let line = std::str::from_utf8(line);
-                    Ok(line.map_err(|_| header_damaged())?.to_owned())
-                }
-                _ => Err(header_damaged()),
-            }
-        };
-        if line(&mut input, &mut header)? != VERSION {
+        if line(input, &mut header)? != VERSION {
             return Err(Error::Backup(
                 "the backup is encrypted in a way this catmail can't open; update catmail to \
                  restore it"
                     .into(),
             ));
         }
-        let recipient = line(&mut input, &mut header)?;
+        let recipient = line(input, &mut header)?;
         let Some(arguments) = recipient.strip_prefix(RECIPIENT) else {
             return Err(Error::Backup(
                 "this file is encrypted for a key, not with a passphrase: it is not a catmail \
@@ -268,35 +263,93 @@ impl<R: BufRead> Reader<R> {
                  (work factor {work_factor}, at most {MAX_WORK_FACTOR})"
             )));
         }
-        let wrapped = decoded::<{ FILE_KEY + TAG }>(&line(&mut input, &mut header)?)?;
-        // The MAC covers the header up to here: the footer's dashes, not what follows.
+        let wrapped = decoded::<{ FILE_KEY + TAG }>(&line(input, &mut header)?)?;
         let covered = header.len() + FOOTER.len();
-        let footer = line(&mut input, &mut header)?;
+        let footer = line(input, &mut header)?;
         let mac = footer
             .strip_prefix(FOOTER)
             .and_then(|s| s.strip_prefix(' '));
         let mac = decoded::<32>(mac.ok_or_else(header_damaged)?)?;
+        header.truncate(covered);
+        Ok(Self {
+            salt,
+            work_factor,
+            wrapped,
+            covered: header,
+            mac,
+        })
+    }
 
-        let wrapping = wrapping_key(passphrase, &salt, work_factor).ok_or_else(header_damaged)?;
-        let mut file_key = Zeroizing::new(wrapped.to_vec());
+    /// Unwraps the file key with the passphrase, stretched.
+    fn file_key(&self, passphrase: &SecretString) -> Result<FileKey> {
+        let wrapping =
+            wrapping_key(passphrase, &self.salt, self.work_factor).ok_or_else(header_damaged)?;
+        let mut unwrapped = Zeroizing::new(self.wrapped);
         let opened = sealing(&wrapping)
             .open_in_place(
                 Nonce::assume_unique_for_key([0; 12]),
                 Aad::empty(),
-                &mut file_key,
+                &mut *unwrapped,
             )
-            .map_err(|_| Error::WrongPassphrase)?
-            .len();
-        file_key.truncate(opened);
-        hmac::verify(&header_mac_key(&file_key), &header[..covered], &mac)
-            .map_err(|_| header_damaged())?;
+            .map_err(|_| Error::WrongPassphrase)?;
+        let mut key = Secret::<FILE_KEY>::default();
+        key.copy_from_slice(opened);
+        let key = FileKey(key);
+        if !self.is_under(&key) {
+            return Err(header_damaged());
+        }
+        Ok(key)
+    }
 
+    /// Whether the header was written with `key`: its MAC is under it.
+    fn is_under(&self, key: &FileKey) -> bool {
+        hmac::verify(&header_mac_key(&*key.0), &self.covered, &self.mac).is_ok()
+    }
+}
+
+/// The header's next line, without its end; `header` takes it as it was read.
+fn line(input: &mut impl BufRead, header: &mut Vec<u8>) -> Result<String> {
+    let start = header.len();
+    let read = input.by_ref().take(LINE).read_until(b'\n', header);
+    read.map_err(super::damaged)?;
+    match header[start..].split_last() {
+        Some((b'\n', line)) => {
+            let line = std::str::from_utf8(line);
+            Ok(line.map_err(|_| header_damaged())?.to_owned())
+        }
+        _ => Err(header_damaged()),
+    }
+}
+
+/// Reads what a [`Writer`] sealed. Fails with `InvalidData` or `UnexpectedEof` where the
+/// file was changed or cut short; nothing of a chunk is given out before the whole of it
+/// is known to be what was written.
+pub(super) struct Reader<R: BufRead> {
+    input: R,
+    key: LessSafeKey,
+    counter: u64,
+    /// The chunk being read out, and how far it has been.
+    chunk: Zeroizing<Vec<u8>>,
+    read: usize,
+    ended: bool,
+}
+
+impl<R: BufRead> Reader<R> {
+    /// Reads the header from `input`, which is to be the one `key` came out of
+    /// ([`unlock`]): another file, or that one written again since, fails with
+    /// [`Error::Backup`].
+    pub fn new(mut input: R, key: &FileKey) -> Result<Self> {
+        if !Header::read(&mut input)?.is_under(key) {
+            return Err(Error::Backup(
+                "the backup isn't the file its passphrase opened: it was changed since".into(),
+            ));
+        }
         let mut nonce = [0; 16];
         let read = input.read_exact(&mut nonce);
         read.map_err(super::damaged)?;
         Ok(Self {
             input,
-            key: sealing(&derived(&file_key, &nonce, b"payload")),
+            key: sealing(&derived(&*key.0, &nonce, b"payload")),
             counter: 0,
             chunk: Zeroizing::new(Vec::with_capacity(CHUNK + TAG)),
             read: 0,
@@ -431,7 +484,8 @@ mod tests {
     }
 
     fn opened(file: &[u8]) -> io::Result<Vec<u8>> {
-        let mut reader = Reader::new(Cursor::new(file), &passphrase()).map_err(io::Error::other)?;
+        let key = unlock(Cursor::new(file), &passphrase()).map_err(io::Error::other)?;
+        let mut reader = Reader::new(Cursor::new(file), &key).map_err(io::Error::other)?;
         let mut contents = Vec::new();
         reader.read_to_end(&mut contents)?;
         Ok(contents)
@@ -459,8 +513,27 @@ mod tests {
     #[test]
     fn another_passphrase_opens_nothing() {
         let file = sealed(b"the passwords");
-        let wrong = Reader::new(Cursor::new(&file), &"correct horse ".into());
+        let wrong = unlock(Cursor::new(&file), &"correct horse ".into());
         assert!(matches!(wrong, Err(Error::WrongPassphrase)));
+    }
+
+    /// The key is one file's: the passphrase isn't stretched again to read it, and
+    /// another file sealed with the same passphrase isn't read with it.
+    #[test]
+    fn a_key_opens_the_file_it_came_out_of_and_no_other() {
+        let file = sealed(b"the passwords");
+        let key = unlock(Cursor::new(&file), &passphrase()).unwrap();
+        let mut contents = Vec::new();
+        let mut reader = Reader::new(Cursor::new(&file), &key).unwrap();
+        reader.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, b"the passwords");
+
+        let other = sealed(b"the passwords");
+        match Reader::new(Cursor::new(&other), &key) {
+            Err(Error::Backup(why)) => assert!(why.contains("changed since"), "{why}"),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("opened"),
+        }
     }
 
     #[test]
@@ -518,7 +591,7 @@ mod tests {
         let with = |header: String| {
             let mut changed = header.into_bytes();
             changed.extend(&file[payload(&file) - 16..]);
-            match Reader::new(Cursor::new(changed), &passphrase()) {
+            match unlock(Cursor::new(changed), &passphrase()) {
                 Err(Error::Backup(why)) => why,
                 Err(e) => panic!("{e}"),
                 Ok(_) => panic!("opened"),
@@ -561,7 +634,8 @@ mod tests {
     fn a_file_the_age_tool_sealed_opens() {
         let file = include_bytes!("age-v1-scrypt.age");
         let passphrase: SecretString = "correct horse battery staple".into();
-        let mut reader = Reader::new(Cursor::new(&file[..]), &passphrase).unwrap();
+        let key = unlock(Cursor::new(&file[..]), &passphrase).unwrap();
+        let mut reader = Reader::new(Cursor::new(&file[..]), &key).unwrap();
         let mut contents = String::new();
         reader.read_to_string(&mut contents).unwrap();
         assert_eq!(contents, "a catmail backup would be here\n");

@@ -2,10 +2,12 @@
 //! fact by its name, a form's submission (`catmail_frontend::login::Submission`), and the
 //! one-field dialog that asks for a name (a folder's, or the one an address sends as).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use catmail_frontend::confirm::Confirm;
 use catmail_frontend::login::Submission;
+use futures_channel::oneshot;
 use futures_util::future::LocalBoxFuture;
 use nsh_base::{
     ProgressElement, SwitchElement, alert_dialog, button, dialog, progress as progress_, switch,
@@ -400,7 +402,7 @@ pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
 }
 
 #[derive(Clone)]
-pub struct NameRequest {
+pub struct NameRequest<T = ()> {
     pub title: i18n::Text,
     /// What the field starts with, selected, so that what is typed replaces it.
     pub name: String,
@@ -415,30 +417,92 @@ pub struct NameRequest {
     /// Whether what is typed is hidden: the line asked for is a password.
     pub masked: bool,
     /// The change, given the name as typed.
-    pub request: Rc<dyn Fn(String) -> LocalBoxFuture<'static, catmail_core::Result<()>>>,
+    pub request: Rc<dyn Fn(String) -> LocalBoxFuture<'static, catmail_core::Result<T>>>,
 }
 
 /// The name dialog, while it is open.
 #[derive(Clone, Default)]
-struct NameDialog(Option<NameRequest>);
+struct NameDialog(Option<AskedName>);
 
+#[derive(Clone)]
+struct AskedName {
+    request: NameRequest,
+    /// Told when the dialog goes without the change made.
+    given_up: Rc<dyn Fn()>,
+}
+
+/// Asks for a name in the window's dialog, which stays open until `request` has made the
+/// change. One at a time: one open is given up on.
 pub fn ask_name(w: Window, request: NameRequest) {
-    w.local::<NameDialog>().set(NameDialog(Some(request)));
+    open_name_dialog(w, request, Rc::new(|| {}));
+}
+
+/// [`ask_name`], to wait for: what `request` made of the name once it took one, or
+/// `None` if the dialog was closed without. The dialog is open at once.
+pub fn asked_name<T: 'static>(
+    w: Window,
+    request: NameRequest<T>,
+) -> impl Future<Output = Option<T>> + use<T> {
+    let (tell, told) = oneshot::channel();
+    let tell = Rc::new(Cell::new(Some(tell)));
+    let answer = move |value: Option<T>| {
+        if let Some(tell) = tell.take() {
+            let _ = tell.send(value);
+        }
+    };
+    let (made, ask) = (answer.clone(), request.request);
+    let request = NameRequest {
+        title: request.title,
+        name: request.name,
+        placeholder_key: request.placeholder_key,
+        ok_key: request.ok_key,
+        failure_key: request.failure_key,
+        may_be_empty: request.may_be_empty,
+        masked: request.masked,
+        request: Rc::new(move |name| {
+            let (asked, made) = (ask(name), made.clone());
+            Box::pin(async move {
+                made(Some(asked.await?));
+                Ok(())
+            })
+        }),
+    };
+    open_name_dialog(w, request, Rc::new(move || answer(None)));
+    // Gone with its window: nobody answers, which is no answer.
+    async move { told.await.ok().flatten() }
+}
+
+fn open_name_dialog(w: Window, request: NameRequest, given_up: Rc<dyn Fn()>) {
+    give_up_name(w);
+    let asked = AskedName { request, given_up };
+    w.local::<NameDialog>().set(NameDialog(Some(asked)));
 }
 
 pub fn asking_name(w: Window) -> bool {
     w.local::<NameDialog>().with_untracked(|n| n.0.is_some())
 }
 
+/// Closes the dialog, its change made.
 fn close_name_dialog(w: Window) {
     w.local::<NameDialog>().set(NameDialog(None));
 }
 
+/// Closes the dialog without the change, and says so to who asked.
+fn give_up_name(w: Window) {
+    let dialog = w.local::<NameDialog>();
+    let Some(asked) = dialog.with_untracked(|n| n.0.clone()) else {
+        return;
+    };
+    dialog.set(NameDialog(None));
+    (asked.given_up)();
+}
+
 /// The name dialog, while one is asked for: it stays open until the engine has made the
-/// change (on the server, which it does at once), and says why if it couldn't.
+/// change (on the server, which it does at once), and says why if it couldn't. Once in
+/// a window, over all its pages: whichever of them asks finds it there.
 pub fn name_dialog(w: Window) -> impl IntoElement {
     dynamic(move || match w.local::<NameDialog>().get().0 {
-        Some(request) => name_form(w, request).into_element(),
+        Some(asked) => name_form(w, asked.request).into_element(),
         None => view().into_element(),
     })
 }
@@ -466,7 +530,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let on_enter = submit_.clone();
     let cancel = move || {
         if !untracked(busy) {
-            close_name_dialog(w);
+            give_up_name(w);
         }
     };
     let length = request.name.chars().count() as u32;

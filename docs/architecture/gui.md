@@ -149,6 +149,10 @@ src/
   列表的键（E、X、L、Delete / Backspace、Enter、Ctrl+Shift+M / U / L、F2）会作用于对话框后面的邮件，Escape
   也被「关上读信区」拿走、到不了对话框的取消。`form::modal` 和 picker 打开时记一个数（`form::count_as_open`），
   这些键只在没有对话框时绑定（`form::keys_without_dialog`），对话框一开就解绑，Escape 交给对话框。
+- 单行的名字对话框（`form::name_dialog`）和备份的选项、进度对话框在窗口根上各挂一次（`mailbox::window`，在
+  `toast::toasts` 之前），盖在打开中、邮箱、库打不开三种页面之上：哪一页发问都有地方显示，新加一个带 Restore 的
+  页面不用自己挂。别的对话框挂在 `mailbox()` 里，层叠在它们之下，和原来的先后一样。名字对话框一次一个：开着时
+  再问，前一个明确按放弃回答（`asked_name` 得到 `None`）。
 - **单实例**：nsh 建的 GTK 应用是 `NON_UNIQUE`（不设 `single_instance`、URL scheme），不经 D-Bus 判断唯一；一个
   数据目录一个应用由引擎的锁和 `gui.sock` 决定（见[后台运行](background.md#单实例与唤起)），这在 `run_app` 之前。
 - **app id** 是 `net.yangkx.catmail`（`catmail_core::APP_ID`，frontend 和 `shell` 重新导出）：Wayland 的
@@ -612,7 +616,8 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   不关的话"已备份"看不全、"Restore this backup?"看不到；取消文件对话框则留着。Back up 先出选项对话框
   （`backup::options_dialog`）：Include downloaded mail 开关（带邮件的完整备份）和 Include passwords 开关，后者
   打开后是两个密码框（`catmail_frontend::settings::backup::new_passphrase` 判空和两次是否一致），Continue 之后才是
-  保存对话框；取消这个对话框什么都不写。开关是 `form::toggle`，和设置里的开关同一个。带邮件的备份写和读都要
+  保存对话框；取消这个对话框什么都不写。对话框的回答是 await 来的（选了什么，或 `None`），所以 `back_up` 是一个
+  任务，"进行中"只在它末尾清一次。开关是 `form::toggle`，和设置里的开关同一个。带邮件的备份写和读都要
   一阵子，期间出进度对话框（`backup::progress_dialog`：标题、`form::progress` 的进度条、Cancel，跟着
   `backup::Job`）；取消不提示、不算错。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
@@ -642,8 +647,9 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
   （`set_account_password` / `set_identity_password(.., Verify::Login)`）：提交时转圈，服务器不收就留在对话框里
   说明原因，收了才存、才关。
 - 没有账户时，第一步下面多一个 Restore from a backup（`windows::backup::restore`）：打开对话框选文件，后台线程读
-  清单（`backup::inspect`，不是备份的文件这里就报错；加密的文件先用单行的密码对话框 `form::ask_name` 问口令，
-  对话框开着试，口令不对就留着说明，试对了把口令和清单交回流程，关掉对话框等于放弃），确认对话框列出备份的
+  清单（`backup::inspect`，不是备份的文件这里就报错；加密的文件先用单行的密码对话框问口令：`form::asked_name`，
+  可以 await 的 `form::ask_name`，对话框开着试（`backup::unlock`），口令不对就留着说明，试对了给出
+  `Some((Key, 清单))`，关掉对话框明确给出 `None`，流程据此放弃），确认对话框列出备份的
   日期和账户、会替换掉什么、密码随不随备份来
   （`catmail_frontend::settings::backup::restore`，本机有没有账户文案不同），确认后 `MailClient::stage_restore` 暂存、
   停掉设置的写入（`shell::stop_saving_settings`）、把备份里的设置写回配置目录，然后重启
