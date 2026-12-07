@@ -5,6 +5,38 @@ sidebar:
   order: 10
 ---
 
+## Is catmail built with Electron?
+
+No. catmail is written in Rust using each system's native UI toolkit (GTK 4 on Linux, AppKit on
+macOS, and Win32 on Windows). Message bodies are rendered in the system WebView (`WebKitGTK`,
+`WKWebView`, or `WebView2`) without bundling Chromium.
+
+## Which email providers does catmail support?
+
+catmail works with any standard IMAP and SMTP server. Google (Gmail and Google Workspace) and
+Microsoft (Outlook.com and Microsoft 365) support browser-based OAuth 2.0 sign-in, Gmail labels are
+preserved natively, and providers such as iCloud Mail, QQ Mail, and NetEase Mail connect with an
+app password; see [Getting started](/guides/getting-started/).
+
+## Can I use catmail with AI agents such as Claude Code, Codex, or Cursor?
+
+Yes. catmail includes a built-in local Model Context Protocol (MCP) server that listens only on
+`127.0.0.1` and is off by default. Each agent gets its own token scoped to chosen accounts and one
+of five permission levels, from read-only to sending, with confirmation before sending by default;
+see [AI agents (MCP)](/guides/ai-agents/).
+
+## Does catmail work offline and support CJK full-text search?
+
+Yes. All synced mail is stored locally in SQLite so you can read, search, and organize without an
+internet connection, including full-text search across English, Chinese, Japanese, and Korean.
+Changes made offline are queued locally and synced once you reconnect.
+
+## Does catmail include a calendar, contacts manager, or PGP encryption?
+
+No. catmail focuses on fast, local-first email with a desktop app, a
+[command-line interface](/guides/command-line/), and local [MCP support](/guides/ai-agents/). It
+does not bundle a calendar, RSS reader, or PGP/S/MIME encryption.
+
 ## Does my mail go through a catmail server?
 
 No. catmail has no server: it talks to your mail provider directly, and keeps your mail, settings and

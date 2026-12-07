@@ -5,6 +5,26 @@ sidebar:
   order: 10
 ---
 
+## catmail は Electron で作られていますか？
+
+いいえ。catmail は Rust と各 OS のネイティブ UI ツールキット（Linux は GTK 4、macOS は AppKit、Windows は Win32）で作られています。メール本文の表示にのみ OS 標準の WebView（`WebKitGTK`、`WKWebView`、`WebView2`）を使い、Chromium は同梱しません。
+
+## catmail はどのメールサービスに対応していますか？
+
+標準の IMAP / SMTP サーバーであればどれでも使えます。Google（Gmail、Google Workspace）と Microsoft（Outlook.com、Microsoft 365）はブラウザでの OAuth 2.0 サインインに対応し、Gmail のラベルもそのまま扱えます。iCloud メール、QQ メール、NetEase メールなどはアプリパスワードで接続できます。詳しくは[はじめに](/ja/guides/getting-started/)を参照してください。
+
+## Claude Code、Codex、Cursor などの AI エージェントと連携できますか？
+
+はい。catmail には `127.0.0.1` のみで待ち受けるローカルの Model Context Protocol（MCP）サーバーが内蔵されており、初期設定ではオフです。エージェントごとにトークンを発行して対象アカウントと 5 段階の権限（閲覧のみ〜送信）を制限でき、送信前には標準で確認を求めます。詳しくは[AI エージェント（MCP）](/ja/guides/ai-agents/)を参照してください。
+
+## オフラインでの利用や日本語の全文検索に対応していますか？
+
+はい。同期したメールはすべてローカルの SQLite データベースに保存されるため、オフラインでも閲覧・整理・全文検索（英語・中国語・日本語・韓国語対応）が可能です。オフライン中の操作はローカルのキューに記録され、オンライン復帰後に自動で同期されます。
+
+## カレンダー、連絡先管理、PGP 暗号化は含まれますか？
+
+いいえ。catmail は軽快でローカルファーストなメール機能に絞り、デスクトップアプリ、[コマンドライン](/ja/guides/command-line/)、ローカルの [MCP 連携](/ja/guides/ai-agents/)を提供しています。カレンダー、RSS リーダー、PGP/S/MIME 暗号化は含みません。
+
 ## メールは catmail のサーバーを経由しますか？
 
 いいえ。catmail にはサーバーがありません。メールサービスに直接接続し、メール、設定、ログは[お使いの端末](/ja/guides/data-locations/)に保存します。catmail の接続先はすべて[プライバシーポリシー](/ja/privacy/)に記載しています。

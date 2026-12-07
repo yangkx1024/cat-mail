@@ -434,8 +434,9 @@ Google 的受限权限审核要求首页和隐私政策放在已验证的域名�
   miniflare 锁定的 `ws` 升到修复了 GHSA-37g9-w4hg-h9qr 的 8.23.1；miniflare 自己升级后去掉。
 - `public/.well-known/microsoft-identity-association.json`：Entra 应用注册的发布者域名（`catmail.yangkx.net`）的验证文件，
   列着 `catmail-core` 的 `MICROSOFT_CLIENT_ID`，换 client id 时一起改（见 [OAuth 登录](oauth.md#microsoft)）。
-- **面向搜索引擎与链接预览的配置**：
+- **面向搜索引擎、AI 回答引擎与链接预览的配置**：
   - 各语言首页在 frontmatter 的 `head` 中单独指定 `<title>`，避免套用 Starlight 默认的"页面标题 | 站名"格式生成 `catmail | catmail`。
-  - `src/routeData.ts`（Starlight 的 `routeMiddleware`）自动为每页注入分享图：截取对应语言首页截图的上方区域，用 `getImage` 裁成 1200×630，截图更新时分享图随之更新而不另存副本；在首页上还会把 `og:title` 替换为首页标题，并注入 `SoftwareApplication` 结构化数据。
+  - `src/routeData.ts`（Starlight 的 `routeMiddleware`）自动为每页注入分享图（截取对应语言首页截图的上方区域，用 `getImage` 裁成 1200×630，截图更新时分享图随之更新而不另存副本）以及指向 `/llms.txt` 的 `<link rel="alternate" type="text/plain">`；在首页上把 `og:title` 替换为首页标题，并注入 `SoftwareApplication` / `SoftwareSourceCode` 结构化数据（`featureList` 直接从当页 `landing.features.items` 生成）；在非 404 的文档页注入 `BreadcrumbList`，并在常见问题页从 Markdown 正文自动提取 `FAQPage`、在安装与使用指南页注入 `TechArticle`。
+  - `src/pages/llms.txt.ts` 与 `src/pages/llms-full.txt.ts`（共用 `src/lib/llms.ts`）在构建时从英文 `docs` 集合动态生成 `/llms.txt`（结构化索引与核心事实）与 `/llms-full.txt`（完整纯 Markdown 文档汇总，含首页与下载页 frontmatter 渲染及绝对链接重写），保证与文档内容单一事实源同步。
   - `public/robots.txt` 明确指向站点地图（如果没有该文件，Cloudflare 会返回其默认托管的内容信号注释文件）。
 - 下载页只链接 `releases/latest`，不显示版本号：最新版本在 GitHub 上看（#448 第 3 步决定不做）。

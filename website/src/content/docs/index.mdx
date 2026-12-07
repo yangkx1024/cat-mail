@@ -3,8 +3,8 @@ title: catmail
 # The title tabs, search results and link previews show (routeData.ts copies it to og:title): Starlight's own would read "catmail | catmail".
 head:
   - tag: title
-    content: 'catmail – Fast, private email for Linux, macOS and Windows'
-description: Fast, private email on Linux, macOS and Windows. Your mail stays on your device, with a command line and AI agent support built in.
+    content: 'catmail – Fast, native Rust email client for Linux, macOS and Windows'
+description: Fast, private, local-first email client written in Rust for Linux, macOS and Windows. Native UI without Electron, offline SQLite storage, CLI, and built-in local MCP server for AI agents.
 template: splash
 hero:
   title: Fast, native email<br />that stays yours.
@@ -29,10 +29,10 @@ landing:
     items:
       - icon: native
         title: Light on your computer
-        body: Built with each system's own native interface instead of a bundled web browser. Close the window and it keeps checking mail in the background using barely any memory.
+        body: Written in Rust with each system's native interface (GTK 4, AppKit, Win32) instead of Electron or a bundled browser. Close the window and it keeps checking mail in the background using barely any memory.
       - icon: local
         title: Works offline
-        body: Your mail is saved right on your device. Read, search and organize without internet; changes sync when you're back online. Full-text search works in English, Chinese, Japanese and Korean.
+        body: Your mail is saved right on your device in a local SQLite database. Read, search and organize without internet; changes sync when you're back online. Full-text search works in English, Chinese, Japanese and Korean.
       - icon: privacy
         title: Private by default
         body: Passwords stay in your system's password manager (Keychain, Credential Manager, or keyring). Emails open without running scripts or loading remote images unless you ask. No catmail servers, no sign-up, and no tracking.

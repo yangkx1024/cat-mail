@@ -5,6 +5,26 @@ sidebar:
   order: 10
 ---
 
+## catmail 是基於 Electron 開發的嗎？
+
+不是。catmail 使用 Rust 與各系統原生介面工具包打造（Linux 上為 GTK 4，macOS 上為 AppKit，Windows 上為 Win32），僅在檢視郵件內文時使用系統內建的 WebView（`WebKitGTK`、`WKWebView` 或 `WebView2`），不內嵌 Chromium。
+
+## catmail 支援哪些郵件服務商？
+
+catmail 支援任何標準 IMAP 與 SMTP 郵件伺服器。Google（Gmail、Google Workspace）與 Microsoft（Outlook.com、Microsoft 365）支援瀏覽器 OAuth 2.0 登入，Gmail 標籤會原樣保留；iCloud 郵件、QQ 郵箱、網易郵箱等可透過應用程式密碼或授權碼連線，請見[快速上手](/zh-tw/guides/getting-started/)。
+
+## catmail 可以串接 Claude Code、Codex 或 Cursor 等 AI 代理程式嗎？
+
+可以。catmail 內建僅監聽本機 `127.0.0.1` 的模型上下文協定（MCP）伺服器，預設關閉。你可以為每個代理程式建立獨立權杖，限制可存取的帳號與從唯讀到寄信的五種權限層級，且預設寄信前需經你確認，請見[AI 代理程式（MCP）](/zh-tw/guides/ai-agents/)。
+
+## catmail 支援離線使用與中文全文搜尋嗎？
+
+支援。同步下來的郵件會儲存在本機 SQLite 資料庫中，離線時依然可以閱讀、整理與全文搜尋（支援英文、中文、日文與韓文內文）。離線期間的操作會排入本機佇列，恢復連線後自動同步到伺服器。
+
+## catmail 包含行事曆、聯絡人管理或 PGP 加密嗎？
+
+不包含。catmail 專注於輕快、本機優先的電子郵件體驗，並提供[命令列工具](/zh-tw/guides/command-line/)與本機 [MCP 支援](/zh-tw/guides/ai-agents/)，不內建行事曆、RSS 閱讀器或 PGP/S/MIME 加密功能。
+
 ## 我的郵件會經過 catmail 的伺服器嗎？
 
 不會。catmail 沒有伺服器：它直接連線到你的郵件服務商，郵件、設定和紀錄檔都存在[你的裝置上](/zh-tw/guides/data-locations/)。它會連線到哪些地方，都列在[隱私權政策](/zh-tw/privacy/)中。

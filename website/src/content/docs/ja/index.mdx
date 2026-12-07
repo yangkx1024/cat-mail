@@ -3,8 +3,8 @@ title: catmail
 # The title tabs, search results and link previews show (routeData.ts copies it to og:title): Starlight's own would read "catmail | catmail".
 head:
   - tag: title
-    content: 'catmail – Linux・macOS・Windows 対応の軽快なメールアプリ'
-description: Linux、macOS、Windows で軽快に使えるメールアプリ。メールは自分の端末に保存され、オフラインでも閲覧・検索でき、コマンドラインや AI エージェント連携も備えています。
+    content: 'catmail – Linux・macOS・Windows 対応の Rust 製ネイティブメールクライアント'
+description: Rust で書かれた Linux、macOS、Windows 向けの軽快なネイティブメールクライアント。Electron 不使用で、メールをローカルの SQLite に保存してオフライン閲覧・検索でき、CLI とローカル MCP による AI エージェント連携も備えています。
 template: splash
 hero:
   title: 軽快で安心、<br />ずっと手元に残るメール。
@@ -29,10 +29,10 @@ landing:
     items:
       - icon: native
         title: 軽快でメモリにやさしい
-        body: ブラウザを丸ごと抱え込まず、各 OS 本来のネイティブ UI で動作します。ウィンドウを閉じても裏で静かに受信を続け、メモリ消費もごくわずかです。
+        body: Electron や同梱ブラウザを使わず、Rust と各 OS 本来のネイティブ UI（GTK 4、AppKit、Win32）で動作します。ウィンドウを閉じても裏で静かに受信を続け、メモリ消費もごくわずかです。
       - icon: local
         title: オフラインでも読んで探せる
-        body: メールはお使いのコンピューターにそのまま保存されます。圏外でも閲覧・検索・整理ができ、オンラインに戻ると自動で同期。日本語・中国語・韓国語の本文も全文検索できます。
+        body: メールはお使いのコンピューターのローカル SQLite データベースに保存されます。圏外でも閲覧・検索・整理ができ、オンラインに戻ると自動で同期。日本語・中国語・韓国語の本文も全文検索できます。
       - icon: privacy
         title: 標準でプライバシーを保護
         body: パスワードは OS 標準のパスワード管理機能（キーチェーン、資格情報マネージャー、キーリング）に保存されます。メール閲覧時にスクリプトは動かず、外部画像も操作したときだけ読み込みます。catmail 独自のサーバーやアカウント登録、追跡はありません。
