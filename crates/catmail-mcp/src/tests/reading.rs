@@ -1,4 +1,4 @@
-//! Listing, reading and syncing.
+//! End-to-end tests for listing, searching, reading, and syncing.
 
 use super::*;
 
@@ -44,7 +44,7 @@ async fn listing_and_paging() {
         )
         .await;
     assert_eq!(second["messages"][0]["subject"], "one");
-    // Every INBOX together, the last page.
+    // Unfiltered INBOX listing returns all messages on the last page.
     let all = f.call("list_messages", json!({})).await;
     assert_eq!(all["messages"].as_array().unwrap().len(), 2);
     assert_eq!(all["next_after"], Value::Null);
@@ -64,7 +64,7 @@ async fn listing_and_paging() {
 async fn listing_only_messages_with_some_flags() {
     let f = Fixture::new(ServeOptions::default()).await;
     let inbox = f.folder(1, "INBOX").await;
-    // "two", then "one": "one" read and starred.
+    // Messages newest first ("two", then "one"); mark "one" read and starred.
     let [two, one] = f.ids(Some(inbox)).await[..] else {
         panic!("not two messages")
     };
@@ -84,10 +84,10 @@ async fn listing_only_messages_with_some_flags() {
     assert_eq!(only(Some(inbox), "read").await, [one]);
     assert_eq!(only(Some(inbox), "flagged").await, [one]);
     assert_eq!(only(Some(inbox), "unflagged").await, [two]);
-    // Every INBOX together.
+    // Unfiltered INBOX listing respects `only` too.
     assert_eq!(only(None, "unread").await, [two]);
 
-    // Pages follow the messages it takes: none after the only unread one.
+    // Cursor pagination aligns with the `only` filter (only "two" is unread).
     let after = f
         .call(
             "list_messages",
@@ -136,7 +136,7 @@ async fn reading_downloads_the_body_and_leaves_the_message_unread() {
     assert_eq!(message["body"], "word word ");
     assert_eq!(message["truncated"], true);
     assert_eq!(message["unread"], true);
-    // EXAMINE and BODY.PEEK: the server still has it unread.
+    // Uses EXAMINE and BODY.PEEK so the message remains unread on the server.
     assert!(
         f.fake.state().inbox().messages[0]
             .flags
@@ -184,7 +184,7 @@ async fn sync_reports_a_change_the_server_refused() {
     let f = Fixture::new(ServeOptions::default()).await;
     let first = f.call("list_messages", json!({"limit": 1})).await;
     let id = first["messages"][0]["id"].as_i64().unwrap();
-    // Queued here; no background sync to make it before the agent's sync.
+    // Queue a local change without background sync so the agent's `sync` replays it.
     f.client
         .set_flags(vec![MessageId(id)], Flags::FLAGGED, Flags::empty())
         .await

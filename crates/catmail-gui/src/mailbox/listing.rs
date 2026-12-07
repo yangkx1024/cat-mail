@@ -1,10 +1,9 @@
-//! What the list shows, which the mailbox's parts share: the rows of the place selected in
-//! the sidebar ([`SelectedPlace`]) or of a search, read a page at a time and again after
-//! the engine's events; the row selected, which the right pane shows, and the messages
-//! checked; and the changes to messages, after which the selection moves on when the
-//! selected one leaves ([`run_change`]). What a source lists, the reads and where the
-//! selection goes after them are `catmail_frontend::mailbox::list`'s (`Listing`, `ListModel`);
-//! here they are run and kept in nsh's signals, which the list (`list/`) draws.
+//! GUI state and async orchestration for the message list, shared across mailbox components.
+//!
+//! Delegates paging, day grouping, and selection logic to `catmail_frontend::mailbox::list`
+//! (`Listing`, `ListModel`) and exposes reactive nsh window-local signals for views in `list/`:
+//! - [`SelectedPlace`], [`Selected`], [`Checked`], [`Loading`], [`SearchText`], [`LabelNames`], [`ShownIn`]
+//! - [`run_change`]: executes message commands and advances selection when the active item leaves
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -30,36 +29,34 @@ use crate::motion;
 use crate::shell::Window;
 use crate::toast::report;
 
-/// The place selected in the sidebar: the list shows it, unless a search is typed.
+/// Currently selected sidebar place; displayed when no search query is active.
 #[derive(Clone, Default)]
 pub struct SelectedPlace(pub Option<Place>);
 
-/// The row the reading pane shows. Its index changes as rows come and go; it doesn't.
+/// Row currently shown in the detail pane, tracked by stable [`RowId`] across list updates.
 #[derive(Clone, Default)]
 pub struct Selected(pub Option<RowId>);
 
-/// The messages checked, for a command on them all: apart from the selected row, the one
-/// the reader shows. Always among the rows.
+/// Message IDs checked for bulk commands, independent of [`Selected`]. Always a subset of visible rows.
 #[derive(Clone, Default)]
 pub struct Checked(pub HashSet<MessageId>);
 
-/// A page is being read. Apart from the [`Listing`]: the rows don't change with it.
+/// Whether a list fetch is currently in flight (stored separately so [`Listing`] does not re-emit).
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Loading(pub bool);
 
 #[derive(Clone, Default)]
 pub struct SearchText(pub String);
 
-/// The name of each user label shown, of every account: a row shows those of its
-/// message's labels.
+/// Map of user label IDs to display names across all accounts, used when rendering row badges.
 #[derive(Clone, Default)]
 pub struct LabelNames(pub HashMap<FolderId, String>);
 
-/// The reads of the list, and the row `CATMAIL_GUI_OPEN` opens. Not reactive.
+/// Non-reactive wrapper holding [`ListModel`] and startup auto-open state.
 #[derive(Default)]
 struct ListState {
     model: ListModel,
-    /// `CATMAIL_GUI_OPEN` opened its row already.
+    /// Whether `CATMAIL_GUI_OPEN` has already been applied on the initial load.
     opened_from_env: bool,
 }
 
@@ -71,23 +68,23 @@ fn state<T>(w: Window, f: impl FnOnce(&mut ListState) -> T) -> T {
     f(&mut state.borrow_mut())
 }
 
-/// `f` with the reads, and the listing they are of. Untracked.
+/// Runs `f` with mutable access to `ListModel` and untracked access to the current [`Listing`].
 fn reads<T>(w: Window, f: impl FnOnce(&mut ListModel, &Listing) -> T) -> T {
     w.local::<Listing>()
         .with_untracked(|listing| state(w, |s| f(&mut s.model, listing)))
 }
 
-/// The list's element, which a new listing scrolls to its top. The list's view sets it.
+/// Reference to the virtual list element so new listings can scroll back to the top.
 #[derive(Clone, Default)]
 pub struct ListRef(pub Option<ElementRef>);
 
-/// Shows `source` from the top, or nothing.
+/// Replaces the list with `source` starting at the top, or clears it when `None`.
 pub fn show(w: Window, source: Option<Source>) {
     let (listing, fetch) = state(w, |s| s.model.show(source, FlagFilter::All));
     shown(w, listing, fetch);
 }
 
-/// Shows the source shown from the top again, only the messages `filter` takes.
+/// Reloads the current source from the top, keeping only messages matching `filter`.
 pub fn filter(w: Window, filter: FlagFilter) {
     let (listing, fetch) = reads(w, |model, listing| {
         model.show(listing.source().cloned(), filter)
@@ -95,7 +92,7 @@ pub fn filter(w: Window, filter: FlagFilter) {
     shown(w, listing, fetch);
 }
 
-/// `listing` is shown in place of the list's rows, with `fetch` its first read.
+/// Installs `listing` in window signals, resets selection and scroll position, and runs the initial `fetch`.
 fn shown(w: Window, listing: Listing, fetch: Option<Fetch>) {
     if let Some(search) = state(w, |s| s.model.server_search(&listing)) {
         search_server(w, search);
@@ -110,16 +107,14 @@ fn shown(w: Window, listing: Listing, fetch: Option<Fetch>) {
     read(w, fetch);
 }
 
-/// Asks the servers once the local results showed for [`SERVER_SEARCH_DELAY`], and reads
-/// the results again with what they found, if anything. Failures leave the local results
-/// alone; they are only logged.
+/// Runs `search` on IMAP servers after [`SERVER_SEARCH_DELAY`] and merges hits into the list. Logs failures without disturbing local results.
 fn search_server(w: Window, search: ServerSearch) {
     w.spawn(async move {
         timer(SERVER_SEARCH_DELAY).await;
         if !state(w, |s| s.model.is_shown(&search)) {
             return;
         }
-        // The engine logs what each server said; this is what kept it from asking.
+        // Individual server errors are logged by the engine; this catches setup failures.
         let found = match search.run(&client()).await {
             Ok(found) => found,
             Err(e) => {
@@ -136,8 +131,7 @@ fn search_server(w: Window, search: ServerSearch) {
     });
 }
 
-/// Reads the rows shown again (after the engine reported a change), keeping the selected
-/// row selected; one more read follows one running (`ListModel::refresh`).
+/// Reloads the visible rows after an engine event while preserving selection (`ListModel::refresh`).
 pub fn refresh(w: Window) {
     let fetch = reads(w, |model, listing| model.refresh(listing));
     read(w, fetch);
@@ -148,7 +142,7 @@ pub fn load_more(w: Window) {
     read(w, fetch);
 }
 
-/// Runs `fetch`, if a read is to start, and shows what it brings.
+/// Executes `fetch` asynchronously if present and applies the resulting rows and selection state.
 fn read(w: Window, fetch: Option<Fetch>) {
     show_loading(w);
     let Some(fetch) = fetch else {
@@ -165,7 +159,7 @@ fn read(w: Window, fetch: Option<Fetch>) {
                 model.loaded(&fetch, rows, listing, selected, &checked.0)
             })
         });
-        // Another source is shown.
+        // Discard stale results because the active source changed while fetching.
         let Some(loaded) = loaded else {
             return;
         };
@@ -210,15 +204,12 @@ fn show_loaded(w: Window, loaded: Loaded) {
     }
 }
 
-/// Whether `rows` glide in: the rows shown read again, with messages come or gone (new
-/// mail, one moved or deleted), rather than a source's first rows. Not while the list
-/// switches its shape, either (`motion::still_rows`, from the list's `follow_selection`).
+/// Returns `true` when `rows` replaces a non-empty listing so incremental changes animate (`motion::still_rows` suppresses this during pane transitions).
 fn glides(w: Window, rows: &Rows) -> bool {
     matches!(rows, Rows::Replace(..)) && !w.local::<Listing>().with_untracked(Listing::is_empty)
 }
 
-/// For looking at the reading pane without a mouse (screenshots): the row
-/// at index `CATMAIL_GUI_OPEN` of the first rows read opens.
+/// Selects the row index given by `CATMAIL_GUI_OPEN` once after the initial load (for headless screenshots).
 fn open_from_env(w: Window) {
     if state(w, |s| std::mem::replace(&mut s.opened_from_env, true)) {
         return;
@@ -235,10 +226,7 @@ fn open_from_env(w: Window) {
     }
 }
 
-/// Selects and opens message `id` of the source shown: now if it is listed, or else once
-/// the rows read from now on have it (it may have just arrived). Nothing happens if the
-/// next of them doesn't, if another source is shown first, or if the user opens a row
-/// meanwhile.
+/// Opens `id` immediately if already listed, or queues a reveal for the next reload; cancels if missing, source changes, or the user selects another row.
 pub fn reveal(w: Window, id: MessageId) {
     let (row, again) = reads(w, |model, listing| model.reveal(id, listing));
     tracing::info!(message = %id, listed = row.is_some(), read_again = again,
@@ -251,11 +239,9 @@ pub fn reveal(w: Window, id: MessageId) {
     }
 }
 
-/// The user opened `row` (or the list moved on to it from one the user moved): opening a
-/// message marks it read, unless the settings say not to. Read again after a refresh, it
-/// stays as it is.
+/// Selects `row` and marks unread messages as read when `mark_read_on_open` is enabled.
 pub fn open(w: Window, row: RowId) {
-    // The user's choice wins over a notification clicked before.
+    // Clear any pending notification reveal once the user explicitly opens a row.
     state(w, |s| s.model.opened());
     w.local::<Selected>().set(Selected(Some(row)));
     let RowId::Message(id) = row else {
@@ -268,12 +254,12 @@ pub fn open(w: Window, row: RowId) {
     }
 }
 
-/// The message listed with `id`. Tracked.
+/// Returns the listed summary for `id` (reactive).
 pub fn message(w: Window, id: MessageId) -> Option<MessageSummary> {
     w.local::<Listing>().with(|l| l.message(id).cloned())
 }
 
-/// The selected row's identity. Tracked.
+/// Returns the selected message ID, if a message row is selected (reactive).
 pub fn selected_id(w: Window) -> Option<MessageId> {
     match w.local::<Selected>().with(|s| s.0) {
         Some(RowId::Message(id)) => Some(id),
@@ -281,7 +267,7 @@ pub fn selected_id(w: Window) -> Option<MessageId> {
     }
 }
 
-/// The selected draft, as the list has it now. Tracked.
+/// Returns the selected draft summary, if a draft row is selected (reactive).
 pub fn selected_draft(w: Window) -> Option<Rc<DraftSummary>> {
     selected_row(w, |row| match row {
         Row::Draft(draft) => Some(draft.clone()),
@@ -289,7 +275,7 @@ pub fn selected_draft(w: Window) -> Option<Rc<DraftSummary>> {
     })
 }
 
-/// The selected outbox entry, as the list has it now. Tracked.
+/// Returns the selected outbox entry, if an outbox row is selected (reactive).
 pub fn selected_outbox(w: Window) -> Option<OutboxEntry> {
     selected_row(w, |row| match row {
         Row::Outbox(entry) => Some(entry.clone()),
@@ -297,24 +283,24 @@ pub fn selected_outbox(w: Window) -> Option<OutboxEntry> {
     })
 }
 
-/// The row selected, as `pick` takes it. Tracked.
+/// Maps the currently selected [`Row`] with `pick` (reactive).
 fn selected_row<T>(w: Window, pick: impl FnOnce(&Row) -> Option<T>) -> Option<T> {
     let id = w.local::<Selected>().with(|s| s.0)?;
     w.local::<Listing>().with(|l| l.row(id).and_then(pick))
 }
 
-/// The selected message, as the list has it now. Tracked.
+/// Returns the selected message summary (reactive).
 pub fn selected_message(w: Window) -> Option<MessageSummary> {
     message(w, selected_id(w)?)
 }
 
-/// The messages checked, top to bottom. Tracked.
+/// Returns checked messages in list order (reactive).
 pub fn checked_messages(w: Window) -> Vec<MessageSummary> {
     w.local::<Checked>()
         .with(|c| w.local::<Listing>().with(|l| l.checked(&c.0)))
 }
 
-/// What a key acts on: the messages checked, or else the selected one.
+/// Returns the target messages for keyboard shortcuts: checked items, or the selected message.
 pub fn keyed(w: Window) -> Vec<MessageSummary> {
     let selected = w.local::<Selected>().with_untracked(|s| s.0);
     w.local::<Checked>().with_untracked(|c| {
@@ -323,8 +309,7 @@ pub fn keyed(w: Window) -> Vec<MessageSummary> {
     })
 }
 
-/// Unchecks the messages moved or deleted: those still listed (on Gmail, one moved to a
-/// label from All Mail) have been dealt with.
+/// Removes `ids` from [`Checked`] after move or delete actions (important on Gmail where moved messages may remain in All Mail).
 fn uncheck(w: Window, ids: &[MessageId]) {
     let checked = w.local::<Checked>();
     if checked.with_untracked(|c| ids.iter().any(|id| c.0.contains(id))) {
@@ -332,30 +317,25 @@ fn uncheck(w: Window, ids: &[MessageId]) {
     }
 }
 
-/// What the list shows. Untracked.
+/// Returns the current list [`Source`] without subscribing to signal updates.
 pub fn source(w: Window) -> Option<Source> {
     w.local::<Listing>().with_untracked(|l| l.source().cloned())
 }
 
-/// `ids` are about to be moved or deleted: if the selected message is among them, the
-/// next row is selected once it goes away. Returns the removal's number, for
-/// [`removal_settled`].
+/// Records an upcoming move/delete of `ids` so the next row is selected if the active row leaves; returns a token for [`removal_settled`].
 fn expect_removal(w: Window, ids: &[MessageId]) -> Option<u64> {
     let selected = w.local::<Selected>().with_untracked(|s| s.0);
     state(w, |s| s.model.expect_removal(selected, ids))
 }
 
-/// The change behind `removal`, which may take the message out of the list, was made
-/// locally (`made`), or failed: the rows are read again, and say whether it left.
+/// Finalizes a tracked removal token and triggers a list refresh when the model expects the row to move.
 fn removal_settled(w: Window, removal: u64, made: bool) {
     if state(w, |s| s.model.removal_settled(removal, made)) {
         refresh(w);
     }
 }
 
-/// Makes `change`. If it may take the messages out of the list and the selected one goes,
-/// the next one is selected (`ListModel::expect_removal`); those dealt with are no longer
-/// checked.
+/// Executes `change`, unchecking affected messages and advancing selection if the active message is removed.
 pub fn run_change(w: Window, change: Change) {
     if change.is_empty() {
         return;
@@ -378,8 +358,7 @@ pub fn run_change(w: Window, change: Change) {
     });
 }
 
-/// The accounts' user labels, by the name a row shows them by.
-/// Also where each account's messages are looked at ([`ShownIn`]).
+/// Rebuilds [`LabelNames`] across all accounts and updates [`ShownIn`].
 pub fn set_labels(w: Window) {
     let names: HashMap<_, _> = with_accounts(w, |accounts| {
         let labels = accounts
@@ -393,9 +372,7 @@ pub fn set_labels(w: Window) {
     set_shown_in(w);
 }
 
-/// Where the rows' messages are looked at, by account (`Source::shown_in_each`): the
-/// label a row needn't name. Worked out once for the source and the accounts, not by
-/// each row.
+/// Per-account folder currently viewed (`Source::shown_in_each`), omitted from row label badges. Computed once per source/account change.
 #[derive(Clone, Default, PartialEq)]
 pub struct ShownIn(pub HashMap<AccountId, FolderId>);
 
@@ -410,8 +387,7 @@ fn set_shown_in(w: Window) {
     }
 }
 
-/// The search field changed: a pause in typing searches, or with nothing typed shows
-/// the place selected again (`ListModel::paused`).
+/// Updates [`SearchText`] and schedules a debounced search (or restores [`SelectedPlace`] when cleared).
 pub fn typed(w: Window, text: String) {
     w.local::<SearchText>().set(SearchText(text.clone()));
     let typed = state(w, |s| s.model.typed());
@@ -421,8 +397,7 @@ pub fn typed(w: Window, text: String) {
     });
 }
 
-/// The search field holds `text` since `typed`: its results, or with nothing typed the
-/// place selected, unless shown already or another key came since.
+/// Applies `text` if no newer keystroke arrived since `typed` (`ListModel::paused`).
 pub fn settle(w: Window, typed: Typed, text: &str) {
     let place = w.local::<SelectedPlace>().with_untracked(|p| p.0);
     if let Some(source) = reads(w, |model, listing| {
@@ -432,7 +407,7 @@ pub fn settle(w: Window, typed: Typed, text: &str) {
     }
 }
 
-/// Leaving a search for a place: the place's rows, not the results.
+/// Clears [`SearchText`] and invalidates pending search timers before switching back to a place.
 pub fn clear_search(w: Window) -> Typed {
     let typed = state(w, |s| s.model.typed());
     w.local::<SearchText>().set(SearchText::default());

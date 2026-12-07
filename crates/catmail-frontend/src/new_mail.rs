@@ -1,8 +1,8 @@
-//! What the system's notifications say of the new mail the engine announces
-//! (`Event::NewMail`), and where clicking one goes: the arrivals gathered for a moment,
-//! a notification for each of a few or one for them all, and the tag each carries, which
-//! comes back with its click. The frontend shows them and follows the click. See
-//! docs/architecture/background.md.
+//! Builds system notifications for `Event::NewMail` and parses click targets.
+//!
+//! Announcements are gathered briefly before notifying, producing one notification per
+//! message for a few arrivals or a single summary for many. Each notification carries a
+//! tag that identifies where clicking it opens. See `docs/architecture/background.md`.
 
 use std::time::Duration;
 
@@ -13,28 +13,28 @@ use crate::i18n::Text;
 use crate::mailbox::Destination;
 use crate::mailbox::commands::one_account;
 
-/// How long announcements are gathered before telling: a sync stores new mail in
-/// batches, and after a wake every account syncs at once, each announcing its own.
+/// Delay for gathering `Event::NewMail` announcements so synced batches and multi-account
+/// wakes produce unified notifications.
 pub const GATHER: Duration = Duration::from_secs(1);
 
-/// Up to this many arrivals get a notification each; more get one for them all.
+/// Maximum number of arrivals that each receive an individual notification.
 const ONE_EACH: usize = 3;
 
-/// What a notification is about, and so what clicking it shows.
+/// Destination opened when the user clicks a notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Message(AccountId, MessageId),
-    /// Several messages, in the account's INBOX.
+    /// Multiple messages in one account's INBOX.
     Inbox(AccountId),
-    /// Several messages in more than one account: the window as it is.
+    /// Multiple messages across accounts; keeps the current window state.
     Window,
 }
 
 const TAG: &str = "new-mail";
 
 impl Target {
-    /// Carried by the notification and back in its response. One for several messages
-    /// replaces the one before where the system can.
+    /// Encodes the target as a notification tag. Multi-message tags replace earlier
+    /// summaries on systems that support replacement.
     pub fn tag(self) -> String {
         match self {
             Target::Message(account, message) => format!("{TAG}/{account}/{message}"),
@@ -43,7 +43,8 @@ impl Target {
         }
     }
 
-    /// Where clicking takes the main window; for several accounts, nowhere new.
+    /// Returns the main window destination for clicking this target, or `None` for
+    /// multi-account summaries.
     pub fn destination(self) -> Option<Destination> {
         match self {
             Target::Message(account, message) => Some(Destination::Inbox {
@@ -58,7 +59,7 @@ impl Target {
         }
     }
 
-    /// The target of a notification's `tag`; `None` if it isn't one of ours.
+    /// Parses a notification tag, returning `None` for unrecognized tags.
     pub fn from_tag(tag: &str) -> Option<Self> {
         let mut parts = tag.split('/');
         if parts.next() != Some(TAG) {
@@ -76,22 +77,20 @@ impl Target {
     }
 }
 
-/// A notification: its text as [`Text`] here, as the language shown once the GUI has
-/// translated it ([`Notice::map`]).
+/// Notification payload holding [`Text`] until the GUI translates it via [`Notice::map`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice<T = Text> {
-    /// [`Target::tag`].
+    /// Tag produced by [`Target::tag`].
     pub tag: String,
-    /// Plain text, once shown.
+    /// Plain text after translation.
     pub title: T,
-    /// Plain text. Where it goes to a notification server that reads the body as markup
-    /// (the XDG `body-markup` capability, on Linux), the GUI escapes it: passed on as it
-    /// is, a subject's `<b>` would be bold, and its `<a href>` a link.
+    /// Plain text. On Linux servers advertising the XDG `body-markup` capability, the GUI
+    /// escapes markup so `<b>` or `<a href>` in a subject renders literally.
     pub body: T,
 }
 
 impl<T> Notice<T> {
-    /// The notice with its title and body made into another form, translated, say.
+    /// Transforms the title and body with `f`, such as translating [`Text`] to `String`.
     pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Notice<U> {
         Notice {
             tag: self.tag,
@@ -101,8 +100,8 @@ impl<T> Notice<T> {
     }
 }
 
-/// What to show for `arrived`, newest first: a notification for each, the newest
-/// posted last so it ends up on top, or one for them all.
+/// Builds notifications for `arrived`, ordered so the newest notification is posted last
+/// and appears on top.
 pub fn notifications(arrived: &[MessageSummary]) -> Vec<Notice> {
     if arrived.len() <= ONE_EACH {
         return arrived
@@ -132,7 +131,7 @@ pub fn notifications(arrived: &[MessageSummary]) -> Vec<Notice> {
     }]
 }
 
-/// The arrivals announced and not yet told about, gathered for [`GATHER`].
+/// Buffers incoming `Event::NewMail` message IDs during the [`GATHER`] window.
 #[derive(Debug, Default)]
 pub struct Arrivals {
     arrived: Vec<MessageId>,
@@ -140,14 +139,14 @@ pub struct Arrivals {
 }
 
 impl Arrivals {
-    /// `messages` were announced. True if they are the first since the last telling:
-    /// the frontend tells about them all [`GATHER`] from now ([`Arrivals::take`]).
+    /// Appends `messages` and returns `true` if this starts a new [`GATHER`] window (call
+    /// [`Arrivals::take`] when the timer expires).
     pub fn arrived(&mut self, messages: Vec<MessageId>) -> bool {
         self.arrived.extend(messages);
         !std::mem::replace(&mut self.gathering, true)
     }
 
-    /// What was gathered, to tell about now; what arrives from now on is gathered anew.
+    /// Drains the gathered message IDs and resets the gathering state.
     pub fn take(&mut self) -> Vec<MessageId> {
         self.gathering = false;
         std::mem::take(&mut self.arrived)
@@ -223,8 +222,8 @@ mod tests {
         assert_eq!(Target::from_tag(&shown[0].tag), Some(Target::Window));
     }
 
-    /// Plain text on every platform: GNOME Shell and the portal show the body as it is,
-    /// and only the GUI's Linux side knows whether it goes to a server that reads markup.
+    /// Keeps title and body as plain text; the Linux GUI layer escapes markup only when
+    /// the notification server requires it.
     #[test]
     fn what_the_mail_says_is_plain_text() {
         let subject = "<b>Q&A</b> & <a href=\"https://example.com\">pay</a>";

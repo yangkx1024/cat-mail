@@ -1,5 +1,5 @@
-//! The bodies: their previews, storing and rebuilding them with their attachments and
-//! the search index, and where on the server a message or attachment is fetched from.
+//! Message body storage, rebuilding, preview snippets, FTS re-indexing, and server fetch
+//! coordinates.
 
 use catmail_types::{AccountId, Address, Attachment, AttachmentId, BlobHash, FolderId, MessageId};
 use rusqlite::{OptionalExtension, named_params, params};
@@ -9,33 +9,33 @@ use super::{MOVING, Messages, fts};
 use crate::Result;
 use crate::columns::{json, parse_opt_text, to_json};
 
-/// A downloaded body, stored in one go with its attachments.
+/// Downloaded message body and attachments stored together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewBody {
     pub text: Option<String>,
-    /// Already sanitized.
+    /// Sanitized HTML body.
     pub html: Option<String>,
-    /// The whole raw message, if it was fetched whole.
+    /// Blob hash of the full raw RFC 822 message, if fetched.
     pub raw: Option<BlobHash>,
     pub snippet: Option<String>,
     pub attachments: Vec<NewAttachment>,
-    /// The `catmail_proto::mime::CONTENT_VERSION` that made it.
+    /// `catmail_proto::mime::CONTENT_VERSION` that produced this body.
     pub version: u32,
 }
 
-/// A stored body made by an older content version, with what it can be made again from.
+/// Stored body produced by an older `CONTENT_VERSION` together with its rebuild inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleBody {
     pub id: MessageId,
     pub account: AccountId,
     pub folder: FolderId,
     pub version: u32,
-    /// The whole raw message, if it was kept.
+    /// Blob hash of the full raw message, if kept.
     pub raw: Option<BlobHash>,
     pub html: Option<String>,
 }
 
-/// What it takes to fetch an attachment that isn't stored yet.
+/// Coordinates and cached blob needed to fetch an un-downloaded attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentSource {
     pub section: String,
@@ -44,21 +44,21 @@ pub struct AttachmentSource {
     pub message: MessageLocation,
 }
 
-/// Where a message lives on the server, and what of it is stored locally.
+/// Server location and download state of a stored message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageLocation {
     pub id: MessageId,
     pub account: AccountId,
-    /// Where the message shows locally. For a message moved here and not yet on the
-    /// server, the rest describes the folder it is moving from.
+    /// Local folder displaying the message. For a local move not yet on the server, the
+    /// remaining fields describe the source folder.
     pub folder: FolderId,
-    /// The folder that has the message on the server.
+    /// Folder holding the message on the server.
     pub server_folder: FolderId,
     pub remote_name: String,
-    /// That folder's current UIDVALIDITY; `uid` is only meaningful within it.
+    /// Current `UIDVALIDITY` of `server_folder`; `uid` is valid only within it.
     pub uidvalidity: Option<u32>,
     pub uid: u32,
-    /// RFC822.SIZE.
+    /// `RFC822.SIZE` reported by the server.
     pub size: Option<u32>,
     pub downloaded: bool,
     pub body_version: Option<u32>,
@@ -66,10 +66,9 @@ pub struct MessageLocation {
 }
 
 impl Messages<'_> {
-    /// Of the messages at `uids` in `folder` while its UIDVALIDITY is `uidvalidity`, those
-    /// whose bodies aren't downloaded, at most `limit` (`usize::MAX`: all), the highest UIDs: what a search on
-    /// the server adds to the local one. A message moved locally isn't at its old UID any
-    /// more, nor yet at a new one.
+    /// Returns up to `limit` message IDs (`usize::MAX` for all) among `uids` in `folder` (at
+    /// `uidvalidity`) whose bodies are not downloaded, highest UID first. Excludes local moves
+    /// (which have no UID at their new folder yet).
     pub fn without_body(
         &self,
         folder: FolderId,
@@ -96,10 +95,9 @@ impl Messages<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// UIDs of the messages in `folder` whose preview to ask the server for (RFC 8970
-    /// PREVIEW): neither it nor the body came yet. At most `limit`, newest first, as
-    /// lists show them. [`store_previews`](Self::store_previews) checks the UIDVALIDITY
-    /// they were asked for in.
+    /// Returns up to `limit` UIDs in `folder` needing `PREVIEW` (RFC 8970), newest first:
+    /// neither previewed nor body-downloaded. [`store_previews`](Self::store_previews) checks
+    /// `uidvalidity` before storing.
     pub fn unpreviewed(&self, folder: FolderId, limit: usize) -> Result<Vec<u32>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT uid FROM messages
@@ -111,10 +109,10 @@ impl Messages<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Stores the snippets the server's previews make of the messages at these UIDs in
-    /// `folder`, while its UIDVALIDITY is `uidvalidity` (`None`: it had none to give),
-    /// and that they came, so they aren't asked for again. Not where the body is stored:
-    /// its snippet, made here, is kept. Returns how many snippets were stored.
+    /// Stores server preview snippets for `uids` in `folder` (at `uidvalidity`) and marks them
+    /// previewed so they are not requested again (`None` means the server had no preview).
+    /// Preserves snippets on messages whose full body is already stored. Returns the number of
+    /// snippets stored.
     pub fn store_previews(
         &self,
         folder: FolderId,
@@ -139,8 +137,8 @@ impl Messages<'_> {
         Ok(shown.len())
     }
 
-    /// `None` if the message is gone. A message moved locally is where the server has
-    /// it until the move is made: in the folder its pending move is from.
+    /// Returns server fetch coordinates for `id`, or `None` if missing. For locally moved
+    /// messages, points to the source folder until replay completes.
     pub fn location(&self, id: MessageId) -> Result<Option<MessageLocation>> {
         Ok(self
             .conn
@@ -176,8 +174,8 @@ impl Messages<'_> {
             .optional()?)
     }
 
-    /// Where the attachment's message is, and the attachment in it; `None` if either is
-    /// gone.
+    /// Returns fetch coordinates for attachment `id`, or `None` if the attachment or message
+    /// is missing.
     pub fn attachment_source(&self, id: AttachmentId) -> Result<Option<AttachmentSource>> {
         let Some(part) = Attachments::new(self.conn).part(id)? else {
             return Ok(None);
@@ -196,9 +194,8 @@ impl Messages<'_> {
         }))
     }
 
-    /// Stores the body, its attachments, the snippet and the recomputed attachment flag,
-    /// and indexes the body text. Returns false, changing nothing, if the message is
-    /// gone or its body is already stored.
+    /// Stores `body` for `id`, updates its attachments, snippet, `has_attachments` flag, and
+    /// FTS index, and clears any prefetch failure. Returns `false` if missing or already stored.
     pub fn store_body(&self, id: MessageId, body: &NewBody) -> Result<bool> {
         let updated = self.conn.execute(
             "UPDATE messages SET body_state = 'full' WHERE id = ?1 AND body_state <> 'full'",
@@ -228,8 +225,7 @@ impl Messages<'_> {
         Ok(true)
     }
 
-    /// What goes with a body stored: snippet, attachment flag, attachments and, if
-    /// `reindex`, the index entry.
+    /// Updates snippet, `has_attachments`, attachments, and optionally the FTS index for `id`.
     fn store_parts(&self, id: MessageId, body: &NewBody, reindex: bool) -> Result<()> {
         let has_attachments = body.attachments.iter().any(|a| !a.inline);
         self.conn.execute(
@@ -243,7 +239,7 @@ impl Messages<'_> {
         Ok(())
     }
 
-    /// The bodies made by a content version below `current`, newest message first.
+    /// Returns IDs of messages whose bodies have `content_version < current`, newest first.
     pub fn stale_bodies(&self, current: u32) -> Result<Vec<MessageId>> {
         let mut stmt = self.conn.prepare(
             "SELECT message_id FROM message_bodies WHERE content_version < ?1
@@ -253,7 +249,7 @@ impl Messages<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The message's body if a content version below `current` made it.
+    /// Returns rebuild inputs for `id` if its stored `content_version < current`.
     pub fn stale_body(&self, id: MessageId, current: u32) -> Result<Option<StaleBody>> {
         Ok(self
             .conn
@@ -277,11 +273,9 @@ impl Messages<'_> {
             .optional()?)
     }
 
-    /// Replaces a body made by content version `from` with `body`, made again from the
-    /// same raw message, with its attachments, snippet and index entry. Attachments keep
-    /// their ids by section (a reader may be showing them), and a downloaded part keeps
-    /// its content where `body` has none. Returns false, changing nothing, if the
-    /// message is gone or its body was rebuilt meanwhile.
+    /// Rebuilds a body in place from its raw message when `content_version == from`. Preserves
+    /// attachment IDs by section (for open readers) and keeps already-downloaded attachment
+    /// blobs when `body` omits them. Returns `false` if missing or version changed.
     pub fn rebuild_body(&self, id: MessageId, from: u32, body: &NewBody) -> Result<bool> {
         let old_text: Option<Option<String>> = self
             .conn
@@ -300,17 +294,15 @@ impl Messages<'_> {
              WHERE message_id = ?1",
             params![id.0, body.text, body.html, body.version],
         )?;
-        // Mostly the sanitizing changed, which leaves the text as it was.
+        // Usually only HTML sanitization changed, leaving plain text unchanged.
         self.store_parts(id, body, old_text != body.text)?;
         self.note_shown(id.0, false)?;
         Ok(true)
     }
 
-    /// Replaces the HTML of a body made by content version `from` and kept without its
-    /// raw message, cleaned again by content version `to`, with the attachments that
-    /// `inline` picks shown within it. The text, and so the snippet and index entry,
-    /// stay. Returns false, changing nothing, if the message is gone or its body was
-    /// rebuilt meanwhile.
+    /// Updates HTML and inline attachment flags on a body stored without its raw message when
+    /// `content_version == from`, advancing it to `to`. Keeps plain text, snippet, and FTS
+    /// index intact. Returns `false` if missing or version changed.
     pub fn refresh_html(
         &self,
         id: MessageId,
@@ -338,8 +330,7 @@ impl Messages<'_> {
         Ok(true)
     }
 
-    /// Records the raw message of an already downloaded body. Returns false if the
-    /// body is gone.
+    /// Attaches a raw message blob to an existing body, returning `false` if the body is missing.
     pub fn set_raw(&self, id: MessageId, raw: &BlobHash) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE message_bodies SET raw_blob_hash = ?2 WHERE message_id = ?1",
@@ -347,9 +338,8 @@ impl Messages<'_> {
         )? > 0)
     }
 
-    /// Writes the message's index entry from what is stored now, replacing any old one.
-    /// Every change to indexed text (a new message, its body) goes through here; deletes
-    /// are handled by a trigger.
+    /// Rebuilds the `messages_fts` entry for `id` from stored headers and body text. All text
+    /// updates go through here; triggers handle deletions.
     pub(super) fn reindex(&self, id: i64) -> Result<()> {
         let mut read = self.conn.prepare_cached(
             "SELECT m.subject, m.from_json, m.to_json, m.cc_json, b.text_plain
@@ -385,7 +375,7 @@ impl Messages<'_> {
     }
 }
 
-/// Names and addresses, so either finds the message.
+/// Formats display names and addresses into searchable text.
 fn address_text<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> String {
     let mut out = String::new();
     for a in addresses {
@@ -449,7 +439,7 @@ mod tests {
                 .read(|db| db.messages().unpreviewed(folder.id, limit))
                 .unwrap()
         };
-        // Newest first; not one whose body or preview came.
+        // Newest first, skipping messages whose body or preview was already stored.
         assert_eq!(unpreviewed(9), [2, 1]);
         assert_eq!(unpreviewed(1), [2]);
 
@@ -465,7 +455,7 @@ mod tests {
         let previews = [
             (1, None),
             (2, Some("Two".into())),
-            // The body's snippet is kept, and so is a preview that came.
+            // Keep existing body snippets and already-previewed messages untouched.
             (3, Some("Three".into())),
             (4, Some("Four".into())),
         ];
@@ -479,9 +469,9 @@ mod tests {
                 Some("From the server".into())
             ]
         );
-        // Neither is asked for again: one had none to give.
+        // Neither is requested again, even when the server returned no preview.
         assert!(unpreviewed(9).is_empty());
-        // The body's snippet replaces the server's.
+        // Storing the full body replaces the server preview snippet.
         store
             .write(|db| db.messages().store_body(id(2), &body()))
             .unwrap();
@@ -535,7 +525,7 @@ mod tests {
             raw: Some(hash('a')),
             snippet: Some("The pelican report".into()),
             attachments: vec![
-                // Not referred to any more, and fetched since.
+                // Section `3` is no longer referenced as inline, and its blob was fetched earlier.
                 NewAttachment {
                     section: "3".into(),
                     mime_type: "image/png".into(),
@@ -741,7 +731,7 @@ mod tests {
         );
         assert!(search(&store, "from:report").is_empty());
 
-        // The inline image is fetched later.
+        // Fetch the inline image later.
         let png = body.attachments[1].id;
         let source = store
             .read(|db| db.messages().attachment_source(png))

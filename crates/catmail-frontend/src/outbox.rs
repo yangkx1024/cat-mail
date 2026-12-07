@@ -1,6 +1,5 @@
-//! The right pane of an outbox entry, without its widgets: what it is, what it says
-//! happened to it, and the choices it leaves (which the engine allows:
-//! `OutboxStatus::can_*`).
+//! View model for the outbox detail pane: message metadata, delivery state, and actions
+//! permitted by `OutboxStatus::can_*`.
 
 use catmail_core::{AccountId, Identity, MailClient, OutboxEntry, OutboxId, OutboxStatus};
 
@@ -10,10 +9,8 @@ use crate::format;
 use crate::i18n::Text;
 use crate::mailbox::list::outbox_status;
 
-/// The lines over the entry's state, as (name, value). From is the identity it goes out
-/// as, named among `identities` (every account's) as a new message's From names it. It
-/// is among them once they are read: an identity can't be removed while the outbox has
-/// messages to send through it.
+/// Returns `(label, value)` metadata rows for `entry`. Resolves the sender identity
+/// across all accounts; identities cannot be deleted while referenced by the outbox.
 pub fn facts(
     entry: &OutboxEntry,
     identities: &[Identity],
@@ -34,21 +31,21 @@ pub fn facts(
     ]
 }
 
-/// What happened to the entry, as the pane says it.
+/// Delivery state description shown in the detail pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// It may have arrived: the user has to say.
+    /// Delivery outcome is uncertain; the user must confirm whether it arrived.
     Unknown {
         title: Text,
         text: Text,
     },
-    /// It failed, for `reason`, and won't be tried again on its own.
+    /// Delivery failed with `reason` and will not retry automatically.
     Rejected {
         title: Text,
         reason: String,
     },
     Sending,
-    /// Where it is, and why it is there (the last error), if it says.
+    /// Current status text and optional last error.
     Note {
         text: Text,
         reason: Option<String>,
@@ -84,7 +81,7 @@ impl State {
     }
 }
 
-/// What the user can do about an entry, as its status allows.
+/// User action available for an outbox entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     SendNow(AccountId),
@@ -94,7 +91,7 @@ pub enum Choice {
 }
 
 impl Choice {
-    /// A name for the button, unique in the pane.
+    /// Unique button identifier within the detail pane.
     pub fn id(self) -> &'static str {
         match self {
             Self::SendNow(_) => "send-now",
@@ -116,8 +113,7 @@ impl Choice {
         })
     }
 
-    /// What to ask first, and the button that goes on, if anything: sending again what
-    /// may have arrived.
+    /// Returns a confirmation prompt before retrying a send that might duplicate delivery.
     pub fn confirm(self, status: OutboxStatus) -> Option<Confirm> {
         (matches!(self, Self::Retry(_)) && status.retry_may_duplicate()).then(|| Confirm {
             title: Text::key("outbox.confirm.send_again_title"),
@@ -126,7 +122,7 @@ impl Choice {
         })
     }
 
-    /// The error summary when this action fails.
+    /// Returns the error summary key when this action fails.
     pub fn failure(self) -> Text {
         Text::key(match self {
             Self::Retry(_) => "error.outbox_retry",
@@ -146,8 +142,7 @@ impl Choice {
     }
 }
 
-/// The entry's choices, the likeliest first. A queued entry is sent with the rest of the
-/// account's outbox; one the server rejected most likely needs editing.
+/// Returns available actions for `entry` with the most likely action first.
 pub fn choices(entry: &OutboxEntry) -> Vec<Choice> {
     let status = entry.status;
     let mut choices = Vec::new();
@@ -176,7 +171,7 @@ mod tests {
     use super::*;
     use crate::fixtures;
 
-    /// Account 2's, sent as identity 3.
+    /// Outbox entry for account 2 using identity 3.
     fn entry(status: OutboxStatus) -> OutboxEntry {
         OutboxEntry {
             identity: IdentityId(3),
@@ -208,13 +203,13 @@ mod tests {
         let default = identity(1, None, "me@example.com", "smtp.example.com");
         let other = identity(3, Some("Me"), "me@work.example", "smtp.work.example");
         assert_eq!(from(&[default.clone(), other]), "Me <me@work.example>");
-        // The same address through another server is told apart by it, as in the composer.
+        // Identities sharing an address are disambiguated by SMTP host, as in the composer.
         let relay = identity(3, None, "me@example.com", "relay.example.net");
         assert_eq!(
             from(&[default, relay]),
             "me@example.com · relay.example.net"
         );
-        // Not read yet.
+        // Identities not loaded yet.
         assert_eq!(from(&[]), "");
     }
 

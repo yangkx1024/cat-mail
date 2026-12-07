@@ -1,9 +1,11 @@
-//! Updates of the Windows app, as Velopack installed it (`Setup.exe`, per user, in
-//! `%LocalAppData%\catmail`: `Update.exe` beside `current\`, the running version). The
-//! app reads its signed feed ([`Feed`]) a minute after launch and every six hours, downloads
-//! the new version when the user asks, and `Update.exe` puts it in place of `current\` once
-//! the app has quit, then starts it. Not installed so (`cargo run`, an unpacked build),
-//! there's nothing here to update. See docs/architecture/background.md.
+//! Windows Velopack self-update integration.
+//!
+//! - Installed builds (`Setup.exe` in `%LocalAppData%\catmail` with `Update.exe` beside `current\`)
+//!   poll the signed [`Feed`] one minute after launch and every six hours thereafter.
+//! - Downloading stages updates in the background; `Update.exe` replaces `current\` and relaunches
+//!   the app after it quits.
+//! - Unpacked builds (`cargo run`) have no installation manifest and skip self-updating; see
+//!   `docs/architecture/background.md`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,50 +29,40 @@ use super::feed::Feed;
 use super::{Error, Failure, Update};
 use crate::system::registry;
 
-/// The first check, a little after launch: not with everything else the app does then.
+/// Delay before the first update check so startup stays responsive.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
-/// Then: a release a day at most is told of the same day, and the feed isn't read much.
+/// Interval between subsequent update checks.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// `Update.exe` started this process, once it put a version in place: a launch that
-/// installs what was downloaded ([`install_downloaded`]) doesn't try again if that failed.
+/// Set when `Update.exe` relaunched this process after applying an update so [`install_downloaded`] does not retry.
 static RESTARTED: AtomicBool = AtomicBool::new(false);
 
-/// Velopack's part of a launch, first thing in `main`: `Update.exe` runs the app with an
-/// argument of its own to tell it it was installed, updated or is being uninstalled (then
-/// this does what that asks and ends the process). Nothing outside an installation.
+/// Runs Velopack startup hooks early in `main` for installed builds.
 ///
-/// Such a process ends here, before the app would open its log file: `open_log` opens it
-/// first, so that what it does (taking away what the app wrote, at uninstalling) and what
-/// Velopack says are in the file. Nothing holds the log then, but at the old version's
-/// `--veloapp-obsolete`, which runs before `Update.exe` stops the app: its events go to
-/// stderr only, as those of any launch that can't have the file.
+/// When invoked by `Update.exe` for install, update, obsolete, or uninstall hooks, this function
+/// opens the log file via `open_log`, handles the hook, and terminates the process. (`--veloapp-obsolete`
+/// runs before `Update.exe` stops the app, so its logs go to stderr if another instance holds the log file.)
 ///
-/// Velopack would also install an update downloaded earlier right here, and start it
-/// again: not before the app knows it's the only one running. `Update.exe` stops every
-/// process run from the installation first, an app with a composer open in another
-/// launch included. [`install_downloaded`] does it once the launch knows.
+/// Automatic apply-on-startup is disabled here so [`install_downloaded`] can run only after confirming
+/// this instance holds the single-instance lock and no other profiles are running from the directory.
 pub fn launching(open_log: impl FnOnce()) {
     if manager().is_none() {
         return;
     }
-    // Velopack logs the arguments; the process ends with no `quitting` line.
+    // Velopack logs hook arguments and exits without a `quitting` log entry.
     if is_hook() {
         open_log();
     }
     VelopackApp::build()
         .set_auto_apply_on_startup(false)
-        // The id nsh gives the process and its toasts, which the Start menu's shortcut
-        // carries too (`vpk pack --aumid`): Velopack's own would be `velopack.catmail`.
+        // Match the Start menu shortcut AUMID (`vpk pack --aumid`) instead of Velopack's default `velopack.catmail`.
         .set_app_user_model_id(crate::APP_ID)
         .on_restarted(|_| RESTARTED.store(true, Ordering::SeqCst))
         .on_before_uninstall_fast_callback(|_| uninstalling())
         .run();
 }
 
-/// Whether `Update.exe` started this process for one of its hooks (installed, updated,
-/// being replaced or uninstalled): what Velopack's `run` matches, the first argument
-/// lowercased, with the version after it.
+/// Returns `true` when the first CLI argument is a Velopack hook command accompanied by a version.
 fn is_hook() -> bool {
     let mut args = std::env::args_os().skip(1);
     let Some(first) = args.next().and_then(|arg| arg.into_string().ok()) else {
@@ -87,15 +79,13 @@ fn is_hook() -> bool {
         && args.next().is_some()
 }
 
-/// Installs the update downloaded earlier and not installed yet (the app quit some other
-/// way than restarting into it), once this process has exited, and starts it with this
-/// launch's arguments (`--background` at login): whether it will, and the launch should
-/// end here. From the app's only instance, before the engine opens, once the log file is
-/// open: it says, too, if `Update.exe` started this launch, having installed the update.
+/// Applies any previously downloaded update on exit and relaunches with the current CLI arguments.
+///
+/// Returns `true` if an update was queued and the caller should exit immediately. Call this once
+/// the single-instance lock is held and logs are open; also logs when `Update.exe` relaunched this process.
 pub fn install_downloaded() -> bool {
     if RESTARTED.load(Ordering::SeqCst) {
-        // Not from Velopack's hook, which runs before the log file opens. The file's
-        // header has the version.
+        // Logged here instead of inside the hook, which runs before the log file opens.
         tracing::info!("Update.exe installed this version and started it");
         return false;
     }
@@ -105,7 +95,7 @@ pub fn install_downloaded() -> bool {
             true
         }
         Ok(None) => false,
-        // Left for a later launch, or the restart: the app stays ready to restart.
+        // Leave the update staged for a future launch or restart.
         Err(e) => {
             tracing::info!(error = %e, "not installing the update downloaded now");
             false
@@ -113,9 +103,7 @@ pub fn install_downloaded() -> bool {
     }
 }
 
-/// Whether restarting can install the update now: not while another process runs from
-/// the installation (another data directory's app), which `Update.exe` would stop
-/// without its composers saving. What to tell the user, if not. Before quitting.
+/// Returns `Err(Error::OthersRunning)` if another process is running from the installation directory.
 pub fn can_restart() -> Result<(), Error> {
     if others_running() {
         return Err(Error::OthersRunning);
@@ -123,7 +111,7 @@ pub fn can_restart() -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether another process runs from this installation's `current\`.
+/// Returns `true` if another process is running from the installation's `current\` directory.
 fn others_running() -> bool {
     let Some(dir) = std::env::current_exe()
         .ok()
@@ -132,13 +120,13 @@ fn others_running() -> bool {
         return false;
     };
     super::running::others_in(&dir).unwrap_or_else(|e| {
-        // Not known: installing could stop one, so it waits.
+        // Fail safe and block updates when process enumeration fails.
         tracing::warn!(error = %e, "couldn't list the processes");
         true
     })
 }
 
-/// Asks the watching thread to download the update it found.
+/// Handle to trigger downloading a discovered update.
 pub struct Updates {
     install: Sender<()>,
 }
@@ -149,8 +137,7 @@ impl Updates {
     }
 }
 
-/// Checks for updates on a thread of its own (Velopack's calls block), from now until
-/// the process ends, saying what there is.
+/// Spawns a background thread that checks for updates and invokes `said` when status changes.
 pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> {
     let watcher = Watcher::new(manager()?, said);
     let (install, asked) = mpsc::channel();
@@ -164,15 +151,13 @@ pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> 
     Some(Updates { install })
 }
 
-/// Installs the update downloaded, once this process has exited, and starts it: from a
-/// process about to exit (the engine closed).
+/// Applies a staged update on exit and relaunches the app; call only after the engine closes.
 pub fn restart() -> Result<(), Error> {
-    // Not `--background`: the user restarted from the main window.
+    // Omit `--background` because the user triggered this restart from the main window.
     install_on_exit(Vec::new())?.map(drop).ok_or(Error::NoNewer)
 }
 
-/// Has `Update.exe` install the update downloaded once this process has exited, and start
-/// it with `args`: its version, or `None` if there is none.
+/// Stages `Update.exe` to apply a pending update after this process exits and relaunches with `args`.
 fn install_on_exit(args: Vec<OsString>) -> Result<Option<String>, Error> {
     let Some(manager) = manager() else {
         return Ok(None);
@@ -180,7 +165,7 @@ fn install_on_exit(args: Vec<OsString>) -> Result<Option<String>, Error> {
     let Some(update) = manager.get_update_pending_restart() else {
         return Ok(None);
     };
-    // Again at the restart, since it was asked before quitting: one may have started.
+    // Re-check before applying because another profile instance could have started during shutdown.
     if others_running() {
         return Err(Error::OthersRunning);
     }
@@ -190,14 +175,12 @@ fn install_on_exit(args: Vec<OsString>) -> Result<Option<String>, Error> {
     Ok(Some(update.Version))
 }
 
-/// The installation's updates, `None` outside one. Made once: finding the installation
-/// reads its manifest and writes a file to test the directory, each time.
+/// Returns the cached `UpdateManager` for the current installation, or `None` for unpacked builds.
 fn manager() -> Option<UpdateManager> {
     static MANAGER: OnceLock<Option<UpdateManager>> = OnceLock::new();
     MANAGER
         .get_or_init(|| {
-            // Asked first (Velopack logs an error for an executable it didn't install):
-            // `Update.exe` is next to its `current\`.
+            // Locate the manifest first because `UpdateManager::new` logs an error for non-Velopack binaries.
             let installation = auto_locate_app_manifest(LocationContext::FromCurrentExe).ok()?;
             let source = Signed {
                 feed: Feed::new(),
@@ -210,12 +193,12 @@ fn manager() -> Option<UpdateManager> {
         .clone()
 }
 
-/// What the watching thread knows.
+/// State owned by the update watcher thread.
 struct Watcher {
     manager: UpdateManager,
-    /// What there is, each time it may have changed: the same again, too.
+    /// Callback invoked whenever update status changes.
     said: Box<dyn Fn(Option<Update>) + Send>,
-    /// The update the last check found, until it's downloaded.
+    /// Latest update discovered by the feed check until downloaded.
     found: Option<UpdateInfo>,
 }
 
@@ -243,7 +226,7 @@ impl Watcher {
         }
     }
 
-    /// What there is before any check: an update downloaded earlier, still to install.
+    /// Reports any update already staged from a previous session.
     fn start(&mut self) {
         if self.manager.get_update_pending_restart().is_some() {
             self.say(Some(Update::Ready));
@@ -254,8 +237,7 @@ impl Watcher {
         let info = match self.manager.check_for_updates() {
             Ok(UpdateCheck::UpdateAvailable(info)) => *info,
             Ok(UpdateCheck::NoUpdateAvailable | UpdateCheck::RemoteIsEmpty) => {
-                // An update offered, not downloaded, and gone from the feed: withdrawn. One
-                // downloaded stays ready, and is installed as the app starts again.
+                // Clear un-downloaded updates withdrawn from the feed; already-downloaded updates stay Ready.
                 if self.found.take().is_some() {
                     tracing::info!("the update offered was withdrawn");
                     let ready = self.manager.get_update_pending_restart().is_some();
@@ -263,7 +245,7 @@ impl Watcher {
                 }
                 return tracing::debug!("no update");
             }
-            // Tried again at the next check: not the user's to act on.
+            // Transient check failures retry silently on the next scheduled check.
             Err(e) => return tracing::warn!(error = %e, "couldn't check for updates"),
         };
         let version = info.TargetFullRelease.Version.clone();
@@ -271,8 +253,7 @@ impl Watcher {
             .manager
             .get_update_pending_restart()
             .is_some_and(|pending| pending.Version == version);
-        // Velopack downloads the deltas from `base`, the newest full package the
-        // installation has, if there are any; else the full package.
+        // Velopack selects delta packages from `base` when available, or falls back to the full package.
         let base = info.BaseRelease.as_ref().map(|base| base.Version.as_str());
         let deltas = info.DeltasToTarget.len();
         tracing::info!(version, downloaded, base, deltas, "an update is out");
@@ -284,7 +265,7 @@ impl Watcher {
         }));
     }
 
-    /// Downloads the update found, saying how far it is.
+    /// Downloads the discovered update and reports progress percentages.
     fn install(&mut self) {
         let Some(info) = self.found.clone() else {
             return;
@@ -297,7 +278,7 @@ impl Watcher {
             let info = &info;
             let manager = &manager;
             let downloading = scope.spawn(move || manager.download_updates(info, Some(progress)));
-            // Until the download drops its sender.
+            // Drain progress updates until the download thread drops its sender.
             for percent in heard {
                 let percent = percent.clamp(0, 100) as u8;
                 self.say(Some(Update::Installing(Some(percent))));
@@ -332,10 +313,10 @@ impl Watcher {
     }
 }
 
-/// The feed and packages as Velopack reads them, from the signed feed.
+/// Velopack `UpdateSource` backed by the signed [`Feed`].
 struct Signed {
     feed: Feed,
-    /// The installation's `packages\`, where Velopack keeps the full package it patches.
+    /// Installation `packages\` directory storing cached full packages for delta patching.
     packages: PathBuf,
 }
 
@@ -348,7 +329,7 @@ impl UpdateSource for Signed {
     ) -> Result<VelopackAssetFeed, velopack::Error> {
         let feed = self.feed.releases(channel).map_err(other)?;
         let mut feed = serde_json::from_slice(&feed)?;
-        // Without a package of its own, Velopack downloads the full one anyway.
+        // Velopack downloads the full package when no local base package exists.
         if let Some((_, base)) = find_latest_full_package(&self.packages) {
             deltas_from(&base.version.to_string(), &mut feed);
         }
@@ -371,13 +352,11 @@ impl UpdateSource for Signed {
     }
 }
 
-/// Leaves the feed's deltas only if they start from `base`, the newest full package the
-/// installation has (the installed version's, or a newer one downloaded). A feed keeps the
-/// last few versions, each with its delta from the one before
-/// (`packaging/windows/update-windows-feed.sh`), and Velopack applies every delta newer
-/// than its base without checking that the first starts from it: a base older than the
-/// versions kept, or withdrawn from the feed, would be patched with the wrong deltas. It
-/// downloads the full package instead.
+/// Keeps delta packages only if `base` appears in the feed.
+///
+/// Velopack applies all deltas newer than `base` without verifying the chain starts at `base`,
+/// so a missing or withdrawn base version would patch with the wrong deltas and must fall back
+/// to downloading the full package.
 fn deltas_from(base: &str, feed: &mut VelopackAssetFeed) {
     if feed.Assets.iter().any(|asset| asset.Version == base) {
         return;
@@ -397,12 +376,8 @@ fn other(e: super::feed::FeedError) -> velopack::Error {
     velopack::Error::Other(e.to_string())
 }
 
-/// What uninstalling takes away besides the installation (Velopack deletes that, and the
-/// Start menu's shortcut): what the app wrote to the registry, and the web views' profile
-/// (`%LOCALAPPDATA%\<id>\WebView2`, a cache; nsh keeps the folder above it as the app's data,
-/// as its own uninstaller does). Not the mail, settings or passwords, as macOS's Trash and
-/// `flatpak uninstall` leave them: installing again finds the accounts. Within the 30
-/// seconds Velopack gives, the process ends then.
+/// Cleans up registry entries and WebView2 cache during uninstallation (within Velopack's 30 s hook limit).
+/// Mail, settings, and passwords remain intact (matching macOS and Flatpak) so reinstalling preserves accounts.
 fn uninstalling() {
     tracing::info!("uninstalling");
     if let Err(e) = crate::system::autostart::forget() {
@@ -421,16 +396,13 @@ fn uninstalling() {
     }
 }
 
-/// The registration nsh writes for the app's toasts: the app id's key, and the COM class
-/// it names, which starts the app when a toast is pressed. nsh takes them away only as
-/// `run_app` starts with `--nsh-unregister` (longbridge/nsh#3714), and this hook runs
-/// before `run_app`, in `main`; launching the app again from here would go through the
-/// single instance and the downloaded update. So this removes the same keys, the class
-/// read from the app id's `CustomActivator`, not worked out as nsh does.
+/// Removes nsh toast notification registry keys (`AppUserModelId` and its `CustomActivator` CLSID).
+/// Runs directly here instead of spawning `--nsh-unregister` because `main` would hit single-instance
+/// and update checks before reaching `run_app`.
 fn forget_toasts() -> std::io::Result<()> {
     let app = format!(r"Software\Classes\AppUserModelId\{}", crate::APP_ID);
     if let Some(class) = registry::read_string(&app, "CustomActivator")? {
-        // Only a class id: an empty or odd value would name all of `CLSID`, or another key.
+        // Require a valid GUID so an empty or malformed value cannot delete parent registry keys.
         if is_class_id(&class) {
             registry::delete_tree(&format!(r"Software\Classes\CLSID\{class}"))?;
         }
@@ -438,7 +410,7 @@ fn forget_toasts() -> std::io::Result<()> {
     registry::delete_tree(&app)
 }
 
-/// Whether `text` is a GUID as the registry writes one: `{8-4-4-4-12}` hex digits.
+/// Returns `true` if `text` is a `{8-4-4-4-12}` registry GUID.
 fn is_class_id(text: &str) -> bool {
     let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
         return false;
@@ -473,9 +445,7 @@ mod tests {
         }
     }
 
-    /// An installation of version 0.1.0 in a directory of the test's own, as Setup.exe
-    /// lays one out: `Update.exe` (here empty) next to `current\`, whose `sq.version` is the
-    /// package's manifest.
+    /// Temporary Velopack installation layout (`Update.exe`, `current\sq.version`, `packages\`).
     struct Installation {
         _dir: tempfile::TempDir,
         locator: VelopackLocatorConfig,
@@ -522,7 +492,7 @@ mod tests {
         )
     }
 
-    /// A full package of `version`: the manifest is what Velopack reads of it here.
+    /// Builds a minimal `.nupkg` archive containing `catmail.nuspec` for `version`.
     fn package(version: &str) -> Vec<u8> {
         use std::io::Write as _;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -533,7 +503,7 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    /// The feed of the channel, listing `package` as version 0.2.0.
+    /// Builds a release feed JSON payload listing `package` as version `0.2.0`.
     fn feed_of(package: &[u8]) -> Vec<u8> {
         let sha256 = ring::digest::digest(&ring::digest::SHA256, package);
         let feed = serde_json::json!({ "Assets": [{
@@ -550,11 +520,10 @@ mod tests {
 
     const PACKAGE: &str = "catmail-0.2.0-win-x64-full.nupkg";
 
-    /// What a watcher said, in order.
+    /// Ordered list of update states emitted by a test watcher.
     type Heard = std::sync::Arc<std::sync::Mutex<Vec<Option<Update>>>>;
 
-    /// A watcher of `installation`, whose feed lists version 0.2.0 as `listed`, signed
-    /// with `signer`, and whose server has `served` for it; it reads the feed with `key`.
+    /// Creates a watcher backed by a mock feed serving `listed` signed with `signer` and verified with `key`.
     fn watching(
         installation: &Installation,
         listed: &[u8],
@@ -567,7 +536,7 @@ mod tests {
         watcher_of(installation, base, key)
     }
 
-    /// A watcher of `installation`, reading the feed at `base` with `key`.
+    /// Creates a watcher targeting `base` and verifying the feed with `key`.
     fn watcher_of(installation: &Installation, base: String, key: [u8; 32]) -> (Watcher, Heard) {
         let source = Signed {
             feed: Feed::at(base, key),
@@ -597,12 +566,12 @@ mod tests {
         assert_eq!(heard.lock().unwrap().last(), Some(&Some(Update::Ready)));
         let downloaded = installation.packages().join(PACKAGE);
         assert_eq!(std::fs::read(downloaded).unwrap(), package);
-        // Checked again, it's the one downloaded: still ready, nothing to download.
+        // Re-checking after download keeps Ready without re-downloading.
         watcher.check();
         assert_eq!(heard.lock().unwrap().last(), Some(&Some(Update::Ready)));
         assert!(watcher.found.is_none());
 
-        // The next launch knows it's there, to install.
+        // A fresh watcher on the next launch reports Ready immediately.
         let (mut next, heard) = watching(&installation, &package, package.clone(), &pair, key);
         next.start();
         assert_eq!(heard.lock().unwrap().as_slice(), [Some(Update::Ready)]);
@@ -623,7 +592,7 @@ mod tests {
         server.put(signed("win-x64", br#"{"Assets":[]}"#, &pair));
         watcher.check();
         assert_eq!(heard.lock().unwrap().last(), Some(&None));
-        // Nothing left to download.
+        // Installing after withdrawal is a no-op.
         watcher.install();
         assert_eq!(heard.lock().unwrap().len(), 2);
     }
@@ -667,7 +636,7 @@ mod tests {
 
     #[test]
     fn deltas_are_taken_only_from_a_package_the_feed_has() {
-        // 0.2.0 and 0.3.0, each with its delta from the version before.
+        // Feed contains 0.2.0 and 0.3.0 with deltas from each preceding version.
         let asset = |version: &str, kind: &str| {
             let file = format!("catmail-{version}-win-x64-{}.nupkg", kind.to_lowercase());
             serde_json::json!({
@@ -697,7 +666,7 @@ mod tests {
                 .map(|delta| delta.Version.clone())
                 .collect::<Vec<_>>()
         };
-        // The base a package of its own, as Setup.exe or the last update left it.
+        // Seed `packages\` with a local full package as Setup.exe or a prior update does.
         let has = |installation: &Installation, version: &str| {
             std::fs::create_dir_all(installation.packages()).unwrap();
             let file = format!("catmail-{version}-win-x64-full.nupkg");
@@ -707,7 +676,7 @@ mod tests {
         let from_the_feed = Installation::new();
         has(&from_the_feed, "0.2.0");
         assert_eq!(deltas(&from_the_feed), ["0.3.0"]);
-        // 0.2.0's delta starts from 0.1.0's package, not this one.
+        // Base 0.0.9 is absent from the feed, so 0.2.0's delta does not apply and all deltas are stripped.
         let from_older = Installation::new();
         has(&from_older, "0.0.9");
         assert!(deltas(&from_older).is_empty());
@@ -715,7 +684,7 @@ mod tests {
 
     #[test]
     fn a_test_run_is_no_installation() {
-        // The test binary isn't in a Velopack installation: no updates, nothing to install.
+        // Test binaries are not Velopack installations, so all update functions return empty or error.
         assert!(manager().is_none());
         assert!(watch(|_| {}).is_none());
         assert!(!install_downloaded());

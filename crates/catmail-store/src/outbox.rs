@@ -10,23 +10,23 @@ const COLUMNS: &str =
     "id, account_id, identity_id, draft_id, subject, recipients_json, message_id_hdr, status,
     attempts, next_attempt_at, last_error, created_at";
 
-/// A message to queue: its raw form is already in the blob store.
+/// An entry to queue in the outbox; its raw message is already stored in the blob store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewOutboxEntry {
     pub account: AccountId,
-    /// The draft it was built from. Queueing fails if the draft changed since `revision`,
-    /// or is queued already. It is sent through the draft's identity.
+    /// Source draft for this entry. Queueing fails if the draft changed since `revision`
+    /// or is already queued. The message is sent using the draft's identity.
     pub draft: DraftId,
     pub revision: i64,
     pub raw: BlobHash,
-    /// Without angle brackets.
+    /// `Message-ID` header value without angle brackets.
     pub message_id: String,
     pub subject: String,
     pub envelope_from: String,
     pub recipients: Vec<String>,
 }
 
-/// What an attempt at sending or saving needs.
+/// Data needed for an SMTP send or IMAP `APPEND` to Sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxJob {
     pub entry: OutboxEntry,
@@ -101,7 +101,7 @@ impl<'c> Outbox<'c> {
             .optional()?)
     }
 
-    /// Oldest first; every account's with `None`.
+    /// Lists outbox entries oldest first (for all accounts if `account` is `None`).
     pub fn list(&self, account: Option<AccountId>) -> Result<Vec<OutboxEntry>> {
         let sql =
             format!("SELECT {COLUMNS} FROM outbox WHERE ?1 IS NULL OR account_id = ?1 ORDER BY id");
@@ -110,9 +110,8 @@ impl<'c> Outbox<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Entries of `account` with work left in `status` (queued, or accepted and not
-    /// yet saved), oldest first, with the identity each is sent as. With `now`, only
-    /// those due by then.
+    /// Lists entries of `account` in `status` (`queued` or `accepted`), oldest first, paired
+    /// with each entry's sending identity. When `now` is `Some`, returns only due entries.
     pub fn pending(
         &self,
         account: AccountId,
@@ -140,9 +139,9 @@ impl<'c> Outbox<'c> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Brings forward to `now` every attempt due later than `now + max_wait`, the longest
-    /// any wait is set for: it was set before the clock went back, and would otherwise
-    /// wait until the clock caught up. Returns how many.
+    /// Resets retry timestamps beyond `now + max_wait` back to `now`. This prevents entries
+    /// scheduled before the system clock jumped backward from stalling until the clock catches
+    /// up. Returns the number of updated entries.
     pub fn bring_forward(&self, now: i64, max_wait: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE outbox SET next_attempt_at = ?1
@@ -151,11 +150,10 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
-    /// Brings forward to `now` the account's attempts due later that log in as the
-    /// account: what waited on a login that works again, the user having signed in again.
-    /// Saves to Sent, all with the account's login, and sends by identities without a
-    /// password of their own. A send whose outcome is unknown waits for the user, as
-    /// ever. Returns how many.
+    /// Resets retry timestamps for `account` entries that authenticate with the account's
+    /// credentials (saves to Sent and sends for identities without their own password) after
+    /// the user signs back in. Entries with an `unknown` outcome still wait for manual
+    /// decision. Returns the number of updated entries.
     pub fn bring_forward_account(&self, account: AccountId, now: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE outbox SET next_attempt_at = ?2
@@ -168,8 +166,8 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
-    /// Brings forward to `now` the sends as the identity due later: what waited on its own
-    /// login, which the user gave another password. Returns how many.
+    /// Resets retry timestamps for `identity`'s queued sends after the user updates its
+    /// separate password. Returns the number of updated entries.
     pub fn bring_forward_identity(&self, identity: IdentityId, now: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE outbox SET next_attempt_at = ?2
@@ -178,7 +176,7 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
-    /// When the next automatic attempt of any entry is due.
+    /// Returns the earliest timestamp at which an automatic retry is due.
     pub fn next_attempt_at(&self) -> Result<Option<i64>> {
         Ok(self.conn.query_row(
             "SELECT min(next_attempt_at) FROM outbox WHERE status IN ('queued', 'accepted')",
@@ -187,14 +185,14 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
-    /// Starts sending a queued entry: it becomes `sending`, and the attempt is counted
-    /// before it is made. `None` if the entry isn't queued (any more).
+    /// Marks a queued entry as `sending` and increments `attempts` before starting the send.
+    /// Returns `None` if the entry is no longer `queued`.
     pub fn begin_send(&self, id: OutboxId) -> Result<Option<OutboxJob>> {
         self.begin(id, OutboxStatus::Queued, OutboxStatus::Sending)
     }
 
-    /// Starts saving an accepted entry to Sent, counting the attempt before it is made.
-    /// `None` if the entry isn't accepted (any more).
+    /// Increments `attempts` on an `accepted` entry before saving it to Sent. Returns `None`
+    /// if the entry is no longer `accepted`.
     pub fn begin_save(&self, id: OutboxId) -> Result<Option<OutboxJob>> {
         self.begin(id, OutboxStatus::Accepted, OutboxStatus::Accepted)
     }
@@ -227,9 +225,9 @@ impl<'c> Outbox<'c> {
         )?))
     }
 
-    /// Written right before the end of the message is sent, when the server may accept
-    /// it at any moment: whatever happens next, the message must not be resent on its
-    /// own. Written again with the error if no verdict arrives.
+    /// Marks an entry `unknown` right before sending the final SMTP dot, when the server may
+    /// accept it at any moment and automatic resending must stop. Called again with the error
+    /// message if no response arrives.
     pub fn mark_unknown(&self, id: OutboxId, error: Option<&str>) -> Result<bool> {
         self.transition(
             id,
@@ -240,9 +238,9 @@ impl<'c> Outbox<'c> {
         )
     }
 
-    /// The server accepted the message; saving to Sent comes next, at once. Returns the
-    /// message it answers, if it is a reply and that is still there, or `None` if the
-    /// entry wasn't being sent.
+    /// Marks a `sending` or `unknown` entry as `accepted` so saving to Sent runs next.
+    /// Returns the replied-to message ID if this was a reply to a still-existing message, or
+    /// `None` if the entry was not actively sending.
     pub(crate) fn mark_accepted(
         &self,
         id: OutboxId,
@@ -271,7 +269,7 @@ impl<'c> Outbox<'c> {
         Ok(Some(original.map(MessageId)))
     }
 
-    /// A temporary failure before the server accepted anything: try again at `next`.
+    /// Requeues an entry after a temporary failure before acceptance, scheduling `next`.
     pub fn requeue(&self, id: OutboxId, next: i64, error: &str) -> Result<bool> {
         self.transition(
             id,
@@ -282,8 +280,8 @@ impl<'c> Outbox<'c> {
         )
     }
 
-    /// Puts off a queued entry that wasn't attempted, because the server couldn't be
-    /// reached for an earlier one. Its attempts don't count up.
+    /// Delays a queued entry without incrementing `attempts` when an earlier send could not
+    /// reach the server.
     pub fn postpone(&self, id: OutboxId, next: i64, error: &str) -> Result<bool> {
         self.transition(
             id,
@@ -294,7 +292,7 @@ impl<'c> Outbox<'c> {
         )
     }
 
-    /// The server refused the message for good, or for now once too often.
+    /// Marks an entry `failed` after a permanent server refusal or exhausted retries.
     pub fn fail(&self, id: OutboxId, error: &str) -> Result<bool> {
         self.transition(
             id,
@@ -305,7 +303,7 @@ impl<'c> Outbox<'c> {
         )
     }
 
-    /// Saving to Sent failed; try again at `next`.
+    /// Schedules the next attempt to save an `accepted` entry to Sent at `next`.
     pub fn save_later(&self, id: OutboxId, next: i64, error: &str) -> Result<bool> {
         self.transition(
             id,
@@ -316,7 +314,7 @@ impl<'c> Outbox<'c> {
         )
     }
 
-    /// Saving to Sent failed again: no more automatic attempts, the user decides.
+    /// Marks an `accepted` entry `unsaved` after repeated `APPEND` failures so the user decides.
     pub fn give_up_saving(&self, id: OutboxId, error: &str) -> Result<bool> {
         self.transition(
             id,
@@ -327,8 +325,8 @@ impl<'c> Outbox<'c> {
         )
     }
 
-    /// Sent and saved: deletes the entry. Returns the draft it came from, if it did, or
-    /// `None` if the entry is gone (cancelled meanwhile).
+    /// Deletes a sent-and-saved entry and returns its draft ID, or `None` if the entry was
+    /// already cancelled.
     pub(crate) fn finish(&self, id: OutboxId) -> Result<Option<Option<DraftId>>> {
         let draft: Option<Option<i64>> = self
             .conn
@@ -342,10 +340,10 @@ impl<'c> Outbox<'c> {
         Ok(draft.map(|draft| draft.map(DraftId)))
     }
 
-    /// Entries left `sending` (of `account`, or of every account) by an attempt that
-    /// is over never got to the end of their message (that is marked `unknown` first),
-    /// so the server discarded them: back to the queue. Only for when no attempt can be
-    /// running: at start-up, or under the account's send permit.
+    /// Requeues entries left in `sending` (for `account`, or all accounts if `None`). Because
+    /// entries switch to `unknown` before the final dot, interrupted `sending` entries were
+    /// discarded by the server and can retry safely. Call only at startup or under the
+    /// account's send permit.
     pub fn recover_interrupted(&self, account: Option<AccountId>, now: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE outbox SET status = 'queued', next_attempt_at = ?1
@@ -354,14 +352,13 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
-    /// Holds back every entry that hasn't gone out, in a database restored from a backup:
-    /// the computer the backup was made on has most likely sent them since, and sending
-    /// them again from here would deliver them twice. They become `unknown`, with `why`
-    /// as their error, which leaves the user the same choices as a send whose outcome
-    /// was lost: retry, mark sent, or cancel. Those that went out are only owed their
-    /// copy in Sent, which that computer may have saved since too: they count as tried
-    /// once, so that Sent is looked in before the copy is saved. Returns how many were
-    /// held back.
+    /// Marks unsent entries in a restored backup as `unknown` with `why` as the error,
+    /// because the original machine likely sent them after the backup was taken.
+    ///
+    /// The user can then retry, mark sent, or cancel them just like an entry whose send
+    /// outcome was lost. Entries already `accepted` or `unsaved` only need a Sent copy, so
+    /// their `attempts` count is set to at least 1 so the next save checks Sent first before
+    /// uploading. Returns the number of entries withheld.
     pub fn withhold(&self, why: &str) -> Result<usize> {
         self.conn.execute(
             "UPDATE outbox SET attempts = max(attempts, 1)
@@ -375,8 +372,8 @@ impl<'c> Outbox<'c> {
         )?)
     }
 
-    /// The user asks for another attempt now: of the send if it failed or its outcome
-    /// is unknown (which may deliver twice), of saving to Sent if it was accepted.
+    /// Schedules an immediate user-requested retry for an entry (`queued` for `failed` or
+    /// `unknown`, which risks duplicate delivery, or `accepted` to retry saving to Sent).
     pub fn retry(&self, id: OutboxId, now: i64) -> Result<Option<OutboxEntry>> {
         let Some(entry) = self.get(id)? else {
             return Ok(None);
@@ -385,7 +382,7 @@ impl<'c> Outbox<'c> {
             return Err(conflict(id, entry.status, "retried"));
         };
         self.conn.execute(
-            // Saving keeps its count: past the first attempt, it checks Sent first.
+            // Keep `attempts` for saves to Sent so retries still check Sent before uploading.
             "UPDATE outbox SET status = ?2, next_attempt_at = ?3,
                                attempts = CASE WHEN ?2 = 'accepted' THEN attempts ELSE 0 END
              WHERE id = ?1",
@@ -394,8 +391,8 @@ impl<'c> Outbox<'c> {
         self.get(id)
     }
 
-    /// The user confirmed a message with an unknown outcome arrived: save it to Sent, as
-    /// [`mark_accepted`](Self::mark_accepted) does. `None` if there is no such entry.
+    /// Marks an `unknown` entry as sent after user confirmation so it will be saved to Sent
+    /// like [`mark_accepted`](Self::mark_accepted). Returns `None` if missing.
     pub(crate) fn mark_sent(&self, id: OutboxId, now: i64) -> Result<Option<Option<MessageId>>> {
         let Some(entry) = self.get(id)? else {
             return Ok(None);
@@ -404,29 +401,26 @@ impl<'c> Outbox<'c> {
             return Err(conflict(id, entry.status, "marked sent"));
         }
         let original = self.mark_accepted(id, now)?.flatten();
-        // Not this engine's own send, whose copy can't be in Sent yet: the message
-        // arrived some way the user knows of (a send whose answer was lost, another
-        // computer's after a backup was restored here), which may have saved it. Counted
-        // as tried once, Sent is looked in first.
+        // Mark `attempts = 1` because this message was sent outside this session (for example,
+        // an answered send whose reply was lost, or a send from another machine before backup),
+        // so saving checks Sent before uploading.
         self.conn
             .execute("UPDATE outbox SET attempts = 1 WHERE id = ?1", [id.0])?;
         Ok(Some(original))
     }
 
-    /// Whether the user may [`cancel`](Self::cancel) the entry without waiting for its
-    /// outbox's work to pause: no attempt can be working on it, as it is queued or
-    /// failed. An attempt only ever starts on a queued entry, and atomically
-    /// ([`begin_send`](Self::begin_send)), so this needs no send permit.
+    /// Returns `true` if `id` is `queued` or `failed`, so [`cancel`](Self::cancel) can
+    /// remove it without waiting for an active send. Because [`begin_send`](Self::begin_send)
+    /// transitions `queued` entries atomically, no send permit is needed.
     pub(crate) fn withdrawable(&self, id: OutboxId) -> Result<bool> {
         Ok(self.get(id)?.is_some_and(|entry| {
             matches!(entry.status, OutboxStatus::Queued | OutboxStatus::Failed)
         }))
     }
 
-    /// Removes the entry. One that never went out hands its draft back for editing; for
-    /// an accepted one this gives up saving it to Sent. Returns the entry, and with one
-    /// that went out the draft it came from, which goes too. A send in progress can't be
-    /// cancelled (the engine waits for it to end first).
+    /// Removes an outbox entry. Entries that never went out return their draft for editing;
+    /// entries that already went out return their draft ID so the caller deletes it and stops
+    /// saving to Sent. Actively sending entries cannot be cancelled.
     pub(crate) fn cancel(&self, id: OutboxId) -> Result<Option<(OutboxEntry, Option<DraftId>)>> {
         let Some(entry) = self.get(id)? else {
             return Ok(None);
@@ -509,7 +503,7 @@ mod tests {
         BlobHash::parse(&c.to_string().repeat(64)).unwrap()
     }
 
-    /// A draft queued for sending.
+    /// Creates a store, an account, and a queued draft in the outbox.
     fn setup() -> (TestStore, AccountId, DraftId, OutboxId) {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
@@ -559,12 +553,11 @@ mod tests {
         assert_eq!(entry.status, OutboxStatus::Unknown);
         assert_eq!(entry.last_error.as_deref(), Some("restored"));
         assert_eq!(entry.next_attempt_at, None, "not on its own");
-        // The user's to decide, as after a send whose outcome was lost.
+        // The user decides, just like after a send with an unknown outcome.
         assert!(entry.status.can_mark_sent() && entry.status.can_cancel());
 
-        // One the server accepted is only owed its copy in Sent, which the computer the
-        // backup was made on may have saved since: it counts as tried once, and the
-        // first attempt here is past the first, which looks in Sent before it saves.
+        // Entries already accepted by the server only need a Sent copy, which the backed-up
+        // machine may have saved; setting `attempts` to at least 1 ensures saving checks Sent first.
         let (store, _, _, id) = setup();
         store
             .write(|db| {
@@ -581,7 +574,7 @@ mod tests {
         let job = store.write(|db| db.outbox().begin_save(id)).unwrap();
         assert_eq!(job.unwrap().entry.attempts, 2);
 
-        // So does one held back that the user then says arrived.
+        // The same applies when the user confirms a withheld entry arrived.
         let (store, _, _, id) = setup();
         store.write(|db| db.outbox().withhold("restored")).unwrap();
         store.write(|db| db.outbox().mark_sent(id, 30)).unwrap();
@@ -654,7 +647,7 @@ mod tests {
         );
         assert_eq!(status(&store, id), Some((OutboxStatus::Accepted, 0)));
 
-        // Saving to Sent fails once, then works.
+        // Saving to Sent fails once, then succeeds.
         store
             .write(|db| db.outbox().begin_save(id))
             .unwrap()
@@ -707,7 +700,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(bring_forward(950), 0, "a wait set now");
-        // The clock was set back: no wait set at 100 would end at 1000.
+        // The clock jumped back: a 60s wait set at t=100 could never end at t=1000.
         assert_eq!(bring_forward(100), 1);
         assert_eq!(
             store.read(|db| db.outbox().accounts_due(100)).unwrap(),
@@ -734,7 +727,7 @@ mod tests {
         assert_eq!(bring_forward(account), 1);
         assert_eq!(bring_forward(account), 0, "due already");
 
-        // Sent with a login of its own, which wasn't signed in to again.
+        // Entry sent with its own identity login, which was not re-authenticated.
         let own = store
             .write(|db| {
                 let new = NewIdentity {
@@ -757,7 +750,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(bring_forward(account), 0, "an identity's own login");
-        // Until that login is given another password.
+        // Bring forward once that identity receives a new password.
         let bring_forward_identity = |identity| {
             store
                 .write(|db| db.outbox().bring_forward_identity(identity, 100))
@@ -767,7 +760,7 @@ mod tests {
         assert_eq!(bring_forward_identity(own), 1);
         assert_eq!(bring_forward_identity(own), 0, "due already");
 
-        // Sent, then saved to Sent with the account's login all the same.
+        // An accepted entry still saves to Sent using the account's login.
         store
             .write(|db| {
                 let outbox = db.outbox();
@@ -787,7 +780,7 @@ mod tests {
             .write(|db| {
                 db.outbox().begin_send(id)?;
                 db.outbox().mark_unknown(id, None)?;
-                // It has no time of its own: given one, it still isn't the account's.
+                // Unknown entries have no retry timestamp; even if given one, they never move forward.
                 Ok(db
                     .conn
                     .execute("UPDATE outbox SET next_attempt_at = 1000", [])?)
@@ -843,7 +836,7 @@ mod tests {
             (OutboxStatus::Queued, 0, Some(41))
         );
 
-        // Lost the connection after the final dot.
+        // Connection dropped after sending the final dot.
         store.write(|db| db.outbox().begin_send(id)).unwrap();
         store
             .write(|db| db.outbox().mark_unknown(id, None))
@@ -869,7 +862,7 @@ mod tests {
             (OutboxStatus::Accepted, Some(43))
         );
 
-        // Saving keeps its attempt count across a retry, so it still checks Sent first.
+        // Saving keeps its attempt count across retries so it still checks Sent first.
         store.write(|db| db.outbox().begin_save(id)).unwrap();
         store
             .write(|db| db.outbox().save_later(id, 99, "BYE"))
@@ -878,13 +871,13 @@ mod tests {
             .write(|db| db.outbox().retry(id, 44))
             .unwrap()
             .unwrap();
-        // Marked sent counts as tried once, and this was the attempt after.
+        // Marking sent counts as attempt 1, and this was the second attempt.
         assert_eq!(
             (retried.status, retried.attempts),
             (OutboxStatus::Accepted, 2)
         );
 
-        // Giving up on saving: the message went out, so the draft goes too.
+        // Giving up on saving deletes the draft because the message already went out.
         store.write(|db| db.cancel_outbox(id)).unwrap().unwrap();
         assert_eq!(status(&store, id), None);
         assert!(store.read(|db| db.drafts().get(draft)).unwrap().is_none());
@@ -911,7 +904,7 @@ mod tests {
         );
         assert_eq!(status(&store, id), Some((OutboxStatus::Queued, 1)));
 
-        // Past the point where the server may have accepted it, it stays unknown.
+        // Entries past the final dot stay `unknown`.
         store.write(|db| db.outbox().begin_send(id)).unwrap();
         store
             .write(|db| db.outbox().mark_unknown(id, None))

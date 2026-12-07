@@ -1,5 +1,5 @@
-//! Commands as written to the server. Each argument goes out as an atom, a quoted string
-//! or a literal, whichever its bytes allow; literals as the server's capabilities allow.
+//! Encodes IMAP commands into atoms, quoted strings, or literals according to byte content and
+//! server literal capabilities.
 
 use std::borrow::Cow;
 
@@ -9,12 +9,12 @@ use super::{Error, Result};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Literals {
-    /// `{n}`, then wait for the server's `+` before sending the bytes.
+    /// Synchronizing literal `{n}`; wait for `+` before sending literal bytes.
     #[default]
     Synchronizing,
-    /// `{n+}` and the bytes straight after (LITERAL+, RFC 7888).
+    /// Non-synchronizing literal `{n+}`; send bytes immediately (`LITERAL+`, RFC 7888).
     NonSynchronizing,
-    /// `{n+}` for up to 4096 bytes, else synchronizing (LITERAL-, RFC 7888).
+    /// Non-synchronizing `{n+}` up to 4096 bytes; synchronizing above that (`LITERAL-`, RFC 7888).
     NonSynchronizingUpTo4k,
 }
 
@@ -28,11 +28,10 @@ impl Literals {
     }
 }
 
-/// A command without its tag. Its bytes are zeroed when dropped: LOGIN carries a
-/// password.
+/// Untagged IMAP command whose buffers are zeroed on drop (may contain `LOGIN` passwords).
 #[derive(Clone)]
 pub(crate) struct Command {
-    /// For errors and logs, which never show the arguments.
+    /// Command name used for errors and logs (arguments are never logged).
     pub name: &'static str,
     parts: Vec<Part>,
 }
@@ -44,7 +43,7 @@ enum Part {
 }
 
 impl Command {
-    /// `name` is also what goes on the wire (`UID FETCH`).
+    /// Creates a command named `name`, which is also sent on the wire (e.g., `UID FETCH`).
     pub fn new(name: &'static str) -> Self {
         Self {
             name,
@@ -52,16 +51,15 @@ impl Command {
         }
     }
 
-    /// Appends `text` as it is, after a space: sequence sets, item lists, flags. The
-    /// caller makes sure it is valid there.
+    /// Appends `text` verbatim after a separator; the caller ensures valid IMAP syntax (sequence
+    /// sets, item lists, flags).
     pub fn raw(mut self, text: &str) -> Self {
         self.separate();
         self.text().extend_from_slice(text.as_bytes());
         self
     }
 
-    /// Appends a parenthesized list of `items`, each added by `item` (with
-    /// [`raw`](Self::raw), [`astring`](Self::astring) …).
+    /// Appends a parenthesized list built by invoking `item` on each element.
     pub fn list<T>(
         self,
         items: impl IntoIterator<Item = T>,
@@ -75,7 +73,7 @@ impl Command {
         Ok(command)
     }
 
-    /// The space before an argument, unless it opens a list.
+    /// Inserts a space before the next argument unless opening a parenthesized list.
     fn separate(&mut self) {
         let out = self.text();
         if out.last() != Some(&b'(') {
@@ -83,7 +81,7 @@ impl Command {
         }
     }
 
-    /// Appends an astring: an atom if it can be one, else a string.
+    /// Appends `value` as an IMAP `astring` (atom if valid, otherwise string).
     pub fn astring(self, value: &[u8]) -> Result<Self> {
         if !value.is_empty() && value.iter().all(|&b| is_atom_char(b)) {
             let text = std::str::from_utf8(value).expect("atom chars are ASCII");
@@ -92,7 +90,7 @@ impl Command {
         self.string(value)
     }
 
-    /// Appends a string: quoted if it can be, else a literal.
+    /// Appends `value` as an IMAP string (quoted if valid 7-bit text, otherwise literal).
     pub fn string(self, value: &[u8]) -> Result<Self> {
         if value.iter().all(|&b| is_text_char(b)) {
             return Ok(self.quoted(value));
@@ -100,9 +98,8 @@ impl Command {
         self.literal(value)
     }
 
-    /// Appends a quoted string that may hold 8-bit bytes, which RFC 3501 only allows in a
-    /// literal: for a server that can't take literals where they are needed (QQ Mail's
-    /// SEARCH). A CR, LF or NUL can't be sent this way.
+    /// Appends `value` as a quoted string allowing 8-bit bytes (outside RFC 3501, needed for
+    /// servers such as QQ Mail `SEARCH` that reject literals). Rejects CR, LF, and NUL.
     pub fn quoted_8bit(self, value: &[u8]) -> Result<Self> {
         if value.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')) {
             return Err(Error::InvalidInput(format!(
@@ -127,7 +124,7 @@ impl Command {
         self
     }
 
-    /// Appends a literal. A NUL can't be sent in one (that takes BINARY's `~{n}`).
+    /// Appends `value` as an IMAP literal, rejecting NUL bytes (which require `BINARY` `~{n}`).
     pub fn literal(mut self, value: &[u8]) -> Result<Self> {
         if value.contains(&0) {
             return Err(Error::InvalidInput(format!(
@@ -149,8 +146,8 @@ impl Command {
         }
     }
 
-    /// The chunks to write, grouped where the server must answer `+` before the rest.
-    /// They borrow the command's bytes: a message to APPEND is not copied again.
+    /// Splits the command into write segments at synchronizing literal boundaries without copying
+    /// literal payloads (e.g., `APPEND` bodies).
     pub fn encode(&self, tag: &str, literals: Literals) -> Vec<Vec<Cow<'_, [u8]>>> {
         let mut segments = Vec::new();
         let mut out = vec![Cow::Owned(format!("{tag} ").into_bytes())];
@@ -175,13 +172,13 @@ impl Command {
     }
 }
 
-/// ATOM-CHAR (RFC 3501): CHAR but atom-specials. Also leaves out `]`, which ASTRING-CHAR
-/// allows but some servers' parsers don't.
+/// Returns `true` for RFC 3501 `ATOM-CHAR`, excluding `]` (allowed by `ASTRING-CHAR` but rejected
+/// by some server parsers).
 fn is_atom_char(b: u8) -> bool {
     matches!(b, 0x21..=0x7e) && !b"(){%*\"\\]".contains(&b)
 }
 
-/// TEXT-CHAR (RFC 3501): 7-bit, no CR, LF or NUL.
+/// Returns `true` for RFC 3501 `TEXT-CHAR` (7-bit non-NUL excluding CR and LF).
 fn is_text_char(b: u8) -> bool {
     matches!(b, 0x01..=0x7f) && b != b'\r' && b != b'\n'
 }

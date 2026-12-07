@@ -1,12 +1,14 @@
-//! The window's preferences: running in the background, appearance, themes, reading,
-//! serving AI agents. They belong to the frontends, not to the engine, so they live in
-//! `settings.json` in the config directory instead of the database, next to the imported
-//! themes.
+//! User preferences and settings submodels for the desktop app.
 //!
-//! Beside them, what Settings shows of the app: the themes ([`theme`]), what removing an
-//! account or an address asks ([`accounts`]), the MCP server for AI agents ([`mcp`]), and
-//! the values views follow from their own threads, the settings and where the server is
-//! ([`watched`]).
+//! Preferences live in `settings.json` inside the config directory (alongside imported
+//! themes) rather than the engine database because they belong to the frontend.
+//!
+//! Submodules:
+//! - [`theme`]: built-in themes, terminal color scheme import, and theme files
+//! - [`accounts`]: Settings › Accounts prompts and defaults
+//! - [`backup`]: backup and restore dialogs
+//! - [`mcp`]: embedded MCP server host and Settings › Agents helpers
+//! - [`watched`]: thread-safe observable state for UI views
 
 pub mod accounts;
 pub mod backup;
@@ -50,28 +52,26 @@ impl Appearance {
 pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
-    /// Theme names, as the theme registry knows them.
+    /// Theme names registered in [`theme::Themes`].
     pub light_theme: String,
     pub dark_theme: String,
-    /// Opening a message marks it read (on the server too, through the operation queue).
+    /// Marks a message read (and syncs via `pending_ops`) when opened.
     pub mark_read_on_open: bool,
-    /// Closing the last window leaves the app running, syncing and sending, until it is
-    /// quit.
+    /// Keeps the app syncing and sending in the background after the last window closes.
     pub keep_running: bool,
-    /// New mail in an INBOX shows a system notification while the main window isn't in
-    /// front.
+    /// Shows a system notification for new INBOX mail while the main window is unfocused.
     pub notify_new_mail: bool,
-    /// The MCP server for AI agents, while the app runs.
+    /// Embedded MCP server configuration.
     pub mcp: McpSettings,
 }
 
-/// The MCP server the app hosts ([`crate::settings::mcp`]); `catmail serve` takes the same as its
-/// options instead.
+/// Settings for the app-hosted MCP server ([`mcp`]); `catmail serve` uses CLI flags
+/// instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpSettings {
     pub enabled: bool,
-    /// On 127.0.0.1.
+    /// Localhost port on `127.0.0.1`.
     pub port: u16,
 }
 
@@ -99,8 +99,8 @@ impl Default for Settings {
     }
 }
 
-/// Under "Remote images" in Settings › Reading: what the cache is, and what it takes once
-/// measured.
+/// Returns the help text under "Remote images" in Settings › Reading, showing cache size
+/// when measured.
 pub fn image_cache_help(size: Option<u64>) -> Text {
     match size {
         Some(size) => {
@@ -111,31 +111,29 @@ pub fn image_cache_help(size: Option<u64>) -> Text {
     }
 }
 
-/// The settings' file in the config directory. A backup carries it by this name
-/// (`catmail_core::backup::carries_config`; a test checks).
+/// Filename in the config directory; also included in backups (verified against
+/// `catmail_core::backup::carries_config`).
 const FILE_NAME: &str = "settings.json";
-/// Where imported themes are kept beside it, `.json` files: carried by a backup too.
+/// Subdirectory beside `settings.json` for imported theme `.json` files (also included in
+/// backups).
 pub(crate) const THEMES_DIR: &str = "themes";
 
-/// `settings.json` in a config directory, and the writes to it.
+/// Manages atomic reads and serialized writes to `settings.json`.
 ///
-/// Writes run on any thread (the frontend's background executor), so one that started
-/// earlier may finish later; each takes the newest settings queued while holding the
-/// write lock, so a late one finds nothing left rather than putting older settings back.
+/// Writes run on background threads. Holding the write lock and draining the latest
+/// `pending` value ensures an older, delayed write never overwrites newer settings.
 ///
-/// A write puts the settings the app holds into the file as [`load`](Self::load) read it,
-/// so what the app doesn't know (settings a newer version added) stays. What it couldn't
-/// parse is written over: `load` keeps a copy of such a file first, or leaves the file
-/// alone.
+/// Preserves unknown fields from newer app versions using the object snapshot read at
+/// [`load`](Self::load). If any fields fail to parse, `load` backs up the file to
+/// `settings.json.bad` before overwriting; unreadable files disable saving for this run.
 pub struct SettingsFile {
     dir: PathBuf,
-    /// The newest settings not written yet.
+    /// Latest queued settings waiting to be written.
     pending: Mutex<Option<Settings>>,
     writing: Mutex<()>,
-    /// The file couldn't be read, nor kept aside: writes are dropped rather than replace
-    /// what may still hold the user's settings.
+    /// Disables writes for this run if reading or backing up the file failed.
     read_only: AtomicBool,
-    /// The file's object as `load` read it, for writes to keep what [`Settings`] leaves out.
+    /// Last JSON object read by `load`, used to preserve unknown keys during writes.
     read: Mutex<Map<String, Value>>,
 }
 
@@ -150,8 +148,7 @@ impl SettingsFile {
         }
     }
 
-    /// The config directory the file is in, with the other files frontends keep there
-    /// (the MCP tokens).
+    /// Returns the config directory shared by frontend files (such as MCP tokens).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -160,11 +157,12 @@ impl SettingsFile {
         self.dir.join(THEMES_DIR)
     }
 
-    /// The settings in the file. A missing file gives the defaults, and so does each value
-    /// that doesn't parse (from a hand edit, or a newer version): losing a preference is
-    /// better than not opening, but the others are kept. A file with such values is copied
-    /// to `settings.json.bad` before anything is written over it; one that can't be read
-    /// at all isn't written over this run.
+    /// Loads settings from `settings.json`, returning defaults for missing files or
+    /// unparseable values.
+    ///
+    /// Falls back per-field so one bad preference does not discard valid ones. Copies
+    /// partially invalid files to `settings.json.bad` before allowing writes; disables
+    /// saving if reading or backing up fails.
     pub fn load(&self) -> Settings {
         let path = self.path();
         let bytes = match std::fs::read(&path) {
@@ -202,14 +200,12 @@ impl SettingsFile {
         settings
     }
 
-    /// Makes `settings` the next to write; [`write_pending`](Self::write_pending) writes
-    /// it.
+    /// Queues `settings` to be written by [`write_pending`](Self::write_pending).
     pub fn queue(&self, settings: Settings) {
         *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings);
     }
 
-    /// Writes the newest queued settings, if any are left. Blocks on the file: call it off
-    /// the UI thread.
+    /// Writes the latest queued settings to disk. Blocks on I/O; call off the UI thread.
     pub fn write_pending(&self) {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let pending = self
@@ -225,9 +221,8 @@ impl SettingsFile {
         }
     }
 
-    /// Stops writing the settings for the rest of this run, once a write under way is
-    /// over: the file is about to be another's (a backup's, put back), which the app
-    /// takes up when it next starts.
+    /// Waits for any active write to finish, then disables saving for the rest of the run
+    /// (used when a staged backup replaces settings on next launch).
     pub fn stop_saving(&self) {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         self.read_only.store(true, Ordering::Relaxed);
@@ -249,9 +244,8 @@ impl SettingsFile {
     }
 }
 
-/// The settings in a file's text, the [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901)
-/// of the values left out because they don't parse (`""` for the whole text), and the
-/// file's object. Each value left out has its default, as one missing from the file does.
+/// Parses JSON bytes into [`Settings`], returning [JSON pointer](https://www.rfc-editor.org/rfc/rfc6901)
+/// paths for invalid fields (`""` if the root is not an object) and the parsed JSON map.
 fn parse(bytes: &[u8]) -> (Settings, Vec<String>, Map<String, Value>) {
     let Ok(Value::Object(entries)) = serde_json::from_slice::<Value>(bytes) else {
         return (Settings::default(), vec![String::new()], Map::new());
@@ -260,8 +254,8 @@ fn parse(bytes: &[u8]) -> (Settings, Vec<String>, Map<String, Value>) {
         return (settings, Vec::new(), entries);
     }
     let read = entries.clone();
-    // Starts from an empty object, so a value left out gets the default `#[serde(default)]`
-    // gives it, not its type's.
+    // Start from an empty object so omitted fields use `#[serde(default)]` rather than
+    // type defaults.
     let mut kept = Value::Object(Map::new());
     let mut dropped = Vec::new();
     keep_parsing(&mut kept, "", entries, &mut dropped);
@@ -269,10 +263,8 @@ fn parse(bytes: &[u8]) -> (Settings, Vec<String>, Map<String, Value>) {
     (settings, dropped, read)
 }
 
-/// Puts `entries` into the object at the pointer `at` in `kept` one at a time, keeping each
-/// that leaves `kept` parsing as [`Settings`] and adding the pointers of the rest to
-/// `dropped`. An object that doesn't parse whole goes in entry by entry, so one bad value in
-/// it (the MCP port) leaves out only that value.
+/// Recursively inserts entries from `entries` into `kept` at `at`, keeping valid values
+/// and recording invalid JSON pointers in `dropped`.
 fn keep_parsing(
     kept: &mut Value,
     at: &str,
@@ -303,8 +295,7 @@ fn keep_parsing(
     }
 }
 
-/// Puts `from` into `into`: an object's entries one by one, into the object there, so the
-/// entries only `into` has stay; anything else in place of what's there.
+/// Recursively merges `from` into `into`, preserving keys present only in `into`.
 fn merge(into: &mut Value, from: Value) {
     match (into, from) {
         (Value::Object(into), Value::Object(from)) => {
@@ -322,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_backup_carries_the_settings_file() {
-        // The list is the engine's, since the CLI makes backups too.
+        // The core backup list is shared with the CLI.
         assert!(catmail_core::backup::carries_config(FILE_NAME));
     }
 
@@ -334,7 +325,7 @@ mod tests {
             dark_theme: dark_theme.into(),
             ..Settings::default()
         };
-        // Two changes, two writes; the second runs first and writes the newest.
+        // Simulate an earlier write finishing after a newer setting is queued.
         file.queue(themed("Nord"));
         file.queue(themed("Dracula"));
         file.write_pending();
@@ -370,7 +361,7 @@ mod tests {
             std::fs::write(file.path(), broken).unwrap();
             assert_eq!(file.load(), Settings::default());
         }
-        // Settings added later keep their defaults in an older file.
+        // Newer fields keep their defaults when loading an older settings file.
         std::fs::write(file.path(), r#"{"appearance":"light"}"#).unwrap();
         let loaded = file.load();
         assert_eq!(loaded.appearance, Appearance::Light);
@@ -397,8 +388,8 @@ mod tests {
         }"#;
         std::fs::write(file.path(), text).unwrap();
         let loaded = file.load();
-        // The values left out get the settings' defaults (`keep_running` stays on), not
-        // their types'.
+        // Invalid fields fall back to struct defaults (`keep_running` stays true), not
+        // type defaults.
         assert_eq!(
             loaded,
             Settings {
@@ -411,7 +402,7 @@ mod tests {
                 ..Settings::default()
             }
         );
-        // The file is copied aside before a save writes over it.
+        // Keep a backup of the invalid file before overwriting.
         let bad = dir.path().join("settings.json.bad");
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), text);
         file.queue(loaded.clone());
@@ -435,7 +426,7 @@ mod tests {
     fn a_save_keeps_what_the_app_does_not_know() {
         let dir = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(dir.path().to_path_buf());
-        // From a newer version: a setting, and one inside the MCP settings.
+        // Simulate top-level and nested keys from a newer app version.
         std::fs::write(
             file.path(),
             r#"{"dark_theme":"Nord","added_later":[1],"mcp":{"port":9000,"host":"::1"}}"#,
@@ -465,7 +456,7 @@ mod tests {
         let mode = |mode| std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(file.path(), mode(0o000)).unwrap();
         if std::fs::read(file.path()).is_ok() {
-            return; // Root reads it anyway.
+            return; // Root can still read `000` files.
         }
         assert_eq!(file.load(), Settings::default());
         file.queue(Settings::default());

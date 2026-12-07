@@ -1,9 +1,9 @@
-//! Which messages a rule's criteria take: arriving mail as sync stores it, and the
-//! messages in INBOX for a preview of a rule or to apply it to them.
+//! Rule criteria matching for arriving mail during sync and for previewing or applying
+//! rules in `INBOX`.
 //!
-//! Criteria are searches, matched like [`Messages::search`]: the same index, the same
-//! segmenting of CJK text. Words to have or not to have may be in a body that isn't
-//! downloaded; the server finds those ([`WordsFound`]), as it does for a search.
+//! Reuses the same FTS5 index and CJK segmentation as [`Messages::search`]. When rules
+//! match body words on messages without downloaded bodies, the caller queries the server
+//! first and passes the results in [`WordsFound`].
 
 use catmail_types::{FolderId, MessageId, RuleCriteria, SearchField, SearchTerm};
 use rusqlite::ToSql;
@@ -13,40 +13,38 @@ use super::{Messages, fts};
 use crate::Result;
 use crate::columns::to_json;
 
-/// The messages a rule is matched against.
+/// Message set against which a rule is evaluated.
 #[derive(Debug, Clone, Copy)]
 pub enum Candidates<'a> {
-    /// These, wherever they are.
+    /// Evaluate these specific message IDs wherever they live.
     Ids(&'a [MessageId]),
-    /// Those in the account's INBOX, this folder (on Gmail a label).
+    /// Evaluate all messages in `INBOX` (a label on Gmail).
     Inbox(FolderId),
 }
 
-/// What servers found for a rule's words in messages whose bodies the index lacks: those
-/// having all of `has_words`, and those having one of `not_words` at least, of `asked`.
+/// Server search results for body words on un-downloaded messages: messages containing
+/// all `has_words`, messages containing any `not_words`, and messages checked (`asked`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WordsFound {
     pub has: Vec<MessageId>,
     pub not: Vec<MessageId>,
-    /// The messages a server answered for about every word not to have. One whose body
-    /// isn't downloaded and that isn't among them (no server answered, or it wasn't where
-    /// the server looked: moved locally, say) may have one, and isn't taken: a rule
-    /// acting for want of an answer could move what it was told to leave alone.
+    /// Messages checked by a server for every word in `not_words`. Messages without a local
+    /// body and absent from `asked` (no server response, or moved locally) might contain a
+    /// forbidden word and are excluded so missing data never triggers a rule.
     pub asked: Vec<MessageId>,
 }
 
 impl Messages<'_> {
-    /// Those of `candidates` that `criteria` takes, newest first. A message has the words
-    /// to have if the index finds them in it or the server did (`found`); it has one not
-    /// to have the same way.
+    /// Returns `candidates` matching `criteria`, newest first. Matches `has_words` and `not_words`
+    /// using both the local FTS index and server results in `found`.
     pub fn matching(
         &self,
         candidates: Candidates<'_>,
         criteria: &RuleCriteria,
         found: &WordsFound,
     ) -> Result<Vec<MessageId>> {
-        // Text that reads as no words would leave its condition out, taking more. Past
-        // this, every condition given makes an expression.
+        // Reject criteria with no searchable terms so empty expressions do not match everything.
+        // Past this check, every active field produces a non-empty SQL clause.
         if criteria.check().is_err() {
             return Ok(Vec::new());
         }
@@ -62,11 +60,9 @@ impl Messages<'_> {
                 values.push((":inboxes", Box::new(to_json(&[inbox]))));
             }
         }
-        // Whether the index finds the expression in `param` in the message. Arriving
-        // mail is a few messages: each is looked up in the index by its row, rather than
-        // every message in it having a common word listed (milliseconds for each
-        // condition of each rule, in sync's transaction). INBOX is most of a mailbox:
-        // that list once is cheaper.
+        // Choose the FTS lookup strategy by candidate shape: for a few arrivals, probe FTS per
+        // row ID (`EXISTS`) instead of scanning every row matching a common word during sync;
+        // for an entire `INBOX`, materialize the FTS match set once.
         let indexed = |param: &str| match candidates {
             Candidates::Ids(_) => format!(
                 "EXISTS (SELECT 1 FROM messages_fts
@@ -130,7 +126,7 @@ impl Messages<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Of `ids`, those in the account's INBOX `inbox` now (on Gmail a label).
+    /// Returns the subset of `ids` currently in `inbox` (a label on Gmail).
     pub fn in_inbox(&self, ids: &[MessageId], inbox: FolderId) -> Result<Vec<MessageId>> {
         let sql = format!(
             "SELECT m.id FROM messages m
@@ -145,10 +141,9 @@ impl Messages<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The messages in INBOX `inbox` whose bodies aren't downloaded that a search of
-    /// location `folder` on the server, while its UIDVALIDITY is `uidvalidity`, covers:
-    /// those with a UID there. One moved there locally has none yet; the server has it
-    /// elsewhere. Read before the search: a message stored after it wasn't searched.
+    /// Returns messages in `inbox` without downloaded bodies that a server search on `folder`
+    /// (at `uidvalidity`) can cover (messages with a server UID here, excluding local moves).
+    /// Read before searching so messages stored during the search are not assumed searched.
     pub fn searched_in(
         &self,
         folder: FolderId,
@@ -171,10 +166,9 @@ impl Messages<'_> {
     }
 }
 
-/// The index expression for the fields of `criteria` that only headers hold: one of the
-/// senders and of the recipients listed, and every word of the subject. `None` if none
-/// is filled in. Criteria that pass [`RuleCriteria::check`]: each one given makes an
-/// expression.
+/// Builds the FTS5 expression for header-only criteria (`from`, `to`, `subject`), or `None`
+/// if all are empty. Every non-empty field produces an expression after
+/// [`RuleCriteria::check`].
 fn fields_expression(criteria: &RuleCriteria) -> Option<String> {
     let in_field = |text: &str, field: SearchField| -> Option<String> {
         let terms: Vec<SearchTerm> = SearchTerm::parse(text)

@@ -1,10 +1,11 @@
-//! An account's idle connections, kept between on-demand requests: held by the engine
-//! for each account, taken and returned by the rules in [`connection`](crate::engine::connection). While a connection waits here it is
-//! kept alive: every [`EngineTuning::keepalive`](crate::EngineTuning) it is sent a NOOP,
-//! so that servers and NAT boxes don't close it as idle, and one that died is closed at
-//! once rather than found dead by the next request. There is no limit on how long: while
-//! the engine runs, it is there to open mail. Background sync keeps its own connection
-//! alive the same way ([`ping`], [`poll`]).
+//! Per-account pool of idle IMAP connections reused across on-demand requests
+//! according to the rules in [`connection`](crate::engine::connection).
+//!
+//! Each pooled connection receives a `NOOP` every
+//! [`EngineTuning::keepalive`](crate::EngineTuning) so servers and NAT gateways do not
+//! drop it as idle, and dead connections are discarded immediately instead of failing
+//! the next request. Connections stay pooled for the lifetime of the engine. Background
+//! sync keeps its own connection alive the same way via [`ping`] and [`poll`].
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -15,36 +16,38 @@ use tokio::task::AbortHandle;
 
 use crate::task::{Closing, Cutoff, lock};
 
-/// Enough for a message and one of its attachments at once.
+/// Capacity to serve a message view and one attachment download concurrently.
 const PER_ACCOUNT: usize = 2;
 
-/// An account's idle connections.
+/// Pool of idle IMAP connections for one account.
 pub(crate) struct Pool {
     account: AccountId,
-    /// How long a connection waits unused before its NOOP
+    /// Idle period before sending a keepalive `NOOP`
     /// ([`EngineTuning::keepalive`](crate::EngineTuning)).
     every: Duration,
-    /// The engine's: ends the keepalive tasks once it is gone.
+    /// Engine shutdown signal that stops keepalive tasks when the engine drops.
     closing: Closing,
-    /// When the computer last woke: a connection from before is closed, not kept alive.
+    /// Timestamp of the last system wake; connections opened earlier are dropped rather
+    /// than kept alive.
     woke: Arc<Cutoff>,
     idle: Mutex<Idle>,
 }
 
 #[derive(Default)]
 struct Idle {
-    /// Ordered by `used`: the one used last at the end.
+    /// Sorted by `used` ascending, so the most recently used session sits at the end.
     sessions: Vec<Pooled>,
-    /// The account is being removed: nothing is kept any more.
+    /// True once account removal starts, rejecting any connections returned later.
     closed: bool,
 }
 
 struct Pooled {
     session: Session,
-    /// When a request last returned it; a keepalive leaves this alone. The pool hands out
-    /// the one used last, which likely has the folder wanted open still.
+    /// Last time a request returned this session (keepalives do not update this). Taking
+    /// the most recently used session increases the chance it still has the needed folder
+    /// selected.
     used: Instant,
-    /// The task keeping it alive (see [`keep_alive`]), which also tells it from the others.
+    /// Keepalive task handle ([`keep_alive`]), which also uniquely identifies this entry.
     keepalive: AbortHandle,
 }
 
@@ -59,7 +62,7 @@ impl Pool {
         }
     }
 
-    /// The connection used last, if there is one.
+    /// Takes the most recently used idle connection from the pool, if any.
     pub fn take(&self) -> Option<Session> {
         let account = self.account;
         let mut idle = lock(&self.idle);
@@ -67,7 +70,7 @@ impl Pool {
             tracing::debug!(%account, "no idle connection");
             return None;
         };
-        // Still waiting: one that sends its NOOP took the connection out first.
+        // Safe if keepalive already took it: aborting a waiting task cancels its next NOOP.
         pooled.keepalive.abort();
         tracing::debug!(%account, idle = ?pooled.used.elapsed(),
             age = ?pooled.session.opened().elapsed(), left = idle.sessions.len(),
@@ -75,13 +78,13 @@ impl Pool {
         Some(pooled.session)
     }
 
-    /// Keeps a connection a request is done with for the next one, unless the account is
-    /// being removed or enough are kept already. Call from inside the engine runtime.
+    /// Returns a finished connection to the pool unless the account is being removed or
+    /// the pool is full. Must be called on the engine runtime.
     pub fn put(self: &Arc<Self>, session: Session) {
         self.keep(session, Instant::now());
     }
 
-    /// [`put`](Self::put), the connection last used at `used`.
+    /// Inserts `session` into the pool with its last-used timestamp `used`.
     fn keep(self: &Arc<Self>, session: Session, used: Instant) {
         let account = self.account;
         let mut idle = lock(&self.idle);
@@ -93,7 +96,7 @@ impl Pool {
             tracing::debug!(%account, "enough idle connections; connection closed");
             return;
         }
-        // Spawned under the lock: the task finds the connection here when it first looks.
+        // Spawn while holding the lock so the task always sees its entry in `idle`.
         let keepalive = tokio::spawn(keep_alive(
             Arc::downgrade(self),
             account,
@@ -113,8 +116,8 @@ impl Pool {
         tracing::debug!(%account, kept = idle.sessions.len(), "kept an idle connection");
     }
 
-    /// The connection the current task keeps alive, if it is still here, and when it was
-    /// last used.
+    /// Removes and returns the session owned by the calling keepalive task, along with
+    /// its last-used timestamp.
     fn take_own(&self) -> Option<(Session, Instant)> {
         let task = tokio::task::id();
         let mut idle = lock(&self.idle);
@@ -126,8 +129,8 @@ impl Pool {
         Some((pooled.session, pooled.used))
     }
 
-    /// Closes the connections and refuses those returned later: the account is being
-    /// removed. Under the same lock as returning one, so none can slip back in after.
+    /// Closes all idle connections and rejects future returns during account removal.
+    /// Acquires the same lock as `keep` so no connection can slip back in afterward.
     pub fn close(&self) {
         let mut idle = lock(&self.idle);
         idle.closed = true;
@@ -142,24 +145,24 @@ impl Pool {
     }
 }
 
-/// Whether a connection is worth using: not one made before the computer last slept (as
-/// `woke` says), which is likely dead and only found so after a timeout. Engine work asks
-/// through `Engine::usable`.
+/// Returns whether `session` was opened after the last system wake (`woke`). Older
+/// connections are likely dead and would only stall until a network timeout. Callers
+/// check this via `Engine::usable`.
 pub(crate) fn usable(woke: &Cutoff, session: &Session) -> bool {
     woke.since(session.opened())
 }
 
-/// Whether a connection a command failed on with `e` can be used again: a refusal leaves
-/// it in a known state, as usable as it was (what [`Error::is_refusal`](crate::Error::is_refusal) tells of IMAP).
+/// Returns whether a session remains usable after a command fails with `e`. Server
+/// refusals leave the session in a clean state (matching
+/// [`Error::is_refusal`](crate::Error::is_refusal)).
 fn survives(e: &imap::Error) -> bool {
     !e.is_fatal()
 }
 
-/// Waits `every`, then sends the pooled connection this task keeps alive a NOOP and
-/// returns it (with a task of its own), unless that found it dead: then it is closed.
-/// Aborted if the connection is taken meanwhile; ends if the engine, and with it the pool,
-/// is gone. One from
-/// before a sleep is closed without a word.
+/// Waits `every`, checks the session with a `NOOP`, and returns it to the pool with a
+/// new keepalive task if it stays alive. Aborts if another caller takes the session
+/// first, stops when the engine or pool drops, and drops connections opened before a
+/// system sleep without sending `NOOP`.
 async fn keep_alive(pool: Weak<Pool>, account: AccountId, every: Duration, mut closing: Closing) {
     tokio::select! {
         () = tokio::time::sleep(every) => {}
@@ -175,7 +178,7 @@ async fn keep_alive(pool: Weak<Pool>, account: AccountId, every: Duration, mut c
     }) else {
         return;
     };
-    // Not holding the pool meanwhile, which would keep it past the engine.
+    // Release the `Arc<Pool>` during the NOOP so we do not keep the pool alive past engine shutdown.
     if !matches!(
         ping(account, &mut session, "pooled", closing.closed()).await,
         Some(Pinged::Alive { .. })
@@ -188,21 +191,20 @@ async fn keep_alive(pool: Weak<Pool>, account: AccountId, every: Duration, mut c
 }
 
 pub(crate) enum Pinged {
-    /// Answered (with `changed`, the messages whose flags changed, if polled and the
-    /// server reported a change to the selected mailbox since it was opened), or refused
-    /// (`changed: None`): as usable as it was.
+    /// Connection responded (with `changed` flags if polling a selected mailbox reported
+    /// updates) or refused the command (`changed: None`), remaining usable either way.
     Alive { changed: Option<ChangedFlags> },
-    /// The connection died: closed.
+    /// Connection died and was dropped.
     Died,
-    /// The server said the account went over its download limit, refusing the NOOP or
-    /// hanging up: nothing works on the account until it lifts, so the connection is
-    /// closed either way.
+    /// Server reported the account is over its download limit (either by refusing `NOOP`
+    /// or closing the connection). The connection is closed either way because nothing on
+    /// the account can proceed until the limit clears.
     OverLimit(imap::Error),
 }
 
-/// Sends a quiet connection a NOOP, so that servers and NAT boxes don't close it as idle,
-/// and tells whether it is still worth keeping. `None` if `stop` resolved first, which
-/// leaves the answer half read. `whose` tells the connections apart in the log.
+/// Sends a keepalive `NOOP` to an idle connection so servers and NAT gateways keep it
+/// open, returning whether it remains usable. Returns `None` if `stop` resolves first,
+/// leaving the response partially read. `whose` identifies the connection in logs.
 pub(crate) async fn ping(
     account: AccountId,
     session: &mut Session,
@@ -214,8 +216,8 @@ pub(crate) async fn ping(
     answered(account, whose, opened, noop, stop).await
 }
 
-/// Like [`ping`], but asks the server for changes to the selected mailbox
-/// ([`Session::poll`]) rather than ignoring the answer.
+/// Like [`ping`], but uses [`Session::poll`] to collect mailbox flag changes reported in
+/// the `NOOP` response.
 pub(crate) async fn poll(
     account: AccountId,
     session: &mut Session,
@@ -226,8 +228,7 @@ pub(crate) async fn poll(
     answered(account, whose, opened, session.poll(), stop).await
 }
 
-/// What the `noop` of a session `opened` then says about it, unless `stop` resolves
-/// first.
+/// Runs `noop` against `stop` and classifies the connection outcome.
 async fn answered(
     account: AccountId,
     whose: &'static str,
@@ -306,7 +307,7 @@ mod tests {
         ));
         let before = Instant::now();
         pool.put(examining("INBOX").await);
-        // Used before the other, and returned after it by its keepalive.
+        // Used before "INBOX", then returned after it by its keepalive.
         pool.keep(examining("Archive").await, before);
         assert!(pool.take().unwrap().examined("INBOX", 1).is_some());
         assert!(pool.take().unwrap().examined("Archive", 1).is_some());

@@ -1,28 +1,30 @@
-//! Whether the app opens a window at launch, what it does once its last window is gone,
-//! and how it quits ([`Quit`]): the decisions of running without a window ("Keep running
-//! after the window is closed") and of quitting, which the app carries out. See
-//! docs/architecture/background.md.
+//! Launch window policy and graceful shutdown state machine ([`Quit`]).
+//!
+//! - Decides whether launching with `--background` hides the initial window.
+//! - Tracks whether closing the last window keeps the app running in the background
+//!   ("Keep running after the window is closed").
+//! - Coordinates composer saves and engine shutdown when quitting; see `docs/architecture/background.md`.
 
 use std::fmt;
 
-/// Why the app quits. Said in the log, where an app that was killed or crashed just stops.
+/// Cause of application exit, recorded in logs to distinguish clean exits from crashes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuitReason {
-    /// The Quit action (Ctrl Q).
+    /// User triggered the Quit shortcut (Ctrl+Q).
     Shortcut,
     Tray,
-    /// SIGINT, SIGTERM or SIGHUP; on Windows, a console event.
+    /// OS termination signal (`SIGINT`, `SIGTERM`, `SIGHUP`, or a Windows console event).
     Signal,
     LastWindowClosed,
-    /// The data directory couldn't be opened, and the window that said so was closed.
+    /// Data directory failed to open and the user closed the error window.
     EngineFailed,
-    /// The main window couldn't be opened: the platform gives the app no window.
+    /// Platform failed to open the main window and provided no fallback.
     NoWindow,
-    /// To start the update installed (the Flatpak's).
+    /// Restarting to apply an installed Flatpak update.
     Update,
-    /// To open the data directory again with the backup just read in its place.
+    /// Restarting to reload the data directory from a restored backup.
     Restore,
-    /// Not by the app: the platform's own Quit (macOS's app menu or Dock).
+    /// OS-initiated quit, such as the macOS app menu or Dock Quit action.
     Platform,
 }
 
@@ -45,13 +47,13 @@ impl fmt::Display for QuitReason {
 #[derive(Debug, PartialEq, Eq)]
 pub enum AtLaunch {
     Window,
-    /// No window: the app runs as it does once its last window is closed.
+    /// Launch hidden in the background without opening a window.
     NoWindow,
 }
 
-/// A launch that asks for no window (`--background`, or the login's) gets none, if the
-/// app would run on once its last window closed ([`Quit::last_window_gone`]): a failed
-/// engine leaves the window to say why.
+/// Chooses whether to open a window at launch.
+/// Hidden launches (`--background` or login launches) skip the window only when the app can
+/// keep running without windows ([`Quit::last_window_gone`]); unusable engines open a window to show the error.
 pub fn at_launch(hidden: bool, keep_running: bool, engine_usable: bool) -> AtLaunch {
     if hidden && runs_on(keep_running, engine_usable) {
         AtLaunch::NoWindow
@@ -60,16 +62,13 @@ pub fn at_launch(hidden: bool, keep_running: bool, engine_usable: bool) -> AtLau
     }
 }
 
-/// Whether the app runs on with no window: with `keep_running` on, unless the engine has
-/// nothing to run, as it couldn't be opened or has been shut down (`engine_usable` false;
-/// one still opening is usable).
+/// Returns `true` when background residency is enabled and the engine is usable (not failed or shut down).
 fn runs_on(keep_running: bool, engine_usable: bool) -> bool {
     keep_running && engine_usable
 }
 
-/// How far the app is in quitting: what it does on each ask to quit, and once its last
-/// window is gone. One for the app, on the thread its windows are on; `T` is what a quit
-/// runs once the engine has closed ([`Quit::ask_then`]).
+/// Tracks application shutdown progress on the main UI thread.
+/// `T` is an optional follow-up action executed after the engine closes ([`Quit::ask_then`]).
 #[derive(Debug)]
 pub struct Quit<T> {
     state: State,
@@ -79,29 +78,27 @@ pub struct Quit<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Running,
-    /// The composers are asked to close, saving first.
+    /// Waiting for open composers to save and close.
     Closing(QuitReason),
-    /// Sure to quit.
+    /// Shutdown committed; closing remaining windows and engine.
     Exiting(QuitReason),
 }
 
-/// What the app does next, as [`Quit`] says.
+/// Next action directed by [`Quit`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step<T> {
-    /// Nothing: the quit asked for is on its way already, or the app runs.
+    /// Take no action because a quit is already in progress or the app keeps running.
     Nothing,
-    /// Ask every composer to close once it has saved what it holds, and tell
-    /// [`Quit::composers_closed`] how that went.
+    /// Prompt every open composer to save and close, then report the result to [`Quit::composers_closed`].
     CloseComposers,
-    /// Quit now for `reason`: the windows close, the engine shuts down, then `then` runs,
-    /// and the app ends.
+    /// Shut down windows and engine for `reason`, run `then`, and exit.
     Exit { reason: QuitReason, then: Option<T> },
-    /// A composer stayed open (an address to correct, a save that failed), and so does
-    /// the app: the quit is called off, as is the platform's request (a logout).
+    /// Cancel shutdown (including OS logout requests) because a composer stayed open to fix an
+    /// address or retry a failed save.
     CallOff(QuitReason),
-    /// End at once, without waiting for the composers: a second signal.
+    /// Terminate immediately on a second OS signal without waiting for composers.
     EndNow,
-    /// Run on with no window, until the tray, a notification or another launch shows one.
+    /// Keep running in the background until activated by the tray, a notification, or a new launch.
     RunOn,
 }
 
@@ -115,7 +112,7 @@ impl<T> Default for Quit<T> {
 }
 
 impl<T> Quit<T> {
-    /// Why the app quits, once a quit was asked for and not called off.
+    /// Returns the active quit reason once shutdown begins.
     pub fn reason(&self) -> Option<QuitReason> {
         match self.state {
             State::Running => None,
@@ -123,14 +120,13 @@ impl<T> Quit<T> {
         }
     }
 
-    /// Quit for `reason`, once every composer has saved what it holds and closed.
+    /// Starts quitting for `reason` after open composers save and close.
     pub fn ask(&mut self, reason: QuitReason) -> Step<T> {
         self.ask_then(reason, None)
     }
 
-    /// [`Quit::ask`], and `then` once the engine has closed: unless the quit is called
-    /// off or cut short (a second signal, the platform ending the app). Nothing, `then`
-    /// dropped, if the app is quitting already.
+    /// Starts quitting for `reason` and schedules `then` after the engine closes.
+    /// Drops `then` and returns [`Step::Nothing`] if a quit is already in progress.
     pub fn ask_then(&mut self, reason: QuitReason, then: Option<T>) -> Step<T> {
         if self.state != State::Running {
             return Step::Nothing;
@@ -140,7 +136,7 @@ impl<T> Quit<T> {
         Step::CloseComposers
     }
 
-    /// The composers asked to close have, `all` of them, or one stayed open.
+    /// Advances shutdown after composers finish closing (`all == true`) or cancels it if any stayed open.
     pub fn composers_closed(&mut self, all: bool) -> Step<T> {
         let State::Closing(reason) = self.state else {
             return Step::Nothing;
@@ -154,9 +150,8 @@ impl<T> Quit<T> {
         }
     }
 
-    /// SIGHUP, SIGINT or SIGTERM: quits as Ctrl+Q does, so that the composers save first
-    /// and the engine shuts down rather than being cut off. Another, while quitting,
-    /// doesn't wait.
+    /// Handles `SIGHUP`, `SIGINT`, or `SIGTERM`.
+    /// The first signal triggers a graceful quit so composers save; a second signal exits immediately.
     pub fn signal(&mut self) -> Step<T> {
         match self.state {
             State::Running => self.ask(QuitReason::Signal),
@@ -168,8 +163,7 @@ impl<T> Quit<T> {
         }
     }
 
-    /// The last window is gone: the app quits, or runs on (`runs_on`). While quitting,
-    /// the quit sees to it.
+    /// Handles the last window closing by keeping the app running if enabled, or exiting otherwise.
     pub fn last_window_gone(&mut self, keep_running: bool, engine_usable: bool) -> Step<T> {
         if self.state != State::Running {
             Step::Nothing
@@ -182,8 +176,7 @@ impl<T> Quit<T> {
         }
     }
 
-    /// The main window couldn't be opened, and no other is: the platform gives the app no
-    /// window, now or later, so running on would leave nothing to bring back.
+    /// Exits immediately when the main window cannot open because no fallback window exists.
     pub fn no_window(&mut self) -> Step<T> {
         if self.state == State::Running {
             self.exit(QuitReason::NoWindow)
@@ -219,7 +212,7 @@ mod tests {
             Step::CloseComposers
         );
         assert_eq!(quit.reason(), Some(QuitReason::Update));
-        // Asked again meanwhile: the first goes on, and its `then` with it.
+        // A second quit request while closing preserves the original reason and `then` action.
         assert_eq!(
             quit.ask_then(QuitReason::Tray, Some("other")),
             Step::Nothing
@@ -243,7 +236,7 @@ mod tests {
             Step::CallOff(QuitReason::Update)
         );
         assert_eq!(quit.reason(), None);
-        // The next quit is asked anew, without the last one's `then`.
+        // A subsequent quit starts fresh without the canceled `then` action.
         assert_eq!(quit.ask(QuitReason::Shortcut), Step::CloseComposers);
         assert_eq!(quit.composers_closed(true), exit(QuitReason::Shortcut));
     }
@@ -258,7 +251,7 @@ mod tests {
         let mut quit = Q::default();
         quit.ask_then(QuitReason::Update, Some("restart"));
         assert_eq!(quit.signal(), Step::EndNow);
-        // Cut short: the composers closing after all changes nothing.
+        // Late composer completion has no effect after an immediate exit.
         assert_eq!(quit.composers_closed(true), Step::Nothing);
         assert_eq!(quit.reason(), Some(QuitReason::Update));
     }
@@ -299,7 +292,7 @@ mod tests {
     fn a_launch_without_a_window_needs_keep_running_and_an_engine() {
         assert_eq!(at_launch(true, true, true), AtLaunch::NoWindow);
         assert_eq!(at_launch(false, true, true), AtLaunch::Window);
-        // Closing the window would quit: one that never opened would leave nothing.
+        // Background launch must still show a window when closing it would quit the app.
         assert_eq!(at_launch(true, false, true), AtLaunch::Window);
         assert_eq!(at_launch(true, true, false), AtLaunch::Window);
     }

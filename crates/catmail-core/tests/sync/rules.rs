@@ -1,5 +1,5 @@
-//! Rules and blocked senders, run as sync stores arriving mail, with the bodies their
-//! words may be in; and drafted rules waiting for the user (see
+//! Tests rules and blocked senders evaluated during sync (including body preloading),
+//! rule previews, and drafted rules awaiting user activation (see
 //! `docs/architecture/rules.md`).
 
 use std::sync::Arc;
@@ -316,8 +316,8 @@ async fn rule_previews_ask_the_server_about_bodies() {
     };
     let none = env.client.preview_rule(env.account, not, 10, true).await;
     assert_eq!(none.unwrap().total, 0);
-    // A word not to have that the server didn't look for may be in the body: a rule
-    // leaves the message alone, rather than act on it for want of an answer.
+    // If the server skipped a negated body word, leave the message alone rather than
+    // matching without an answer.
     let not_there = RuleCriteria {
         subject: "bill".into(),
         not_words: "refund".into(),
@@ -331,8 +331,8 @@ async fn rule_previews_ask_the_server_about_bodies() {
     assert_eq!(preview(false).await.unwrap().total, 0);
 }
 
-/// A preview given up on (the conditions changed again) asks the server no more: not about
-/// its other words not to have, each a search of its own. The next goes on at once.
+/// Cancelling an active rule preview stops issuing remaining server searches (such as
+/// extra negated terms) so the next preview runs right away.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rule_preview_given_up_on_asks_the_server_no_more() {
     let mut state = rules_state();
@@ -383,8 +383,8 @@ async fn a_rule_preview_given_up_on_asks_the_server_no_more() {
     assert!(searches[1].contains("invoice"), "{searches:?}");
 }
 
-/// A server that only searches ASCII text refuses Chinese words: a preview goes by the
-/// bodies here, and isn't asked about such words again.
+/// Servers that only search US-ASCII reject non-ASCII queries; previews fall back to
+/// local bodies and avoid repeating unsupported server queries.
 #[tokio::test(flavor = "multi_thread")]
 async fn rule_previews_go_without_a_server_refusing_the_charset() {
     let mut state = rules_state();
@@ -412,9 +412,8 @@ async fn rule_previews_go_without_a_server_refusing_the_charset() {
     assert_eq!(preview(words("", "refund")).await.unwrap().total, 1);
 }
 
-/// Arriving mail's bodies are fetched before the rules run, which find words in them as
-/// a local search would, Chinese ones included: the server isn't asked, which here
-/// can't search text at all.
+/// Arriving mail preloads bodies before rules run locally (including non-ASCII terms),
+/// without querying servers that lack text search.
 #[tokio::test(flavor = "multi_thread")]
 async fn rules_read_arriving_bodies_without_asking_the_server() {
     let mut state = rules_state();
@@ -467,8 +466,8 @@ async fn rules_read_arriving_bodies_without_asking_the_server() {
     assert!(message.body.is_some());
 }
 
-/// A body the server won't hand out leaves the rules its headers: one with words not to
-/// have doesn't take the message, which may have them; the mail is stored all the same.
+/// When the server refuses a body fetch, rules evaluate headers only (skipping negated
+/// body rules) and still store the message.
 #[tokio::test(flavor = "multi_thread")]
 async fn rules_go_without_a_body_the_server_refuses() {
     let env = env(rules_state()).await;
@@ -507,9 +506,8 @@ async fn rules_go_without_a_body_the_server_refuses() {
     assert_eq!(env.subjects("INBOX").await, ["Old bill", "one"]);
 }
 
-/// The server saying the account went over its download limit stops the fetching, and
-/// the prefetch, for a day: what arrived is stored without bodies, the rules going by its
-/// headers, and the sync then fails as the connection does.
+/// Over-limit body-fetch errors pause prefetching for a day, store arriving messages
+/// without bodies, evaluate header-only rules, and fail the sync.
 #[tokio::test(flavor = "multi_thread")]
 async fn rules_go_without_bodies_past_the_servers_limit() {
     let env = env(rules_state()).await;
@@ -550,8 +548,8 @@ async fn rules_go_without_bodies_past_the_servers_limit() {
     assert!(paused.is_some());
 }
 
-/// Only the bodies a rule may read are fetched: of mail its other criteria take, and not
-/// a blocked sender's, which goes to Junk whatever it says.
+/// Preloads bodies only for messages matching other rule criteria, skipping messages from
+/// blocked senders (which always move to Junk).
 #[tokio::test(flavor = "multi_thread")]
 async fn only_bodies_a_rule_may_read_are_fetched() {
     let env = env(rules_state()).await;
@@ -581,8 +579,8 @@ async fn only_bodies_a_rule_may_read_are_fetched() {
     assert_eq!(env.fake.state().body_fetches(), fetches + 1);
 }
 
-/// The rules run are those as they are when the mail is stored, not as the sync found
-/// them: one the user turns off while bodies are fetched for it does nothing.
+/// Evaluates rules committed at commit time, so disabling a rule while bodies download
+/// prevents it from acting on the batch.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rule_turned_off_during_the_sync_does_nothing() {
     let env = env(rules_state()).await;
@@ -617,8 +615,7 @@ async fn a_rule_turned_off_during_the_sync_does_nothing() {
     assert!(env.subjects("Archive").await.is_empty());
 }
 
-/// Mail the user sends themselves is saved to Sent as it is delivered, likely in the
-/// same second: the copy arriving in INBOX wasn't moved there, and rules run on it.
+/// Self-sent mail saved to Sent in the same second still runs rules when delivered to INBOX.
 #[tokio::test(flavor = "multi_thread")]
 async fn mail_to_oneself_is_sorted_as_it_arrives() {
     let mut state = rules_state();
@@ -655,8 +652,7 @@ async fn mail_to_oneself_is_sorted_as_it_arrives() {
     assert_eq!(env.subjects("Shopping").await, ["Shopping list"]);
 }
 
-/// The user's own addresses can't be blocked, nor their domain: what they send
-/// themselves, and their Sent, would go to Junk.
+/// Rejects blocking the user's own addresses or domain so Sent mail is never routed to Junk.
 #[tokio::test(flavor = "multi_thread")]
 async fn ones_own_address_is_not_blocked() {
     let mut state = rules_state();
@@ -764,12 +760,9 @@ async fn drafted_rules_wait_for_the_user() {
     );
 }
 
-/// Mail moved back to INBOX (restored from Trash or Junk by another client, say) gets a
-/// new UID there but keeps the time it was delivered: rules and blocks, which ran when it
-/// arrived, don't run on it again. A copy delivered again is mail like any other.
-/// Applying a draft to the mail in INBOX comes after it is activated: failing that (the
-/// rule changed while it was matched) leaves it active, and says so apart from failing to
-/// activate it.
+/// Activating a draft rule commits its activation first; if applying it to INBOX fails
+/// afterward (for example, because the rule changed mid-search), the rule remains active
+/// and returns the apply error separately.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draft_activated_but_not_applied_is_active() {
     let mut state = rules_state();
@@ -811,6 +804,9 @@ async fn a_draft_activated_but_not_applied_is_active() {
     assert_eq!(env.subjects("INBOX").await, ["Bill", "one"]);
 }
 
+/// Messages moved back to INBOX (such as restored from Trash or Junk by another client)
+/// get a new UID while keeping their original delivery timestamp, so arrival rules and
+/// sender blocks do not re-run. Newly delivered duplicates run rules as normal.
 #[tokio::test(flavor = "multi_thread")]
 async fn mail_moved_back_to_inbox_is_not_sorted_again() {
     let mut state = rules_state();

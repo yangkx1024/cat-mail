@@ -18,8 +18,8 @@ impl<'c> Accounts<'c> {
         Self { conn }
     }
 
-    /// `secret_key` names the keyring entry that already holds the account's secret for
-    /// `auth`. Without an identity: see `Db::insert_account`.
+    /// Inserts an account using `secret_key` (which must already name a keyring entry for
+    /// `auth`). Does not create a default identity; use `Db::insert_account` instead.
     pub(crate) fn insert(
         &self,
         new: &NewAccount,
@@ -91,9 +91,9 @@ impl<'c> Accounts<'c> {
             .optional()?)
     }
 
-    /// The APPENDLIMIT the IMAP server announced when last connected to; `None` if not
-    /// yet, if none, or if there is no such account. Servers can raise or lower it any
-    /// time, so it is recorded again at every connection.
+    /// Returns the `APPENDLIMIT` last announced by the IMAP server, or `None` if never
+    /// connected, no limit exists, or the account is missing. Refreshed on every connection
+    /// because servers can change this limit at any time.
     pub fn append_limit(&self, id: AccountId) -> Result<Option<u64>> {
         Ok(self
             .conn
@@ -106,7 +106,7 @@ impl<'c> Accounts<'c> {
             .flatten())
     }
 
-    /// Records the APPENDLIMIT the IMAP server announced; `None` for none.
+    /// Records the `APPENDLIMIT` announced by the IMAP server (`None` means no limit).
     pub fn set_append_limit(&self, id: AccountId, limit: Option<u64>) -> Result<()> {
         self.conn.execute(
             "UPDATE accounts SET imap_append_limit = ?2 WHERE id = ?1",
@@ -115,9 +115,8 @@ impl<'c> Accounts<'c> {
         Ok(())
     }
 
-    /// Records the account's mode as a sync found it. Returns whether it changed. Its
-    /// folders and messages are not touched: the caller rebuilds them for the new mode
-    /// in the same transaction.
+    /// Records the account mode discovered during sync and returns whether it changed. Leaves
+    /// folders and messages untouched; the caller rebuilds them in the same transaction.
     pub fn set_mode(&self, id: AccountId, mode: AccountMode) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE accounts SET mode = ?2 WHERE id = ?1 AND mode IS NOT ?2",
@@ -125,8 +124,8 @@ impl<'c> Accounts<'c> {
         )? > 0)
     }
 
-    /// Whether the account's IMAP server searches text, as recorded: until connected to,
-    /// and for no such account, taken to.
+    /// Returns whether the account's IMAP server supports text search. Defaults to `true` before
+    /// the first connection or if the account is missing.
     pub fn searches_text(&self, id: AccountId) -> Result<bool> {
         Ok(self
             .conn
@@ -147,10 +146,8 @@ impl<'c> Accounts<'c> {
         Ok(())
     }
 
-    /// Records whether the account's server is Gmail's, as found on connecting. Returns
-    /// whether it changed.
-    /// Records whether the provider's SMTP server saves what the account sends to Sent
-    /// itself ([`Account::server_saves_sent`]).
+    /// Records whether the provider's SMTP server automatically saves sent messages to Sent
+    /// ([`Account::server_saves_sent`]).
     pub fn set_server_saves_sent(&self, id: AccountId, saves: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE accounts SET server_saves_sent = ?2 WHERE id = ?1",
@@ -159,6 +156,8 @@ impl<'c> Accounts<'c> {
         Ok(())
     }
 
+    /// Records whether the account uses a Gmail IMAP server, as detected on connection, and
+    /// returns whether the value changed.
     pub fn set_gmail_server(&self, id: AccountId, gmail: bool) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE accounts SET gmail_server = ?2 WHERE id = ?1 AND gmail_server <> ?2",
@@ -170,10 +169,9 @@ impl<'c> Accounts<'c> {
     /// Returns the deleted account's secret key, or `None` if there was no such account.
     pub fn delete(&self, id: AccountId) -> Result<Option<String>> {
         let conn = self.conn;
-        // Its drafts first, not by the cascade: a draft's copy on the server names its
-        // folder (`ON DELETE SET NULL`) together with a UIDVALIDITY and a UID (a CHECK),
-        // so a folder that cascaded away before its drafts would fail the delete, and
-        // which goes first is only the order the tables were made in.
+        // Delete drafts before the account cascade runs. A draft's server copy stores
+        // `remote_folder_id` (`ON DELETE SET NULL`) along with UIDVALIDITY and UID under a
+        // CHECK constraint, so cascading away folders before drafts would fail that check.
         conn.execute("DELETE FROM drafts WHERE account_id = ?1", [id.0])?;
         Ok(conn
             .query_row(
@@ -229,7 +227,7 @@ mod tests {
         format!("key:{email}")
     }
 
-    /// A password account.
+    /// Inserts a password-authenticated account.
     fn insert(accounts: &Accounts<'_>, email: &str) -> Result<Account> {
         accounts.insert(&new_account(email), AccountAuth::Password, &key(email))
     }

@@ -1,6 +1,6 @@
-//! The icons, Heroicons (`assets/heroicons`, MIT) and a spinner of our own, drawn with
-//! `currentColor`, so they take the text color of where they are; and the providers'
-//! logos (`assets/brands`), in their own colors.
+//! Application icons from Heroicons (`assets/heroicons`, MIT), a custom 12-spoke spinner,
+//! and provider logos (`assets/brands`). Monochromatic icons use `currentColor` to inherit
+//! the surrounding text color; brand logos preserve their native colors.
 
 use catmail_core::FolderRole;
 use catmail_frontend::mailbox::folders::FolderIcon;
@@ -16,11 +16,11 @@ macro_rules! hero {
     };
 }
 
-/// The other icons the app draws.
+/// Named icon assets rendered across the application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Folder(FolderIcon),
-    /// Filled, as a selected row's ([`Icon::solid`]).
+    /// Filled folder variant used for selected rows ([`Icon::solid`]).
     FolderSolid(FolderIcon),
     ArchiveBox,
     ArrowDownTray,
@@ -44,13 +44,13 @@ pub enum Icon {
     EnvelopeOpenSolid,
     ExclamationTriangle,
     Flag,
-    /// Filled, as a mark on a flagged message.
+    /// Filled flag variant used to mark flagged messages.
     FlagSolid,
     FolderArrowRight,
     Funnel,
-    /// Filled, as the list's filter while it filters.
+    /// Filled funnel variant shown when a list filter is active.
     FunnelSolid,
-    /// Google's "G", on its sign-in button.
+    /// Google "G" mark on the sign-in button.
     Google,
     InformationCircle,
     InformationCircleSolid,
@@ -59,7 +59,7 @@ pub enum Icon {
     Link,
     ListBullet,
     MagnifyingGlass,
-    /// Microsoft's four squares, on its sign-in button.
+    /// Microsoft four-square mark on the sign-in button.
     Microsoft,
     Moon,
     NumberedList,
@@ -70,11 +70,10 @@ pub enum Icon {
     Plus,
     Sparkles,
     SparklesSolid,
-    /// Not Heroicons': macOS's spinner, twelve spokes fading behind the first; it turns a
-    /// spoke at a time.
+    /// Custom 12-spoke progress spinner matching macOS AppKit's style.
     Spinner,
     Star,
-    /// Filled, as the default address's mark.
+    /// Filled star variant used to mark the default address.
     StarSolid,
     Sun,
     Swatch,
@@ -85,12 +84,12 @@ pub enum Icon {
     UserCircle,
     UserCircleSolid,
     XCircle,
-    /// Filled, as a search field's clear button.
+    /// Filled clear button inside search fields.
     XCircleSolid,
     XMark,
 }
 
-/// A folder's icon in `style`: one table for the outlined and the filled.
+/// Maps a [`FolderIcon`] in `style` (`"outline"` or `"solid"`) to its bundled SVG markup.
 macro_rules! folder_icon {
     ($icon:expr, $style:literal) => {
         match $icon {
@@ -120,11 +119,10 @@ impl From<FolderIcon> for Icon {
 }
 
 impl Icon {
-    /// A blocked sender, and blocking one: Junk's, where their mail goes.
+    /// Icon used for blocked senders and blocking actions (matches the Junk folder).
     pub const BLOCKED: Icon = Icon::Folder(FolderIcon::Role(FolderRole::Junk));
 
-    /// The filled icon, for a selected row;
-    /// one with no filled form stays as it is.
+    /// Returns the filled variant for selected rows, or `self` if none exists.
     pub fn solid(self) -> Self {
         match self {
             Icon::Folder(icon) => Icon::FolderSolid(icon),
@@ -211,7 +209,7 @@ impl Icon {
     }
 }
 
-/// The icon `icon` gives, `size` points square.
+/// Renders the reactive `icon` at `size` points square.
 pub fn icon(icon: impl Fn() -> Icon + 'static, size: f32) -> Svg {
     svg(move || icon().src()).w(px(size)).h(px(size))
 }

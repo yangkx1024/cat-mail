@@ -8,11 +8,11 @@ use crate::{AccountId, Address, Folder, IdentityId, OutboxEntry, ReportedError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Security {
-    /// TLS from the first byte (IMAPS 993, SMTPS 465).
+    /// Implicit TLS from the first byte (IMAPS 993, SMTPS 465).
     Tls,
-    /// Plain connection upgraded with STARTTLS (IMAP 143, submission 587).
+    /// Plain connection upgraded with STARTTLS (IMAP 143, SMTP submission 587).
     StartTls,
-    /// No encryption. Only meant for local test servers.
+    /// Unencrypted connection, intended only for local test servers.
     Plain,
 }
 
@@ -69,14 +69,14 @@ pub struct ServerConfig {
     pub security: Security,
 }
 
-/// How an account's mailboxes map to messages (see `docs/architecture/labels.md`).
+/// How an account maps mailboxes to messages (see `docs/architecture/labels.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccountMode {
-    /// Every selectable mailbox is a location.
+    /// Every selectable mailbox is a separate message location.
     Standard,
-    /// Gmail (`X-GM-EXT-1`, with All Mail listed): All Mail, Trash and Spam are the
-    /// locations, the other mailboxes labels, and a message is one `X-GM-MSGID`.
+    /// Gmail (`X-GM-EXT-1` with All Mail listed): All Mail, Trash, and Spam are
+    /// locations, other mailboxes are labels, and each message is one `X-GM-MSGID`.
     Gmail,
 }
 
@@ -101,7 +101,7 @@ impl FromStr for AccountMode {
     }
 }
 
-/// A provider an account can sign in to with OAuth 2.0 (see `docs/architecture/oauth.md`).
+/// Provider supported for OAuth 2.0 sign-in (see `docs/architecture/oauth.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OAuthProvider {
@@ -112,7 +112,7 @@ pub enum OAuthProvider {
 }
 
 impl OAuthProvider {
-    /// Every provider, in the order a sign-in page lists them.
+    /// Supported providers in sign-in UI order.
     pub const ALL: [Self; 2] = [Self::Google, Self::Microsoft];
 
     pub fn as_str(self) -> &'static str {
@@ -122,7 +122,7 @@ impl OAuthProvider {
         }
     }
 
-    /// As people know it.
+    /// Human-readable provider name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Microsoft => "Microsoft",
@@ -131,15 +131,15 @@ impl OAuthProvider {
     }
 }
 
-/// How an account logs in to its IMAP server, and its first identity to the SMTP server.
-/// Either way the keyring entry `accounts.secret_key` holds its secret.
+/// Authentication method for IMAP and the account's default SMTP identity. The keyring
+/// stores the secret under `accounts.secret_key`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccountAuth {
-    /// With a password (or an app password): the keyring holds it.
+    /// Password or app password stored in the keyring.
     Password,
-    /// With the provider's access tokens (SASL XOAUTH2): the keyring holds the refresh
-    /// token they come from.
+    /// OAuth 2.0 access tokens (SASL XOAUTH2) derived from a refresh token stored in the
+    /// keyring.
     OAuth(OAuthProvider),
 }
 
@@ -156,7 +156,7 @@ impl FromStr for OAuthProvider {
 }
 
 impl AccountAuth {
-    /// As stored: `password`, or the provider's name.
+    /// Serialized authentication identifier (`password` or provider name).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Password => "password",
@@ -179,78 +179,77 @@ impl FromStr for AccountAuth {
     }
 }
 
-/// A mailbox on an IMAP server. What it sends as, and through which SMTP server, are its
-/// [`Identity`]s.
+/// IMAP account configuration and discovered server capabilities. Outgoing addresses and
+/// SMTP servers live on its [`Identity`] list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: AccountId,
     pub email: String,
-    /// Login name for IMAP (and for SMTP, with the identity it was added with); usually
-    /// but not always the email address.
+    /// Login name for IMAP and the default SMTP identity; usually, but not always, the
+    /// email address.
     pub username: String,
     pub imap: ServerConfig,
     pub auth: AccountAuth,
-    /// As found when its mailboxes were last listed, by a sync; `None` until the first.
+    /// Mailbox mapping discovered during the latest sync, or `None` before the first
+    /// sync.
     pub mode: Option<AccountMode>,
-    /// The server is Gmail's (X-GM-EXT-1), as found when last connected to (logging in
-    /// to check the account counts); false until then. Not the same as the Gmail mode,
-    /// which also needs All Mail listed.
+    /// Whether the server advertises `X-GM-EXT-1`, updated on connection. Differs from
+    /// [`AccountMode::Gmail`], which also requires All Mail to be listed.
     pub gmail_server: bool,
-    /// The provider's SMTP server saves what the account sends through it, with the
-    /// account's login, to Sent itself, as known of the provider it signs in to with OAuth
-    /// (Exchange Online, Gmail); false for an account with a password, whose server only
-    /// [`gmail_server`](Self::gmail_server) tells of. See
-    /// [`Identity::server_saves_sent`].
+    /// Whether the OAuth provider's SMTP server automatically saves sent mail to Sent
+    /// when using the account login (Exchange Online, Gmail). Always `false` for password
+    /// accounts; see [`Self::gmail_server`] and [`Identity::server_saves_sent`].
     pub server_saves_sent: bool,
-    /// Unix timestamp, seconds.
+    /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,
 }
 
 impl Account {
-    /// A Gmail server with All Mail hidden from IMAP in Gmail's settings: the account is
-    /// synced as a standard one, each label a folder, until it is shown again. Not known
-    /// before the first sync.
+    /// Returns `true` if Gmail hides All Mail from IMAP. The engine syncs the account as
+    /// standard until All Mail is shown again; returns `false` before the first sync.
     pub fn all_mail_hidden(&self) -> bool {
         self.gmail_server && self.mode == Some(AccountMode::Standard)
     }
 }
 
-/// Input for creating an account. `smtp` makes its first identity: its own address,
-/// through that server, logging in as the account does.
+/// Parameters for creating an account. `smtp` also configures the initial default
+/// identity using the account username.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewAccount {
     pub email: String,
-    /// Its first identity's; the account has none of its own.
+    /// Display name for the initial identity; accounts do not store a separate display
+    /// name.
     pub display_name: Option<String>,
     pub username: String,
     pub imap: ServerConfig,
     pub smtp: ServerConfig,
 }
 
-/// An address an account sends as, through an SMTP server and login of its own. Every
-/// account has one made with it (its own address and SMTP server, its password), and
-/// may add others: a sending service such as Resend, say. One of them is the default,
-/// which new messages are from. Replies and copies still go through the account
-/// (Drafts, Sent).
+/// Sending address, SMTP server, and optional separate credentials for an account.
+///
+/// Every account starts with one default identity matching its own address and SMTP
+/// server, and can add extra identities (such as a relay service like Resend). Exactly
+/// one identity is marked default for new messages; Drafts and Sent always use the
+/// account's IMAP store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub id: IdentityId,
     pub account_id: AccountId,
-    /// The From address, and MAIL FROM.
+    /// Header `From` address and SMTP `MAIL FROM` address.
     pub email: String,
     pub display_name: Option<String>,
     pub username: String,
     pub smtp: ServerConfig,
-    /// New messages are from it. Exactly one of an account's identities is.
+    /// Whether new messages use this identity by default. Exactly one identity per
+    /// account is default.
     pub is_default: bool,
-    /// It logs in to its SMTP server with a password of its own; not the identity made
-    /// with the account, which logs in as the account does.
+    /// Whether this identity uses its own SMTP password in the keyring instead of the
+    /// account's credentials.
     pub own_login: bool,
-    /// Whether its SMTP server saves what it sends to the account's Sent itself, as the
-    /// user said; `None` until they do, for a guess (see
-    /// [`server_saves_sent`](Self::server_saves_sent)).
+    /// Explicit user override for whether the SMTP server saves sent copies to Sent;
+    /// `None` falls back to [`Self::server_saves_sent`].
     pub saves_sent: Option<bool>,
-    /// Unix timestamp, seconds.
+    /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,
 }
 
@@ -262,14 +261,15 @@ impl Identity {
         }
     }
 
-    /// Whether its SMTP server saves what it sends to the account's Sent itself, so that
-    /// saving a copy would make a second one. Unless the user said, a guess: a server
-    /// known to ([`Account::gmail_server`], [`Account::server_saves_sent`]) does, for
-    /// mail sent through its own SMTP server with the account's login (the same login, on
-    /// a server in the IMAP server's domain); what goes out elsewhere it never sees.
-    /// Other servers are taken not to.
+    /// Returns `true` if the SMTP server automatically saves sent messages to Sent, so
+    /// catmail should skip uploading a copy.
+    ///
+    /// Uses [`Self::saves_sent`] if set; otherwise infers `true` when the account
+    /// provider auto-saves sent mail ([`Account::gmail_server`] or
+    /// [`Account::server_saves_sent`]), the identity uses the account username, and the
+    /// SMTP host shares the IMAP domain.
     pub fn server_saves_sent(&self, account: &Account) -> bool {
-        // `imap.gmail.com` and `smtp.gmail.com`.
+        // Strip host prefix so `imap.gmail.com` and `smtp.gmail.com` share a domain.
         fn domain(host: &str) -> &str {
             match host.split_once('.') {
                 Some((_, domain)) if domain.contains('.') => domain,
@@ -292,18 +292,17 @@ pub struct NewIdentity {
     pub smtp: ServerConfig,
 }
 
-/// Whether the engine gets through to an account's servers, as its latest attempts
-/// found: background sync, syncs and replays asked for, and sending. Kept in memory
-/// only; an engine starts out knowing of no problem.
+/// In-memory server reachability status from recent background syncs, manual syncs,
+/// replays, and sends. Resets on engine startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountStatus {
-    /// Every folder is being synced, and the user may be waiting for it: the first sync
-    /// since the engine started, or one asked for (`MailClient::sync_now`), until the
-    /// attempt ends, however it ends. Background sync's later syncs don't count.
+    /// True during the initial sync after startup or a user-requested sync
+    /// (`MailClient::sync_now`) until the attempt finishes. Routine background syncs do
+    /// not set this.
     pub syncing: bool,
     pub sync: Option<ServerProblem>,
-    /// Reaching identities' SMTP servers to send failed, in identity order. The messages
-    /// queued for each wait meanwhile, without any of them counting it as an attempt.
+    /// Identities whose SMTP servers failed to connect or log in, in identity order.
+    /// Messages queued for those identities wait without incrementing attempt counts.
     pub send: Vec<SendProblem>,
 }
 
@@ -314,85 +313,85 @@ pub struct SendProblem {
     pub problem: ServerProblem,
 }
 
-/// An account with what is shown next to it, read at once: its folders, its drafts and
-/// what waits in its outbox.
+/// Snapshot of an account alongside its folders, identities, draft count, and pending
+/// outbox entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountOverview {
     pub account: Account,
     pub folders: Vec<Folder>,
-    /// The default first, then the others oldest first.
+    /// Default identity first, followed by others in creation order.
     pub identities: Vec<Identity>,
-    /// Drafts not handed to "send".
+    /// Number of drafts not yet queued in the outbox.
     pub drafts: usize,
-    /// Not sent yet (sent ones leave the outbox), oldest first.
+    /// Unsent outbox entries in creation order.
     pub outbox: Vec<OutboxEntry>,
 }
 
-/// Failures in a row reaching a server, or working with it.
+/// Consecutive connection or protocol failures against a server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerProblem {
-    /// The latest error. If its kind is [`ErrorKind::Auth`](crate::ErrorKind::Auth),
-    /// the server rejected the login: retrying is slowed down, since servers lock
-    /// accounts after repeated failed logins, and the password needs fixing. If it is
-    /// [`ErrorKind::Reauthorize`](crate::ErrorKind::Reauthorize), the account's OAuth
-    /// sign-in is over: retrying is slowed down as for a rejected login, and the user
-    /// signs in again ([`needs_sign_in`](Self::needs_sign_in)). If it is
-    /// [`ErrorKind::OverLimit`](crate::ErrorKind::OverLimit), the server stopped serving
-    /// the account for a while: retrying is slowed down too, and nothing needs fixing.
+    /// Most recent error.
+    ///
+    /// [`ErrorKind::Auth`](crate::ErrorKind::Auth) slows retries to avoid account
+    /// lockouts until the user updates the password.
+    /// [`ErrorKind::Reauthorize`](crate::ErrorKind::Reauthorize) slows retries until
+    /// the user signs in again ([`Self::needs_sign_in`]).
+    /// [`ErrorKind::OverLimit`](crate::ErrorKind::OverLimit) slows retries without user
+    /// action until the server quota resets.
     pub error: ReportedError,
-    /// When the first of these failures happened, in unix seconds.
+    /// Time of the first consecutive failure as a Unix timestamp in seconds.
     pub since: i64,
     pub failures: u32,
 }
 
 impl ServerProblem {
-    /// Whether the server rejected the login, or the account's OAuth sign-in is over:
-    /// either way trying again changes nothing until the user does something.
+    /// Returns `true` if credentials or OAuth authorization failed and retrying cannot
+    /// succeed without user action.
     pub fn login_rejected(&self) -> bool {
         self.error.kind.login_rejected()
     }
 
-    /// Whether the user has to sign in to the account again, in the browser.
+    /// Returns `true` if the user must sign in again through the browser.
     pub fn needs_sign_in(&self) -> bool {
         self.error.kind == crate::ErrorKind::Reauthorize
     }
 
-    /// Whether the server said the account went over its download limit.
+    /// Returns `true` if the server reported a download or command quota limit.
     pub fn over_limit(&self) -> bool {
         self.error.kind == crate::ErrorKind::OverLimit
     }
 
-    /// Whether trying again soon would only make it worse, so background sync waits it
-    /// out: the login was rejected, or the account went over its limit.
+    /// Returns `true` if background sync backs off because login failed or the account
+    /// exceeded its quota.
     pub fn waited_out(&self) -> bool {
         self.login_rejected() || self.over_limit()
     }
 }
 
-/// Whose password is given again: the server rejects the one stored, none is (the data
-/// came from another machine), or the user changed it at the provider.
+/// Identifies which keyring password needs to be updated after an auth failure, missing
+/// keyring entry (for example, after restore), or provider password change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordOf {
-    /// The account's, which its own address sends with too.
+    /// Account-level password, also shared by the default identity.
     Account(AccountId),
-    /// An address of the account that sends with a login of its own.
+    /// Separate SMTP password belonging to an identity.
     Identity(AccountId, IdentityId),
 }
 
 impl PasswordOf {
-    /// The account's, if it signs in with one: not with a provider.
+    /// Returns the account password target if the account authenticates with a password.
     pub fn of_account(account: &Account) -> Option<Self> {
         (account.auth == AccountAuth::Password).then_some(Self::Account(account.id))
     }
 
-    /// The address's own, if it has one: not one that logs in as its account does.
+    /// Returns the identity password target if the identity uses separate credentials.
     pub fn of_identity(identity: &Identity) -> Option<Self> {
         let own = Self::Identity(identity.account_id, identity.id);
         identity.own_login.then_some(own)
     }
 
-    /// The password a rejected login of `identity`, an address of `account`, needs given
-    /// again: its own, else its account's. `None` if it signs in with a provider.
+    /// Returns the password target for sending as `identity`, preferring its own
+    /// credentials over the account's, or `None` for OAuth.
     pub fn sending(account: &Account, identity: &Identity) -> Option<Self> {
         Self::of_identity(identity).or_else(|| Self::of_account(account))
     }
@@ -403,8 +402,8 @@ impl PasswordOf {
         }
     }
 
-    /// The address it is the password of, when its account (with these addresses) still
-    /// has one to give.
+    /// Returns the email address that owns this password target if it still exists and
+    /// uses password auth.
     pub fn email<'a>(self, account: &'a Account, identities: &'a [Identity]) -> Option<&'a str> {
         match self {
             Self::Account(_) => Self::of_account(account).map(|_| &*account.email),
@@ -474,9 +473,9 @@ mod tests {
         let gmail = account(true);
         let own = identity("alice@gmail.com", "SMTP.gmail.com");
         assert!(own.server_saves_sent(&gmail));
-        // Not known to be Gmail (not connected to yet), or not Gmail.
+        // Not yet detected as Gmail, or not a Gmail server.
         assert!(!own.server_saves_sent(&account(false)));
-        // Gmail never sees what goes out elsewhere.
+        // Gmail does not auto-save messages sent through external relays.
         assert!(!identity("resend", "smtp.resend.com").server_saves_sent(&gmail));
         assert!(!identity("bob@gmail.com", "smtp.gmail.com").server_saves_sent(&gmail));
     }
@@ -497,7 +496,7 @@ mod tests {
         };
         assert!(own.server_saves_sent(&microsoft));
         assert!(!identity("resend", "smtp.resend.com").server_saves_sent(&microsoft));
-        // Not known of its provider.
+        // Server does not auto-save sent mail.
         let unknown = Account {
             server_saves_sent: false,
             ..microsoft
@@ -517,7 +516,7 @@ mod tests {
 
     #[test]
     fn all_mail_is_hidden_only_once_a_sync_found_gmail_without_it() {
-        // Known to be Gmail's at login, not synced yet.
+        // Detected as Gmail at login, before the first sync.
         let mut gmail = account(true);
         assert!(!gmail.all_mail_hidden());
         gmail.mode = Some(AccountMode::Gmail);

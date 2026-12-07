@@ -1,8 +1,9 @@
-//! A reply's or forward's quote, under the text: a bar that says whose message it is,
-//! and the message itself once shown, as the reader shows it (`crate::web`: its page, its
-//! images, remote ones only when cached or asked for). It isn't in the editor: the
-//! engine puts it under the text when the message goes. The user can take it out, or
-//! answer in it, which moves what of it the editor can hold into the text.
+//! Quoted reply or forward section displayed beneath the composer body.
+//!
+//! Renders a collapsible header bar and a read-only web view (`crate::web`) that
+//! mirrors the message reader, including cached or user-requested remote images. The
+//! quote stays outside the rich editor until the user removes it or clicks respond-inline;
+//! otherwise the engine appends it when sending.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -26,15 +27,14 @@ use super::{changed, ending, rich, text_changed};
 
 #[derive(Clone, Default)]
 struct Quoting {
-    /// The draft's, until the user takes it out (or answers in it).
+    /// Active quote attached to the draft until removed or moved inline.
     quote: Option<Rc<Quote>>,
-    /// The message is shown, not only its bar.
+    /// Whether the quoted message body is expanded beneath its header bar.
     expanded: bool,
-    /// It has been: its web view is made the first time and kept, hidden while the
-    /// message isn't shown (each new one starts a web process).
+    /// Whether the web view has been created; it stays mounted when collapsed to avoid
+    /// spawning another web process.
     made: bool,
-    /// The images its HTML shows: the draft's, which it was copied with. By Content-ID,
-    /// with the file and the type of each.
+    /// Inline images referenced by the quoted HTML, stored as `(content_id, file_path, mime_type)`.
     images: Rc<[(String, PathBuf, String)]>,
     remote: RemoteImages,
 }
@@ -63,7 +63,7 @@ pub(super) fn start(w: Window, opening: &Opening) {
     });
 }
 
-/// The draft keeps its quote: it hasn't been taken out.
+/// Returns `true` if the draft still carries a separate quoted section.
 pub(super) fn quoted(w: Window) -> bool {
     w.local::<Quoting>().with_untracked(|q| q.quote.is_some())
 }
@@ -75,8 +75,7 @@ fn toggle(w: Window) {
     });
 }
 
-/// Takes the quote out of the draft, saved like a change of the text. Its images go once
-/// the window closes, as those taken out of the text do.
+/// Removes the quote from the draft and schedules a save.
 fn remove(w: Window) {
     if untracked(move || ending(w)) {
         return;
@@ -85,8 +84,7 @@ fn remove(w: Window) {
     changed(w);
 }
 
-/// Moves the quote into the text, at its end, for the user to answer in; saved, with the
-/// quote out, in one change.
+/// Appends the quote to the rich-text body for inline replies and clears the separate quote.
 fn answer_in(w: Window) {
     if untracked(move || ending(w)) {
         return;
@@ -101,8 +99,7 @@ fn answer_in(w: Window) {
     rich.focus();
 }
 
-/// The message's page in the appearance `dark`, and whether it is dark; its images go
-/// to it as they come.
+/// Builds the quoted message HTML for `dark` mode and loads its inline and cached remote images.
 fn make_page(w: Window, quote: &Quote, dark: bool) -> (Rc<str>, bool) {
     let made = web::with_pages(w, |p| {
         p.page(
@@ -112,7 +109,7 @@ fn make_page(w: Window, quote: &Quote, dark: bool) -> (Rc<str>, bool) {
         )
     });
     let remote = made.remote_urls;
-    // Made again in another appearance: a fetch on its way goes on.
+    // Keep any in-flight remote image fetch when regenerating the page for a theme change.
     w.local::<Quoting>()
         .update(|q| q.remote.again(remote.clone()));
     load_images(w);
@@ -122,7 +119,7 @@ fn make_page(w: Window, quote: &Quote, dark: bool) -> (Rc<str>, bool) {
     (made.html.into(), made.dark)
 }
 
-/// Puts the quote's images in its page, those not there yet: read from their files.
+/// Reads any unloaded inline quote images from disk and registers them with the web view.
 fn load_images(w: Window) {
     let images: Vec<_> = w.local::<Quoting>().with_untracked(|q| {
         (q.images.iter())
@@ -153,13 +150,13 @@ fn load_images(w: Window) {
     });
 }
 
-/// Fetches the remote images of the message quoted, because the user asked (`web`).
+/// Fetches remote images for the quoted message after explicit user approval.
 fn show_remote_images(w: Window) {
-    // Runs on until the window closes.
+    // Keep the spawned fetch task alive until the window closes.
     let _ = web::show_remote_images(Quoted(w));
 }
 
-/// The remote images of the message quoted, while the window's draft has the quote.
+/// Remote image target bound to the window's active quote section.
 #[derive(Clone, Copy)]
 struct Quoted(Window);
 
@@ -182,8 +179,7 @@ impl web::RemoteImagesAt for Quoted {
     }
 }
 
-/// Under the text, while the draft has a quote: its bar, and the message once shown,
-/// which shares the window's height with the text.
+/// Renders the collapsible quote section below the body while the draft has a quote.
 pub(super) fn quote(w: Window) -> impl IntoElement {
     when(
         move || w.local::<Quoting>().with(|q| q.quote.is_some()),
@@ -196,7 +192,7 @@ fn expanded(w: Window) -> bool {
 }
 
 fn section(w: Window) -> View {
-    // The quote stays as it is while this is shown: taken out, this goes.
+    // The enclosing `when` unmounts this view if the quote is removed.
     let quote = w
         .local::<Quoting>()
         .with_untracked(|q| q.quote.clone())
@@ -223,7 +219,7 @@ fn bar(w: Window, quote: Rc<Quote>) -> impl IntoElement {
         .items_center()
         .flex_shrink_0()
         .h(px(40.0))
-        // The chevron's box in the editor's margin: the heading starts where the text does.
+        // Align the heading text with the editor body by placing the fold chevron in the left margin.
         .pl(px(14.0))
         .pr(px(16.0))
         .gap(px(4.0))
@@ -268,8 +264,7 @@ fn bar(w: Window, quote: Rc<Quote>) -> impl IntoElement {
         ))
 }
 
-/// The message quoted, as the reader shows it, a forward's headers over it; hidden while
-/// the bar is folded.
+/// Renders optional forwarded headers and the quoted web view, hidden while collapsed.
 fn message(w: Window, quote: Rc<Quote>) -> impl IntoElement {
     let page = signal((Rc::<str>::from(""), false));
     let height = signal(0.0_f32);
@@ -296,8 +291,8 @@ fn message(w: Window, quote: Rc<Quote>) -> impl IntoElement {
         .min_h(px(0.0))
         .style_when(move || !expanded(w), |s| s.hidden())
         .children(headers.map(forward_headers))
-        // The page pads itself, a little less than the text is; its sideways bar is at
-        // the bottom of the scroll view.
+        // Add slight horizontal inset around the web view and keep the horizontal scrollbar
+        // anchored to the scroll viewport.
         .child(
             sideways.around(
                 scroll()
@@ -308,8 +303,7 @@ fn message(w: Window, quote: Rc<Quote>) -> impl IntoElement {
         )
 }
 
-/// A forward's headers over the message, a row each, as the draft's pane shows its
-/// recipients.
+/// Renders forwarded message metadata headers as label-value rows above the quoted body.
 fn forward_headers(headers: Vec<(ForwardField, String)>) -> View {
     view().gap(px(4.0)).px(px(20.0)).pb(px(8.0)).children(
         headers

@@ -1,11 +1,11 @@
-//! `catmail-gui`: catmail's desktop app, on Native Shell (nsh): its GTK 4 backend on
-//! Linux, its AppKit one on macOS, its Win32 one on Windows, message bodies in web views.
-//! `CATMAIL_DATA_DIR` opens another data directory, `CATMAIL_CONFIG_DIR` reads other
-//! settings; a second launch brings the running one's window up. `--background` opens no
-//! window, as at login.
+//! `catmail-gui`: catmail's desktop application built on Native Shell (nsh).
+//!
+//! - Uses GTK 4 on Linux, AppKit on macOS, Win32 on Windows, and native web views for bodies.
+//! - Honors `CATMAIL_DATA_DIR` and `CATMAIL_CONFIG_DIR` overrides.
+//! - Hands off a second launch to the running instance; `--background` starts without a window.
 
-// A release build opens no console window of its own on Windows; the logs are in the log
-// file. A debug build keeps it, for the logs and Ctrl+C.
+// Hide the Windows console window in release builds (logs go to the log file), while
+// keeping it in debug builds for console logs and Ctrl+C.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(
     not(any(target_os = "linux", target_os = "macos", windows)),
@@ -54,21 +54,20 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     use catmail_frontend::settings::SettingsFile;
     use catmail_frontend::system::instance::{self, Claim, Request};
 
-    // Before any thread starts, the logger's included.
+    // Initialize WebView2 environment before any threads (including logging) spawn.
     #[cfg(windows)]
     web::set_up_webview2();
     catmail_core::logging::init(&format!(
         "catmail_gui=info,catmail_frontend=info,velopack=info,{}",
         catmail_frontend::settings::mcp::LOG_FILTER
     ));
-    // Not `?` yet: Update.exe's hooks run without a data directory too.
+    // Defer `?` so Velopack Update.exe hooks can still run without a data directory.
     let config = match std::env::var_os("CATMAIL_DATA_DIR") {
         Some(dir) => Ok(Config::with_data_dir(dir)),
         None => Config::platform_default(),
     };
-    // What Velopack's Update.exe asks of the Windows app it installed: done here, and the
-    // process ends, when it asks for anything. It opens the log file first, if it can:
-    // such a process ends before the app's launch would.
+    // Handle Velopack's Update.exe lifecycle hooks and exit immediately when triggered.
+    // Open the log file first if possible so hook failures are recorded.
     #[cfg(windows)]
     catmail_frontend::system::update::launching(|| {
         if let Ok(config) = &config {
@@ -79,44 +78,41 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     let config_dir = std::env::var_os("CATMAIL_CONFIG_DIR")
         .map(Into::into)
         .or_else(Config::platform_config_dir);
-    // Before any window: a launch that only hands over shows nothing of its own.
+    // Claim single-instance ownership before opening any window.
     let activate = Request::activate();
     let (builder, requests) = match instance::claim(&config, &activate)? {
         Claim::Handed => return Ok(std::process::ExitCode::SUCCESS),
         Claim::First { lock, requests } => {
             catmail_core::logging::write_file(&config, "gui");
-            // An update downloaded earlier is installed now, the app alone: Update.exe
-            // starts it again once this launch has ended.
+            // Apply any staged update before locking the engine; Update.exe relaunches us.
             #[cfg(windows)]
             if catmail_frontend::system::update::install_downloaded() {
                 return Ok(std::process::ExitCode::SUCCESS);
             }
             (MailClient::builder_locked(lock), requests)
         }
-        // Opening the engine says why.
+        // Let engine startup surface the lock-directory error to the user.
         Claim::Unavailable => (MailClient::builder(config), None),
     };
-    // The engine syncs, prefetches, sends and collects garbage on its
-    // own, and its futures don't need tokio, which the toolkit's loop isn't.
+    // Run the engine in resident mode with background sync, prefetch, send, and GC tasks;
+    // its futures stay executor-agnostic because the UI event loop is not tokio.
     let builder = builder.resident();
     let hidden = std::env::args_os().skip(1).any(|arg| arg == "--background");
     let parts = shell::Parts {
         main_window: |w| nsh_core::prelude::IntoElement::into_element(mailbox::window(w)),
-        // On the UI thread, nsh's, as soon as it runs. Updates are watched with the engine
-        // open or not.
+        // Runs on nsh's UI thread at startup so update checks run even if startup fails.
         started: || {
             #[cfg(any(target_os = "linux", windows))]
             system::update::start();
         },
-        // It hears of wakes.
+        // Subscribe to system sleep/wake events once the engine opens.
         engine_opened: system::wake::follow,
-        // From the app's root, with or without a window: nsh's tray, which goes with the
-        // root's window as the app quits, and the notifications of new mail.
+        // Start tray and new-mail notifications in the app root so they survive window closes.
         engine_opened_in_app: || {
             system::tray::start();
             system::new_mail::start();
         },
-        // The update's shows the main window; those of new mail show it on their message.
+        // Handle notification activations (update reminders and new-mail alerts).
         notification_pressed: system::notification_pressed,
     };
     let settings = config_dir.map(SettingsFile::new);

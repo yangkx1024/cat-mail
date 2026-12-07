@@ -1,11 +1,9 @@
-//! The app's root, which nsh's `run_app` runs on its engine thread: an invisible host
-//! that lives until the app quits, with the app's windows opened from it (nsh's
-//! `open_window`): the main window, and a composer's per draft. With none open it runs on
-//! (`QuitMode::Explicit`) as the settings say, and it decides when it quits: the
-//! composers save first, then the engine shuts down, then nsh's run ends.
+//! Invisible root component hosted by nsh's `run_app` on the engine thread.
 //!
-//! Everything here runs on the engine's thread; the main thread asks for it with
-//! [`super::in_app`].
+//! - Opens the main window and per-draft composer windows (`open_window`).
+//! - Manages background residency (`QuitMode::Explicit`) and graceful shutdown: saves open
+//!   composers, shuts down the engine, and ends nsh's event loop.
+//! - Runs all operations on nsh's engine thread; other threads dispatch here via [`super::in_app`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -36,48 +34,47 @@ use super::{
 use crate::engine;
 use crate::nsh_platform::{AppOptions, AppSource, Root};
 
-/// What the launch hands the app's root: nsh's props are values JS has, so it comes this
-/// way.
+/// Startup parameters passed to the app root via global state (nsh component props require
+/// JS-compatible values).
 struct Launch {
-    /// The engine to open, unless it is open already (a test's).
+    /// Builder for the engine, or `None` in tests where the engine is already open.
     builder: Option<MailClientBuilder>,
     requests: Option<Requests>,
-    /// The launch asked for no window (`--background`).
+    /// Whether the app launched with `--background` (no initial window).
     hidden: bool,
 }
 
 static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
 
-/// What the app runs besides the shell, from [`run`] on.
+/// Application hooks registered by [`run`].
 static PARTS: Mutex<Option<Parts>> = Mutex::new(None);
 
 fn parts() -> Parts {
     lock(&PARTS).expect("the app runs (`run`)")
 }
 
-/// The engine is shutting down (or has, or was given up on), however the app ends.
+/// Set once the engine has shut down or been abandoned during exit.
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
-/// A composer's window, how to ask its view to close it, and the mark that keeps others
-/// (an agent) from changing its draft: dropped once the window is gone from
-/// [`COMPOSERS`], however long the view holds on.
+/// Tracks an open composer window: its handle, close-request sender, and edit lock.
+/// Dropped when removed from [`COMPOSERS`], even if the view outlives the window.
 type ComposerWindow = (WindowRef, mpsc::UnboundedSender<()>, Rc<EditMark>);
 
 thread_local! {
-    /// The root's owner: the app's own work runs under it, not a window's that closes.
+    /// Root reactive owner for tasks that must outlive individual windows.
     static ROOT: Cell<Option<Owner>> = const { Cell::new(None) };
-    /// The main window, while it is open ([`set_main`]).
+    /// Main window handle while open ([`set_main`]).
     static MAIN: RefCell<Option<WindowRef>> = const { RefCell::new(None) };
     static COMPOSERS: RefCell<OpenComposers<ComposerWindow>> = RefCell::default();
-    /// How far the app is in quitting.
+    /// Active shutdown state machine.
     static QUIT: RefCell<Quit<fn()>> = RefCell::default();
-    /// What later launches ask for, until the app is sure to quit ([`exit`]).
+    /// Single-instance activation stream, cleared once shutdown begins ([`exit`]).
     static REQUESTS: RefCell<Option<Requests>> = RefCell::default();
 }
 
-/// Runs the app made of `parts` until it quits, then shuts the engine down: the process's
-/// exit code. `hidden`, it opens no window at launch, as once its last is closed. On the
-/// main thread. On Windows it doesn't return: nsh ends the process once its run is over.
+/// Runs the application shell on the main thread until it quits and shuts down the engine.
+/// When `hidden` is true, starts without opening a window. Returns the process exit code
+/// (on Windows, nsh exits the process directly when its loop ends).
 pub fn run(
     builder: MailClientBuilder,
     requests: Option<Requests>,
@@ -98,13 +95,12 @@ pub fn run(
         title: APP_NAME.to_owned(),
         app_id: APP_ID.to_owned(),
         appearance: appearance(&settings()),
-        // Its windows' and its toasts': the executable has none of its own.
+        // Attach the app icon to windows and toasts because the executable embeds none.
         #[cfg(windows)]
         icon: toolkit::icon(),
-        // With `--background`, the Dock icon doesn't flash up first (a login's launch is
-        // only known once it has finished). Showing a window makes the app regular,
-        // whatever the launch. Not accessory for every launch: the bundle's Dock icon is
-        // up already (Info.plist), and would go and come back.
+        // Start as an Accessory app when `--background` is passed so the Dock icon does not
+        // flash; opening a window switches back to Regular. Keep Regular on normal launches
+        // because Info.plist already displays the Dock icon immediately.
         #[cfg(target_os = "macos")]
         activation_policy: if hidden {
             nsh_platform_macos::ActivationPolicy::Accessory
@@ -128,8 +124,8 @@ fn exit_code(code: std::process::ExitCode) -> u8 {
     u8::from(code != std::process::ExitCode::SUCCESS)
 }
 
-/// The app's root: what it hears of the platform (quitting, reopening), the engine's
-/// opening, later launches, and the windows it opens.
+/// Root component that wires platform quit/reopen events, engine startup, single-instance
+/// requests, and application windows.
 #[component]
 pub(super) fn Catmail() -> impl IntoElement {
     ROOT.set(Some(Owner::current()));
@@ -138,27 +134,24 @@ pub(super) fn Catmail() -> impl IntoElement {
         requests,
         hidden,
     } = lock(&LAUNCH).take().expect("a launch for the app's root");
-    // The app decides, once its last window is gone, and before quitting: the composers
-    // save what they hold first.
+    // Keep the app alive after the last window closes; shutdown runs after composers save.
     set_quit_mode(QuitMode::Explicit);
-    // A logout waits for them too, and a composer that can't close calls it off: on macOS
-    // and Windows, and on Linux where a session manager asks the apps first (the portal's
-    // or GNOME's; longbridge/nsh#3669).
+    // Allow OS logout/shutdown requests to wait for composers and cancel if a save fails
+    // (macOS, Windows, and Linux session managers via longbridge/nsh#3669).
     nsh_core::element::desktop::set_quit_request_options(
         nsh_core::desktop::QuitRequestOptions::default().system(true),
     );
     on_quit_request(|| quit(QuitReason::Platform));
-    // The Dock's icon, Finder; on Linux and Windows nothing launches the app again but
-    // the desktop, as a notification's click does: later launches hand over themselves.
+    // Reopen the main window on Dock/Finder clicks (macOS); secondary launches on Linux and
+    // Windows hand over via single-instance IPC instead.
     on_reopen(|| show(None));
-    // However the app ends: also as the platform ends it (a session ending), without
-    // asking.
+    // Ensure cleanup runs even when the OS terminates the app without asking first.
     on_app_quit(|| {
         finish();
         async {}
     });
-    // The notifications the user presses, nsh's: the one that launched the app first, kept
-    // until now. On Linux they are GLib's, and their presses come as an action instead.
+    // Dispatch nsh notification clicks (including the click that launched the app). On Linux
+    // notifications use GLib actions instead.
     spawn(async {
         loop {
             let id = next_notification_press().await;
@@ -191,8 +184,8 @@ pub(super) fn Catmail() -> impl IntoElement {
     #[cfg(target_os = "macos")]
     effect(super::appkit::menu_bar);
     spawn(async move {
-        // The main thread's part first: on Windows it can be asked for things from then
-        // on, and on macOS it knows whether the launch was the login's.
+        // Run toolkit startup on the main thread first so Windows can receive messages and
+        // macOS can inspect whether the app launched at login.
         let started = run_on_main_thread(|| {
             toolkit::started();
             (parts().started)();
@@ -203,14 +196,12 @@ pub(super) fn Catmail() -> impl IntoElement {
     });
     if let Some(builder) = builder {
         spawn(async move {
-            // Opening takes the builder: what restores a backup, should it fail, is asked
-            // for first.
+            // Clone a restorer before opening consumes `builder` in case startup fails.
             let restorer = builder.restorer();
             engine::opened_with(builder.open_async().await, Some(restorer));
             match engine::open() {
                 Some(client) => {
-                    // Started again to put a backup in place, from a window: one says
-                    // so, however the first launch was (at login, with none).
+                    // Always surface the window after a backup restore, even if launched hidden.
                     if client.restored() {
                         show(None);
                     }
@@ -221,8 +212,7 @@ pub(super) fn Catmail() -> impl IntoElement {
                     })
                     .await;
                 }
-                // Launched without one, or it was closed while the engine opened: the
-                // window says why, and the app quits once it is closed.
+                // Ensure a window opens to show the startup error if launched headless.
                 None if !windows_open() => show(None),
                 None => {}
             }
@@ -230,11 +220,11 @@ pub(super) fn Catmail() -> impl IntoElement {
     }
     REQUESTS.set(requests);
     spawn(answer());
-    // The host shows nothing: the windows are the app's own.
+    // Invisible root element; all UI renders inside windows opened from here.
     view()
 }
 
-/// Gives every window the settings' theme and appearance.
+/// Applies the current theme and color scheme to all windows.
 pub(super) fn restyle() {
     let settings = settings();
     set_color_scheme(appearance(&settings));
@@ -250,13 +240,12 @@ pub(super) fn restyle() {
     set_tokens(Tokens::from(theme));
 }
 
-/// Runs `future` under the app's root: on until the app quits, whatever window started it.
+/// Spawns `future` under the app root so it runs until the app quits.
 pub(crate) fn in_root(future: impl Future<Output = ()> + 'static) {
     under_root(|| drop(spawn(future)));
 }
 
-/// Runs `f` under the app's root: what it makes (tasks, signals, effects) lasts until the
-/// app quits.
+/// Runs `f` under the app root so created tasks, signals, and effects persist until quit.
 fn under_root(f: impl FnOnce()) {
     match ROOT.get() {
         Some(root) => root.run(f),
@@ -264,10 +253,9 @@ fn under_root(f: impl FnOnce()) {
     }
 }
 
-/// What later launches ask for, until the app is sure to quit.
+/// Handles single-instance activation requests until shutdown begins.
 async fn answer() {
-    // From [`REQUESTS`], which quitting empties at once, without waiting for this to be
-    // polled.
+    // Poll [`REQUESTS`] directly so [`exit`] can clear it immediately without waiting.
     let next = || {
         std::future::poll_fn(|cx| {
             REQUESTS.with_borrow_mut(|requests| {
@@ -284,8 +272,7 @@ async fn answer() {
     }
 }
 
-/// The app has launched: the main window opens, unless the launch asked for none
-/// (`hidden`, or `at_login`) and the app may run without one. Once, at launch.
+/// Decides at startup whether to open the main window or stay resident without one.
 fn launched(hidden: bool, at_login: bool) {
     match at_launch(
         hidden || at_login,
@@ -300,13 +287,12 @@ fn launched(hidden: bool, at_login: bool) {
     }
 }
 
-/// The app runs on with no window: on macOS, with no Dock icon meanwhile.
+/// Transitions the app to background residency (hides the Dock icon on macOS).
 fn resident() {
     drop(run_on_main_thread(toolkit::resident));
 }
 
-/// The main window in front, opened if there is none. `activation_token` is the asking
-/// launch's (or the tray's), which lets the window take the focus on Wayland.
+/// Opens or focuses the main window, passing `activation_token` to grant focus on Wayland.
 pub(super) fn show(activation_token: Option<String>) {
     let open = MAIN.with_borrow(Clone::clone);
     match open {
@@ -316,8 +302,7 @@ pub(super) fn show(activation_token: Option<String>) {
                 set_main(Some(main));
                 tracing::info!("main window opened");
             }
-            // nsh opens none off the desktops or without the capability: neither changes,
-            // so nothing would ever bring a window back.
+            // Quit if nsh cannot create windows (for example, missing display capability).
             None => {
                 tracing::error!("the main window couldn't be opened");
                 if !windows_open() {
@@ -327,13 +312,13 @@ pub(super) fn show(activation_token: Option<String>) {
             }
         },
     }
-    // Once it is up: after this turn's commit.
+    // Present via the toolkit after the current commit renders the window.
     drop(run_on_main_thread(move || {
         toolkit::presented(activation_token.as_deref());
     }));
 }
 
-/// Whether the main window is open, for the main thread too (`main_window_open`).
+/// Cross-thread flag tracking whether the main window is currently open (`main_window_open`).
 static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn set_main(main: Option<WindowRef>) {
@@ -341,19 +326,18 @@ fn set_main(main: Option<WindowRef>) {
     MAIN.set(main);
 }
 
-/// Whether the main window is open (shown or not), whose sidebar shows what the app has
-/// to say. From any thread.
+/// Reports from any thread whether the main window is open (shown or minimized).
 #[cfg(any(target_os = "linux", windows))]
 pub fn main_window_open() -> bool {
     MAIN_OPEN.load(Ordering::SeqCst)
 }
 
-/// Whether a window is open: the main window or a composer.
+/// Reports whether either the main window or any composer window is open.
 fn windows_open() -> bool {
     MAIN.with_borrow(Option::is_some) || !COMPOSERS.with_borrow(OpenComposers::is_empty)
 }
 
-/// The ids of the app's windows: the main window's, and a composer's by its draft.
+/// Window IDs for the main window and per-draft composer windows.
 const MAIN_WINDOW: &str = "main";
 
 fn composer_window_id(draft: DraftId) -> String {
@@ -361,7 +345,7 @@ fn composer_window_id(draft: DraftId) -> String {
 }
 
 fn main_window() -> Option<WindowRef> {
-    // Its mailbox goes with it: what is asked from now on waits for the next.
+    // Clear handle and suspend mailbox asks until the main window reopens.
     let closed = |change: &OpenChange| {
         if change.open {
             return;
@@ -388,9 +372,8 @@ fn main_window() -> Option<WindowRef> {
     .inspect(|_| opened_for_test(MAIN_WINDOW, APP_NAME))
 }
 
-/// A window's content: `view`, given the window's own state ([`super::Window`]), under the
-/// window's id (what a test finds it by). Ctrl+W `close`s it on Windows; GTK's is nsh's,
-/// AppKit's Command-W the menu's.
+/// Wraps a window's view with a per-window [`super::Window`] state and test ID.
+/// Binds Ctrl+W to `close` on Windows (GTK and AppKit handle it through nsh/menus).
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn content(
     id: &str,
@@ -407,7 +390,7 @@ fn content(
         .into_element()
 }
 
-/// The windows opened, by id and title, for a test to find.
+/// Log of opened windows `(id, title)` inspected by headless tests.
 #[cfg(test)]
 pub(super) static OPENED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
@@ -417,14 +400,13 @@ fn opened_for_test(id: &str, title: &str) {
     lock(&OPENED).push((id.to_owned(), title.to_owned()));
 }
 
-/// Brings the draft's window forward, if it has one.
+/// Focuses an existing composer window for `draft` and returns whether one was open.
 fn activate(draft: DraftId) -> bool {
     let window = COMPOSERS.with_borrow(|open| open.window(draft));
     window.inspect(|(window, ..)| window.focus()).is_some()
 }
 
-/// Whether to read `from`'s draft for a window: not when it has one (brought forward
-/// instead) or is on its way.
+/// Claims opening rights for `from` unless its draft window is already open or opening.
 pub fn begin_opening(from: ComposeFrom) -> bool {
     match from {
         ComposeFrom::Draft(id) => {
@@ -434,13 +416,12 @@ pub fn begin_opening(from: ComposeFrom) -> bool {
     }
 }
 
-/// A composer window's view: on the opening's draft, asked to close through the
-/// receiver (its close button, Ctrl+W, quitting).
+/// Factory function for a composer window's root view, receiving close notifications on its
+/// channel.
 pub type ComposerView = fn(super::Window, Opening, mpsc::UnboundedReceiver<()>) -> AnyElement;
 
-/// `from`'s draft was made or read (or couldn't be, `None`): opens a window on it, or
-/// brings forward the one it has (a reply or forward made it, and it was opened from the
-/// drafts before its window came up).
+/// Opens a composer window for `opening`, or focuses the existing window if one opened while
+/// the draft was loading.
 pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: ComposerView) {
     if let ComposeFrom::Draft(id) = from {
         COMPOSERS.with_borrow_mut(|open| open.end_opening(id));
@@ -454,9 +435,9 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
     }
     let title = crate::shell::i18n::text_now(&window_title(&opening.draft.content.subject));
     let (asks, close_requests) = mpsc::unbounded();
-    // Made once, as it first opens.
+    // Consume the initial `Opening` state only on the first mount.
     let start = RefCell::new(Some((opening, close_requests)));
-    // The view decides: it saves first, and closes the window itself (`composer_closed`).
+    // Ask the composer view to save before closing instead of closing immediately (`composer_closed`).
     let ask = asks.clone();
     let gone = move |change: &OpenChange| {
         if !change.open {
@@ -478,7 +459,7 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
             })
             .on_open_change(gone)
             .content(move || {
-                // As the close button.
+                // Route Ctrl+W through the same save-and-close flow as the close button.
                 let ask = ask.clone();
                 content(
                     &content_id,
@@ -496,16 +477,15 @@ pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: Com
     }
 }
 
-/// Asks the draft's composer to close its window, once it has saved: through `ask`, its
-/// view's. One that is gone can't, and the window just goes.
+/// Asks the composer view for `draft` to save and close, or closes its window immediately if
+/// the view receiver was already dropped.
 fn ask_to_close(ask: &mpsc::UnboundedSender<()>, draft: DraftId) {
     if ask.unbounded_send(()).is_err() {
         composer_closed(draft);
     }
 }
 
-/// A composer window's: its smallest size, and closing it asks its view, which saves
-/// first.
+/// Window attributes enforcing minimum composer size and intercepting close button presses.
 fn composer_attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
     attributes.min_size = Some(Some(size(px(480.0), px(360.0))));
@@ -513,8 +493,7 @@ fn composer_attributes() -> WindowAttributes {
     attributes
 }
 
-/// The draft's composer is done: its window goes, once what its view is doing now (it
-/// asks from its own work) is over.
+/// Closes the composer window for `draft` asynchronously after the view finishes saving.
 pub fn composer_closed(draft: DraftId) {
     let window = COMPOSERS.with_borrow_mut(|open| {
         let window = open.window(draft);
@@ -526,14 +505,13 @@ pub fn composer_closed(draft: DraftId) {
     }
 }
 
-/// A composer stays open, to be dealt with: quitting, which waits for every composer to
-/// close, doesn't.
+/// Cancels a quit-triggered close-all sequence when a composer aborts closing.
 pub fn stop_closing_all() {
     COMPOSERS.with_borrow_mut(|open| open.stop_closing_all());
 }
 
-/// Asks every composer to close, once it has saved what it holds: true once the last
-/// has, false as soon as one can't (an address to correct, a save that failed).
+/// Asks all open composers to save and close, resolving to `true` only if every composer
+/// closed without errors.
 fn close_all() -> oneshot::Receiver<bool> {
     let (windows, answer) = COMPOSERS.with_borrow_mut(|open| open.close_all());
     for (_, asks, _) in windows {
@@ -542,9 +520,8 @@ fn close_all() -> oneshot::Receiver<bool> {
     answer
 }
 
-/// A window is gone. The last: the app quits, or with "Keep running after the window is
-/// closed" on, runs on until the tray, a notification or another launch shows the window
-/// again (on macOS, with no Dock icon meanwhile: opening it from Finder or Launchpad).
+/// Checks after a window closes whether to quit or enter background residency when
+/// `keep_running` is enabled.
 fn window_removed() {
     if !windows_open() {
         let keep_running = settings().keep_running;
@@ -552,28 +529,26 @@ fn window_removed() {
     }
 }
 
-/// Quits once every composer has saved what it holds and closed. One that can't close
-/// (an address to correct, a save that failed) stays open, and so does the app (a quit
-/// the platform asked for is cancelled: on macOS, a logout too).
+/// Initiates graceful quit, asking every open composer to save first. Cancels platform quit
+/// (including macOS logout) if any composer refuses to close.
 pub fn quit(reason: QuitReason) {
     step(|quit| quit.ask(reason));
 }
 
-/// [`quit`]s, and once the engine has closed, `then`: unless the quit is called off or
-/// cut short. Nothing if the app is quitting already.
+/// Initiates [`quit`] and runs `then` after the engine shuts down unless the quit is
+/// cancelled. No-ops if a quit is already in progress.
 pub fn quit_then(reason: QuitReason, then: fn()) {
     step(|quit| quit.ask_then(reason, Some(then)));
 }
 
-/// [`quit`]s, and starts the app again once this process has ended: for it to open the
-/// data directory with the backup just staged in its place. Called off like any quit if a
-/// composer stays open; the backup then takes its place whenever the app next starts.
+/// Initiates [`quit`] and relaunches the app once this process exits to apply a staged
+/// backup restore.
 pub fn restart_restored() {
     quit_then(QuitReason::Restore, start_in_flatpak);
 }
 
-/// Whether the app runs in its Flatpak, whose sandbox ends with this process, and what
-/// it started with it: only the portal starts the app again there.
+/// Reports whether the process is running inside a Flatpak sandbox, where only the portal
+/// can relaunch the app after exit.
 fn in_flatpak() -> bool {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     return catmail_frontend::in_flatpak();
@@ -581,8 +556,8 @@ fn in_flatpak() -> bool {
     false
 }
 
-/// In the Flatpak, has the portal start the app again: as for an update, it waits for
-/// this process to let go of the data directory. Elsewhere nsh starts it ([`end`]).
+/// Requests a Flatpak portal restart so the new instance waits for this process to release
+/// the data directory; non-Flatpak builds restart via nsh in [`end`].
 fn start_in_flatpak() {
     if in_flatpak()
         && let Err(e) = catmail_frontend::system::update::restart()
@@ -591,11 +566,10 @@ fn start_in_flatpak() {
     }
 }
 
-/// Ends nsh's run, for `reason`: to start the program again, with the arguments it was
-/// started with, if that is what the quit is for.
+/// Terminates or restarts nsh's event loop according to `reason`.
 fn end(reason: QuitReason) {
     let restart = reason == QuitReason::Restore && !in_flatpak();
-    // The headless platform of the tests knows of quitting alone.
+    // Headless tests only track quit vs. restart rather than spawning a new process.
     #[cfg(test)]
     RESTARTED.store(restart, Ordering::SeqCst);
     #[cfg(not(test))]
@@ -606,28 +580,28 @@ fn end(reason: QuitReason) {
     nsh_core::element::desktop::quit();
 }
 
-/// Whether the app's last quit was to start again ([`restart_restored`]).
+/// Records whether the last test quit requested a restart ([`restart_restored`]).
 #[cfg(test)]
 pub static RESTARTED: AtomicBool = AtomicBool::new(false);
 
-/// SIGHUP, SIGINT or SIGTERM: quits as Ctrl+Q does; a second doesn't wait for the
-/// composers.
+/// Handles a termination signal (`SIGHUP`, `SIGINT`, or `SIGTERM`); a second signal skips
+/// composer saves and exits immediately.
 pub(super) fn signalled(signal: &str) {
     tracing::info!(signal, "quitting on a signal");
     step(Quit::signal);
 }
 
-/// Why the app is quitting, if it is.
+/// Returns the active [`QuitReason`] if shutdown is underway.
 fn quitting() -> Option<QuitReason> {
     QUIT.with_borrow(Quit::reason)
 }
 
-/// Does what quitting says next, as `next` has it ([`Quit`]).
+/// Advances the [`Quit`] state machine and executes the resulting [`Step`].
 fn step(next: impl FnOnce(&mut Quit<fn()>) -> Step<fn()>) {
     take(QUIT.with_borrow_mut(next));
 }
 
-/// Takes the `step` quitting says: out of [`QUIT`]'s borrow, which what it does reads.
+/// Executes a [`Step`] outside the `RefCell` borrow on [`QUIT`].
 fn take(step: Step<fn()>) {
     match step {
         Step::Nothing => {}
@@ -650,7 +624,7 @@ fn take(step: Step<fn()>) {
         Step::RunOn => {
             tracing::info!("no window open; running on");
             resident();
-            // Once the windows have let go of what they held.
+            // Reclaim freed heap pages once closed windows have released their memory.
             in_root(async {
                 timer(Duration::from_secs(2)).await;
                 if !windows_open() && quitting().is_none() {
@@ -661,38 +635,35 @@ fn take(step: Step<fn()>) {
     }
 }
 
-/// How long quitting waits for the engine to close: well over the millisecond it takes
-/// (the logs), and short enough that a write stuck in it doesn't keep the process from
-/// ending, nor the session ending from waiting for it.
+/// Maximum time to wait for engine shutdown before forcing exit so a stalled write cannot
+/// block process exit or OS session shutdown.
 const ENGINE_CLOSING: Duration = Duration::from_secs(2);
 
-/// Quits now, for `reason`: the windows close, the engine shuts down, and nsh's run ends.
-/// On Windows the process ends with it, so the engine is shut down first, whatever the
-/// platform.
+/// Closes remaining windows, shuts down the engine off the UI thread, and exits nsh.
+/// Shuts down the engine before calling `end` because on Windows nsh exits the process
+/// directly inside `end`.
 async fn exit(reason: QuitReason, then: Option<fn()>) {
-    // Later launches wait to be the app themselves, rather than handing their request to
-    // one that won't answer it, or opening a window that keeps it from quitting.
+    // Drop the single-instance receiver immediately so concurrent launches wait and restart
+    // cleanly instead of handing off to an exiting process.
     if REQUESTS.with_borrow_mut(Option::take).is_some() {
         tracing::info!("no longer answering later launches");
     }
     if let Some(main) = MAIN.take() {
         main.close();
     }
-    // Off this thread: the windows' last turns don't wait for the MCP server's requests
-    // nor for the engine.
+    // Run shutdown off the engine thread so window teardown does not block on MCP or engine
+    // shutdown.
     let _ = super::tasks::off_thread(move || shut_down(reason, then)).await;
     end(reason);
 }
 
-/// The app has stopped without [`exit`]: the platform ended it (a session ending), or a
-/// second signal cut it short. From the engine's thread as nsh stops the app, or the main
-/// thread once its run is over (whose quit state is empty: the platform's).
+/// Fallback shutdown invoked when the platform terminates the app without running [`exit`].
 fn finish() {
     shut_down(quitting().unwrap_or(QuitReason::Platform), None);
 }
 
-/// The engine shuts down, and is waited for up to [`ENGINE_CLOSING`]; then `then`, what
-/// the quit was for ([`quit_then`]). Once, however the app ends.
+/// Stops the MCP host, shuts down the engine (waiting up to [`ENGINE_CLOSING`]), and runs
+/// `then` ([`quit_then`]). Executes at most once per process.
 fn shut_down(reason: QuitReason, then: Option<fn()>) {
     if FINISHED.swap(true, Ordering::SeqCst) {
         return;
@@ -702,8 +673,7 @@ fn shut_down(reason: QuitReason, then: Option<fn()>) {
     if let Some(client) = engine::take() {
         client.shut_down();
         if !closes_within(client.closed(), ENGINE_CLOSING) {
-            // The process ends anyway: the database is left as a crash would leave it,
-            // which it recovers from on opening.
+            // Proceeding leaves SQLite in crash-recoverable WAL state for the next launch.
             tracing::warn!(waited = ?ENGINE_CLOSING, "the engine didn't close in time, quitting without it");
         }
     }
@@ -712,8 +682,8 @@ fn shut_down(reason: QuitReason, then: Option<fn()>) {
     }
 }
 
-/// Whether `closed` resolves within `limit`. It is waited for on a thread of its own, left
-/// behind if it doesn't: the process is about to end.
+/// Waits up to `limit` on a detached thread for `closed` to resolve, leaving the thread
+/// behind on timeout because the process is about to exit.
 fn closes_within(closed: impl Future<Output = ()> + Send + 'static, limit: Duration) -> bool {
     let (done, waited) = std::sync::mpsc::channel();
     let waiting = std::thread::Builder::new()
@@ -729,7 +699,8 @@ fn closes_within(closed: impl Future<Output = ()> + Send + 'static, limit: Durat
     waited.recv_timeout(limit).is_ok()
 }
 
-/// What a test's app starts with: the engine open already, and no launch's requests.
+/// Configures the shell root for headless tests with no launch requests and a pre-opened
+/// engine.
 #[cfg(test)]
 pub(super) fn launch_for_test(parts: Parts) {
     *lock(&PARTS) = Some(parts);
@@ -743,7 +714,7 @@ pub(super) fn launch_for_test(parts: Parts) {
     RESTARTED.store(false, Ordering::SeqCst);
 }
 
-/// The app's root, with its translations: for `run`, or a test to run.
+/// Builds the nsh [`Root`] configured with the app's translation catalogs.
 pub(super) fn root() -> Root {
     Root::of::<Catmail>().translations(crate::shell::i18n::translations())
 }

@@ -1,5 +1,5 @@
-//! The commands, one module per group, and the lookups they share. How results look
-//! is `output.rs` for people and `json.rs` for scripts.
+//! CLI command handlers and shared lookup helpers. Formatting lives in `output.rs`
+//! (tables) and `json.rs` (`--json`).
 
 pub(crate) mod account;
 pub(crate) mod backup;
@@ -25,14 +25,13 @@ use catmail_core::{
     SecretString,
 };
 
-/// A secret the user gives: a line of stdin (without its end) when `from_stdin`, else
-/// asked for at the terminal with `prompt`. `flag` is the option that pipes it, named
-/// when there is no terminal to ask at.
+/// Reads a secret line from stdin when `from_stdin` is true, or prompts interactively on
+/// the terminal. `flag` names the CLI flag suggested when stdin is not a terminal.
 pub(crate) fn secret_line(from_stdin: bool, prompt: &str, flag: &str) -> Result<SecretString> {
     if from_stdin {
         let mut line = String::new();
         io::stdin().lock().read_line(&mut line)?;
-        // Trimmed in place, so no copy is left behind unzeroed.
+        // Trim in place so no unzeroed copy is left behind.
         let len = line.trim_end_matches(['\r', '\n']).len();
         line.truncate(len);
         return Ok(line.into());
@@ -43,7 +42,7 @@ pub(crate) fn secret_line(from_stdin: bool, prompt: &str, flag: &str) -> Result<
     Ok(rpassword::prompt_password(prompt)?.into())
 }
 
-/// Whether the user answers yes on stdin.
+/// Prompts on stderr and returns true if the user answers yes.
 pub(crate) async fn confirmed(question: &str) -> Result<bool> {
     crate::output::prompt(question);
     let line = tokio::task::spawn_blocking(|| {
@@ -54,7 +53,7 @@ pub(crate) async fn confirmed(question: &str) -> Result<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
-/// The account `selector` names, or the only account there is.
+/// Resolves the account named by `selector`, or returns the sole account if omitted.
 pub(crate) async fn one_account(client: &MailClient, selector: Option<&str>) -> Result<Account> {
     match selector {
         Some(selector) => resolve_account(client, selector).await,
@@ -69,7 +68,7 @@ pub(crate) async fn one_account(client: &MailClient, selector: Option<&str>) -> 
     }
 }
 
-/// Accepts either a numeric id or an email address.
+/// Resolves an account by numeric ID or email address.
 pub(crate) async fn resolve_account(client: &MailClient, selector: &str) -> Result<Account> {
     let found = match selector.parse::<i64>() {
         Ok(id) => client.get_account(AccountId(id)).await?,
@@ -78,8 +77,7 @@ pub(crate) async fn resolve_account(client: &MailClient, selector: &str) -> Resu
     found.with_context(|| format!("no account matches `{selector}`"))
 }
 
-/// The account's folder of that name (see [`MailClient::find_folder`]); fails if there is
-/// none.
+/// Looks up `name` in `account` via [`MailClient::find_folder`], failing if missing.
 pub(crate) async fn find_folder(
     client: &MailClient,
     account: AccountId,
@@ -101,7 +99,7 @@ pub(crate) async fn cursor_after(
     Ok(Some(summary(client, MessageId(id)).await?.cursor()))
 }
 
-/// Message `id` without its body; fails if there is no such message.
+/// Fetches summary headers for `id`, failing if the message does not exist.
 pub(crate) async fn summary(client: &MailClient, id: MessageId) -> Result<MessageSummary> {
     client
         .message_summaries(vec![id])
@@ -111,7 +109,7 @@ pub(crate) async fn summary(client: &MailClient, id: MessageId) -> Result<Messag
         .with_context(|| format!("message {id} not found"))
 }
 
-/// The accounts' folders, by id: for FOLDER columns, and the names of labels.
+/// Loads all folders for `accounts`, indexed by ID for display and label resolution.
 pub(crate) async fn account_folders(
     client: &MailClient,
     accounts: impl IntoIterator<Item = AccountId>,

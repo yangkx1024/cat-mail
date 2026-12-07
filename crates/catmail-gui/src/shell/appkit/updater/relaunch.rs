@@ -1,11 +1,9 @@
-//! Whether the app had a window when Sparkle relaunched it into an update, for the
-//! relaunch to open as it was. Nobody opens the relaunched app (no Apple Event of the
-//! Dock's or the login's), which, with the login item on, would otherwise be taken for
-//! the login's launch and open with no window.
+//! Preserves window visibility across Sparkle update relaunches.
 //!
-//! Kept in the app's user defaults from Sparkle's `updaterWillRelaunchApplication:` to
-//! the next launch, which takes it out. Only a recent one counts: a relaunch that never
-//! came leaves one behind, which a later launch mustn't follow.
+//! Sparkle relaunches the app without a user or login Apple Event. When the login item is
+//! enabled, that lack of Apple Event would misclassify the relaunch as a login launch and
+//! hide the window. This module saves the current window state in `NSUserDefaults` during
+//! `updaterWillRelaunchApplication:` and consumes it once on the next launch if recent.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,7 +11,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{NSString, NSUserDefaults, ns_string};
 
-/// How long after Sparkle relaunches the app the next launch is taken for the relaunch.
+/// Maximum age in seconds for a recorded relaunch marker to still apply on startup.
 const FRESH_SECS: f64 = 120.0;
 
 fn at_key() -> &'static NSString {
@@ -24,8 +22,8 @@ fn window_key() -> &'static NSString {
     ns_string!("CatmailUpdateRelaunchedWithWindow")
 }
 
-/// Sparkle is about to relaunch the app: whether it has a window now (it is a regular
-/// app, with a Dock icon, while it has one; an accessory one while it runs on without).
+/// Records whether the app currently has a visible window (`Regular` vs `Accessory`
+/// activation policy) right before Sparkle relaunches it.
 pub fn relaunching(mtm: MainThreadMarker) {
     let window = NSApplication::sharedApplication(mtm).activationPolicy()
         == NSApplicationActivationPolicy::Regular;
@@ -35,8 +33,8 @@ pub fn relaunching(mtm: MainThreadMarker) {
     tracing::info!(window, "relaunching into the update");
 }
 
-/// Once, at launch: `Some(window)` if this is Sparkle's relaunch, `window` saying
-/// whether the app had one.
+/// Consumes the relaunch marker once at startup, returning `Some(had_window)` if this
+/// launch occurred shortly after [`relaunching`].
 pub fn relaunched() -> Option<bool> {
     let defaults = NSUserDefaults::standardUserDefaults();
     let at = defaults.doubleForKey(at_key());
@@ -50,7 +48,8 @@ pub fn relaunched() -> Option<bool> {
     relaunched
 }
 
-/// Whether a relaunch at `at` (0 for none) is the one this launch is, at `now`.
+/// Reports whether a relaunch timestamp `at` (`0.0` if absent) falls within [`FRESH_SECS`]
+/// before `now`.
 fn recent(at: f64, now: f64) -> bool {
     at > 0.0 && (0.0..FRESH_SECS).contains(&(now - at))
 }

@@ -1,10 +1,10 @@
-//! A session bus of a test's own, for the portals' tests to serve a fake portal on.
+//! Ephemeral `dbus-daemon` session bus for portal tests.
 
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
 
-/// A `dbus-daemon` of the test's own, which starts nothing ([`Bus::start`]), or only one
-/// service ([`Bus::serving`]).
+/// Isolated `dbus-daemon` instance, optionally configured to D-Bus-activate a single test
+/// service.
 pub struct Bus {
     daemon: Child,
     address: String,
@@ -16,11 +16,11 @@ impl Bus {
         Self::starting(None)
     }
 
-    /// A bus that starts the service `name` as this test binary running `test`, a test
-    /// in the module `module` (its `module_path!()`), ignored so that only the bus runs
-    /// it: as the bus starts xdg-desktop-portal when nobody runs it yet.
+    /// Starts a bus that D-Bus-activates `name` by invoking the ignored `test` inside
+    /// `module` (`module_path!()`) in this test binary, simulating `xdg-desktop-portal`
+    /// activation on demand.
     pub fn serving(name: &str, module: &str, test: &str) -> Self {
-        // As libtest names it: the module's path without the crate's name.
+        // Libtest filter names omit the leading crate prefix.
         let (_, tests) = module.split_once("::").unwrap();
         Self::starting(Some((name, &format!("{tests}::{test}"))))
     }
@@ -62,7 +62,7 @@ impl Bus {
         let mut address = String::new();
         output.read_line(&mut address).unwrap();
         let address = address.trim().to_owned();
-        // What it starts prints there too, also after the test: read to its end.
+        // Drain stdout continuously so activated services do not block on a full pipe.
         std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
         Self {
             daemon,

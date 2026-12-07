@@ -1,13 +1,14 @@
-//! The shell's main thread on AppKit (macOS): the main dispatch queue for the main
-//! thread's work (its futures with `async-task`), which nsh's `run_app` drains in
-//! `NSApplication`'s loop, and what AppKit has and nsh's AppKit backend hasn't: whether
-//! the launch was the login's, Sparkle's updates, and the Dock icon going while the app
-//! runs without a window.
+//! AppKit (macOS) main-thread platform integration.
 //!
-//! ⚠️ Not bundled (`cargo run`): the menu bar names the app after its executable, the Dock
-//! shows no icon of its own, and there are no notifications (the system's need a bundle).
+//! - Polls main-thread futures via `async-task` on the main dispatch queue drained by
+//!   nsh's `run_app` (`NSApplication`).
+//! - Implements macOS features missing from nsh's AppKit backend: login-launch detection,
+//!   Sparkle auto-updates, and hiding the Dock icon while resident without windows.
+//!
+//! ⚠️ Unbundled `cargo run` builds show the binary name in the menu bar, lack a custom Dock
+//! icon, and cannot deliver system notifications (which require an app bundle).
 
-// AppKit is Objective-C: its classes are defined and its messages sent with `unsafe`.
+// AppKit bindings require `unsafe` for Objective-C class registration and `msg_send!`.
 #![allow(unsafe_code)]
 
 mod updater;
@@ -34,21 +35,21 @@ fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("the shell's main thread is AppKit's")
 }
 
-/// Whether the launch asks for no window, once the app has finished launching: the
-/// login's, or Sparkle's relaunch of the app running on without one.
+/// True if launch should stay headless (launched at login or relaunched by Sparkle while
+/// windowless). Set when `NSApplicationDidFinishLaunchingNotification` fires.
 static AT_LOGIN: AtomicBool = AtomicBool::new(false);
 
-/// Whether Sparkle's updater runs: the app menu has "Check for Updates…".
+/// Whether Sparkle started successfully so the app menu includes "Check for Updates…".
 static UPDATES: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    /// Kept for as long as the process runs: the observer of the launch's end.
+    /// Retained observer token for launch-completion notification, kept for process life.
     static LAUNCH_END: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
         const { RefCell::new(None) };
 }
 
-/// Before nsh's `run_app`, on the main thread: Sparkle starts, before the menu that
-/// checks for updates; Ctrl+C and the like quit; and the app hears the launch's end.
+/// Initializes Sparkle, signal handlers, and the launch-completion observer on the main
+/// thread before nsh's `run_app` runs.
 pub fn launching() {
     let mtm = main_thread();
     UPDATES.store(updater::start(mtm).is_some(), Ordering::SeqCst);
@@ -56,10 +57,10 @@ pub fn launching() {
     LAUNCH_END.set(Some(hear_launch_end()));
 }
 
-/// While the launch's Apple Event is the current one, which says whether it was the
-/// login's: as AppKit tells its delegate, nsh's, that it has finished launching. Sparkle's
-/// relaunch into an update opens as the app was, with a window or without: nobody opens
-/// it, which would be taken for the login's launch while the login item is on.
+/// Observes `NSApplicationDidFinishLaunchingNotification` while the launch Apple Event is
+/// still current so we can distinguish a login launch from a Sparkle update relaunch.
+/// Sparkle relaunches without an Apple Event, which would otherwise look like a login
+/// launch when the login item is enabled.
 fn hear_launch_end() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
     let block = RcBlock::new(|_: NonNull<NSNotification>| {
         let no_window = match updater::relaunched() {
@@ -68,9 +69,9 @@ fn hear_launch_end() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
         };
         AT_LOGIN.store(no_window, Ordering::SeqCst);
     });
-    // SAFETY: the name is AppKit's constant, there is no object to match, and the block
-    // only reads the current Apple Event and stores a flag. No queue: AppKit posts it on
-    // the main thread, while the launch's event is the current one.
+    // SAFETY: Standard AppKit notification name with no object filter; the block only
+    // reads the current Apple Event and updates an atomic flag. Passing `queue: None`
+    // delivers the notification synchronously on the main thread during launch.
     unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(NSApplicationDidFinishLaunchingNotification),
@@ -81,11 +82,11 @@ fn hear_launch_end() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
     }
 }
 
-/// nsh's `run_app` runs: nothing more.
+/// Called once nsh's `run_app` starts; no extra setup needed on AppKit.
 pub fn started() {}
 
-/// Whether the toolkit takes a press of the notification called `id`: the update's
-/// reminder ([`updater::pressed`]). From any thread.
+/// Claims update-reminder notification clicks by `id` (`updater::pressed`). Callable from
+/// any thread.
 pub fn notification_pressed(id: &str) -> bool {
     updater::pressed(id)
 }
@@ -94,9 +95,7 @@ pub fn launched_at_login() -> bool {
     AT_LOGIN.load(Ordering::SeqCst)
 }
 
-/// The menu bar: the app menu (About, Check for Updates… when there is an updater, Hide,
-/// Quit), Edit (the text commands fields answer) and Window (minimize, zoom, full
-/// screen, close). From the app's root.
+/// Builds the macOS menu bar (Application, Edit, and Window menus) from the app root.
 pub fn menu_bar() {
     use crate::shell::i18n;
     let mut app_menu = vec![MenuItem::role(MenuRole::About)];
@@ -139,8 +138,7 @@ pub fn menu_bar() {
     ]);
 }
 
-/// Runs `future` on the main thread's loop: each wake queues a poll on the main dispatch
-/// queue, which AppKit's loop drains.
+/// Spawns `future` on the main dispatch queue, which AppKit's event loop drains.
 pub fn spawn(future: impl Future<Output = ()> + 'static) {
     let (runnable, task) = async_task::spawn_local(future, |runnable: async_task::Runnable| {
         DispatchQueue::main().exec_async(|| {
@@ -151,33 +149,31 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
     runnable.schedule();
 }
 
-/// Runs `f` on the main thread, from any.
+/// Schedules `f` to run asynchronously on the main dispatch queue from any thread.
 pub fn invoke(f: impl FnOnce() + Send + 'static) {
     DispatchQueue::main().exec_async(f);
 }
 
-/// The app runs on with no window: an accessory app, which only the status item shows (no
-/// Dock icon, not in the app switcher), until [`presented`] makes it regular again.
-/// Opening it again (Finder, Launchpad, a Dock icon kept there) still reaches nsh's
-/// `reopen`.
+/// Switches to `Accessory` activation policy when no window is open (hiding the Dock icon
+/// and app-switcher entry while keeping the status bar item). Reopening from Finder,
+/// Launchpad, or a pinned Dock icon still triggers nsh's reopen handler.
 pub fn resident() {
     NSApplication::sharedApplication(main_thread())
         .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 }
 
-/// A window was shown: the app comes in front with it, a regular app again if it was
-/// running without a window ([`resident`]): the status item's menu leaves it behind the
-/// others, and so does becoming regular. Activation tokens are Wayland's.
+/// Activates the app in front and restores `Regular` activation policy if returning from
+/// background residency ([`resident`]). Ignores `activation_token` (used only on Wayland).
 pub fn presented(_activation_token: Option<&str>) {
     let app = NSApplication::sharedApplication(main_thread());
     let came_back = app.activationPolicy() != NSApplicationActivationPolicy::Regular;
     if came_back {
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     }
-    // `activate` is macOS 14's.
+    // `activate` requires macOS 14+.
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
-    // Over the window: an update the app reminded of while it had none.
+    // Surface any pending update prompt once the restored window is visible.
     if came_back {
         updater::came_back();
     }

@@ -1,6 +1,5 @@
-//! The commands on rules that start from a message or a search: a rule for mail like the
-//! selected message, one for what a search finds, blocking the message's sender, and
-//! whether that sender is blocked. The rules and their dialog are `crate::windows::rules`'.
+//! Mailbox entry points for creating rules from a message or search and blocking/checking
+//! senders (delegating rule storage and dialogs to `crate::windows::rules`).
 
 use catmail_frontend::mailbox::commands;
 use catmail_frontend::mailbox::rules::{self as model, RuleForm};
@@ -13,7 +12,7 @@ use crate::shell::Window;
 use crate::windows::rules::Blocked;
 use crate::windows::rules::dialog::{self, Request};
 
-/// A new rule for mail like the selected message: from its sender, in its account.
+/// Opens the rule editor prefilled with criteria matching the selected message.
 pub fn filter_like_selected(w: Window) {
     if let Some(message) = untracked(|| listing::selected_message(w)) {
         dialog::open(
@@ -23,8 +22,7 @@ pub fn filter_like_selected(w: Window) {
     }
 }
 
-/// A new rule for what the search typed finds, in the first account: the dialog offers
-/// the others.
+/// Opens the rule editor prefilled from the current search query (defaulting to the first account).
 pub fn from_search(w: Window) {
     let typed = w.local::<SearchText>().with_untracked(|t| t.0.clone());
     if let Some(account) = first_account(w) {
@@ -32,8 +30,7 @@ pub fn from_search(w: Window) {
     }
 }
 
-/// Blocks the selected message's senders, asking first: it moves to its account's Junk
-/// folder, and the list goes on to the next.
+/// Confirms and blocks the selected message's senders, moving the message to Junk and advancing selection.
 pub fn block_selected_sender(w: Window) {
     let Some(message) = untracked(|| listing::selected_message(w)) else {
         return;
@@ -46,7 +43,7 @@ pub fn block_selected_sender(w: Window) {
     });
 }
 
-/// The entries of the block list that block the selected message's senders. Tracked.
+/// Returns block-list entries matching the selected message's senders (reactive).
 pub fn blocking_selected(w: Window) -> Vec<String> {
     let Some(message) = listing::selected_message(w) else {
         return Vec::new();

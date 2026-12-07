@@ -1,4 +1,4 @@
-//! Accounts, folders and messages for the models' tests.
+//! Test fixtures for accounts, folders, identities, messages, and outbox entries.
 
 use catmail_core::{
     Account, AccountAuth, AccountId, AccountMode, AccountOverview, AccountStatus, Flags, Folder,
@@ -8,7 +8,7 @@ use catmail_core::{
 
 use crate::mailbox::AccountEntry;
 
-/// A folder of account `account`, nested by `/`; INBOX and the usual names have their role.
+/// Builds a folder for `account`, deriving its role from the leaf name after `/`.
 pub fn folder(id: i64, account: i64, name: &str) -> Folder {
     let role = match name.rsplit('/').next().unwrap_or(name) {
         "INBOX" => Some(FolderRole::Inbox),
@@ -43,13 +43,13 @@ pub fn unread(folder: Folder, unread: u32) -> Folder {
     }
 }
 
-/// On Gmail, every mailbox but All Mail, Trash and Spam is a label.
+/// Builds a Gmail folder where every mailbox except All Mail, Trash, and Spam is a label.
 pub fn gmail_folder(id: i64, account: i64, name: &str) -> Folder {
     on_gmail(folder(id, account, name))
 }
 
-/// `folder` as Gmail lists it: a location if its role is All Mail, Trash or Spam, else a
-/// label.
+/// Converts `folder` to Gmail semantics: All Mail, Trash, and Spam are locations; all
+/// others are labels.
 pub fn on_gmail(folder: Folder) -> Folder {
     let location = matches!(
         folder.role,
@@ -90,8 +90,8 @@ pub fn overview(id: i64, folders: Vec<Folder>) -> AccountOverview {
     }
 }
 
-/// Address `email` of account `account`, sending through smtp.example.com. Identity 1 is
-/// the default, made with the account; the others log in on their own.
+/// Builds an identity for `email` on `account` using `smtp.example.com`. Identity 1 is
+/// the default account identity; others use separate credentials.
 pub fn identity(id: i64, account: i64, email: &str) -> Identity {
     Identity {
         id: IdentityId(id),
@@ -115,7 +115,7 @@ pub fn account(id: i64, folders: Vec<Folder>) -> AccountEntry {
     AccountEntry::new(overview(id, folders), AccountStatus::default())
 }
 
-/// Account `id` on Gmail, with these folders ([`gmail_folder`]).
+/// Builds a Gmail account entry for `id` with `folders` (see [`gmail_folder`]).
 pub fn gmail(id: i64, folders: Vec<Folder>) -> AccountEntry {
     let mut entry = account(id, folders);
     entry.account.mode = Some(AccountMode::Gmail);
@@ -123,7 +123,8 @@ pub fn gmail(id: i64, folders: Vec<Folder>) -> AccountEntry {
     entry
 }
 
-/// The standard account `id`: INBOX `id * 10 + 1`, Sent `+ 2`, Archive `+ 3`, Trash `+ 4`.
+/// Builds a standard account overview with `INBOX` (`id * 10 + 1`), `Sent` (`+ 2`),
+/// `Archive` (`+ 3`), and `Trash` (`+ 4`).
 pub fn standard_overview(id: i64) -> AccountOverview {
     let folder = |n: i64, name: &str| folder(id * 10 + n, id, name);
     let folders = vec![
@@ -156,8 +157,8 @@ pub fn message(id: i64, account: i64, folder: i64) -> MessageSummary {
     }
 }
 
-/// Midday UTC on `day` (`2020-03-02`), in seconds: the same calendar day in nearly every
-/// time zone the tests run in.
+/// Returns midday UTC on `day` (e.g. `2020-03-02`) in seconds, which falls on the same
+/// calendar day in nearly every time zone.
 pub fn midday(day: &str) -> i64 {
     let at = format!("{day}T12:00:00Z").parse::<jiff::Timestamp>();
     at.expect("a day").as_second()

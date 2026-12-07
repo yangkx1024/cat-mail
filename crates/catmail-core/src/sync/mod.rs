@@ -1,24 +1,23 @@
-//! IMAP sync of folders and message headers.
+//! IMAP folder and message header sync.
 //!
-//! First changed drafts are uploaded and the queued local changes replayed (see `ops`).
-//! Then per folder: EXAMINE, compare UIDVALIDITY, diff UIDs to find new and vanished
-//! messages, refresh flags of known messages (only the changed ones with CONDSTORE, else
-//! all of them in windows), then fetch new headers newest first in batches. Every batch
-//! is its own transaction, so an interrupted sync keeps what it fetched and the next one
-//! only diffs again. The folder's cursor (UIDNEXT, HIGHESTMODSEQ) is written last, once
-//! the folder matches the server as of the EXAMINE.
+//! Each sync uploads modified drafts and replays queued local changes (`ops`) first, then
+//! inspects each folder with `EXAMINE`:
+//! 1. Check `UIDVALIDITY` and reset the folder if it changed.
+//! 2. Diff UIDs to find newly arrived and expunged messages.
+//! 3. Refresh flags on known messages (via `CONDSTORE` deltas when supported, or across
+//!    bounded windows otherwise).
+//! 4. Fetch new message headers newest-first in batches, committing each batch in its own
+//!    transaction so interrupted syncs resume cleanly.
+//! 5. Advance the sync cursor (`UIDNEXT`, `HIGHESTMODSEQ`) only once the folder matches
+//!    the `EXAMINE` snapshot.
 //!
-//! On Gmail only All Mail, Trash and Spam hold messages (the other mailboxes are labels,
-//! see `docs/architecture/labels.md`), and they are synced as one: a message another
-//! client moves between them turns up in its new location under a new UID before it is
-//! missed in the old one, so its row moves (with its body) instead of being deleted, and
-//! only what vanished from one location without turning up in another is deleted, once
-//! all three are synced.
+//! On Gmail, only All Mail, Trash, and Spam store messages while other mailboxes act as
+//! labels (`docs/architecture/labels.md`). Syncing all three locations together moves rows
+//! (and bodies) when a message changes location instead of deleting and re-fetching them,
+//! and deletes vanished messages only after all three locations finish syncing.
 //!
-//! The other ways the engine keeps an account and its servers in step are inside: the
-//! queued local changes and their replay ([`ops`]), keeping accounts up to date in the
-//! background ([`watch`]), and folders made, renamed and deleted on the server at once
-//! ([`folders`]).
+//! Sibling modules cover queued local ops and replay ([`ops`]), background sync workers
+//! ([`watch`]), and immediate server folder mutations ([`folders`]).
 
 pub(crate) mod folders;
 pub(crate) mod ops;
@@ -46,20 +45,20 @@ use crate::engine::status::Activity;
 use crate::task::{lock, now};
 use crate::{Error, Result, body::prefetch, engine::connection, engine::events};
 
-/// Stored messages per flags FETCH, and per transaction, on a server that can't say
-/// which changed: the whole answer is held in memory.
+/// Maximum stored messages per flags `FETCH` and transaction on servers without
+/// `CONDSTORE`, keeping the response size bounded in memory.
 const FLAGS_WINDOW: usize = 5000;
 
 pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> Result<SyncReport> {
     let began = Instant::now();
-    // `run` takes the permit itself, folder by folder.
+    // `run` acquires the sync permit folder-by-folder.
     let result = engine
         .cancellation(account_id)
         .run(async {
             let mut session = connection::connect(&engine, account_id).await?;
             let mut report = run(&engine, &mut session, account_id, Uploads::All).await?;
-            // What rules did to arriving mail, made on the server before this one-off
-            // sync ends: a resident engine is woken to, but nothing may run after this.
+            // Replay rule actions before this one-shot sync returns, since no background
+            // worker may be running afterward.
             if report.folders.iter().any(|f| f.sorted > 0) {
                 let permit = engine.sync_permit(account_id).await;
                 let mut replayed = ops::Replayed::default();
@@ -71,8 +70,8 @@ pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> 
                     &mut replayed,
                 );
                 let result = permit.run(replay).await;
-                // What it did before failing too: a change refused is undone, and the
-                // sync's report must say so.
+                // Merge partial replay counts even on error because refused ops already
+                // reverted and committed.
                 add_replayed(&engine, &mut report, replayed.folders).await?;
                 result?;
             }
@@ -84,8 +83,8 @@ pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> 
     result
 }
 
-/// Adds the ops replayed after the folders were synced to their folders' reports. Not
-/// the drafts uploaded: one refused before is refused again, and would count twice.
+/// Adds post-sync op replay counts into `report`. Skips draft upload failures, which were
+/// already counted before folders synced.
 async fn add_replayed(
     engine: &Arc<Engine>,
     report: &mut SyncReport,
@@ -108,12 +107,12 @@ async fn add_replayed(
     Ok(())
 }
 
-/// Syncs one folder, after making queued local changes (and settled drafts) on the
-/// server, unless it completed a sync less than `max_age` ago; then what rules did to
-/// arriving mail. `None` if it didn't sync:
-/// the folder was fresh enough or can't hold messages. On Gmail that is a sync of the
-/// three locations, whichever folder it is, and a label's report is theirs together.
-/// Only a sync that went to the server says anything about it in the account's status.
+/// Replays queued local ops and settled drafts, syncs `folder` if it is selectable and
+/// older than `max_age`, and replays any ops created by rules on arriving mail.
+///
+/// Returns `None` if the folder is fresh or non-selectable. On Gmail, syncs all three
+/// message locations and aggregates label reports across them. Only syncs that reach the
+/// server update account status.
 pub(crate) async fn sync_one(
     engine: Arc<Engine>,
     folder: FolderId,
@@ -123,10 +122,8 @@ pub(crate) async fn sync_one(
     Ok(synced.map(|(report, _)| report))
 }
 
-/// [`sync_one`], with what its replays made of the whole account's queue: a folder's
-/// report counts only the changes made in it, but a replay is of every folder's, and a
-/// command a sync goes before (applying a rule) answers for all of them, as a replay in
-/// its wake would ([`ReplayReport::add`]).
+/// Variant of [`sync_one`] that also returns total account-wide replay counts
+/// ([`ReplayCounts`]), since replay flushes every folder's pending ops, not only `folder`.
 pub(crate) async fn sync_one_replayed(
     engine: Arc<Engine>,
     folder: FolderId,
@@ -151,9 +148,9 @@ pub(crate) async fn sync_one_replayed(
                 return Ok(None);
             }
             let gmail = mode == Some(AccountMode::Gmail);
-            // Checked under the permit: a full sync that held it may just have done this.
-            // Kept in memory only, so after a restart the first open syncs. On Gmail a
-            // folder is as fresh as the locations its messages are in.
+            // Check freshness under the permit because a concurrent full sync may have
+            // just finished it. Timestamps live in memory only so opening after restart
+            // syncs once; on Gmail, a folder's freshness depends on all three locations.
             let fresh = |id| {
                 engine
                     .folder_synced(account, id)
@@ -162,15 +159,14 @@ pub(crate) async fn sync_one_replayed(
             if (gmail && locations.iter().copied().all(fresh)) || (!gmail && fresh(folder)) {
                 return Ok(None);
             }
-            // Safe to run again on a new connection if a reused one turns out dead: what
-            // was replayed is no longer pending, and the sync resumes from what it stored.
-            // What every try replayed adds up, as in `ops::replay_account`: the refusals of
-            // one that failed are committed, and the next doesn't see them.
+            // Safe to retry on a new connection if the pooled session is dead: completed
+            // ops are already removed and sync resumes from stored batches. Accumulate
+            // counts across retries because failed ops already committed and won't repeat.
             let total = Arc::new(Mutex::new(ReplayCounts::default()));
             let synced = with_session(&engine, account, {
                 let (engine, total) = (engine.clone(), total.clone());
                 async move |session| {
-                    // Local changes first, as for a full sync.
+                    // Replay local changes first, matching full sync.
                     let mut replayed = ops::Replayed::default();
                     let result = ops::replay_queued(
                         &engine,
@@ -182,8 +178,8 @@ pub(crate) async fn sync_one_replayed(
                     .await;
                     lock(&total).add(replayed.counts());
                     result?;
-                    // Whether rules sorted arriving mail, in any location synced: a
-                    // location's report is its own only (Trash's, not All Mail's).
+                    // Track whether rules sorted mail in any synced location (on Gmail,
+                    // rules sort in All Mail even when another location is inspected).
                     let (mut report, sorted) = if gmail {
                         let reports = sync_locations(
                             &engine,
@@ -208,10 +204,8 @@ pub(crate) async fn sync_one_replayed(
                         let sorted = report.sorted > 0;
                         (report, sorted)
                     };
-                    // What rules did to arriving mail, made on the server before the sync
-                    // ends, as `sync_account` does: a resident engine is woken to, but a
-                    // one-off one may run nothing after this. Wherever it went, in this
-                    // report: the one there is.
+                    // Replay rule actions right away so one-shot clients see them on the
+                    // server before returning. Add them to this folder's report.
                     if sorted {
                         let mut replayed = ops::Replayed::default();
                         let result = ops::replay_queued(
@@ -239,11 +233,12 @@ pub(crate) async fn sync_one_replayed(
         .await
 }
 
-/// Syncs every folder of the account on `session`, making queued local changes and
-/// uploading changed drafts (those `uploads` takes) first. Call without the account's
-/// sync permit: it is taken for each folder rather than for the whole run, so a sync
-/// waiting for it (of the folder the user opened, say) goes in between folders instead
-/// of waiting for every one, and a folder it completed meanwhile isn't synced again.
+/// Syncs every folder of `account_id` on `session`, first uploading drafts (per
+/// `uploads`) and replaying queued ops.
+///
+/// Must be called without holding the sync permit: this acquires the permit folder by
+/// folder so user-triggered folder syncs can interleave instead of waiting for all
+/// folders, and skips folders already completed by an interleaving sync.
 pub(crate) async fn run(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -253,18 +248,16 @@ pub(crate) async fn run(
     let permit = engine.sync_permit(account_id).await;
     let (start, replayed, ids, mode) = permit
         .run(async {
-            // Taken holding the permit: a sync completed after this began after it too,
-            // and saw the server as it is now or later. One that held the permit before
-            // may have seen it as it was before this was asked for.
+            // Capture `start` under the permit so folders completed later belong to this
+            // or a newer server view, whereas earlier completions may predate the request.
             let start = Instant::now();
             let mode =
                 store_folders(engine, session, account_id, |_| Ok(Reconciled::default())).await?;
 
-            // Local changes first, so the sync sees the server with them made.
+            // Replay local changes first so sync observes the updated server state.
             let mut replayed = ops::Replayed::default();
             ops::replay_queued(engine, session, account_id, uploads, &mut replayed).await?;
-            // Only which folders, in which order: their state is read when each one's
-            // turn comes.
+            // Collect folder IDs only; reload each folder's sync state right before syncing it.
             let ids = engine
                 .read(move |db| db.folders().location_ids(account_id))
                 .await?;
@@ -284,8 +277,8 @@ pub(crate) async fn run(
         let permit = engine.sync_permit(account_id).await;
         let folder_report = permit
             .run(async {
-                // Read now, not above: another sync that went in before this folder may
-                // have synced it, started a new UIDVALIDITY, or found it deleted.
+                // Reload state here because an interleaving sync may have synced the
+                // folder, reset its UIDVALIDITY, or deleted it.
                 let current = engine.read(move |db| db.folders().sync_state(id)).await?;
                 let Some(current) = current.filter(|f| f.selectable) else {
                     return Ok(None);
@@ -321,7 +314,7 @@ pub(crate) async fn run(
     Ok(report)
 }
 
-/// What a sync of every folder of an account did, in sum.
+/// Logs aggregate statistics for a full account sync.
 fn log_report(report: &SyncReport, began: Instant) {
     let folders = &report.folders;
     let sum = |count: fn(&FolderSyncReport) -> u32| folders.iter().map(count).sum::<u32>();
@@ -340,11 +333,11 @@ fn log_report(report: &SyncReport, began: Instant) {
     );
 }
 
-/// Lists the account's mailboxes and makes its folders match them (see
-/// [`Db::reconcile_folders`](catmail_store::Db::reconcile_folders)), and the account's mode,
-/// then tells about it. `first` runs before, in the same transaction: what the account's
-/// own change to its mailboxes (a rename, say) means for its folders. Returns the mode.
-/// Call with the account's sync permit.
+/// Lists server mailboxes, reconciles local folders
+/// ([`Db::reconcile_folders`](catmail_store::Db::reconcile_folders)), updates the account
+/// mode, and emits change events. `first` runs inside the same write transaction before
+/// reconciliation (for example, recording a rename). Returns the account mode. Caller
+/// must hold the sync permit.
 pub(crate) async fn store_folders(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -360,8 +353,8 @@ pub(crate) async fn store_folders(
             let mut reconciled = db.reconcile_folders(account_id, &remote)?;
             reconciled.changed |= done.changed;
             reconciled.touched.merge(done.touched);
-            // What a message row is changed with the mode (one per location, or one per
-            // X-GM-MSGID): every location starts over.
+            // Switching between per-location rows and X-GM-MSGID rows invalidates every
+            // location's sync generation.
             let mode_changed = db.accounts().set_mode(account_id, mode)?;
             if mode_changed {
                 reconciled.touched.merge(db.end_generations(account_id)?);
@@ -375,7 +368,7 @@ pub(crate) async fn store_folders(
             account: account_id,
         });
     }
-    // With the mode known, the account tells whether All Mail is hidden.
+    // Emit account change so frontends learn whether All Mail is visible.
     if mode_changed {
         engine.emit(Event::AccountChanged {
             account: account_id,
@@ -385,8 +378,9 @@ pub(crate) async fn store_folders(
     Ok(mode)
 }
 
-/// Gmail if the server has X-GM-EXT-1 and lists All Mail. All Mail can be hidden from
-/// IMAP in Gmail's settings, and then the labels' mailboxes are all there is to sync.
+/// Detects [`AccountMode::Gmail`] when the server advertises `X-GM-EXT-1` and lists All
+/// Mail. If All Mail is hidden in Gmail IMAP settings, falls back to standard per-folder
+/// mode.
 pub(crate) fn mode_of(session: &Session, listed: &[ListedMailbox]) -> AccountMode {
     if session.is_gmail()
         && listed
@@ -399,15 +393,16 @@ pub(crate) fn mode_of(session: &Session, listed: &[ListedMailbox]) -> AccountMod
     }
 }
 
-/// How locations sync: each on its own, or on Gmail the three as one (see the module
-/// docs), what vanished from one deleted only once all are synced ([`finish`]).
+/// Coordinates vanishing-message cleanup across one folder (standard mode) or all three
+/// Gmail message locations together (`finish`).
 struct Unit {
     gmail: bool,
-    /// What vanished from the locations synced so far and isn't deleted yet: (location,
-    /// its UIDVALIDITY, UIDs).
+    /// Messages that disappeared from synced locations and await deletion:
+    /// `(location, uidvalidity, uids)`.
     vanished: Vec<(FolderId, u32, Vec<u32>)>,
-    /// Every location synced so far stored all it has. If not, one that vanished may be
-    /// where it went, not stored: nothing is deleted, the next sync finds it again.
+    /// True if every synced location finished completely. If any location failed or had
+    /// missing items, vanished messages might have moved there undetected, so deletion is
+    /// skipped until the next sync.
     complete: bool,
 }
 
@@ -420,7 +415,8 @@ impl Unit {
         }
     }
 
-    /// What FETCH asks for: on Gmail, X-GM-MSGID, X-GM-THRID and X-GM-LABELS too.
+    /// Returns the `FETCH` item set for this account mode (adds `X-GM-MSGID`,
+    /// `X-GM-THRID`, and `X-GM-LABELS` on Gmail).
     fn items(&self) -> Items {
         if self.gmail {
             Items::Gmail
@@ -429,8 +425,8 @@ impl Unit {
         }
     }
 
-    /// Notes that `uids` vanished from `folder` under `uidvalidity`, and deletes them at
-    /// once unless the unit spans several locations.
+    /// Records that `uids` disappeared from `folder` under `uidvalidity`, deleting them
+    /// immediately unless deletions are deferred across multiple Gmail locations.
     async fn vanish(
         &mut self,
         engine: &Arc<Engine>,
@@ -446,10 +442,10 @@ impl Unit {
             .await
     }
 
-    /// Deletes the rows of what vanished, still where it vanished from (not moved to
-    /// another location since), adding them to the location's report. Not if the
-    /// location started a new UIDVALIDITY since: the UIDs name other messages. On Gmail,
-    /// nothing if the unit isn't complete. Call with the account's sync permit.
+    /// Deletes vanished UIDs still residing in their original location (ignoring rows
+    /// already moved elsewhere or under a newer `UIDVALIDITY`) and updates `reports`.
+    /// Skips deletion on Gmail when `complete` is false. Caller must hold the sync
+    /// permit.
     async fn delete_vanished(
         &mut self,
         engine: &Arc<Engine>,
@@ -457,7 +453,8 @@ impl Unit {
         reports: &mut [FolderSyncReport],
     ) -> Result<()> {
         let vanished = std::mem::take(&mut self.vanished);
-        // On its own, a location has nowhere else for them to be.
+        // Standard accounts sync each folder independently, so vanished items have nowhere
+        // else to appear.
         if self.gmail && !self.complete {
             tracing::debug!(%account, "not all locations synced; deleting nothing");
             return Ok(());
@@ -482,18 +479,19 @@ impl Unit {
     }
 }
 
-/// Looks for new arrivals [`finish`] makes at most before it gives up on settling what
-/// vanished.
+/// Maximum re-check passes in [`finish`] before deferring remaining deletions to the
+/// next sync.
 const RECHECKS: usize = 3;
 
-/// Ends a pass of `unit` over the locations `ids`, whose reports `reports` are: on Gmail,
-/// deletes what vanished and didn't turn up in another location. A moved message (one
-/// another client restores from Trash to All Mail, say) shows up above its new
-/// location's UIDNEXT, but maybe only after that location's turn. So the locations are
-/// looked at again for new arrivals, which moves such a row, until a look finds nothing
-/// new anywhere: what vanished and is still where it vanished from is then nowhere, and
-/// is deleted. If the looks don't settle within [`RECHECKS`], nothing is; the next sync
-/// finds it missing again. Call with the account's sync permit.
+/// Finalizes a Gmail multi-location sync over `ids`, deleting vanished messages that did
+/// not reappear in another location.
+///
+/// If another client moves a message (for example, restoring it from Trash to All Mail)
+/// after All Mail was already synced, it appears above All Mail's `UIDNEXT`. We re-check
+/// locations for new arrivals until a pass finds nothing new, moving any migrated rows
+/// before deleting genuinely vanished ones. Gives up after [`RECHECKS`] passes if mail
+/// keeps arriving and leaves remaining deletions for the next sync. Caller must hold the
+/// sync permit.
 async fn finish(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -503,7 +501,7 @@ async fn finish(
     reports: &mut [FolderSyncReport],
 ) -> Result<()> {
     for _ in 0..RECHECKS {
-        // Those that turned up elsewhere have moved: nothing to look for.
+        // Drop UIDs that already moved to another location during earlier sync steps.
         let vanished = std::mem::take(&mut unit.vanished);
         unit.vanished = engine
             .read(move |db| {
@@ -543,9 +541,9 @@ async fn finish(
     Ok(())
 }
 
-/// Fetches what arrived in location `id` since its cursor, adding it to its report in
-/// `reports`. True if anything did, even if it left again. A location without a cursor,
-/// or with a new UIDVALIDITY, can't tell what arrived: the unit is then incomplete.
+/// Fetches new arrivals in location `id` above its stored `uidnext` cursor and updates
+/// `reports`. Returns `true` if `UIDNEXT` advanced. Marks `unit.complete` false if the
+/// location has no valid cursor or its `UIDVALIDITY` changed.
 async fn arrivals(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -585,7 +583,7 @@ async fn arrivals(
     let complete = fetch_new(engine, session, account, id, fetch, report).await?;
     unit.complete &= complete;
     if complete {
-        // Flags stay as of the last look at them.
+        // Preserve the existing `highest_modseq` because this pass skipped flag checks.
         let (uidnext, modseq) = (status.uidnext, folder.highest_modseq);
         engine
             .write(move |db| db.folders().set_synced(id, uidnext, modseq, false))
@@ -594,8 +592,8 @@ async fn arrivals(
     Ok(true)
 }
 
-/// On Gmail, syncs the three locations, `ids`, as one, reporting on each as
-/// [`sync_reported`] does. Call with the account's sync permit.
+/// Syncs Gmail's three message locations (`ids`) as a single [`Unit`] and returns their
+/// reports. Caller must hold the sync permit.
 async fn sync_locations(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -606,7 +604,7 @@ async fn sync_locations(
     let mut unit = Unit::new(AccountMode::Gmail);
     let mut reports = Vec::new();
     for &id in &ids {
-        // Read at its turn: syncing the others may have moved messages in or out.
+        // Reload state at each location because earlier locations may have moved rows.
         let Some(location) = engine.read(move |db| db.folders().sync_state(id)).await? else {
             continue;
         };
@@ -618,8 +616,8 @@ async fn sync_locations(
     Ok(reports)
 }
 
-/// What a sync of the locations did, as a report on `folder`: its own if it is one of
-/// them, else (a label) theirs together.
+/// Selects the report for `folder` if it is a location, or aggregates all location
+/// reports when `folder` is a Gmail label.
 fn report_on(folder: &Folder, reports: Vec<FolderSyncReport>) -> FolderSyncReport {
     let mut on = FolderSyncReport::new(folder.id, &folder.name);
     for r in reports {
@@ -644,10 +642,9 @@ fn emit_changed(engine: &Engine, account: AccountId, folders: impl IntoIterator<
     }
 }
 
-/// Syncs `folder` as part of `unit` and reports how it went, with what replaying its
-/// queued changes did. The server refusing something about the folder (it may have been
-/// deleted since LIST) goes in the report, so other folders can still sync; only a fatal
-/// error fails.
+/// Syncs `folder` within `unit`, combining its queued-op replay counts into the report.
+/// Server refusals (for example, if the folder was deleted after `LIST`) are captured in
+/// the report so other folders still sync; fatal errors propagate.
 async fn sync_reported(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -670,8 +667,7 @@ async fn sync_reported(
     Ok(report)
 }
 
-/// A report on `folder` that says what replaying its queued changes did, and nothing else
-/// yet.
+/// Initializes a [`FolderSyncReport`] for `folder` with any prior replay counts.
 fn replay_report(folder: &FolderSyncState, replayed: Option<&ReplayReport>) -> FolderSyncReport {
     let mut report = FolderSyncReport::new(folder.id, &folder.name);
     if let Some(r) = replayed {
@@ -680,13 +676,13 @@ fn replay_report(folder: &FolderSyncState, replayed: Option<&ReplayReport>) -> F
     report
 }
 
-/// Syncs INBOX alone on `session`, leaving it selected (read-only). Of the flags of
-/// stored messages, only those `changed_flags` names are refreshed, besides what
-/// CONDSTORE says changed; unless that is all of them, the sync doesn't count as
-/// completed. On Gmail INBOX is a label: the three locations are synced instead, with
-/// all of their flags (CONDSTORE fetches only what changed, labels too), and INBOX is
-/// only opened. False if the account has no INBOX to sync (or doesn't know of one yet).
-/// Call with the account's sync permit.
+/// Syncs `INBOX` alone on `session`, leaving it selected read-only.
+///
+/// Only UIDs listed in `changed_flags` (or `CONDSTORE` deltas) have their flags
+/// refreshed; unless all flags are checked, the folder sync timestamp is not updated.
+/// On Gmail, `INBOX` is a label, so this syncs all three message locations with full
+/// flag checks (`CONDSTORE` still limits deltas) and then examines `INBOX`. Returns
+/// `false` if the account has no `INBOX` yet. Caller must hold the sync permit.
 pub(crate) async fn sync_inbox(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -727,7 +723,7 @@ pub(crate) async fn sync_inbox(
     Ok(true)
 }
 
-/// Syncs one location as part of `unit`.
+/// Syncs a single location as part of `unit`.
 async fn sync_folder(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -739,7 +735,7 @@ async fn sync_folder(
 ) -> Result<()> {
     let id = folder.id;
     let (gmail, items) = (unit.gmail, unit.items());
-    // On Gmail labels show messages of the location, and Starred the flagged ones.
+    // On Gmail, label views and Starred (`\Flagged`) reflect messages from this location.
     let changed =
         |labels: Vec<FolderId>| emit_changed(engine, account, [id].into_iter().chain(labels));
     let began = Instant::now();
@@ -748,7 +744,7 @@ async fn sync_folder(
     let (mut uidnext, mut modseq) = (folder.uidnext, folder.highest_modseq);
     let (mut count, mut max_uid) = (folder.message_count, folder.max_uid);
     if !status.same_generation(folder.uidvalidity) {
-        // UIDs of the old generation now name different messages (or nothing).
+        // Old UIDs now refer to different messages or nothing; reset the folder.
         let uidvalidity = status.uidvalidity;
         let (touched, labels) = engine
             .write(move |db| {
@@ -760,7 +756,7 @@ async fn sync_folder(
                 Ok((touched, messages.touched_labels()))
             })
             .await?;
-        // Messages moved out of it locally are gone from where they were moved to.
+        // Announce conflicts so messages moved out locally disappear from target folders.
         events::announce(engine, &touched);
         report.uidvalidity_changed = folder.uidvalidity.is_some();
         if report.uidvalidity_changed {
@@ -775,16 +771,15 @@ async fn sync_folder(
         unit.vanish(engine, account, vanished, report).await?;
     }
 
-    // Flags of messages we already had. With CONDSTORE only what changed since the last
-    // complete sync, and nothing at all if HIGHESTMODSEQ hasn't moved. Without it, of
-    // those the caller says changed: all of them unless it knows which. Never fewer
-    // with CONDSTORE: the cursor written below would claim the changes were seen.
+    // Refresh flags on existing messages. With CONDSTORE, fetch only deltas since
+    // `highest_modseq` (or skip if unchanged). Without CONDSTORE, fetch all flags unless
+    // the caller supplied specific changed UIDs. Never narrow a CONDSTORE sync because
+    // advancing the cursor below claims all flag changes were observed.
     let all_flags = status.highest_modseq.is_some() || *changed_flags == ChangedFlags::Unknown;
     let unchanged = modseq.is_some() && modseq == status.highest_modseq;
     if count > report.removed && !unchanged {
         let since = status.highest_modseq.and(modseq);
-        // Only what changed comes back with CHANGEDSINCE; without it, one window of
-        // stored messages at a time, so the answer held in memory stays bounded.
+        // Without CHANGEDSINCE, fetch flags in windows so memory stays bounded.
         let windows: Vec<Vec<RangeInclusive<u32>>> = match (since, changed_flags) {
             (Some(_), _) => vec![vec![RangeInclusive::new(1, max_uid)]],
             (None, ChangedFlags::Uids(uids)) if !all_flags => uids
@@ -814,8 +809,8 @@ async fn sync_folder(
         }
     }
 
-    // What arrived since the last complete sync is new mail; not after a new UIDVALIDITY
-    // or without a cursor (the first sync, say), when every message would be.
+    // Treat messages above the previous cursor as new mail; skip notifications on initial
+    // sync or UIDVALIDITY reset when every message appears new.
     let fetch = Fetch {
         uids: &new,
         items,
@@ -823,8 +818,9 @@ async fn sync_folder(
     };
     let complete = fetch_new(engine, session, account, id, fetch, report).await?;
 
-    // The cursor promises that everything below it is stored; with a gap, leave the old
-    // one so the next sync diffs in full. `set_synced` derives one without UIDNEXT.
+    // Advance the cursor only when every batch stored cleanly; otherwise keep the old
+    // cursor so the next sync diffs in full. `set_synced` derives a cursor when UIDNEXT
+    // is absent.
     unit.complete &= complete;
     if complete {
         let (uidnext, modseq) = (status.uidnext, status.highest_modseq);
@@ -836,7 +832,8 @@ async fn sync_folder(
         }
     }
 
-    // After the cursor: a server that won't make previews doesn't hold up the sync.
+    // Fill missing previews after saving the cursor so servers that reject PREVIEW do not
+    // block sync completion.
     match fill_previews(engine, session, account, id, status.uidvalidity).await {
         Err(e) if e.is_refusal() => {
             tracing::warn!(folder = %id, error = %e, "previews not fetched");
@@ -846,12 +843,12 @@ async fn sync_folder(
     Ok(())
 }
 
-/// Asks the server for the previews of the next messages in location `id`, which is
-/// selected, whose preview and body haven't come (RFC 8970 PREVIEW): one batch, newest
-/// first, so that each sync fills in more of the list without holding it up for long.
-/// A server makes those it has none of at hand now, which it wouldn't when the messages
-/// were fetched (lazily, see [`Session::fetch_summaries`]). Nothing on a server without
-/// PREVIEW.
+/// Fetches `PREVIEW` snippets (RFC 8970) for one newest-first batch of unpreviewed
+/// messages in selected location `id`.
+///
+/// Queries without `LAZY` so the server generates any previews missing during initial
+/// header fetch (see [`Session::fetch_summaries`]), filling in the list incrementally
+/// across syncs. Does nothing if the server lacks `PREVIEW`.
 async fn fill_previews(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -870,8 +867,8 @@ async fn fill_previews(
         return Ok(());
     }
     let mut answered = session.fetch_previews(&uids).await?;
-    // One not answered is gone, or its answer couldn't be parsed and wouldn't be next
-    // time either: it has none, so that it isn't asked for again and again.
+    // Mark missing or unparsable responses as previewed (`None`) so they are not
+    // re-requested on every sync.
     let previews: Vec<(u32, Option<String>)> = uids
         .into_iter()
         .map(|uid| (uid, answered.remove(&uid).flatten()))
@@ -892,15 +889,16 @@ async fn fill_previews(
 struct Fetch<'a> {
     uids: &'a [u32],
     items: Items,
-    /// The location's cursor before they arrived, if known: those at or above it that
-    /// are stored are announced as new mail.
+    /// Previous `uidnext` cursor when known; stored messages at or above this UID emit
+    /// `NewMail` events and trigger rules.
     arrived_from: Option<u32>,
 }
 
-/// Fetches the messages the [`Fetch`] names in location `id`, which is selected, adding them to
-/// `report`: newest first, in batches, so the top of the list fills in before the
-/// backlog. False if some weren't stored: expunged since the SEARCH, in a response that
-/// couldn't be parsed, or on Gmail held for a local move.
+/// Fetches summaries for `Fetch::uids` in selected location `id` newest-first in batches
+/// so the top of the message list populates first.
+///
+/// Returns `false` if any message could not be stored (expunged mid-sync, unparsable
+/// response, or held on Gmail by a pending local move).
 async fn fetch_new(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -915,7 +913,7 @@ async fn fetch_new(
 ) -> Result<bool> {
     let mut complete = true;
     let mut arrivals = prefetch::Arrivals::new(engine);
-    // Rules run on what arrives here, if anything does.
+    // Check whether arriving mail in this folder runs rules (and if any rule reads bodies).
     let arriving = match arrived_from {
         Some(_) if !uids.is_empty() => rules::arriving(engine, account, id).await?,
         _ => None,
@@ -930,7 +928,7 @@ async fn fetch_new(
                 .collect(),
         );
         complete &= fetched.len() == batch.len();
-        // The bodies the rules read, stored with the headers: words in them count.
+        // Download bodies needed by active rules before committing headers.
         let mut ahead = match (arrived_from, arriving) {
             (Some(from), Some(true)) => {
                 let wanted = rules::wanted(engine, account, id, from, fetched.clone()).await?;
@@ -944,16 +942,15 @@ async fn fetch_new(
                 let messages = db.messages();
                 let upserted = messages.upsert(account, id, &fetched)?;
                 ahead.store(db, &messages, account, id)?;
-                // Only rows inserted: one that moved here (on Gmail) was stored before.
+                // Inspect only newly inserted rows (moved rows on Gmail already existed).
                 let mut new_mail = Vec::new();
                 let mut ruled = RulesRun::default();
                 if let Some(from) = arrived_from
                     && !upserted.added.is_empty()
                     && let Some((inbox, _)) = db.folders().by_role(account, FolderRole::Inbox)?
                 {
-                    // Rules first: what they take out of INBOX or mark read, and what
-                    // blocked senders sent, is no news. Read now: what runs is what the
-                    // user sees, whatever they changed while bodies were fetched.
+                    // Run rules first using the latest committed rules so messages moved
+                    // out of INBOX, marked read, or blocked do not trigger `NewMail`.
                     if arriving.is_some() {
                         let arrived = messages.arrived(&upserted.added, from, inbox)?;
                         let rules = db.rules().runnable(account)?;
@@ -968,9 +965,9 @@ async fn fetch_new(
         complete &= upserted.held == 0;
         report.added += (upserted.added.len() + upserted.moved) as u32;
         report.sorted += ruled.sorted as u32;
-        // On Gmail, the labels showing them and the locations they moved from.
+        // Include affected labels and source locations on Gmail.
         touched.extend(upserted.moved_from);
-        // Before the background prefetch hears of them.
+        // Claim arrivals before background prefetch sees the events.
         arrivals.claim(engine, &new_mail);
         emit_changed(engine, account, [id].into_iter().chain(touched));
         if !ruled.touched.is_empty() {
@@ -982,21 +979,20 @@ async fn fetch_new(
                 messages: new_mail,
             });
         }
-        // Once what was fetched is stored: the rest waits for the next sync.
+        // Propagate body-prefetch errors only after storing the fetched headers.
         if let Some(e) = broke {
             return Err(e);
         }
     }
-    // Their bodies once every header is stored, after the news: a failure here mustn't
-    // lose it, as the headers are stored already. The notification waits a moment, which
-    // this mostly fits in.
+    // Fetch arrival bodies after committing all headers and emitting `NewMail` so body
+    // download errors cannot discard already-fetched headers.
     arrivals.fetch(engine, session, account).await?;
     Ok(complete)
 }
 
-/// UIDs on the server but not stored, and stored but gone from the server. The `count`
-/// stored messages are complete below `uidnext`, the cursor of the last complete sync.
-/// Local and remote UID lists are only loaded as far as the answer needs them.
+/// Computes `(new_uids, vanished_uids)` for `id`, given `count` locally stored messages
+/// complete below `uidnext`. Avoids loading full local/remote UID lists whenever fast
+/// checks prove nothing was expunged.
 async fn new_and_vanished(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -1005,16 +1001,14 @@ async fn new_and_vanished(
     uidnext: Option<u32>,
     status: &MailboxStatus,
 ) -> Result<(Vec<u32>, Vec<u32>)> {
-    // Nothing arrived since the cursor, and the count shows nothing was expunged. Not
-    // where EXAMINE leaves out UIDNEXT: the count alone can't tell an expunge and an
-    // arrival from nothing.
+    // Fast path: unchanged UIDNEXT and matching EXISTS mean no arrivals or expunges.
+    // Skips when EXAMINE omits UIDNEXT because count alone hides simultaneous arrival + expunge.
     if uidnext.is_some() && uidnext == status.uidnext && count == status.exists {
         return Ok((Vec::new(), Vec::new()));
     }
     if let Some(uidnext) = uidnext {
-        // Only mail at or above the cursor can be new. If it accounts for every message
-        // the server has, nothing was expunged either, and the full UID lists (the bulk
-        // of a large folder) are never needed.
+        // Fast path: fetch only UIDs >= `uidnext`. If `count + new == exists`, no older
+        // messages were expunged, avoiding a full `UID SEARCH ALL`.
         let stored = engine
             .read(move |db| db.messages().uids_from(id, uidnext))
             .await?;
@@ -1031,7 +1025,7 @@ async fn new_and_vanished(
     ))
 }
 
-/// Elements of `a` not in `b`; both ascending.
+/// Returns elements present in sorted slice `a` and absent from sorted slice `b`.
 fn sorted_difference(a: &[u32], b: &[u32]) -> Vec<u32> {
     let mut b = b.iter().peekable();
     a.iter()
@@ -1043,10 +1037,10 @@ fn sorted_difference(a: &[u32], b: &[u32]) -> Vec<u32> {
         .collect()
 }
 
-/// Each mailbox's role: INBOX by name, then SPECIAL-USE attributes, then well-known
-/// names for roles no folder claimed via SPECIAL-USE. Gmail declares every role it has, so
-/// names aren't guessed there: a user label called Trash would otherwise stand in for a
-/// Trash hidden from IMAP.
+/// Resolves each mailbox's [`FolderRole`]: matches `INBOX` by name, honors `SPECIAL-USE`,
+/// and falls back to common localized names for unclaimed roles. Skips name guessing on
+/// Gmail because Gmail declares all special-use attributes and a user label named
+/// "Trash" could otherwise shadow a hidden system Trash.
 pub(crate) fn roles(listed: &[ListedMailbox], mode: AccountMode) -> Vec<Option<FolderRole>> {
     let claimed: HashSet<FolderRole> = listed.iter().filter_map(|m| m.special_use).collect();
     let mut guessed = HashSet::new();
@@ -1064,8 +1058,9 @@ pub(crate) fn roles(listed: &[ListedMailbox], mode: AccountMode) -> Vec<Option<F
         .collect()
 }
 
-/// The listed mailboxes with their [`roles`] and kinds: on Gmail the locations are All
-/// Mail, Trash and Spam, and every other mailbox that can hold messages is a label.
+/// Converts listed mailboxes into [`RemoteFolder`] records with resolved roles and kinds.
+/// On Gmail, only All Mail, Trash, and Spam are [`FolderKind::Location`]; other
+/// selectable mailboxes are [`FolderKind::Label`].
 pub(crate) fn remote_folders(listed: Vec<ListedMailbox>, mode: AccountMode) -> Vec<RemoteFolder> {
     let roles = roles(&listed, mode);
     listed
@@ -1139,8 +1134,8 @@ fn new_message(m: FetchedMessage) -> NewMessage {
 mod tests {
     use super::*;
 
-    /// What nothing reads yet is stored all the same: fetching it later would take every
-    /// message's headers again.
+    /// Preserve fields not yet surfaced in the UI (`date`, `internal_date`, thread IDs) so
+    /// adding thread views later does not force re-fetching all message headers.
     #[test]
     fn a_new_message_keeps_its_thread_and_when_it_was_received() {
         let fetched = FetchedMessage {

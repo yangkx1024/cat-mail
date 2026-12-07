@@ -1,4 +1,5 @@
-//! Changes to messages, here and on the server.
+//! End-to-end tests for organizing messages locally and replaying changes to the
+//! server.
 
 use super::*;
 
@@ -76,7 +77,8 @@ async fn moving_archiving_and_trashing() {
     assert_eq!(subject(&f.fake.state(), "Trash"), ["one"]);
     assert!(subject(&f.fake.state(), "INBOX").is_empty());
 
-    // Out of Trash and back: never deleted for good.
+    // `trash` moves to Trash and rejects messages already in Trash (never permanently
+    // expunges).
     let in_archive = f.ids(Some(archive)).await;
     f.call("trash", json!({"messages": in_archive})).await;
     let in_trash = f.ids(Some(trash)).await;
@@ -104,7 +106,7 @@ async fn a_change_the_server_refuses_is_reported() {
     let refused = &changed["not_on_server"][0];
     assert_eq!(refused["message"], id, "{changed}");
     assert_eq!(refused["status"], "failed");
-    // Undone here.
+    // Rolled back locally.
     let listed = f.call("list_messages", json!({"limit": 1})).await;
     assert_eq!(listed["messages"][0]["flagged"], false);
 }
@@ -133,8 +135,8 @@ async fn labelling_on_gmail() {
 async fn a_move_that_turns_into_a_conflict_is_reported() {
     let f = Fixture::new(ServeOptions::default()).await;
     let id = f.ids(None).await[0];
-    // INBOX is rebuilt on the server: the move's UID is of a generation gone, so the
-    // replay turns it into a conflict and drops the row it moved here.
+    // Resetting INBOX UIDVALIDITY causes the queued move's UID to conflict during replay
+    // and drop the local row.
     f.fake.state().inbox().reset_uidvalidity(2);
     let changed = f.call("archive", json!({"messages": [id]})).await;
     let conflict = &changed["not_on_server"][0];

@@ -1,13 +1,13 @@
-//! The Streamable HTTP endpoint, `/mcp`, on a local address. Every request carries a
-//! token from the token file, the local ones too: a request through `tailscale serve`
-//! or a tunnel comes from this machine as well. Encryption and reaching it from other
-//! devices are the tunnel's. A web page can't get in either, DNS rebinding or not: it has
-//! no token, and rmcp turns away every request with an `Origin`, which a browser sends
-//! with every POST. So `Host` isn't checked: the name a tunnel forwards as (`tailscale
-//! serve` keeps the `*.ts.net` one) would have to be configured for nothing.
+//! Streamable HTTP server for `/mcp` and `/mcp/uploads/<handle>`.
 //!
-//! Files for drafts are put to `/mcp/uploads/<handle>` (see [`crate::uploads`]): the
-//! handle in the URL stands in for the token there.
+//! Every request to `/mcp` requires a bearer token, even on localhost, because requests
+//! forwarded via `tailscale serve` or another tunnel also arrive from loopback. Browser
+//! access (including DNS rebinding) is blocked by requiring the token and letting rmcp
+//! reject any request carrying an `Origin` header. `Host` validation is disabled so
+//! tunnel hostnames (such as `*.ts.net`) work without extra configuration.
+//!
+//! Draft file uploads go to `/mcp/uploads/<handle>` (see [`crate::uploads`]), where the
+//! random handle in the URL authenticates the transfer instead of a bearer token.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -38,27 +38,23 @@ use crate::tokens::{Tier, Tokens};
 use crate::tools::Mail;
 use crate::uploads::{self, BaseUrl, PutRefused, Uploads};
 
-/// The port `catmail serve` listens on unless told otherwise.
+/// Default TCP port for `catmail serve`.
 pub const DEFAULT_PORT: u16 = 8642;
 pub(crate) const PATH: &str = "/mcp";
-/// Enough for any tool's arguments, attachments given to a draft too (base64, at most
-/// [`uploads::MAX_FILE_BYTES`]); rmcp answers 413 above it. Read only once the token is
-/// checked.
+/// Maximum body size for `/mcp` requests, covering inline base64 draft attachments up
+/// to [`uploads::MAX_FILE_BYTES`]. Enforced after bearer token validation.
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
-/// Enough for the arguments of every tool but those given files, which only a token of
-/// the draft tier calls: other tokens can't have that much held in memory.
+/// Smaller body limit for tokens below the `Draft` tier, which cannot attach files.
 const MAX_SMALL_REQUEST_BYTES: usize = 1024 * 1024;
-/// How long stopping waits for the requests being answered by default.
+/// Default graceful shutdown timeout for in-flight requests.
 const DRAIN: Duration = Duration::from_secs(30);
-/// How long a client may take to send a request's headers: hyper's default, which takes
-/// effect only with a timer.
+/// Timeout for receiving request headers (hyper requires an explicit timer for this).
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a request's body may go without any of it arriving, as nginx's
-/// `client_body_timeout`: a client that stops sending doesn't keep what was buffered.
+/// Per-frame idle timeout while reading a request body (similar to nginx
+/// `client_body_timeout`).
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
-/// How many requests to `/mcp` a token may have being answered at once: each may buffer
-/// its whole body (16 MB for a draft token) while it arrives, however slowly. Its
-/// uploads are as many at most, one for each it may prepare.
+/// Maximum concurrent `/mcp` requests per token, capping worst-case buffered memory
+/// (up to 16 MB each for draft tokens, matching the 16-upload limit).
 const REQUESTS_PER_TOKEN: usize = 16;
 
 type Service = StreamableHttpService<Mail, NeverSessionManager>;
@@ -67,10 +63,10 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeOptions {
-    /// Where to listen: this machine only, by default.
+    /// Bind address (loopback only by default).
     pub addr: SocketAddr,
-    /// How long stopping waits for the requests being answered (a sync, a download)
-    /// before it cuts them off, and the connections with them.
+    /// Grace period for in-flight requests to finish before forcing connections closed on
+    /// shutdown.
     pub drain: Duration,
     pub limits: TokenLimits,
 }
@@ -85,7 +81,7 @@ impl Default for ServeOptions {
     }
 }
 
-/// The running server. Dropping it stops it too, without waiting.
+/// Running MCP HTTP server; dropping it stops the server immediately without waiting.
 pub struct McpServer {
     addr: SocketAddr,
     stop: DropGuard,
@@ -93,9 +89,8 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    /// Listens and serves on the current tokio runtime, which must stay up meanwhile:
-    /// `catmail serve`'s, or one of the app's own on a thread of its own (the
-    /// toolkit's loop isn't tokio). Fails if the address can't be bound.
+    /// Binds `options.addr` and starts serving on the current Tokio runtime (which may be
+    /// `catmail serve`'s runtime or a dedicated thread's runtime in the desktop app).
     pub async fn start(
         client: MailClient,
         tokens: Tokens,
@@ -105,21 +100,20 @@ impl McpServer {
         let addr = listener.local_addr()?;
         let stop = CancellationToken::new();
         let handlers = CancellationToken::new();
-        // No sessions: each request stands alone (as in MCP 2026-07-28), so a restart or
-        // another tunnel in between loses nothing, and answers are plain JSON.
+        // Stateless mode (per MCP 2026-07-28): each request is self-contained with plain
+        // JSON responses, so host restarts or tunnel switches drop nothing.
         let config = StreamableHttpServerConfig::default()
-            // Any name: the token and `Origin` keep web pages out (see above).
+            // Allow any Host header; token auth and Origin rejection block browser attacks.
             .disable_allowed_hosts()
-            // Agents aren't web pages: a request from a browser page is turned away.
+            // Reject browser-originated requests.
             .enforce_origin_validation()
             .with_legacy_session_mode(false)
             .with_json_response(true)
             .with_max_request_body_bytes(MAX_REQUEST_BYTES)
-            // Not `stop`'s child: rmcp gives up on a response the moment its token is
-            // cancelled, so it is cancelled only once the requests had their chance to end.
+            // Cancel handlers only after the drain timeout, so in-flight requests can finish.
             .with_cancellation_token(handlers.clone());
         let uploads = Arc::new(Uploads::default());
-        // rmcp makes a handler for every request; they share one client and router.
+        // rmcp invokes this factory per request; share one client, limits, and uploads state.
         let mail = Mail::new(client, options.limits, uploads.clone());
         let service: Arc<Service> = Arc::new(StreamableHttpService::new(
             move || Ok(mail.clone()),
@@ -153,27 +147,26 @@ impl McpServer {
         self.addr
     }
 
-    /// Stops listening, lets the requests being answered finish, and returns after.
+    /// Stops accepting new connections and waits for in-flight requests to drain.
     pub async fn stop(self) {
         drop(self.stop);
         let _ = self.task.await;
     }
 }
 
-/// What answers requests: rmcp's service those to `/mcp` with a token, the uploads
-/// those to their URLs.
+/// Shared state passed to each HTTP connection handler.
 #[derive(Clone)]
 struct Routes {
     service: Arc<Service>,
     tokens: Tokens,
     uploads: Arc<Uploads>,
     in_flight: Arc<InFlight>,
-    /// Where the server listens.
+    /// Local bound address.
     addr: SocketAddr,
 }
 
-/// How [`accept`] stops: `stop` ends listening and lets connections finish, then
-/// `handlers` (rmcp's) is cancelled, within `drain`.
+/// Shutdown coordination for [`accept`]: `stop` closes the listener and waits for
+/// connections to drain before cancelling `handlers`.
 struct Stopping {
     stop: CancellationToken,
     handlers: CancellationToken,
@@ -191,7 +184,7 @@ async fn accept(listener: TcpListener, routes: Routes, stopping: Stopping) {
         let stream = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
-                // Out of file descriptors and the like: try again shortly, not in a spin.
+                // Back off briefly on transient accept errors (e.g. EMFILE) rather than spinning.
                 Err(e) => {
                     tracing::warn!(error = %e, "MCP server can't accept a connection");
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -226,11 +219,11 @@ async fn accept(listener: TcpListener, routes: Routes, stopping: Stopping) {
         while connections.try_join_next().is_some() {}
     }
     drop(listener);
-    // Each connection answers what it is answering, then closes.
+    // Wait for existing connections to finish their current request before closing.
     let drained = async { while connections.join_next().await.is_some() {} };
     if tokio::time::timeout(drain, drained).await.is_err() {
-        // Waiting on longer may never end: a client can leave its request's body
-        // unfinished, which neither rmcp's token nor hyper's graceful shutdown ends.
+        // Abort stalled connections (e.g. clients holding a request body open
+        // indefinitely) that ignore graceful shutdown.
         tracing::warn!("MCP requests still running after {drain:?}; cutting them off");
         connections.abort_all();
     }
@@ -258,7 +251,7 @@ async fn respond(request: Request<Incoming>, routes: Routes) -> Response<Body> {
     let Some(secret) = bearer(&request) else {
         return unauthorized("an MCP token is required: Authorization: Bearer <token>");
     };
-    // The file is small, but reading it is still blocking IO.
+    // Token verification reads a small file, but still uses blocking disk I/O.
     let verified = tokio::task::spawn_blocking(move || tokens.verify(&secret)).await;
     match verified {
         Ok(Ok(Some(token))) => {
@@ -274,7 +267,7 @@ async fn respond(request: Request<Incoming>, routes: Routes) -> Response<Body> {
             };
             tracing::debug!(token = %token.name, method = %request.method(), "MCP request");
             let small = token.access.tier < Tier::Draft;
-            // For the tools: rmcp hands them the request's parts (`tools::token_of`).
+            // Expose token and external base URL to tool handlers via request parts extensions.
             let base = base_url(request.headers(), addr);
             request.extensions_mut().insert(token);
             request.extensions_mut().insert(base);
@@ -306,8 +299,8 @@ async fn respond(request: Request<Incoming>, routes: Routes) -> Response<Body> {
     }
 }
 
-/// Keeps the file put to an upload's URL: the body as it is. The handle is what lets it
-/// in, not a token: the agent's shell has none. Like `/mcp`, no web page may.
+/// Handles an HTTP upload to `/mcp/uploads/<handle>`. Authenticated by the unguessable
+/// handle rather than a bearer token; rejects browser requests carrying `Origin`.
 async fn upload(
     request: Request<ReadTimeout<Incoming>>,
     handle: &str,
@@ -326,8 +319,7 @@ async fn upload(
     if request.headers().contains_key(header::ORIGIN) {
         return text(StatusCode::FORBIDDEN, "uploads aren't for web pages");
     }
-    // `Content-Length`, which `curl -T` sends: the put holds only that much of the
-    // token's room while it lasts, not a whole file's.
+    // Use Content-Length (e.g. from `curl -T`) when known so we only reserve that much quota.
     let declared = request
         .body()
         .size_hint()
@@ -337,9 +329,8 @@ async fn upload(
         Ok(receiving) => receiving,
         Err(refused) => return refused_upload(refused),
     };
-    // Dropping `receiving` without putting the file, below or when the request is cut
-    // off, lets it be put again. A body that hasn't arrived by the time the upload
-    // expires is given up, so it can't hold its room and slot on.
+    // Dropping `receiving` on error or disconnect returns the upload to Waiting. Enforce
+    // the upload's expiry deadline so a stalled upload cannot pin its slot and quota.
     let body = Limited::new(request.into_body(), receiving.limit).collect();
     let content = match tokio::time::timeout_at(receiving.until.into(), body).await {
         Ok(Ok(body)) => body.to_bytes(),
@@ -353,7 +344,7 @@ async fn upload(
             );
         }
         Ok(Err(e)) => {
-            // The connection broke off: no one to answer.
+            // Client disconnected mid-upload.
             tracing::debug!(error = %e, "MCP upload broke off");
             return text(StatusCode::BAD_REQUEST, "the file didn't arrive whole");
         }
@@ -370,7 +361,7 @@ async fn upload(
         Ok(token) => token,
         Err(refused) => return refused_upload(refused),
     };
-    // The start of the handle, which is what lets the file in.
+    // Log only a short prefix of the handle so logs do not expose the capability URL.
     let upload = handle.get(..8).unwrap_or(handle);
     tracing::info!(%token, %upload, size, "MCP upload received");
     text(
@@ -411,13 +402,13 @@ fn refused_upload(refused: PutRefused) -> Response<Body> {
     }
 }
 
-/// The requests to `/mcp` being answered, by the name of their token.
+/// Tracks active `/mcp` requests per token.
 #[derive(Default)]
 struct InFlight(Mutex<HashMap<String, usize>>);
 
 impl InFlight {
-    /// Counts a request of `token` while the guard lasts, unless the token has
-    /// [`REQUESTS_PER_TOKEN`] being answered already.
+    /// Acquires an in-flight slot for `token`, or returns `None` if
+    /// [`REQUESTS_PER_TOKEN`] are already active.
     fn enter(&self, token: &str) -> Option<Answering<'_>> {
         let mut counts = self.0.lock().expect("requests in flight");
         let count = counts.entry(token.to_owned()).or_default();
@@ -432,8 +423,7 @@ impl InFlight {
     }
 }
 
-/// A request to `/mcp` being answered: counted until it is dropped, with the response
-/// made or the request cut off.
+/// RAII guard decrementing a token's in-flight count when the request finishes or drops.
 struct Answering<'a> {
     in_flight: &'a InFlight,
     token: String,
@@ -441,7 +431,7 @@ struct Answering<'a> {
 
 impl Drop for Answering<'_> {
     fn drop(&mut self) {
-        // Not `expect`: this may run while a panic unwinds.
+        // Avoid `expect()` so dropping during panic unwinding cannot panic again.
         if let Ok(mut counts) = self.in_flight.0.lock()
             && let Some(count) = counts.get_mut(&self.token)
         {
@@ -453,14 +443,14 @@ impl Drop for Answering<'_> {
     }
 }
 
-/// A request's body that fails once none of it arrived for [`BODY_READ_TIMEOUT`]: the
-/// time between pieces, not the whole, so a large body over a slow link still arrives.
+/// Body wrapper that resets [`BODY_READ_TIMEOUT`] on each frame, failing only if a
+/// stream stalls.
 struct ReadTimeout<B> {
     body: B,
     timer: Pin<Box<tokio::time::Sleep>>,
 }
 
-/// Why a body ended: none of it arrived for [`BODY_READ_TIMEOUT`].
+/// Error returned when no request body frame arrives within [`BODY_READ_TIMEOUT`].
 #[derive(Debug, thiserror::Error)]
 #[error("nothing more of the request arrived for {} s", BODY_READ_TIMEOUT.as_secs())]
 struct BodyTimedOut;
@@ -518,14 +508,14 @@ fn bearer<B>(request: &Request<B>) -> Option<String> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then(|| token.to_owned())
 }
 
-/// The request's [`BaseUrl`]: the name a proxy says it was asked for (`X-Forwarded-Host`),
-/// else `Host`, else where the server listens. The scheme is the one the proxy says
-/// (`X-Forwarded-Proto`); without one, `http` on this machine and `https` on any other
-/// name, as only a proxy brings one (`tailscale serve`, a tunnel), and those serve HTTPS.
+/// Resolves the request's [`BaseUrl`] from `X-Forwarded-Host`, `Host`, or the local
+/// bind address. Uses `X-Forwarded-Proto` when present, otherwise defaulting to `http`
+/// for loopback hosts and `https` for non-loopback hosts (assumed to be behind a TLS
+/// tunnel).
 fn base_url(headers: &HeaderMap, addr: SocketAddr) -> BaseUrl {
     let header = |name: &str| {
         let value = headers.get(name)?.to_str().ok()?;
-        // A list when it passed several proxies: the first is the client's.
+        // Forwarded headers may be comma-separated across proxies; use the client-facing first value.
         let first = value.split(',').next()?.trim();
         (!first.is_empty()).then_some(first)
     };
@@ -542,17 +532,17 @@ fn base_url(headers: &HeaderMap, addr: SocketAddr) -> BaseUrl {
     BaseUrl(format!("{scheme}://{host}"))
 }
 
-/// Whether `host` is a name or address with an optional port, and nothing else that
-/// would change what a URL on it says.
+/// Checks that `host` contains only valid hostname, IP, or port characters (no path or
+/// query injection).
 fn is_host(host: &str) -> bool {
     host.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b))
 }
 
-/// Whether `host` (with a port, maybe) is this machine.
+/// Returns `true` if `host` (with an optional port) refers to a loopback address.
 fn is_local(host: &str) -> bool {
     let name = match host.rsplit_once(':') {
-        // `[::1]:8642`, or a name or IPv4 address with a port.
+        // Match `[::1]:port` or `host:port`, ignoring bare IPv6 literals without a port.
         Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) && !name.ends_with(':') => {
             name
         }
@@ -621,7 +611,7 @@ mod tests {
             "http://localhost:8642"
         );
         assert_eq!(url_of(&[("host", "[::1]:8642")]), "http://[::1]:8642");
-        // Through `tailscale serve`, which keeps the name, and says the scheme or not.
+        // Requests via `tailscale serve` preserve the hostname and optionally set `X-Forwarded-Proto`.
         assert_eq!(
             url_of(&[("host", "mac.tailnet.ts.net")]),
             "https://mac.tailnet.ts.net"
@@ -634,7 +624,7 @@ mod tests {
             ]),
             "http://mac.tailnet.ts.net"
         );
-        // Nothing that would take a URL elsewhere.
+        // Reject hosts containing path/query characters that could alter the URL structure.
         assert_eq!(
             url_of(&[("host", "evil.example/x?")]),
             "http://127.0.0.1:8642"
@@ -648,7 +638,7 @@ mod tests {
         use http_body_util::StreamBody;
 
         let piece = || Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"ab")));
-        // Longer in all than the timeout, but never that long between pieces.
+        // Total duration exceeds `BODY_READ_TIMEOUT`, but each inter-frame gap is shorter.
         let slow = futures_util::stream::unfold(0, |n| async move {
             (n < 3).then_some(())?;
             tokio::time::sleep(BODY_READ_TIMEOUT - Duration::from_secs(1)).await;

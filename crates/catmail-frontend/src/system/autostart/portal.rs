@@ -1,13 +1,10 @@
-//! Opening at login in the Flatpak: the sandbox can't write the user's autostart folder,
-//! so the Background portal writes the entry (`RequestBackground` with `autostart`),
-//! which starts `flatpak run --command=catmail-gui net.yangkx.catmail --background`.
+//! Flatpak autostart integration via `org.freedesktop.portal.Background`.
 //!
-//! The portal tells nobody whether the entry is there, and the sandbox can't see it. What
-//! it answered last is kept here instead, as an empty file in the app's configuration
-//! folder (the `config` its callers pass), and read as the state. Turned off outside the app (the
-//! desktop's autostart settings, its background permission), the switch shows it on
-//! until pressed again, which asks the portal: it answers no entry where the app may not
-//! run in the background.
+//! - Requests `RequestBackground` with `autostart` so Flatpak starts `flatpak run --command=catmail-gui net.yangkx.catmail --background`.
+//! - Because the portal provides no query API and the sandbox cannot read the host autostart
+//!   directory, this module caches the last portal decision as an empty marker file in `config`.
+//! - If the user disables autostart or background permission externally, the UI reports on
+//!   until toggled, at which point the portal rejects re-enabling without background permission.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,16 +19,15 @@ use crate::system::portal_bus;
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
-/// Names the request object the portal answers on: one request at a time, each on a
-/// connection of its own.
+/// Request handle token; callers serialize through `one_at_a_time` so one connection runs at a time.
 const TOKEN: &str = "catmail_autostart";
-/// The portal's responses: answered, and the user dismissed its dialog.
+/// Portal response codes: request handled (`0`) or dialog dismissed (`1`).
 const ANSWERED: u32 = 0;
 const DISMISSED: u32 = 1;
-/// Why the app asks, which the portal may show the user.
+/// Reason string displayed to the user if the portal prompts for permission.
 const REASON: &str = "Open catmail at login to sync mail in the background";
 
-/// With a folder to keep the answer in.
+/// Returns `true` when a configuration directory is provided to store the cached state.
 pub(super) fn available(config: Option<&Path>) -> bool {
     config.is_some()
 }
@@ -61,10 +57,8 @@ fn recorded(record: &Path) -> State {
     }
 }
 
-/// Keeps the portal's `answer` to turning it on or off: whether the entry is there, or
-/// `None` if the user dismissed the portal's dialog. The state is the portal's answer,
-/// also when it couldn't be kept (which then fails): the entry is there or not whatever
-/// the record says.
+/// Applies the portal response (`Some(enabled)` or `None` if dismissed) and updates the marker file.
+/// Returns the portal's reported state even if saving the marker fails.
 fn settle(
     record: &Path,
     on: bool,
@@ -103,21 +97,20 @@ fn keep(record: &Path, entry: bool) -> std::io::Result<()> {
     }
 }
 
-/// The request object the portal answers the caller `sender` (its unique name) on.
+/// Builds the D-Bus object path where the portal delivers `Response` for `sender` and `token`.
 fn request_path(sender: &str, token: &str) -> String {
     portal_bus::handle_path(&format!("{DESKTOP_PATH}/request"), sender, token)
 }
 
-/// Asks the portal for the entry (`on`) or for its removal: whether the entry is there
-/// afterwards, `None` if the user dismissed its dialog. Blocks until the portal answers,
-/// which may wait for the user, or leaves the bus.
+/// Asks the Background portal to enable (`on`) or disable autostart.
+/// Blocks until the portal responds (which may wait on user input) or exits the bus.
+/// Returns `None` if the user dismisses the portal dialog.
 fn request(bus: &Connection, on: bool) -> zbus::Result<Option<bool>> {
     pollster::block_on(request_on(bus.inner(), on))
 }
 
 async fn request_on(bus: &zbus::Connection, on: bool) -> zbus::Result<Option<bool>> {
-    // The answer comes as a signal from a request object named after the caller and the
-    // token: listened to before asking, lest it come before the call returns.
+    // Subscribe to `Response` before calling `RequestBackground` so an immediate signal is never missed.
     let path = request_path(&portal_bus::unique_name(bus)?, TOKEN);
     let mut answers = portal_bus::proxy(bus, DESKTOP, &path, "org.freedesktop.portal.Request")
         .await?
@@ -140,13 +133,13 @@ async fn request_on(bus: &zbus::Connection, on: bool) -> zbus::Result<Option<boo
         ),
         ("dbus-activatable", Value::from(false)),
     ]);
-    // No parent window: the dialog, if the portal shows one, stands on its own.
+    // Pass an empty parent window ID because the portal dialog displays independently.
     let reply = portal
         .call_method("RequestBackground", &("", options))
         .await?;
     let handle: OwnedObjectPath = reply.body().deserialize()?;
     if handle.as_str() != path {
-        // A portal older than tokens (before 0.9): it answers somewhere else.
+        // Older portals (< 0.9) ignore `handle_token` and reply on a different object path.
         return Err(zbus::Error::Failure(format!(
             "the portal answers at {}, not {path}",
             handle.as_str()
@@ -184,16 +177,15 @@ mod tests {
     use super::*;
     use crate::system::test_bus::Bus;
 
-    /// What the portal does with every request.
+    /// Simulated portal behavior for test cases.
     #[derive(Clone, Copy)]
     enum Says {
-        /// Whether the entry is there.
+        /// Reply immediately with the resulting `autostart` state.
         Entry(bool),
         Dismissed,
-        /// Whether the entry is there, a moment after the call returns.
+        /// Reply asynchronously after the method call returns.
         Late(bool),
-        /// Exits a moment after the call returns, without answering, as a portal that
-        /// crashed.
+        /// Exit shortly after returning the request handle, simulating a crashed portal.
         Leaves,
     }
 
@@ -244,22 +236,21 @@ mod tests {
                 }
             };
             if let Says::Late(_) = self.says {
-                // Off zbus's executor, which runs this call.
+                // Spawn outside zbus's executor so the response arrives after the method returns.
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(200));
                     pollster::block_on(answer).unwrap();
                 });
             } else {
-                // Answered before the call returns, as a quick portal may: the caller
-                // listens already.
+                // Emit the signal before returning to verify callers subscribe before sending the request.
                 answer.await?;
             }
             OwnedObjectPath::try_from(path).map_err(|e| failed(&e))
         }
     }
 
-    /// Turns it `on` or off against a portal that `says`, kept in `record`: the state
-    /// after, whether it was done, and what the portal was asked.
+    /// Runs `set` against a mock portal configured with `says`, returning the new state,
+    /// error status, and options sent.
     fn ask(
         says: Says,
         record: &Path,
@@ -328,7 +319,7 @@ mod tests {
         done.unwrap();
     }
 
-    /// The portal the bus starts for a request, until the bus goes.
+    /// Runs a D-Bus-activated mock portal until the session bus closes.
     fn serve(says: Says) {
         let address = std::env::var("DBUS_STARTER_ADDRESS").unwrap();
         let portal = Portal {
@@ -362,7 +353,7 @@ mod tests {
         serve(Says::Leaves);
     }
 
-    /// Turns it on against the portal the bus starts for it, `portal`.
+    /// Enables autostart against an on-demand mock portal service.
     fn ask_started(portal: &str, record: &Path) -> (State, Result<(), Error>) {
         let bus = Bus::serving(DESKTOP, module_path!(), portal);
         settle(
@@ -392,7 +383,7 @@ mod tests {
 
     #[test]
     fn the_answer_is_kept_in_the_folder_it_is_given() {
-        // Without one there is nothing to read, and the portal isn't asked.
+        // Without a config directory, availability is false and requests fail without calling the portal.
         assert!(!available(None));
         assert_eq!(state(None), State::Off);
         let (now, done) = set(None, true);
@@ -412,7 +403,7 @@ mod tests {
     #[test]
     fn an_answer_that_cant_be_kept_is_still_the_state() {
         let dir = tempfile::tempdir().unwrap();
-        // Nowhere to write: its folder is a file.
+        // Create a regular file at `folder` so creating the marker inside fails.
         let folder = dir.path().join("config");
         std::fs::write(&folder, b"").unwrap();
         let record = folder.join("open-at-login");

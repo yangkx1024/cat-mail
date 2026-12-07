@@ -1,11 +1,11 @@
-//! Changes that run on from one repository into others, as methods of [`Db`].
+//! Cross-repository operations implemented as methods on [`Db`].
 //!
-//! A repository changes only its own rows, and looks up only those its rows refer to: a
-//! draft's identity and folder, an op's folder, a message's folders and attachments. It
-//! never calls a repository whose rows refer to its own. So a change that has to carry on
-//! into another repository is made here, each repository's part in turn, in the one
-//! transaction the `Db` is bound to: a folder that goes takes the ops and draft copies
-//! addressed by its UIDs with it, a draft that was sent goes with its outbox entry.
+//! Each repository only modifies its own tables and reads only rows its tables reference
+//! (such as a draft's identity and folder, an operation's folder, or a message's folders
+//! and attachments). A repository never calls into another repository whose rows depend on
+//! its own. Cross-cutting changes run here in sequence within the single transaction bound
+//! to `Db`, such as deleting queued ops and draft copies when a folder disappears, or
+//! removing a draft when its outbox send completes.
 
 use catmail_types::{
     Account, AccountAuth, AccountId, Flags, FolderId, IdentityId, MessageId, NewAccount,
@@ -20,25 +20,24 @@ use crate::{Db, Result};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reconciled {
     pub changed: bool,
-    /// Other folders whose messages changed with them, and the accounts whose queued
-    /// changes did: messages moved locally into a deleted folder go back.
+    /// Affected folders, rules, and accounts (for example, local moves into a deleted folder
+    /// are reverted).
     pub touched: Touched,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletedIdentity {
     pub account: AccountId,
-    /// Its own keyring entry, if it had one.
+    /// The deleted identity's own keyring entry, if it had one.
     pub secret_key: Option<String>,
-    /// Drafts written as it, now written as the account's default.
+    /// Number of drafts reassigned from this identity to the account's default.
     pub drafts: usize,
 }
 
-/// Accounts and identities.
+/// Account and identity operations.
 impl Db<'_> {
-    /// `secret_key` names the keyring entry that already holds the account's secret for
-    /// `auth`. Also makes its first identity, the default: its address through
-    /// `new.smtp`, logging in as the account.
+    /// Inserts a new account and creates its default identity using `new.email` and `new.smtp`.
+    /// `secret_key` must name an existing keyring entry holding the account's secret for `auth`.
     pub fn insert_account(
         &self,
         new: &NewAccount,
@@ -56,10 +55,9 @@ impl Db<'_> {
         Ok(account)
     }
 
-    /// Changes the name the identity sends as; `None` for the address alone. Drafts
-    /// written as it are uploaded again, for their copies on the server to be from the
-    /// new name. Returns its account and how many drafts there were, or `None` if there
-    /// is no such identity.
+    /// Updates the display name that identity `id` sends as (`None` uses the address alone).
+    /// Re-queues uploads for drafts using this identity so their server copies reflect the new
+    /// name. Returns the account ID and updated draft count, or `None` if `id` does not exist.
     pub fn set_identity_name(
         &self,
         id: IdentityId,
@@ -76,9 +74,9 @@ impl Db<'_> {
         Ok(Some((account, drafts)))
     }
 
-    /// Deletes the identity; drafts written as it go to the account's default. Refused
-    /// for the default, and while the outbox has messages to send through it: they would
-    /// have no server. `None` if there was no such identity.
+    /// Deletes identity `id` and reassigns its drafts to the account's default identity. Fails
+    /// if `id` is the default identity or still has entries in the outbox (which would lose their
+    /// SMTP server). Returns `None` if `id` does not exist.
     pub fn delete_identity(&self, id: IdentityId, now: i64) -> Result<Option<DeletedIdentity>> {
         let identities = self.identities();
         let Some((account, default)) = identities.successor(id)? else {
@@ -94,12 +92,12 @@ impl Db<'_> {
     }
 }
 
-/// Folders, and what is addressed by their UIDs: messages, queued ops, draft copies.
+/// Folder operations and dependent state (messages, queued ops, and draft copies).
 impl Db<'_> {
-    /// Makes the account's folders match `remote`: inserts new ones, updates changed
-    /// attributes, and deletes folders the server no longer lists (with their messages).
-    /// A label that messages still carry stays, unlisted: Gmail leaves the labels hidden
-    /// in its settings out of LIST, not out of X-GM-LABELS.
+    /// Reconciles the account's stored folders with `remote`: inserts new folders, updates
+    /// changed attributes, and deletes folders (and their messages) no longer listed by the
+    /// server. Labels still attached to messages remain stored as unlisted folders, because
+    /// Gmail omits hidden labels from `LIST` even while `X-GM-LABELS` still returns them.
     pub fn reconcile_folders(
         &self,
         account: AccountId,
@@ -122,14 +120,14 @@ impl Db<'_> {
         Ok(Reconciled { changed, touched })
     }
 
-    /// Deletes the folder with its messages, as when the server no longer has it. A
-    /// label comes off its messages, whose lists show it. Messages moved out of it
-    /// locally go with it; those moved into it go back, and the rules that move mail to
-    /// it lose it (`rules_folder_deleted`). Returns the other folders whose messages this
-    /// changed, and the accounts whose queued changes or rules it did.
+    /// Deletes `folder` and all messages inside it (for example, when removed from the server).
+    /// Removing a label strips it from messages and marks their lists dirty. Messages moved out
+    /// locally are deleted with the folder; messages moved into it are reverted, and rules
+    /// targeting it lose the folder (`rules_folder_deleted`). Returns affected folders and
+    /// accounts.
     pub fn remove_folder(&self, folder: FolderId) -> Result<Touched> {
         let folders = self.folders();
-        // As they are before anything goes.
+        // Collect affected lists before any rows are deleted.
         let mut touched = folders.lists_of(folder)?;
         touched.rules.extend(self.rules().naming(folder)?);
         touched.merge(self.ops().forget_folder(folder)?);
@@ -138,19 +136,17 @@ impl Db<'_> {
         Ok(touched)
     }
 
-    /// Starts a new UIDVALIDITY generation (or the first one): every message row with a
-    /// UID and the cursor of the old generation are dropped, pending operations against
-    /// old UIDs become conflicts, and draft copies addressed by old UIDs are forgotten.
-    /// Returns the folders whose messages or queued changes this changed, besides
-    /// `folder`'s own messages: local moves out of it are undone.
+    /// Starts a new `UIDVALIDITY` generation (or the first one) for `folder`. Drops all stored
+    /// message rows with a UID and the folder's sync cursor, marks pending ops for old UIDs as
+    /// conflicts, and forgets draft copies tied to old UIDs. Returns affected folders and
+    /// accounts (including reverted local moves out of `folder`).
     pub fn reset_uidvalidity(&self, folder: FolderId, uidvalidity: u32) -> Result<Touched> {
         self.end_generation(folder, Some(uidvalidity))
     }
 
-    /// Ends the UIDVALIDITY generation of every location of the account, as a new
-    /// UIDVALIDITY would: its mode changed, so what a message row is changed with it, and
-    /// sync fetches them anew. Returns what [`reset_uidvalidity`](Self::reset_uidvalidity)
-    /// does.
+    /// Ends the `UIDVALIDITY` generation of every location in `account`, for example when the
+    /// account mode changes and the next sync must re-fetch every message. Returns the combined
+    /// [`Touched`] summary.
     pub fn end_generations(&self, account: AccountId) -> Result<Touched> {
         let mut touched = Touched::new();
         for folder in self.folders().sync_states(account)? {
@@ -161,9 +157,8 @@ impl Db<'_> {
         Ok(touched)
     }
 
-    /// Drops everything tied to the folder's UIDs except what belongs to `next`, the
-    /// generation that replaces it (`None`: the folder no longer holds messages at all):
-    /// its message rows and cursor, the ops against them, the drafts' copies in it.
+    /// Drops all state tied to `folder`'s UIDs outside generation `next` (`None` clears the
+    /// folder completely): stored messages, sync cursors, pending ops, and draft server copies.
     fn end_generation(&self, folder: FolderId, next: Option<u32>) -> Result<Touched> {
         self.folders().end_generation(folder, next)?;
         let touched = self.ops().end_generation(folder, next)?;
@@ -172,13 +167,12 @@ impl Db<'_> {
     }
 }
 
-/// Drafts and the outbox.
+/// Draft and outbox operations.
 impl Db<'_> {
-    /// Settles an upload: the server has its message at `uids` under `uidvalidity`, which
-    /// it just reported (searched by its Message-ID; none if the APPEND didn't go
-    /// through). The newest becomes the draft's copy, and the others are queued for
-    /// deletion, as is the copy it replaces; see [`Drafts::uploaded`](crate::Drafts).
-    /// Returns the folders whose messages or ops changed.
+    /// Settles a draft upload after the server reports `uids` under `uidvalidity` (found by
+    /// `Message-ID`; empty if `APPEND` did not succeed). Keeps the newest UID as the draft's
+    /// server copy and queues older UIDs and any replaced copy for deletion (see
+    /// `Drafts::uploaded`). Returns the affected folders and ops.
     pub fn settle_draft_upload(
         &self,
         upload: &DraftUpload,
@@ -194,9 +188,9 @@ impl Db<'_> {
         Ok(touched)
     }
 
-    /// The server accepted the message; saving to Sent comes next, at once. A reply
-    /// marks the message it answers `\Answered` (locally and through the queue), if that
-    /// is still there. Returns what that touched, or `None` if the entry wasn't being sent.
+    /// Marks an outbox entry as accepted by SMTP before saving it to Sent. If the entry is a
+    /// reply and the original message still exists, marks the original `\Answered` locally and
+    /// in the queue. Returns `None` if the entry was not actively sending.
     pub fn mark_outbox_accepted(&self, id: OutboxId, now: i64) -> Result<Option<Touched>> {
         match self.outbox().mark_accepted(id, now)? {
             Some(original) => Ok(Some(self.answered(original, now)?)),
@@ -204,8 +198,8 @@ impl Db<'_> {
         }
     }
 
-    /// The user confirmed a message with an unknown outcome arrived: save it to Sent, as
-    /// [`mark_outbox_accepted`](Self::mark_outbox_accepted) does.
+    /// Marks an entry with an unknown outcome as sent after user confirmation, queuing the save
+    /// to Sent just like [`mark_outbox_accepted`](Self::mark_outbox_accepted).
     pub fn mark_outbox_sent(
         &self,
         id: OutboxId,
@@ -219,9 +213,9 @@ impl Db<'_> {
         Ok(outbox.get(id)?.map(|entry| (entry, touched)))
     }
 
-    /// Sent and saved: deletes the entry and the draft it came from (whose copy on the
-    /// server goes with the next upload pass). Returns false if the entry is gone
-    /// (cancelled meanwhile).
+    /// Deletes an outbox entry and its source draft after sending and saving to Sent succeed
+    /// (the draft's server copy is deleted on the next upload pass). Returns `false` if the
+    /// entry was already cancelled.
     pub fn finish_outbox(&self, id: OutboxId) -> Result<bool> {
         let Some(draft) = self.outbox().finish(id)? else {
             return Ok(false);
@@ -232,9 +226,9 @@ impl Db<'_> {
         Ok(true)
     }
 
-    /// Removes the entry. One that never went out hands its draft back for editing;
-    /// for an accepted one this gives up saving it to Sent, and its draft is deleted.
-    /// A send in progress can't be cancelled (the engine waits for it to end first).
+    /// Removes an outbox entry. Entries that never left return their draft for editing;
+    /// accepted entries give up saving to Sent and delete their draft. Sending entries cannot
+    /// be cancelled until the active send finishes.
     pub fn cancel_outbox(&self, id: OutboxId) -> Result<Option<OutboxEntry>> {
         let Some((entry, draft)) = self.outbox().cancel(id)? else {
             return Ok(None);
@@ -245,10 +239,10 @@ impl Db<'_> {
         Ok(Some(entry))
     }
 
-    /// [`cancel_outbox`](Self::cancel_outbox), if no attempt can be working on the entry:
-    /// it is queued or failed. An attempt only ever starts on a queued entry, and
-    /// atomically ([`Outbox::begin_send`](crate::Outbox::begin_send)), so this needs no
-    /// send permit. `None` if the entry is in another state, or gone.
+    /// Calls [`cancel_outbox`](Self::cancel_outbox) only if no send attempt can be active (the
+    /// entry is `queued` or `failed`). Send permits are unnecessary here because attempts only
+    /// start on `queued` entries atomically ([`Outbox::begin_send`](crate::Outbox::begin_send)).
+    /// Returns `None` if the entry is missing or in another state.
     pub fn withdraw_outbox(&self, id: OutboxId) -> Result<Option<OutboxEntry>> {
         if !self.outbox().withdrawable(id)? {
             return Ok(None);
@@ -256,7 +250,7 @@ impl Db<'_> {
         self.cancel_outbox(id)
     }
 
-    /// Marks the message a reply answers `\Answered`, locally and through the queue.
+    /// Marks the message a reply answers as `\Answered` locally and in the queue.
     fn answered(&self, original: Option<MessageId>, now: i64) -> Result<Touched> {
         match original {
             Some(message) => self

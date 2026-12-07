@@ -1,12 +1,12 @@
-//! Remote images the user chose to show, kept on disk so that they show again without
-//! being fetched: no request, and so no sign of reading, the second time.
+//! Disk cache for remote images the user chose to display, preventing repeat HTTP
+//! requests (and repeat read-tracking hits) on later views.
 //!
-//! One file per URL, named by its SHA-256, holding the image's type, a newline and its
-//! bytes. Not in the blob store: a blob may be shared with an attachment of the same
-//! content and is only deleted after GC's grace period, while clearing the cache must
-//! delete at once. Nothing else refers to these files, so any of them may go at any time
-//! (a missing one is a miss). The engine's lock on the data directory makes it the only
-//! writer.
+//! Each URL maps to one file named by its SHA-256 digest, containing the MIME type, a
+//! newline, and the image bytes. Images stay separate from `BlobStore` because blobs can
+//! be shared with attachments and obey a GC grace period, whereas clearing this cache
+//! must delete files immediately. Nothing else references these files, so missing entries
+//! simply act as cache misses. The engine's data-directory lock ensures single-writer
+//! access.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -17,10 +17,10 @@ use catmail_html::remote_image_url;
 use catmail_proto::http::RemoteImage;
 use sha2::{Digest, Sha256};
 
-/// Past this, the images used longest ago go.
+/// Maximum cache size before least-recently-used images are evicted.
 pub(crate) const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Unfinished writes start with this, and are never read as images.
+/// Filename prefix for temporary files being written; ignored during reads and trimming.
 const TEMP_PREFIX: &str = ".tmp";
 
 pub(crate) struct ImageCache {
@@ -28,20 +28,20 @@ pub(crate) struct ImageCache {
 }
 
 impl ImageCache {
-    /// The cache in `dir`, made when the first image is kept (readable by the user alone:
-    /// what was shown says what mail was read). Until then it is empty.
+    /// Creates a cache backed by `dir`. The directory stays absent until the first image
+    /// is stored, and is created with user-only permissions because cached URLs reveal
+    /// which messages the user viewed.
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self { dir }
     }
 
-    /// Keyed by the URL as [`remote_image_url`] writes it, however the caller spelled it.
+    /// Computes the cache path from the normalized URL returned by [`remote_image_url`].
     fn path(&self, url: &str) -> PathBuf {
         let url = remote_image_url(url).unwrap_or_else(|| url.to_owned());
         self.dir.join(hex::encode(Sha256::digest(url.as_bytes())))
     }
 
-    /// The images cached among `urls`, with their URLs. One that can't be read is a miss,
-    /// and logged.
+    /// Returns cached images matching `urls`. Unreadable files are logged and skipped.
     pub(crate) fn get_many(&self, urls: &[String]) -> Vec<(String, RemoteImage)> {
         urls.iter()
             .filter_map(|url| match self.get(url) {
@@ -54,11 +54,11 @@ impl ImageCache {
             .collect()
     }
 
-    /// The image cached for `url`, marked as used now. A file that isn't one (cut short,
-    /// or not written by this) is dropped.
+    /// Loads the cached image for `url` and updates its modification time for LRU eviction.
+    /// Deletes malformed or truncated files and treats them as misses.
     pub(crate) fn get(&self, url: &str) -> io::Result<Option<RemoteImage>> {
         let path = self.path(url);
-        // Writable only to touch it: the time it was last used decides what goes first.
+        // Open with write access only to update `mtime` for LRU tracking.
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -82,7 +82,7 @@ impl ImageCache {
         Ok(Some(RemoteImage { mime_type, bytes }))
     }
 
-    /// Keeps `image` as the one for `url`, replacing any.
+    /// Stores `image` for `url`, replacing any existing entry.
     pub(crate) fn put(&self, url: &str, image: &RemoteImage) -> io::Result<()> {
         catmail_store::create_private_dir(&self.dir)?;
         let mut file = tempfile::Builder::new()
@@ -95,12 +95,12 @@ impl ImageCache {
         Ok(())
     }
 
-    /// The bytes the cache takes on disk.
+    /// Returns total bytes used by the cache on disk.
     pub(crate) fn size(&self) -> io::Result<u64> {
         Ok(self.entries()?.iter().map(|e| e.len).sum())
     }
 
-    /// Deletes every cached image; returns the bytes freed.
+    /// Deletes all cached images and returns the number of bytes freed.
     pub(crate) fn clear(&self) -> io::Result<u64> {
         let mut freed = 0;
         for entry in self.entries()? {
@@ -111,8 +111,8 @@ impl ImageCache {
         Ok(freed)
     }
 
-    /// Deletes the images used longest ago until the cache takes at most `max` bytes;
-    /// returns the bytes freed.
+    /// Evicts the least-recently-used images until total size is at most `max` bytes.
+    /// Returns the number of bytes freed.
     pub(crate) fn trim(&self, max: u64) -> io::Result<u64> {
         let mut entries: Vec<_> = (self.entries()?.into_iter()).filter(|e| !e.temp).collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.used));
@@ -139,7 +139,7 @@ impl ImageCache {
             let entry = entry?;
             let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
-                // Gone meanwhile.
+                // Entry was deleted concurrently.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
@@ -164,7 +164,7 @@ struct Entry {
     temp: bool,
 }
 
-/// Removes the file if it is there; returns whether it was.
+/// Removes `path` if it exists and returns whether a file was removed.
 fn remove(path: &Path) -> io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
@@ -238,7 +238,7 @@ mod tests {
             file.set_modified(now - Duration::from_secs(100 - at as u64))
                 .unwrap();
         }
-        // Using it makes it the newest.
+        // Reading "a" refreshes its timestamp to newest.
         assert!(cache.get("a").unwrap().is_some());
         let each = cache.size().unwrap() / 3;
         assert_eq!(cache.trim(2 * each).unwrap(), each);

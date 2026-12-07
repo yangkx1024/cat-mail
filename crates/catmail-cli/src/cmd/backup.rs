@@ -1,7 +1,7 @@
-//! `catmail backup` and `catmail restore`: what no server has, in one file, and with
-//! `--full` the mail kept here too (see `docs/architecture/backup.md`). A backup is made
-//! by the engine; a restore replaces what the engine would open, so it runs without one.
-//! Both say how far they are on a terminal, and stop on Ctrl-C with nothing changed.
+//! `catmail backup` and `catmail restore`: archive local state (and cached mail with
+//! `--full`; see `docs/architecture/backup.md`). Backup runs through `MailClient`; restore
+//! replaces the data directory before opening the engine. Both render terminal progress
+//! and abort cleanly on Ctrl-C.
 
 use std::future::Future;
 use std::io::{self, IsTerminal};
@@ -21,40 +21,39 @@ use crate::output::{self, errln, outln, printable};
 
 #[derive(Args)]
 pub(crate) struct Backup {
-    /// The file to write, or a directory to write `catmail-<date>-<time>.catmailbackup` in;
-    /// never over a file that is there
+    /// Output file path, or a directory to create `catmail-<date>-<time>.catmailbackup`
+    /// in (never overwrites)
     file: PathBuf,
-    /// Put the mail kept on this computer in it too: nothing to download again after
-    /// restoring it, in a file about as large as the mail store
+    /// Include locally cached mail (produces a much larger archive; avoids re-downloading
+    /// on restore)
     #[arg(long)]
     full: bool,
-    /// Put the passwords in it too, encrypted with a passphrase (asked for twice):
-    /// restoring takes the same one, and nothing gets a forgotten one back
+    /// Include account passwords, encrypted with a passphrase (asked twice; unrecoverable
+    /// if forgotten)
     #[arg(long)]
     passwords: bool,
-    /// Read the passphrase from stdin instead of asking
+    /// Read the encryption passphrase from stdin instead of prompting
     #[arg(long, requires = "passwords")]
     passphrase_stdin: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct Restore {
-    /// A file `catmail backup` or the app made
+    /// Backup file created by `catmail backup` or the desktop app
     file: PathBuf,
-    /// Replace the accounts and everything else this computer has without asking
+    /// Overwrite existing local accounts and data without prompting
     #[arg(long)]
     replace: bool,
-    /// Read the whole file and check it, and change nothing
+    /// Verify the entire backup archive without modifying local data
     #[arg(long, conflicts_with = "replace")]
     check: bool,
-    /// Read an encrypted backup's passphrase from stdin instead of asking
+    /// Read the decryption passphrase from stdin instead of prompting
     #[arg(long)]
     passphrase_stdin: bool,
 }
 
 impl Restore {
-    /// Whether the file is only to be checked: nothing of this computer's is read for
-    /// that, nor written.
+    /// True in `--check` mode: reads only the archive without touching local directories.
     pub(crate) fn only_checks(&self) -> bool {
         self.check
     }
@@ -62,8 +61,8 @@ impl Restore {
 
 const PASSPHRASE_STDIN: &str = "--passphrase-stdin";
 
-/// The passphrase a new backup is encrypted with: asked for twice, since a slip of the
-/// hand would lock the backup for good.
+/// Reads and confirms the encryption passphrase for a new backup (asked twice interactively
+/// because a typo would permanently lock the archive).
 fn new_passphrase(from_stdin: bool) -> Result<SecretString> {
     let passphrase = secret_line(from_stdin, "Passphrase: ", PASSPHRASE_STDIN)?;
     if !from_stdin {
@@ -78,8 +77,8 @@ fn new_passphrase(from_stdin: bool) -> Result<SecretString> {
     Ok(passphrase)
 }
 
-/// What reads the backup `file`, if it is encrypted with a passphrase: asks for it, and
-/// tries it, once. Fails here on one that isn't the file's own.
+/// Prompts for the passphrase and unlocks `file` if it is encrypted; returns `None` for
+/// unencrypted archives.
 async fn key_of(file: &Path, from_stdin: bool) -> Result<Option<backup::Key>> {
     let file = file.to_owned();
     let encrypted = {
@@ -94,7 +93,7 @@ async fn key_of(file: &Path, from_stdin: bool) -> Result<Option<backup::Key>> {
     Ok(Some(key))
 }
 
-/// In a directory, a file named after now.
+/// Resolves `file`, appending a timestamped filename when `file` is a directory.
 fn destination(file: PathBuf) -> PathBuf {
     if !file.is_dir() {
         return file;
@@ -160,8 +159,7 @@ pub(crate) async fn back_up(
     Ok(())
 }
 
-/// Replaces what the data directory holds with the backup. `open` builds on that
-/// directory.
+/// Replaces the data directory with the backup contents using `open` for store paths.
 pub(crate) async fn restore(
     open: impl Fn() -> MailClientBuilder,
     args: Restore,
@@ -173,7 +171,7 @@ pub(crate) async fn restore(
     }
     let file = args.file;
     let key = key_of(&file, args.passphrase_stdin).await?;
-    // Before anything else is asked: a file that isn't a backup fails here.
+    // Validate the archive header before checking local state or prompting.
     let manifest = {
         let (file, key) = (file.clone(), key.clone());
         blocking(move || backup::inspect(&file, key.as_ref())).await?
@@ -209,8 +207,7 @@ pub(crate) async fn restore(
     notes(restored, true)
 }
 
-/// Reads the whole backup and checks it as restoring it would, changing nothing: needs
-/// no data directory, and leaves none.
+/// Verifies the entire backup archive without reading or writing local data directories.
 pub(crate) async fn check(args: &Restore, json: bool) -> Result<()> {
     let file = args.file.clone();
     let key = key_of(&file, args.passphrase_stdin).await?;
@@ -223,13 +220,12 @@ pub(crate) async fn check(args: &Restore, json: bool) -> Result<()> {
     notes(&checked, false)
 }
 
-/// What the data directory holds that a restore would replace, in words; `None` if it
-/// holds no account.
+/// Summarizes existing local accounts that a restore would overwrite, or `None` if empty.
 async fn here(open: &impl Fn() -> MailClientBuilder) -> Result<Option<String>> {
     let client = match open().open() {
         Ok(client) => client,
         Err(e @ Error::AlreadyRunning(_)) => return Err(crate::open_failed(e)),
-        // Damaged, or a later catmail's: a reason to restore, and still the user's data.
+        // Corrupt or newer-schema store: still user data worth warning before overwrite.
         Err(e) => {
             let e = e.to_string();
             let e = printable(&e);
@@ -237,7 +233,7 @@ async fn here(open: &impl Fn() -> MailClientBuilder) -> Result<Option<String>> {
         }
     };
     let accounts = client.list_accounts().await?;
-    // The restore takes the data directory next.
+    // Wait for the client to release the lock before restore replaces the directory.
     let closed = client.closed();
     drop(client);
     closed.await;
@@ -252,7 +248,7 @@ async fn here(open: &impl Fn() -> MailClientBuilder) -> Result<Option<String>> {
     )))
 }
 
-/// Writes the backup's settings to the config directory; whether there were any to write.
+/// Restores config-directory settings from `staged`; returns true if any were written.
 fn put_config_back(staged: &StagedRestore, config_dir: Option<&Path>) -> Result<bool> {
     let Some(dir) = config_dir.filter(|_| staged.has_config()) else {
         return Ok(false);
@@ -266,7 +262,8 @@ fn put_config_back(staged: &StagedRestore, config_dir: Option<&Path>) -> Result<
     Ok(true)
 }
 
-/// What follows from a restore that the user has to know of.
+/// Prints post-restore/post-check caveats (withheld outbox sends, missing blobs,
+/// imported passwords).
 fn notes(restored: &Restored, done: bool) -> Result<()> {
     let will = if done { "is" } else { "would be" };
     match restored.withheld {
@@ -314,7 +311,7 @@ fn notes(restored: &Restored, done: bool) -> Result<()> {
     Ok(())
 }
 
-/// `the backup of 2026-12-06 14:05 (catmail 0.1.3): 2 accounts (…), 3 rules`.
+/// Formats e.g. `the backup of 2026-12-06 14:05 (catmail 0.1.3): 2 accounts (...), 3 rules`.
 fn described(manifest: &BackupManifest) -> String {
     format!(
         "the backup of {} (catmail {}): {}",
@@ -349,7 +346,7 @@ fn contents(manifest: &BackupManifest) -> String {
             "message in the outbox",
             "messages in the outbox",
         ),
-        // Only a backup with the mail in it has any.
+        // Non-zero only for `--full` backups.
         (counts.messages, "message", "messages"),
     ];
     let rest = rest.into_iter().filter(|(n, ..)| *n > 0);
@@ -365,9 +362,8 @@ fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Waits for `work`, a backup or a restore that `job` follows: on a terminal says how
-/// far it is, in a line of its own that goes when it ends, and on Ctrl-C stops it, for
-/// `work` to end as one stopped does.
+/// Drives `work` while rendering a transient terminal progress line and forwarding Ctrl-C
+/// cancellation to `job`.
 async fn followed<T, W: Future<Output = T>>(doing: &str, work: impl FnOnce(Job) -> W) -> T {
     let job = Job::new();
     let work = work(job.clone());
@@ -380,7 +376,7 @@ async fn followed<T, W: Future<Output = T>>(doing: &str, work: impl FnOnce(Job) 
         tokio::select! {
             done = &mut work => {
                 if seen.is_some() {
-                    // The line, taken back: what the command says comes in its place.
+                    // Clear the transient progress line before printing final output.
                     output::prompt("\r\x1b[K");
                 }
                 return done;
@@ -399,7 +395,7 @@ async fn followed<T, W: Future<Output = T>>(doing: &str, work: impl FnOnce(Job) 
     }
 }
 
-/// `Backing up: 43% of 280.4 MB`.
+/// Formats progress as e.g. `Backing up: 43% of 280.4 MB`.
 fn progress_line(doing: &str, progress: Progress) -> String {
     let percent = (progress.fraction() * 100.0) as u32;
     format!("{doing}: {percent}% of {}", display::size(progress.total))
@@ -451,12 +447,12 @@ mod tests {
             .await
             .unwrap();
 
-        // Into a directory: named after now.
+        // Passing a directory auto-generates a timestamped filename.
         let args = backup_args(dir.path());
         back_up(&client, args, Some(config.path().to_owned()), false)
             .await
             .unwrap();
-        // Not asked for again: the name is after the second it was made in.
+        // Verify the generated filename uses the backup extension and timestamp prefix.
         let made = std::fs::read_dir(dir.path()).unwrap().filter_map(|entry| {
             let path = entry.unwrap().path();
             (path.extension()? == backup::EXTENSION).then_some(path)
@@ -471,12 +467,12 @@ mod tests {
             contents(&manifest),
             "1 account (alice@example.com), 1 sending address, 1 blocked sender"
         );
-        // Never over the one just made.
+        // Never overwrite an existing backup file.
         let again = backup_args(&file);
         let err = back_up(&client, again, None, false).await.unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
 
-        // On a computer with nothing: no question, and the settings come along.
+        // On an empty store: no prompt, and config-dir settings are restored too.
         let other = tempfile::tempdir().unwrap();
         let secrets = Arc::new(TestSecrets::default());
         let open = || client_builder(&other.path().join("data"), secrets.clone());
@@ -496,8 +492,7 @@ mod tests {
         drop(restored);
         closed.await;
 
-        // With accounts there, and no one to ask (the tests' stdin is no terminal): not
-        // without --replace.
+        // Non-empty store requires `--replace` when stdin is not a terminal.
         let err = restore(open, restore_args(&file, false, false), None, false)
             .await
             .unwrap_err();
@@ -505,7 +500,7 @@ mod tests {
         restore(open, restore_args(&file, true, false), None, false)
             .await
             .unwrap();
-        // Checking changes nothing, and tells a file that isn't a backup.
+        // `--check` validates intact backups and rejects invalid files without changes.
         restore(open, restore_args(&file, false, true), None, false)
             .await
             .unwrap();
@@ -543,7 +538,7 @@ mod tests {
             "1 account (alice@example.com), 1 sending address, 1 message"
         );
 
-        // The mail is there once restored, before any sync.
+        // Cached messages are present immediately after restore, before any sync.
         let other = tempfile::tempdir().unwrap();
         let secrets = Arc::new(TestSecrets::default());
         let open = || client_builder(&other.path().join("data"), secrets.clone());
@@ -615,7 +610,7 @@ mod tests {
         };
         client.back_up(&file, options, Job::new()).await.unwrap();
 
-        // The tests' stdin is no terminal: nothing to ask, and nothing piped.
+        // Test stdin is non-interactive, so encrypted backups require `--passphrase-stdin`.
         let other = tempfile::tempdir().unwrap();
         let secrets = Arc::new(TestSecrets::default());
         let open = || client_builder(&other.path().join("data"), secrets.clone());
@@ -626,7 +621,7 @@ mod tests {
             assert!(err.to_string().contains("--passphrase-stdin"), "{err}");
         }
         assert!(secrets.values().is_empty());
-        // Asking for a new one is the same.
+        // Same requirement when creating an encrypted backup.
         let err = new_passphrase(false).unwrap_err();
         assert!(err.to_string().contains("--passphrase-stdin"), "{err}");
     }

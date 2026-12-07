@@ -1,7 +1,9 @@
-//! The rules that sort arriving mail, without their widgets: a rule as its form holds
-//! it, what the account lets it do, how a rule reads in a line, what a draft an AI agent proposed changes, the
-//! drafts not told about yet, and what blocking a sender asks. The rules themselves are
-//! the engine's (`docs/architecture/rules.md`).
+//! Frontend models for mail-sorting rules and blocked senders (`docs/architecture/rules.md`):
+//!
+//! - [`RuleForm`] and [`Offers`]: rule editor form state and account-supported actions
+//! - [`title`], [`criteria_line`], [`rule_line`], [`draft_line`]: single-line rule summaries
+//! - [`Review`] and [`Proposals`]: reviewing and notifying about agent-proposed rule drafts
+//! - [`block_sender`], [`blocking`], [`blocked_line`]: sender-blocking prompts and banners
 
 use std::collections::HashSet;
 
@@ -15,8 +17,8 @@ use crate::format;
 use crate::i18n::Text;
 use crate::mailbox::AccountEntry;
 
-/// A rule's action that is on or off; the folder to move to is chosen apart
-/// ([`RuleForm::move_to`]).
+/// Boolean action on a rule; the target folder is chosen separately via
+/// [`RuleForm::move_to`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Archive,
@@ -45,8 +47,7 @@ impl Action {
         })
     }
 
-    /// Whether it takes the mail where it is hard to find again: a draft that does is
-    /// shown so.
+    /// Returns whether this action moves messages out of normal folders so drafts can flag it.
     pub fn takes_away(self) -> bool {
         matches!(self, Action::Junk | Action::Trash)
     }
@@ -61,7 +62,7 @@ impl Action {
         }
     }
 
-    /// Where it sends the mail, if it says.
+    /// Returns the target destination for moving actions, or `None` for flag-only actions.
     fn destination(self) -> Option<Destination> {
         match self {
             Action::Archive => Some(Destination::Archive),
@@ -82,7 +83,7 @@ impl Action {
     }
 }
 
-/// A condition of a rule that is typed.
+/// A text input field in the rule editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Name,
@@ -110,14 +111,14 @@ impl Field {
     }
 }
 
-/// A box of the form: the one condition that isn't typed, or something the rule does.
+/// Checkbox option in the rule editor form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
     HasAttachment,
     Does(Action),
 }
 
-/// A rule as its dialog holds it: the conditions as typed, the sizes with their unit.
+/// Editable rule form storing raw input strings (such as unparsed size thresholds).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleForm {
     name: String,
@@ -149,7 +150,7 @@ impl RuleForm {
         }
     }
 
-    /// A new rule for mail like `message`: from its sender.
+    /// Builds a new rule form pre-filled with `message`'s primary sender.
     pub fn like(message: &MessageSummary) -> Self {
         Self {
             from: message
@@ -161,7 +162,7 @@ impl RuleForm {
         }
     }
 
-    /// A new rule for what a search typed as `text` finds.
+    /// Builds a new rule form from a search query string.
     pub fn from_search(text: &str) -> Self {
         Self::of(&RuleSpec {
             criteria: RuleCriteria::from_search(text),
@@ -202,9 +203,10 @@ impl RuleForm {
         }
     }
 
-    /// Checks the box or clears it. Mail goes to one place: an action that says where
-    /// turns off the others that do (on an account whose folders are labels, Gmail, a
-    /// label goes with archiving).
+    /// Toggles `check` in the form.
+    ///
+    /// A message only moves to one place, so enabling a destination action clears any
+    /// conflicting destination (on Gmail, applying a user label still pairs with Archive).
     pub fn check(&mut self, check: Check, on: bool, offers: &Offers) {
         match check {
             Check::HasAttachment => self.has_attachment = on,
@@ -212,8 +214,9 @@ impl RuleForm {
         }
     }
 
-    /// Whether the box can be changed: an action the account has no folder for can't be
-    /// chosen, but one the rule has can be cleared, or the rule could never be saved.
+    /// Returns whether `check` is interactive in the form.
+    /// Actions the account lacks a folder for stay disabled unless the rule already uses
+    /// them, so the user can uncheck and save a broken rule.
     pub fn offered(&self, check: Check, offers: &Offers) -> bool {
         match check {
             Check::HasAttachment => true,
@@ -236,8 +239,8 @@ impl RuleForm {
         }
     }
 
-    /// Moves the mail to `folder` (on Gmail, adds that label), or with `None` doesn't;
-    /// as [`check`](Self::check), instead of where else it went.
+    /// Sets the target folder (or Gmail label) for moving messages, clearing other
+    /// conflicting destinations just like [`check`](Self::check).
     pub fn move_to(&mut self, folder: Option<FolderId>, offers: &Offers) {
         match folder {
             Some(folder) => self
@@ -247,14 +250,14 @@ impl RuleForm {
         }
     }
 
-    /// For another account: without the folder, which was the other's, and without what
-    /// this one has no folder for.
+    /// Adapts the form when switching to another account by clearing the folder target and
+    /// dropping actions that account does not support.
     pub fn for_account(&mut self, entry: &AccountEntry) {
         self.actions.folder = None;
         self.actions = entry.folders.rule_actions(&self.actions);
     }
 
-    /// The conditions as typed, if the sizes read as sizes.
+    /// Parses the form's typed criteria, returning an error message if a size is invalid.
     fn typed_criteria(&self) -> Result<RuleCriteria, Text> {
         Ok(RuleCriteria {
             from: self.from.trim().to_owned(),
@@ -268,14 +271,13 @@ impl RuleForm {
         })
     }
 
-    /// The conditions, once they take some mail and not all of it: what a preview
-    /// counts. `None` while they are being typed.
+    /// Returns valid criteria for live preview counting, or `None` while incomplete.
     pub fn criteria(&self) -> Option<RuleCriteria> {
         let criteria = self.typed_criteria().ok()?;
         criteria.check().is_ok().then_some(criteria)
     }
 
-    /// The rule to save for the account, or why it can't be.
+    /// Validates and builds a [`RuleSpec`] for `entry`, or returns a localized error.
     pub fn spec(&self, entry: &AccountEntry) -> Result<RuleSpec, Text> {
         let spec = RuleSpec {
             name: self.name.trim().to_owned(),
@@ -289,14 +291,13 @@ impl RuleForm {
     }
 }
 
-/// What the account lets a rule do: the actions it has a folder for, and where a rule
-/// may move mail.
+/// Rule actions and destination folders supported by a given account.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Offers {
     usable: RuleActions,
-    /// The folders a rule may move mail to, or on Gmail the labels it may add.
+    /// Folders a rule can move messages to, or user labels it can apply on Gmail.
     folders: Vec<(FolderId, Text)>,
-    /// The account's folders are Gmail's labels: a rule adds one rather than move to it.
+    /// True when the account uses Gmail labels rather than standard IMAP folders.
     labels: bool,
 }
 
@@ -321,8 +322,8 @@ impl Offers {
         action.of(&self.usable)
     }
 
-    /// What the choice of a folder offers: none, then each folder a rule may move mail
-    /// to (on Gmail, each label it may add), by name; and whether it is `chosen`.
+    /// Returns folder dropdown choices (`None` first, then each folder or label), marking
+    /// the entry matching `chosen`.
     pub fn choices(&self, chosen: Option<FolderId>) -> Vec<(Option<FolderId>, Text, bool)> {
         let none = (None, Text::key("rule.action.no_folder"));
         let folders = self.folders.iter().cloned();
@@ -331,7 +332,7 @@ impl Offers {
             .collect()
     }
 
-    /// What the choice of a folder is called: moving to one, or adding a label.
+    /// Returns the field label for choosing a destination ("Move to" or "Apply label").
     pub fn folder_label(&self) -> Text {
         Text::key(match self.labels {
             true => "rule.action.label",
@@ -339,8 +340,8 @@ impl Offers {
         })
     }
 
-    /// The folder chosen, by name; "None" without one, and that it is gone for one the
-    /// account no longer has.
+    /// Returns the display name for `folder`, "None" if unset, or a missing-folder label
+    /// if the folder no longer exists.
     pub fn folder_name(&self, folder: Option<FolderId>) -> Text {
         match folder {
             None => Text::key("rule.action.no_folder"),
@@ -353,7 +354,7 @@ impl Offers {
         found.map_or(Text::key("rule.folder_gone"), |(_, name)| name.clone())
     }
 
-    /// Moving to the folder `id`, or adding that label, in a rule's line.
+    /// Formats a move or label action for a single-line summary.
     fn folder_line(&self, id: FolderId) -> Text {
         let key = match self.labels {
             true => "rule.line.label",
@@ -377,7 +378,7 @@ fn problem_text(problem: RuleProblem) -> Text {
     })
 }
 
-/// The size typed, in bytes ([`catmail_core::parse_size`]): `None` for nothing typed.
+/// Parses an optional size string into bytes via [`catmail_core::parse_size`].
 fn parse_size(typed: &str) -> Result<Option<u64>, Text> {
     if typed.trim().is_empty() {
         return Ok(None);
@@ -386,7 +387,7 @@ fn parse_size(typed: &str) -> Result<Option<u64>, Text> {
     catmail_core::parse_size(typed).map(Some).ok_or_else(bad)
 }
 
-/// The conditions in a line: `From news@shop.example · Subject sale`.
+/// Formats rule criteria as a single line, e.g. `From news@shop.example, Subject sale`.
 pub fn criteria_line(criteria: &RuleCriteria) -> Text {
     let typed = [
         ("rule.line.from", &criteria.from),
@@ -410,10 +411,9 @@ pub fn criteria_line(criteria: &RuleCriteria) -> Text {
     Text::list(typed.chain(attachment).chain(sizes.into_iter().flatten()))
 }
 
-/// What the rule does in a line, the folder by its name in the account: `Skip the
-/// Inbox, Mark as read`.
+/// Formats rule actions as a single line, e.g. `Skip the Inbox, Mark as read`.
 fn actions_line(actions: &RuleActions, entry: Option<&AccountEntry>) -> Text {
-    // The account's folders are read only for a rule that names one.
+    // Only build `Offers` when the rule references a target folder.
     let folder = actions.folder.map(|id| {
         let offers = entry.map(Offers::of).unwrap_or_default();
         offers.folder_line(id)
@@ -425,7 +425,7 @@ fn actions_line(actions: &RuleActions, entry: Option<&AccountEntry>) -> Text {
     Text::list(on.chain(folder))
 }
 
-/// What a rule is listed as: its name, or without one its conditions.
+/// Returns the rule's display title: its name, or its formatted criteria if unnamed.
 pub fn title(rule: &Rule) -> Text {
     match rule.spec.name.trim() {
         "" => criteria_line(&rule.spec.criteria),
@@ -433,8 +433,8 @@ pub fn title(rule: &Rule) -> Text {
     }
 }
 
-/// Under a rule's title: what it does and when it last took a message (`last_hit`, the
-/// time as shown), or that it can't run in its account as it is.
+/// Formats the subtitle under a rule's title (actions and optional `last_hit` time), or
+/// reports that the rule cannot run in its account.
 pub fn rule_line(rule: &Rule, entry: Option<&AccountEntry>, last_hit: Option<Text>) -> Text {
     if cant_run(rule, entry) {
         return Text::key("settings.rules.cant_run");
@@ -448,13 +448,13 @@ pub fn rule_line(rule: &Rule, entry: Option<&AccountEntry>, last_hit: Option<Tex
     }
 }
 
-/// Whether the rule can't run as it is ([`rule_line`] says so): shown with a warning.
+/// Returns whether `rule` cannot run in `entry` ([`rule_line`] displays a warning).
 pub fn cant_run(rule: &Rule, entry: Option<&AccountEntry>) -> bool {
     !entry.is_some_and(|e| e.folders.can_run(rule))
 }
 
-/// Under a draft's conditions: what it would do, and who proposed it for which account.
-/// Not its name, which the agent wrote: the review goes by what the rule does.
+/// Formats the subtitle under a rule draft: its actions, proposer, and account.
+/// Uses the actions rather than the agent-chosen name so the user reviews what it does.
 pub fn draft_line(rule: &Rule, entry: Option<&AccountEntry>) -> Text {
     Text::key("settings.rules.draft_line")
         .arg("actions", actions_line(&rule.spec.actions, entry))
@@ -466,18 +466,19 @@ fn proposer(rule: &Rule) -> &str {
     rule.proposed_by.as_deref().unwrap_or_default()
 }
 
-/// The active rules, in the order they run.
+/// Iterates over active rules in execution order.
 pub fn active(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
     rules.iter().filter(|r| r.state == RuleState::Active)
 }
 
-/// The drafts waiting for the user.
+/// Iterates over draft rules awaiting user review.
 pub fn drafts(rules: &[Rule]) -> impl Iterator<Item = &Rule> {
     rules.iter().filter(|r| r.state == RuleState::Draft)
 }
 
-/// The place among its account's active rules, from 0, of `rule` one place earlier
-/// (`up`) or later, for `move_rule`; `None` if it is at that end already.
+/// Computes the new 0-based index among its account's active rules when moving `rule` one
+/// step up (`up = true`) or down (`up = false`) for `move_rule`, or `None` if already at
+/// that boundary.
 pub fn moved(rules: &[Rule], rule: RuleId, up: bool) -> Option<usize> {
     let account = rules.iter().find(|r| r.id == rule)?.account_id;
     let mut own = active(rules).filter(|r| r.account_id == account);
@@ -488,7 +489,7 @@ pub fn moved(rules: &[Rule], rule: RuleId, up: bool) -> Option<usize> {
     }
 }
 
-/// A draft under review: who proposed it, and the rule it would replace.
+/// Review state for a proposed draft rule: its proposer and the rule it would replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
     by: String,
@@ -497,7 +498,7 @@ pub struct Review {
 }
 
 impl Review {
-    /// Of the draft `rule`, among `rules`.
+    /// Builds a review summary for draft `rule` against existing `rules`.
     pub fn of(rule: &Rule, rules: &[Rule]) -> Self {
         Self {
             by: proposer(rule).to_owned(),
@@ -508,7 +509,7 @@ impl Review {
         }
     }
 
-    /// Over the form: who proposed the rule, and which one it changes.
+    /// Returns the review dialog heading showing who proposed the rule and what it modifies.
     pub fn heading(&self) -> Text {
         match &self.replaces {
             Some(old) => Text::key("rule.review.changes")
@@ -518,7 +519,7 @@ impl Review {
         }
     }
 
-    /// Under a field the draft changes: what the rule it replaces has there.
+    /// Returns the previous value of `field` if this draft replaces a rule and alters it.
     pub fn was(&self, field: Field) -> Option<Text> {
         let old = RuleForm::of(&self.replaces.as_ref()?.spec);
         let old = old.text(field);
@@ -528,7 +529,7 @@ impl Review {
         })
     }
 
-    /// Whether the draft checks or clears `check` in the rule it replaces.
+    /// Returns whether this draft toggles `check` relative to the rule it replaces.
     pub fn changes(&self, check: Check) -> bool {
         let checked = |spec| RuleForm::of(spec).checked(check);
         let old = self.replaces.as_ref().map(|r| &r.spec);
@@ -540,13 +541,14 @@ impl Review {
         old.is_some_and(|old| old.folder != self.proposed.actions.folder)
     }
 
-    /// The rule as the user changed it, for `activate_rule`; `None` as it was proposed.
+    /// Returns `Some(spec)` if the user edited the proposal before activating it, or
+    /// `None` if it matches the original proposal.
     pub fn edited(&self, spec: RuleSpec) -> Option<RuleSpec> {
         (spec != self.proposed).then_some(spec)
     }
 }
 
-/// How many messages in the account's INBOX the conditions take.
+/// Formats the preview match count for an account's INBOX.
 pub fn matches(total: u32) -> Text {
     match total {
         0 => Text::key("rule.preview.none"),
@@ -555,14 +557,14 @@ pub fn matches(total: u32) -> Text {
     }
 }
 
-/// One of the messages a preview found, in a line: who sent it, and its subject.
+/// Formats a preview match row with sender and subject.
 pub fn preview_line(message: &MessageSummary) -> Text {
     Text::key("rule.preview.line")
         .arg("sender", format::sender(&message.from))
         .arg("subject", format::subject(message.subject.as_deref()))
 }
 
-/// After a rule was applied to the mail in INBOX: how many messages it took.
+/// Formats how many messages in INBOX matched after applying a rule.
 pub fn applied(messages: u32) -> Text {
     match messages {
         0 => Text::key("rule.applied.none"),
@@ -579,8 +581,8 @@ pub fn delete_rule(rule: &Rule) -> Confirm {
     }
 }
 
-/// Blocking the senders of a message, asked first: it moves to Spam too. `None` without
-/// a sender.
+/// Builds a confirmation prompt to block `message`'s senders and move the message to Junk.
+/// Returns `None` if the message has no sender address.
 pub fn block_sender(message: &MessageSummary) -> Option<Confirm> {
     if message.from.is_empty() {
         return None;
@@ -593,8 +595,8 @@ pub fn block_sender(message: &MessageSummary) -> Option<Confirm> {
     })
 }
 
-/// The entries of the block list that block mail `from` these: what the reader says is
-/// blocked, and what unblocking takes off.
+/// Returns the block-list patterns that match any address in `from`.
+/// Used both to show the blocked banner in the reader and to unblock those entries.
 pub fn blocking(blocked: &[BlockedSender], from: &[Address]) -> Vec<String> {
     blocked
         .iter()
@@ -603,9 +605,8 @@ pub fn blocking(blocked: &[BlockedSender], from: &[Address]) -> Vec<String> {
         .collect()
 }
 
-/// What the reader says over a message `entries` of the block list block, which
-/// unblocking takes off: that its sender is blocked, with an entry for a domain that
-/// everyone there is, and with several entries each of them, as the list has it.
+/// Formats the reader banner explaining which block-list `entries` match the message.
+/// Distinguishes a single sender, a single `@domain` entry, and multiple entries.
 pub fn blocked_line(entries: &[String]) -> Text {
     match entries {
         [one] => match one.strip_prefix('@') {
@@ -619,8 +620,9 @@ pub fn blocked_line(entries: &[String]) -> Text {
     }
 }
 
-/// The draft `id` as the window has it now, if it isn't the one shown at `revision` any
-/// more: changed since (`Some`), or gone (`None`).
+/// Checks whether draft `id` changed or vanished since `revision` was opened in the
+/// review dialog. Returns `None` if unchanged, `Some(Some(rule))` if updated, or
+/// `Some(None)` if removed.
 pub fn draft_moved_on(rules: &[Rule], id: RuleId, revision: u32) -> Option<Option<&Rule>> {
     match drafts(rules).find(|r| r.id == id) {
         Some(now) if now.revision > revision => Some(Some(now)),
@@ -629,16 +631,16 @@ pub fn draft_moved_on(rules: &[Rule], id: RuleId, revision: u32) -> Option<Optio
     }
 }
 
-/// The drafts the window told about, so that each is told about once: those there when
-/// it opened wait in Settings, without a word.
+/// Tracks which rule drafts the window has already announced so each new proposal
+/// triggers a toast at most once. Drafts present at startup stay quietly in Settings.
 #[derive(Debug, Default)]
 pub struct Proposals {
     known: Option<HashSet<RuleId>>,
 }
 
 impl Proposals {
-    /// The rules were read: what to say of each draft that is new since the last read.
-    /// Not its name: see [`draft_line`].
+    /// Returns toast notifications for drafts introduced since the last check.
+    /// Uses the proposer name rather than the rule name (see [`draft_line`]).
     pub fn news(&mut self, rules: &[Rule]) -> Vec<(RuleId, Text)> {
         let now: HashSet<RuleId> = drafts(rules).map(|r| r.id).collect();
         let news = match &self.known {
@@ -656,7 +658,7 @@ impl Proposals {
     }
 }
 
-/// How many drafts wait for the user.
+/// Counts draft rules awaiting user review.
 pub fn waiting(rules: &[Rule]) -> usize {
     drafts(rules).count()
 }
@@ -695,7 +697,7 @@ mod tests {
         }
     }
 
-    /// What an account offers whose folders are labels, or aren't.
+    /// Builds an [`Offers`] stub with only the `labels` flag set.
     fn offering(labels: bool) -> Offers {
         Offers {
             labels,
@@ -719,7 +721,7 @@ mod tests {
         form.set(Action::MarkRead, true, &offering(false));
         form.set(Action::Archive, true, &offering(false));
         form.move_to(Some(FolderId(15)), &offering(false));
-        // To the folder instead of Archive, on a standard account.
+        // On a standard account, setting a folder replaces Archive.
         assert_eq!(on(&form), [Action::MarkRead]);
         assert_eq!(form.moves_to(), Some(FolderId(15)));
         form.set(Action::Trash, true, &offering(false));
@@ -730,7 +732,7 @@ mod tests {
         form.set(Action::Archive, true, &offering(false));
         assert_eq!(on(&form), [Action::Archive, Action::MarkRead]);
 
-        // On Gmail a label goes with archiving, not with Spam.
+        // On Gmail, applying a label pairs with Archive, but Junk clears the label.
         form.move_to(Some(FolderId(5)), &offering(true));
         assert_eq!(on(&form), [Action::Archive, Action::MarkRead]);
         form.set(Action::Archive, true, &offering(true));
@@ -778,7 +780,7 @@ mod tests {
         let problem = |form: &RuleForm| form.spec(&account).unwrap_err().sketch();
         let mut form = RuleForm::default();
         assert_eq!(problem(&form), "[rule.problem.no_criteria]");
-        // Nothing to count yet either.
+        // Incomplete criteria also return `None` for preview counting.
         assert_eq!(form.criteria(), None);
         form.type_in(Field::Subject, "$$$".into());
         assert_eq!(problem(&form), "[rule.problem.no_words]");
@@ -791,7 +793,7 @@ mod tests {
         assert_eq!(problem(&form), "[rule.problem.bad_size]");
         assert_eq!(form.criteria(), None);
         form.type_in(Field::LargerThan, String::new());
-        // The fixture's account has no Spam folder.
+        // The fixture account has no Junk folder.
         form.set(Action::Junk, true, &offering(false));
         assert_eq!(problem(&form), "[rule.problem.no_junk]");
     }
@@ -801,7 +803,7 @@ mod tests {
         let offers = Offers::of(&standard(1));
         assert!(offers.has(Action::Archive) && offers.has(Action::Trash));
         assert!(!offers.has(Action::Junk));
-        // Not INBOX or Trash; Sent and Archive are folders like any other here.
+        // Excludes INBOX and Trash; Sent and Archive remain selectable targets.
         let ids: Vec<_> = offers.folders.iter().map(|(id, _)| id.0).collect();
         assert_eq!(ids, [12, 13]);
         assert_eq!(offers.folder_label().sketch(), "[rule.action.move_to]");
@@ -819,9 +821,8 @@ mod tests {
         assert_eq!(offers.folder_label().sketch(), "[rule.action.label]");
         let ids: Vec<_> = offers.folders.iter().map(|(id, _)| id.0).collect();
         assert_eq!(ids, [3]);
-        // A Gmail account whose folders don't read as Gmail's yet (no All Mail): its
-        // folders are taken as the engine takes them, so a folder doesn't go with
-        // archiving, which the engine would refuse.
+        // Until All Mail syncs, the engine treats a Gmail account as standard IMAP, so
+        // selecting a folder clears Archive to match engine validation.
         let unsynced = Offers::of(&gmail(2, vec![gmail_folder(2, 2, "INBOX")]));
         assert_eq!(unsynced.folder_label().sketch(), "[rule.action.move_to]");
         let mut form = from_shop();
@@ -829,7 +830,7 @@ mod tests {
         form.move_to(Some(FolderId(3)), &unsynced);
         assert_eq!((on(&form), form.moves_to()), (vec![], Some(FolderId(3))));
 
-        // What the account can't do can't be chosen, but a rule that does it can stop.
+        // Unsupported actions stay disabled unless already active, allowing unchecking.
         let (junk, no_junk) = (Check::Does(Action::Junk), Offers::of(&standard(1)));
         let mut form = from_shop();
         assert!(!form.offered(junk, &no_junk));
@@ -839,7 +840,7 @@ mod tests {
         form.check(junk, false, &no_junk);
         assert!(!form.offered(junk, &no_junk));
 
-        // Chosen for another account, a rule keeps only what that one can do.
+        // Switching accounts drops the previous folder and unsupported actions.
         let mut form = from_shop();
         form.set(Action::Archive, true, &offering(false));
         form.move_to(Some(FolderId(13)), &offering(true));
@@ -876,7 +877,7 @@ mod tests {
             actions,
         };
         let mut listed = rule(1, 1, spec);
-        // Without a name, by its conditions.
+        // Unnamed rules fall back to their formatted criteria.
         assert_eq!(
             title(&listed).sketch(),
             criteria_line(&listed.spec.criteria).sketch()
@@ -887,7 +888,7 @@ mod tests {
         );
         listed.spec.name = "Shop".into();
         assert_eq!(title(&listed), "Shop");
-        // Its folder deleted, or its account not read yet: it can't run.
+        // Rules with missing folders or unloaded accounts report that they cannot run.
         listed.folder_lost = true;
         assert!(cant_run(&listed, Some(&account)));
         assert_eq!(
@@ -946,20 +947,20 @@ mod tests {
             Some("[rule.review.was_empty]")
         );
         assert_eq!(review.was(Field::To), None);
-        // A size the draft sets or changes takes more mail, or less: shown too.
+        // Size threshold changes also report the previous threshold.
         assert!(review.was(Field::LargerThan).is_some());
         assert_eq!(review.was(Field::SmallerThan), None);
         let changes = |action| review.changes(Check::Does(action));
         assert!(changes(Action::Archive) && changes(Action::Trash));
         assert!(!changes(Action::MarkRead));
         assert!(!review.changes(Check::HasAttachment) && !review.changes_folder());
-        // Applied as proposed, or as the user changed it.
+        // Distinguishes activating as-proposed from user-edited rules.
         assert_eq!(review.edited(new.clone()), None);
         let mut edited = new;
         edited.actions.mark_read = true;
         assert_eq!(review.edited(edited.clone()), Some(edited));
 
-        // The draft as it is now, once it isn't the one shown.
+        // Detects when the underlying draft updates or disappears during review.
         let mut later = rules.to_vec();
         later[1].revision += 1;
         let shown = rules[1].revision;
@@ -970,7 +971,7 @@ mod tests {
         assert_eq!(moved(&later), Some(Some(1)));
         assert_eq!(moved(&rules[..1]), Some(None));
 
-        // A new rule changes nothing.
+        // New rule proposals have no previous values to diff against.
         let fresh = draft(3, "claude", RuleSpec::default(), None);
         let review = Review::of(&fresh, &rules);
         assert_eq!(review.heading().sketch(), "[rule.review.proposed]");
@@ -983,7 +984,7 @@ mod tests {
         let spec = RuleSpec::default;
         let mut proposals = Proposals::default();
         let there = [draft(1, "claude", spec(), None)];
-        // Those waiting when the window opened are in Settings.
+        // Drafts present at startup do not trigger toast notifications.
         assert!(proposals.news(&there).is_empty());
         let more = [
             draft(1, "claude", spec(), None),
@@ -997,7 +998,7 @@ mod tests {
             .collect();
         assert_eq!(news, [(3, "[rule.review.toast]".to_owned())]);
         assert!(proposals.news(&more).is_empty());
-        // Changed by its agent, it is the same draft.
+        // Updating an existing draft's revision does not re-notify.
         let mut changed = more.clone();
         changed[2].revision = 4;
         assert!(proposals.news(&changed).is_empty());
@@ -1028,14 +1029,14 @@ mod tests {
             ["spam@example.com", "@ads.example"]
         );
         assert!(blocking(&blocked, &from(&["bob@example.com"])).is_empty());
-        // A domain's entry says whom unblocking lets back in.
+        // A domain entry names the blocked domain; multiple entries list all matches.
         let line = |entries: &[&str]| {
             let entries: Vec<String> = entries.iter().map(|e| (*e).to_owned()).collect();
             blocked_line(&entries).sketch()
         };
         assert_eq!(line(&["spam@example.com"]), "[reader.sender_blocked]");
         assert_eq!(line(&["@ads.example"]), "[reader.domain_blocked]");
-        // Each of several, a second domain too: unblocking takes them all off.
+        // Multiple matching entries (including multiple domains) list every entry.
         assert_eq!(
             line(&["@ads.example", "@spam.example"]),
             "[reader.several_blocked]"

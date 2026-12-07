@@ -1,27 +1,26 @@
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 
-/// How to log in, to IMAP and SMTP alike: a username and its [`Secret`].
+/// Credentials shared by IMAP and SMTP: a username and its [`Secret`].
 ///
-/// The secret is a [`SecretString`]: zeroed when dropped and never in `Debug` output.
-/// Copies written to the socket are out of reach.
+/// Secrets use [`SecretString`] so they are zeroed on drop and omitted from `Debug` output;
+/// bytes already written to the socket are out of reach.
 #[derive(Clone, Debug)]
 pub struct Credentials {
     pub username: String,
     pub secret: Secret,
 }
 
-/// What proves the login, which also picks how it is sent.
+/// Authentication secret determining which protocol mechanism is used.
 #[derive(Clone, Debug)]
 pub enum Secret {
-    /// A password, sent with SASL PLAIN where the server offers it, else IMAP LOGIN /
-    /// SMTP AUTH LOGIN.
+    /// Password sent via SASL `PLAIN` if advertised, or IMAP `LOGIN` / SMTP `AUTH LOGIN`.
     Password(SecretString),
-    /// An OAuth 2.0 access token, sent with SASL XOAUTH2.
+    /// OAuth 2.0 access token sent via SASL `XOAUTH2`.
     Bearer(SecretString),
 }
 
-/// The same kind of secret with the same value.
+/// Compares secrets of the same variant by exposed value.
 impl PartialEq for Secret {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -48,10 +47,11 @@ impl Credentials {
         }
     }
 
-    /// How to log in to a server that offers the SASL mechanisms `offers` says it does:
-    /// an access token only with XOAUTH2, never any other way; a password with PLAIN,
-    /// else the protocol's own command. `Err` names what a token needs and the server
-    /// lacks.
+    /// Selects the authentication mechanism using `offers` to check server SASL capabilities.
+    ///
+    /// Bearer tokens require `XOAUTH2` and never fall back; passwords prefer `PLAIN` and
+    /// otherwise fall back to protocol-native login commands. Returns the missing mechanism name
+    /// on error.
     pub(crate) fn login(&self, offers: impl Fn(&str) -> bool) -> Result<Login<'_>, &'static str> {
         let username = self.username.as_str();
         match &self.secret {
@@ -69,27 +69,28 @@ impl Credentials {
     }
 }
 
-/// What [`Credentials::login`] picked.
+/// Authentication method chosen by [`Credentials::login`].
 pub(crate) enum Login<'a> {
     Sasl(Sasl),
-    /// A username and password the server takes no SASL mechanism for: IMAP LOGIN, SMTP
-    /// AUTH LOGIN.
+    /// Username and password for protocol-native login (IMAP `LOGIN` or SMTP `AUTH LOGIN`) when
+    /// SASL `PLAIN` is unavailable.
     Password(&'a str, &'a SecretString),
 }
 
-/// A SASL mechanism (RFC 4422) with its initial response, for IMAP AUTHENTICATE and SMTP
-/// AUTH alike.
+/// SASL mechanism (RFC 4422) and its unencoded initial response for IMAP `AUTHENTICATE` and SMTP
+/// `AUTH`.
 pub(crate) struct Sasl {
     pub mechanism: &'static str,
-    /// Not yet base64-encoded.
+    /// Raw initial response before base64 encoding.
     pub initial: Zeroizing<Vec<u8>>,
 }
 
 impl Sasl {
-    /// The answer to a challenge after the initial response, which means the server
-    /// didn't take it. XOAUTH2's carries the reason, as JSON, and the server refuses once
-    /// it gets an empty answer; any other is cancelled (`*`), which IMAP ends with BAD and
-    /// SMTP with 501.
+    /// Returns the cancellation or error-acknowledgment response after a server rejects the
+    /// initial SASL exchange.
+    ///
+    /// For `XOAUTH2`, the server sends a JSON error challenge and expects an empty line before
+    /// rejecting; all other mechanisms send `*` (causing IMAP `BAD` or SMTP `501`).
     pub fn after_refusal(&self) -> &'static str {
         match self.mechanism {
             "XOAUTH2" => "",
@@ -98,8 +99,8 @@ impl Sasl {
     }
 }
 
-/// The SASL PLAIN response (RFC 4616): no authorization identity, then the username and
-/// password, separated by NUL.
+/// Builds the SASL `PLAIN` initial response (RFC 4616): `\0<username>\0<password>` (empty
+/// authorization identity).
 fn sasl_plain(username: &str, password: &SecretString) -> Zeroizing<Vec<u8>> {
     let password = password.expose_secret();
     let mut out = Zeroizing::new(Vec::with_capacity(username.len() + password.len() + 2));
@@ -110,8 +111,7 @@ fn sasl_plain(username: &str, password: &SecretString) -> Zeroizing<Vec<u8>> {
     out
 }
 
-/// The SASL XOAUTH2 response, as Google and Microsoft define it:
-/// `user=<username>^Aauth=Bearer <token>^A^A`, where `^A` is the byte 0x01.
+/// Builds the SASL `XOAUTH2` initial response (`user=<username>\x01auth=Bearer <token>\x01\x01`).
 fn sasl_xoauth2(username: &str, token: &SecretString) -> Zeroizing<Vec<u8>> {
     let token = token.expose_secret();
     let mut out = Zeroizing::new(Vec::with_capacity(username.len() + token.len() + 20));
@@ -133,7 +133,7 @@ mod tests {
             "someuser@example.com",
             &"ya29.vF9dft4qmTc2Nvb3RlckBhdHRhdmlzdGEuY29tCg".into(),
         );
-        // The example in Google's description of the mechanism.
+        // Test vector from Google's XOAUTH2 documentation.
         assert_eq!(
             &response[..],
             b"user=someuser@example.com\x01auth=Bearer ya29.vF9dft4qmTc2Nvb3RlckBhdHRhdmlzdGEuY29tCg\x01\x01"

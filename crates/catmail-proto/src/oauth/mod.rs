@@ -1,8 +1,7 @@
-//! OAuth 2.0 sign-in (RFC 6749) the way a native app does it (RFC 8252): the
-//! authorization code flow with PKCE (RFC 7636), the browser sent back to a listener on
-//! 127.0.0.1 ([`Loopback`]) or the address it was sent to pasted back, then the token
-//! endpoint for tokens and their refresh ([`TokenClient`]). Nothing here knows a
-//! provider: the endpoints, the client and the parameters are the caller's.
+//! Native-app OAuth 2.0 sign-in (RFC 6749, RFC 8252) using Authorization Code with PKCE (RFC
+//! 7636). Supports loopback redirects on `127.0.0.1` ([`Loopback`]) or manual redirect URL paste,
+//! plus token exchange and refresh via [`TokenClient`]. Provider-agnostic: callers supply
+//! endpoints, client IDs, and parameters.
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
@@ -19,19 +18,18 @@ mod token;
 pub use loopback::Loopback;
 pub use token::{IdToken, TokenClient, Tokens};
 
-/// A client registered with one provider's authorization server.
+/// OAuth 2.0 client registration for a provider.
 #[derive(Debug, Clone)]
 pub struct Registration {
     pub authorize_url: String,
     pub token_url: String,
     pub client_id: String,
-    /// Google gives its desktop clients one and wants it with every token request,
-    /// though a program anyone can download can't keep it secret (RFC 8252 §8.5).
+    /// Optional client secret; Google desktop clients require it on every token request even
+    /// though native apps cannot keep it confidential (RFC 8252 §8.5).
     pub client_secret: Option<String>,
 }
 
-/// One sign-in under way: the address to open in the browser, and what the answer is
-/// checked against.
+/// In-progress authorization request holding the browser URL and validation parameters.
 pub struct Authorization {
     registration: Registration,
     url: String,
@@ -41,9 +39,10 @@ pub struct Authorization {
 }
 
 impl Authorization {
-    /// A sign-in at `registration` for `scope`, sending the browser back to
-    /// `redirect_uri`. `params` go on the address after the standard ones: a provider's
-    /// own (Google's `access_type` and `prompt`), a `login_hint`.
+    /// Starts an authorization request at `registration` for `scope` and `redirect_uri`.
+    ///
+    /// Appends provider-specific query `params` (such as Google's `access_type`, `prompt`, or
+    /// `login_hint`) after the standard PKCE parameters.
     pub fn new(
         registration: &Registration,
         redirect_uri: &str,
@@ -71,14 +70,13 @@ impl Authorization {
         })
     }
 
-    /// What to open in the browser.
+    /// Returns the authorization URL to open in the user's browser.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// The authorization code in `redirected`, the address the browser was sent back
-    /// to: as the listener got it, or as the user pasted it. An address without this
-    /// sign-in's `state` isn't its answer, whatever else it carries.
+    /// Extracts the authorization code from the `redirected` URL (received via loopback or pasted
+    /// by the user). Rejects URLs whose `state` parameter does not match this request.
     pub fn code_from(&self, redirected: &str) -> Result<String, Error> {
         let url = Url::parse(redirected.trim()).map_err(|_| Error::NotTheAnswer)?;
         let (mut code, mut state, mut error, mut description) = (None, None, None, None);
@@ -102,9 +100,10 @@ impl Authorization {
             .ok_or(Error::NotTheAnswer)
     }
 
-    /// Trades `code`, from [`code_from`](Self::code_from), for tokens. `scope` names
-    /// what the access token is for, where the provider wants it said again (Microsoft
-    /// issues a token for one resource, though the user agreed to several).
+    /// Exchanges `code` (from [`code_from`](Self::code_from)) for tokens.
+    ///
+    /// Callers pass `scope` when the provider requires re-specifying the target resource
+    /// (Microsoft issues tokens per resource even when the user consented to multiple scopes).
     pub async fn exchange(
         &self,
         client: &TokenClient,
@@ -121,15 +120,15 @@ impl Authorization {
     }
 }
 
-/// 32 random bytes, base64url: a PKCE code verifier (RFC 7636 §4.1), and a `state`
-/// nobody can guess.
+/// Generates 32 random base64url bytes for the PKCE verifier (RFC 7636 §4.1) and unguessable
+/// `state`.
 fn random_token() -> String {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).expect("the system's random numbers");
     BASE64_URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// The S256 code challenge for `verifier` (RFC 7636 §4.2).
+/// Computes the `S256` PKCE code challenge for `verifier` (RFC 7636 §4.2).
 fn challenge(verifier: &str) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
@@ -143,12 +142,11 @@ pub enum Error {
     #[error("{0}")]
     Request(#[source] reqwest::Error),
 
-    /// An answer from the token endpoint without an OAuth error in it.
+    /// Token endpoint returned an HTTP error without an OAuth JSON error payload.
     #[error("the token endpoint answered {0}")]
     Status(u16),
 
-    /// The token endpoint's OAuth error (RFC 6749 §5.2), as it put it, and the HTTP
-    /// status it came with.
+    /// Token endpoint returned an OAuth error (RFC 6749 §5.2) with its HTTP status.
     #[error("the token endpoint refused: {}", describe(error, description))]
     Refused {
         status: u16,
@@ -156,16 +154,15 @@ pub enum Error {
         description: Option<String>,
     },
 
-    /// The browser came back with an error instead of a code: the user said no
-    /// (`access_denied`), or the provider wouldn't ask them.
+    /// Browser redirect carried an authorization error (e.g., `access_denied`) instead of a code.
     #[error("sign-in didn't finish: {}", describe(error, description))]
     Declined {
         error: String,
         description: Option<String>,
     },
 
-    /// Not the address this sign-in sends the browser back to: no `state`, another
-    /// one, or no code.
+    /// Redirect URL did not belong to this sign-in (missing or mismatched `state`, or missing
+    /// `code`).
     #[error("that isn't the address the browser was sent back to")]
     NotTheAnswer,
 
@@ -193,20 +190,18 @@ impl Error {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Request(_) => ErrorKind::Network,
-            // A server that is down or overloaded may still say why in OAuth's words
-            // (`server_error`); it is down all the same.
+            // Map 5xx server errors (including OAuth `server_error`) to Network as transient failures.
             Self::Status(status) | Self::Refused { status, .. } if *status >= 500 => {
                 ErrorKind::Network
             }
             Self::Refused { error, .. } => match error.as_str() {
                 "temporarily_unavailable" => ErrorKind::Network,
-                // Revoked, expired or replaced, or the provider wants the user back in the
-                // browser (another factor, a policy): only signing in again helps.
+                // Revoked/expired grant or policy requiring interactive login: user must sign in again.
                 "invalid_grant"
                 | "interaction_required"
                 | "login_required"
                 | "consent_required" => ErrorKind::Auth,
-                // The registration is wrong: nothing the user can fix.
+                // Client configuration is invalid; user action cannot fix it.
                 "invalid_client" | "unauthorized_client" => ErrorKind::Internal,
                 _ => ErrorKind::Refused,
             },
@@ -216,8 +211,8 @@ impl Error {
         }
     }
 
-    /// Whether only signing in again helps: what [`kind`](Self::kind) calls `Auth`, as
-    /// no other error from here is.
+    /// Returns `true` if the user must sign in again (all `ErrorKind::Auth` errors from this
+    /// module).
     pub fn needs_sign_in(&self) -> bool {
         self.kind() == ErrorKind::Auth
     }
@@ -290,7 +285,7 @@ mod tests {
         );
         assert_eq!(get("access_type"), "offline");
         assert_eq!(get("login_hint"), "a+b@example.com");
-        // 32 bytes: the verifier is 43 characters, the most entropy RFC 7636 asks for.
+        // 32 random bytes encode to 43 characters, the maximum PKCE entropy in RFC 7636.
         assert_eq!(sign_in.verifier.expose_secret().len(), 43);
         assert_ne!(sign_in.state, self::sign_in().state);
     }
@@ -314,7 +309,7 @@ mod tests {
             format!("http://127.0.0.1:4000/?code=&state={state}"),
             "http://127.0.0.1:4000/favicon.ico".to_owned(),
             "code=c".to_owned(),
-            // The sign-in's own address has its state, but no code.
+            // The authorization URL itself carries `state` but no `code`.
             sign_in.url().to_owned(),
         ] {
             assert!(
@@ -322,7 +317,7 @@ mod tests {
                 "{other}"
             );
         }
-        // An error is only believed with the state: anyone can send the browser there.
+        // Ignore errors unless `state` matches, because anyone can redirect the browser there.
         let forged = "http://127.0.0.1:4000/?error=access_denied&state=forged";
         assert!(matches!(
             sign_in.code_from(forged),

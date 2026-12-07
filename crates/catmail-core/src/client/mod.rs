@@ -36,30 +36,32 @@ mod rules;
 
 pub use builder::MailClientBuilder;
 
-/// How many events [`MailClient::subscribe`]'s receivers keep unread before the oldest
-/// are dropped and they get `RecvError::Lagged`.
+/// Capacity of [`MailClient::subscribe`] channels before lagging receivers miss oldest
+/// events and receive `RecvError::Lagged`.
 pub(crate) const EVENT_CAPACITY: usize = 256;
 
-/// The only entry point frontends use. Cheap to clone; all clones share one engine, which
-/// closes once they are all dropped, or [`shut_down`](MailClient::shut_down).
+/// Single entry point for frontends.
+///
+/// Cheap to clone; all clones share one engine, which closes once all clones drop or
+/// [`shut_down`](MailClient::shut_down) is called.
 #[derive(Clone)]
 pub struct MailClient {
     shared: Arc<Shared>,
 }
 
-/// What the clones of a client share. Tasks running on the runtime hold only the engine,
-/// never this, so none of them holds the last reference to the runtime itself.
+/// Shared state across [`MailClient`] clones.
+///
+/// Background runtime tasks hold only the inner `Engine` (never `Shared`) so they do not
+/// keep the runtime alive on their own.
 struct Shared {
-    /// First, so it is shut down before the engine is let go of.
+    /// Declared first so the runtime shuts down before dropping the engine.
     rt: Runtime,
-    /// Taken by [`MailClient::shut_down`]. Work running on the engine holds its own
-    /// reference meanwhile.
+    /// Cleared by [`MailClient::shut_down`]; active tasks still hold their own `Arc<Engine>`.
     engine: Mutex<Option<Arc<Engine>>>,
     config: Config,
     /// See [`MailClient::restored`].
     restored: bool,
-    /// The engine's storage, let go of once the engine and the work under way with it
-    /// are: kept here to wait on.
+    /// Notifies when the engine and all in-flight tasks release storage.
     released: Closing,
 }
 
@@ -68,8 +70,7 @@ impl MailClient {
         lock(&self.shared.engine).clone().ok_or(Error::Closed)
     }
 
-    /// Runs a read of the database on the engine runtime's blocking pool: what the
-    /// methods that only read do.
+    /// Executes a read-only database query on the engine runtime's blocking pool.
     async fn read<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T> + Send + 'static,
@@ -82,33 +83,32 @@ impl MailClient {
         &self.shared.config
     }
 
-    /// Whether opening this engine put a backup in the data directory's place, one an
-    /// earlier engine staged ([`stage_restore`](Self::stage_restore)): for a frontend to
-    /// say so, once it is up again.
+    /// Returns `true` if opening this client swapped in a backup staged by
+    /// [`stage_restore`](Self::stage_restore), so a restarted frontend can report it.
     pub fn restored(&self) -> bool {
         self.shared.restored
     }
 
-    /// Whether the engine gets through to the account's servers, as its latest attempts
-    /// found (in the background, or asked for). Changes are announced with
-    /// [`Event::AccountStatusChanged`].
+    /// Returns the engine's latest connectivity status for `id`.
+    ///
+    /// Changes emit [`Event::AccountStatusChanged`].
     pub fn account_status(&self, id: AccountId) -> AccountStatus {
         self.engine().map(|e| e.status(id)).unwrap_or_default()
     }
 
-    /// The providers this build can sign in to with OAuth, those it has a client
-    /// registered with: what a frontend offers buttons for.
+    /// Lists OAuth providers configured in this build for frontend sign-in options.
     pub fn oauth_providers(&self) -> Vec<OAuthProvider> {
         self.engine()
             .map(|engine| engine.oauth_providers())
             .unwrap_or_default()
     }
 
-    /// Tells the engine the computer just woke from sleep: it starts over on new
-    /// connections and syncs and sends what is due at once, rather than once its timers,
-    /// which didn't count the sleep, run out. Not for an account whose server rejected
-    /// the login. The engine notices a sleep on its own too, but up to half a minute
-    /// late: a frontend that hears of the wake from the system calls this then.
+    /// Notifies the engine that the system just woke from sleep.
+    ///
+    /// Reconnects and runs due syncs and sends immediately instead of waiting out timers
+    /// that paused during sleep (skipping accounts with rejected logins). The engine also
+    /// detects sleep automatically within ~30 seconds, so frontends with OS wake events
+    /// call this for instant recovery.
     pub fn resume(&self) {
         tracing::info!("the frontend says the computer woke; starting over on new connections");
         if let Ok(engine) = self.engine() {
@@ -116,51 +116,53 @@ impl MailClient {
         }
     }
 
-    /// How many calls wait for another sync of `account` to finish, for tests that hold
-    /// a sync at the server and need a call queued behind it.
+    /// Returns the number of callers queued behind an active sync for `account` (used in
+    /// tests that block a sync at the server).
     #[cfg(feature = "test-support")]
     pub fn sync_waiting(&self, account: AccountId) -> usize {
         self.engine().map_or(0, |e| e.sync_waiting(account))
     }
 
-    /// Change notifications. Receivers that fall behind get `RecvError::Lagged` and
-    /// should refresh whatever they display. They get `RecvError::Closed` once the engine
-    /// has closed.
+    /// Subscribes to engine change notifications.
+    ///
+    /// Lagging receivers receive `RecvError::Lagged` and should refresh their view;
+    /// once the engine closes, receivers get `RecvError::Closed`.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         match self.engine() {
             Ok(engine) => engine.subscribe(),
-            // Closed already: one whose sender is gone.
+            // Return an already-closed receiver if the engine has shut down.
             Err(_) => broadcast::channel(1).1,
         }
     }
 
-    /// Resolves once the engine has closed: every handle on it dropped, or
-    /// [`shut_down`](Self::shut_down), and the work under way with it. Holds no handle
-    /// itself, so a frontend can let go of its own and then wait.
+    /// Resolves once the engine closes (after all handles drop or
+    /// [`shut_down`](Self::shut_down) runs) and all in-flight tasks finish.
+    ///
+    /// Does not retain a client handle, so callers can drop their handles and await it.
     pub fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut released = self.shared.released.clone();
         async move { released.closed().await }
     }
 
-    /// Closes the engine for every clone of this client, as dropping them all would, for a
-    /// frontend that quits without dropping what it holds. On a runtime of the
-    /// client's own the work under way stops at once, and its calls fail with
-    /// [`Error::Closed`]; on a borrowed runtime it is left to finish, as when the last
-    /// handle goes. Calls from now on fail with [`Error::Closed`]. Doesn't wait: see
-    /// [`closed`](Self::closed).
+    /// Shuts down the engine across all clones without waiting for every handle to drop.
+    ///
+    /// - On an owned runtime, aborts in-flight tasks and fails their calls with
+    ///   [`Error::Closed`].
+    /// - On a shared runtime, lets in-flight tasks finish as if the last handle dropped.
+    /// - Subsequent calls fail with [`Error::Closed`]. Returns immediately; await
+    ///   [`closed`](Self::closed) to wait for storage release.
     pub fn shut_down(&self) {
         let Some(engine) = lock(&self.shared.engine).take() else {
             return;
         };
         tracing::info!("shutting down the engine");
-        // If nothing else holds it, it closes on dropping it, and closing the database may
-        // checkpoint it: not on the caller's thread, the UI's. Not on the runtime either,
-        // which drops what hasn't started yet as it shuts down, here.
+        // Drop the engine off the UI thread (closing SQLite may checkpoint) and outside
+        // the runtime (which drops unstarted tasks during shutdown).
         let closing = std::thread::Builder::new()
             .name("catmail-close".into())
             .spawn(move || drop(engine));
         if let Err(e) = closing {
-            // The engine went with the closure, here.
+            // Fall back to dropping on the current thread if thread spawn fails.
             tracing::warn!(error = %e, "couldn't close the engine on a thread of its own");
         }
         self.shared.rt.shut_down();
@@ -170,9 +172,10 @@ impl MailClient {
         self.read(|db| db.accounts().list()).await
     }
 
-    /// Every account with its identities, folders, drafts and outbox, in one read: what a sidebar
-    /// shows, consistent with itself. Their status is
-    /// [`account_status`](Self::account_status), which isn't stored.
+    /// Returns a consistent snapshot of all accounts with their identities, folders,
+    /// draft counts, and outbox entries for sidebar rendering.
+    ///
+    /// Connectivity status is read separately via [`account_status`](Self::account_status).
     pub async fn overview(&self) -> Result<Vec<AccountOverview>> {
         self.read(|db| {
             let mut outbox = db.outbox().list(None)?;
@@ -203,16 +206,15 @@ impl MailClient {
             .await
     }
 
-    /// Stores the account and its password. With [`Verify::Login`] it first connects to
-    /// the IMAP and the SMTP server and logs in, storing nothing if that fails, so that a
-    /// wrong password or server leaves nothing behind. It fails as a sync would:
-    /// [`Error::AuthFailed`], [`Error::Unsupported`], or a network error; what the SMTP
-    /// server fails with comes wrapped in [`Error::OutgoingServer`]. What the servers said
-    /// about message size is kept, so that attachments are limited by it before the
-    /// first send, and whether the IMAP server is Gmail's, which identities guess by
-    /// whether it saves sent mail, and whether it searches text; the IMAP connection goes
-    /// on to sync the account. With [`Verify::Skip`] the servers aren't contacted; the
-    /// first [`sync_account`](Self::sync_account) does.
+    /// Adds an account and stores its password in the keyring.
+    ///
+    /// - [`Verify::Login`]: Connects and authenticates to IMAP and SMTP before storing
+    ///   anything, returning [`Error::AuthFailed`], [`Error::Unsupported`], network errors,
+    ///   or [`Error::OutgoingServer`] (for SMTP) on failure. Records server limits (such
+    ///   as message size), whether the server is Gmail (used to infer Sent auto-saving),
+    ///   and search support, then keeps the IMAP session for syncing.
+    /// - [`Verify::Skip`]: Stores the account without contacting servers; server
+    ///   capabilities are discovered on the first [`sync_account`](Self::sync_account).
     pub async fn add_account(
         &self,
         mut new: NewAccount,
@@ -226,13 +228,14 @@ impl MailClient {
             .await
     }
 
-    /// Starts signing in to `provider` with OAuth, for an account to be added: the
-    /// frontend opens [`SignIn::url`] in the browser, then waits with [`SignIn::finish`]
-    /// for the browser to come back to a listener on 127.0.0.1, or takes the address it
-    /// was sent back to from the user ([`SignIn::paste`]). What comes of it has the
-    /// addresses the account can send as ([`OAuthGrant::addresses`]). `login_hint` fills
-    /// in the address on the provider's page. [`Error::NoOAuthClient`] for a provider not
-    /// among [`oauth_providers`](Self::oauth_providers).
+    /// Begins an OAuth browser sign-in flow for `provider` when adding an account.
+    ///
+    /// Open [`SignIn::url`] in a browser, then either wait for the local `127.0.0.1`
+    /// callback via [`SignIn::finish`] or pass the redirected URL to [`SignIn::paste`].
+    /// The resulting grant provides sendable addresses in [`OAuthGrant::addresses`].
+    /// `login_hint` pre-fills the provider's login field. Fails with
+    /// [`Error::NoOAuthClient`] if `provider` is absent from
+    /// [`oauth_providers`](Self::oauth_providers).
     pub async fn oauth_sign_in(
         &self,
         provider: OAuthProvider,
@@ -242,9 +245,11 @@ impl MailClient {
         SignIn::begin(engine, self.shared.rt.handle(), provider, login_hint, true).await
     }
 
-    /// As [`oauth_sign_in`](Self::oauth_sign_in), to sign the account in again
-    /// ([`reauthorize`](Self::reauthorize)): with its provider, its login name filled in.
-    /// [`Error::InvalidInput`] for an account that doesn't sign in with OAuth.
+    /// Starts an OAuth sign-in flow to [`reauthorize`](Self::reauthorize) an existing
+    /// account, pre-filling its provider and login username.
+    ///
+    /// Fails with [`Error::InvalidInput`] for password-based accounts; otherwise behaves
+    /// like [`oauth_sign_in`](Self::oauth_sign_in).
     pub async fn oauth_sign_in_again(&self, account: AccountId) -> Result<SignIn> {
         let found = self.read(move |db| db.accounts().get(account)).await?;
         let found = found.ok_or_else(|| Error::AccountNotFound(account.to_string()))?;
@@ -259,12 +264,13 @@ impl MailClient {
         SignIn::begin(engine, self.shared.rt.handle(), provider, hint, false).await
     }
 
-    /// Adds the account `grant` signed in to: the provider's servers, its login name as
-    /// the username, the user's name as the provider has it, sending as `email` (by
-    /// default the first of [`OAuthGrant::addresses`]). As
-    /// [`add_account`](Self::add_account) does, with the access token the sign-in handed
-    /// out; the servers turning that down is [`Error::SignInRejected`]. The keyring
-    /// holds the refresh token.
+    /// Adds an OAuth account from `grant` using the provider's servers, login username,
+    /// display name, and `email` (defaulting to the first address in
+    /// [`OAuthGrant::addresses`]).
+    ///
+    /// Stores the refresh token in the keyring and verifies with the grant's access token
+    /// like [`add_account`](Self::add_account), returning [`Error::SignInRejected`] if the
+    /// server rejects the token.
     pub async fn add_oauth_account(
         &self,
         grant: OAuthGrant,
@@ -277,10 +283,12 @@ impl MailClient {
             .await
     }
 
-    /// Signs the account in again with `grant`, after its sign-in was over
-    /// ([`Error::Reauthorize`], [`ServerProblem::needs_sign_in`]): the keyring gets the
-    /// new refresh token, and syncing and sending start again at once.
-    /// [`Error::InvalidInput`] if `grant` is for another provider or login name.
+    /// Updates an OAuth account's refresh token from `grant` after expiration or
+    /// revocation ([`Error::Reauthorize`], [`ServerProblem::needs_sign_in`]), then
+    /// resumes syncing and sending immediately.
+    ///
+    /// Fails with [`Error::InvalidInput`] if `grant` is for a different provider or login
+    /// username.
     ///
     /// [`ServerProblem::needs_sign_in`]: catmail_types::ServerProblem::needs_sign_in
     pub async fn reauthorize(&self, account: AccountId, grant: OAuthGrant) -> Result<()> {
@@ -290,15 +298,13 @@ impl MailClient {
             .await
     }
 
-    /// Gives the account, which logs in with a password, its password again: the server
-    /// rejected the stored one (the user changed it at the provider), or the keyring has
-    /// none any more ([`Error::NoPassword`]: the data came from a backup). With
-    /// [`Verify::Login`] it first logs in to the IMAP server with it, storing nothing if
-    /// that fails; then the keyring entry is written over, and syncing and sending start
-    /// again at once, as after [`reauthorize`](Self::reauthorize). Identities with a
-    /// password of their own keep theirs
-    /// ([`set_identity_password`](Self::set_identity_password)). [`Error::InvalidInput`]
-    /// for an account that signs in with OAuth.
+    /// Replaces the stored password for a password-based account (after password change
+    /// or [`Error::NoPassword`] following backup restore).
+    ///
+    /// With [`Verify::Login`], tests IMAP login before overwriting the keyring entry. On
+    /// success, resumes syncing and sending immediately. Identities with separate logins
+    /// keep their own passwords ([`set_identity_password`](Self::set_identity_password)).
+    /// Fails with [`Error::InvalidInput`] for OAuth accounts.
     pub async fn set_account_password(
         &self,
         account: AccountId,
@@ -311,12 +317,12 @@ impl MailClient {
         self.shared.rt.run(set).await
     }
 
-    /// Gives the identity its password again, as
-    /// [`set_account_password`](Self::set_account_password) does an account: with
-    /// [`Verify::Login`] it first logs in to the identity's SMTP server with it (a
-    /// failure comes wrapped in [`Error::OutgoingServer`]), and what the outbox put off
-    /// for the identity goes out at once. [`Error::InvalidInput`] for an identity that
-    /// logs in as its account does ([`Identity::own_login`]).
+    /// Replaces the stored password for a sending identity with its own SMTP login,
+    /// optionally verifying SMTP login first (wrapping SMTP failures in
+    /// [`Error::OutgoingServer`]), and retries postponed outbox sends immediately.
+    ///
+    /// Fails with [`Error::InvalidInput`] if the identity shares its account's login
+    /// ([`Identity::own_login`]).
     pub async fn set_identity_password(
         &self,
         id: IdentityId,
@@ -329,10 +335,8 @@ impl MailClient {
         self.shared.rt.run(set).await
     }
 
-    /// The account's identities: the default first, then the others oldest first.
-    /// Gives a password again, the account's or a sending address's own:
-    /// [`set_account_password`](Self::set_account_password) or
-    /// [`set_identity_password`](Self::set_identity_password), whichever `of` is.
+    /// Updates the password for either an account ([`set_account_password`](Self::set_account_password))
+    /// or an identity ([`set_identity_password`](Self::set_identity_password)).
     pub async fn set_password(
         &self,
         of: PasswordOf,
@@ -349,13 +353,13 @@ impl MailClient {
         }
     }
 
+    /// Lists `account`'s sending identities, default first then oldest first.
     pub async fn list_identities(&self, account: AccountId) -> Result<Vec<Identity>> {
         self.read(move |db| db.identities().list(account)).await
     }
 
-    /// The account's identity that sends as `email`, in any case. For an address two
-    /// identities send as (through different servers), the default if it is one of them,
-    /// else the oldest.
+    /// Finds the identity for `account` that sends as `email` (case-insensitive),
+    /// preferring the default identity when multiple identities share an address.
     pub async fn identity_by_address(
         &self,
         account: AccountId,
@@ -366,10 +370,11 @@ impl MailClient {
             .await
     }
 
-    /// Stores another address the account sends as, with its own SMTP server and
-    /// password. It isn't the default. With [`Verify::Login`] it first logs in to the SMTP
-    /// server, as [`add_account`](Self::add_account) does, keeping the SIZE the server
-    /// announced; the server's failure comes wrapped in [`Error::OutgoingServer`].
+    /// Adds a non-default sending identity with its own SMTP server and password.
+    ///
+    /// With [`Verify::Login`], tests SMTP login first (wrapping failures in
+    /// [`Error::OutgoingServer`]) and records the server's `SIZE` limit, as in
+    /// [`add_account`](Self::add_account).
     pub async fn add_identity(
         &self,
         account: AccountId,
@@ -390,7 +395,7 @@ impl MailClient {
             .await
     }
 
-    /// Makes it the account's default: new drafts are from it.
+    /// Sets `id` as its account's default sending identity for new drafts.
     pub async fn set_default_identity(&self, id: IdentityId) -> Result<()> {
         self.update_identity(id, move |db| {
             Ok(db.identities().set_default(id)?.map(|account| (account, 0)))
@@ -398,9 +403,9 @@ impl MailClient {
         .await
     }
 
-    /// Records whether the identity's SMTP server saves what it sends to the account's
-    /// Sent itself, so that no second copy is saved; `None` to have it guessed again
-    /// (see [`Identity::server_saves_sent`]).
+    /// Records whether `id`'s SMTP server saves sent mail automatically so the outbox
+    /// skips `APPEND` to Sent; pass `None` to re-detect (see
+    /// [`Identity::server_saves_sent`]).
     pub async fn set_identity_saves_sent(&self, id: IdentityId, saves: Option<bool>) -> Result<()> {
         self.update_identity(id, move |db| {
             Ok(db
@@ -411,17 +416,19 @@ impl MailClient {
         .await
     }
 
-    /// Changes the name the identity sends as, the From header's; empty (or `None`) for
-    /// the address alone. Its drafts are uploaded again, for their copies in Drafts to be
-    /// from the new name; what is in the outbox already goes as it was written.
+    /// Changes the `From` display name for `id` (empty or `None` uses the bare email
+    /// address).
+    ///
+    /// Re-uploads affected drafts to `Drafts`; already-queued outbox entries keep their
+    /// built message.
     pub async fn set_identity_name(&self, id: IdentityId, name: Option<&str>) -> Result<()> {
         let name = drafts::clean_name(name);
         self.update_identity(id, move |db| db.set_identity_name(id, name.as_deref()))
             .await
     }
 
-    /// Makes a change to an identity that returns its account and how many drafts it
-    /// changed, `None` if there is no such identity.
+    /// Applies `change` to identity `id` on the blocking pool, returning
+    /// [`Error::IdentityNotFound`] if missing.
     async fn update_identity(
         &self,
         id: IdentityId,
@@ -436,9 +443,11 @@ impl MailClient {
             .await
     }
 
-    /// Removes the identity and its stored password. Drafts written as it are written as
-    /// the account's default. Refused with [`Error::Conflict`] for the default, and while
-    /// the outbox has messages to send as it.
+    /// Removes sending identity `id` and its stored password, reassigning its drafts to the
+    /// account's default identity.
+    ///
+    /// Fails with [`Error::Conflict`] if `id` is the default identity or has pending
+    /// outbox entries.
     pub async fn remove_identity(&self, id: IdentityId) -> Result<()> {
         let engine = self.engine()?;
         self.shared
@@ -447,8 +456,8 @@ impl MailClient {
             .await
     }
 
-    /// Removes the account, all local data cached for it, and its stored password.
-    /// A sync of the account that is running is cancelled first.
+    /// Removes account `id`, all local cached data, and its stored passwords, cancelling
+    /// any active sync first.
     pub async fn remove_account(&self, id: AccountId) -> Result<()> {
         self.shared
             .rt
@@ -456,13 +465,12 @@ impl MailClient {
             .await
     }
 
-    /// Brings the account's folders and message headers up to date with the server.
-    /// Other syncs of the account go in between its folders, one at a time, and a folder
-    /// one of them completed since this call began isn't synced again. Progress is
-    /// committed as it goes, so a sync that fails (or whose future is dropped) leaves
-    /// what it fetched, and the next one resumes. A folder the server refuses is reported
-    /// in its [`FolderSyncReport`]; losing the connection fails
-    /// the whole call.
+    /// Syncs `id`'s folders and message headers with the server.
+    ///
+    /// Concurrent syncs interleave folder by folder and skip folders already completed since
+    /// this call started. Progress commits per batch so interrupted syncs resume cleanly.
+    /// Per-folder server refusals appear in [`FolderSyncReport`], while connection loss
+    /// fails the call.
     pub async fn sync_account(&self, id: AccountId) -> Result<SyncReport> {
         self.shared
             .rt
@@ -470,14 +478,14 @@ impl MailClient {
             .await
     }
 
-    /// Syncs every account at once, rather than when background sync next would: every
-    /// folder, queued local changes first. Background sync makes it on the connection it
-    /// keeps: this returns once it is asked for, and how it goes shows in the accounts'
-    /// [`account_status`](Self::account_status), [`syncing`](AccountStatus::syncing)
-    /// until done. Not for an account syncing already, nor for one whose server rejects
-    /// the login, which waits as long as ever (see [`resume`](Self::resume)). Fails with
-    /// [`Error::NoBackgroundSync`] without background sync: there
-    /// [`sync_account`](Self::sync_account) syncs one.
+    /// Triggers an immediate background sync (queued changes first, then all folders) across
+    /// every account without waiting for the next scheduled timer.
+    ///
+    /// Returns immediately; monitor progress via [`account_status`](Self::account_status)
+    /// ([`syncing`](AccountStatus::syncing)). Skips accounts already syncing or waiting on
+    /// rejected logins (see [`resume`](Self::resume)). Fails with
+    /// [`Error::NoBackgroundSync`] if background sync is disabled; use
+    /// [`sync_account`](Self::sync_account) instead.
     pub async fn sync_now(&self) -> Result<()> {
         let engine = self.engine()?;
         if engine.settings().sync_in_background.is_none() {
@@ -494,12 +502,12 @@ impl MailClient {
             .await
     }
 
-    /// Brings one folder up to date with the server, as [`sync_account`](Self::sync_account)
-    /// does for each (queued local changes go first), unless it completed a sync less than
-    /// `max_age` ago, e.g. in a sync of the account that was running. That one doesn't
-    /// hold this call up for more than the folder it is syncing. `None` if it didn't sync:
-    /// the folder was fresh enough or can't hold messages. For a folder the user opens:
-    /// background sync keeps only INBOX current between full syncs.
+    /// Syncs `folder` (replaying queued local changes first) unless it completed a sync
+    /// within `max_age`.
+    ///
+    /// Waits at most one folder step behind a running account sync. Returns `None` if the
+    /// folder is already fresh enough or cannot hold messages. Useful when opening folders
+    /// other than `INBOX`, which background sync keeps current.
     pub async fn sync_folder(
         &self,
         folder: FolderId,
@@ -511,7 +519,7 @@ impl MailClient {
             .await
     }
 
-    /// The account's folders, INBOX first.
+    /// Lists `account`'s folders with `INBOX` first.
     pub async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
         self.read(move |db| db.folders().list(account)).await
     }
@@ -520,18 +528,19 @@ impl MailClient {
         self.read(move |db| db.folders().get(id)).await
     }
 
-    /// By display name (`已发送`), server name (`&XfJT0ZAB-`), or `inbox` in any case.
+    /// Finds a folder by display name (such as `已发送`), server name (`&XfJT0ZAB-`), or
+    /// `INBOX` (case-insensitive).
     pub async fn find_folder(&self, account: AccountId, name: &str) -> Result<Option<Folder>> {
         let name = name.to_owned();
         self.read(move |db| db.folders().find_by_name(account, &name))
             .await
     }
 
-    /// Creates a folder named `name` (on Gmail, a label) in `parent`, or with `None` at
-    /// the top of the account's folders, and returns it. Made on the server at once, so
-    /// it fails without a connection; the account's folders change as after a sync, with
-    /// [`Event::FoldersChanged`]. `name` is one level: it
-    /// can't hold the server's delimiter (see [`Folder::delimiter`]).
+    /// Creates folder `name` (or Gmail label) under `parent` (top-level when `None`)
+    /// directly on the server and updates local state, emitting [`Event::FoldersChanged`].
+    ///
+    /// `name` must be a single segment without the server's hierarchy delimiter (see
+    /// [`Folder::delimiter`]).
     pub async fn create_folder(
         &self,
         account: AccountId,
@@ -549,10 +558,11 @@ impl MailClient {
             .await
     }
 
-    /// Renames the folder to `name`, staying where it is, and returns it; the folders
-    /// under it go along. Its messages and queued changes stay. Only for a folder
-    /// [`can_change_folder`](crate::can_change_folder) allows; made on the server at
-    /// once, as [`create_folder`](Self::create_folder) is.
+    /// Renames `folder` to `name` on the server (along with any child folders), keeping its
+    /// messages and queued operations.
+    ///
+    /// Allowed only when [`can_change_folder`](crate::can_change_folder) permits; requires
+    /// a server connection like [`create_folder`](Self::create_folder).
     pub async fn rename_folder(&self, folder: FolderId, name: &str) -> Result<Folder> {
         self.shared
             .rt
@@ -560,11 +570,12 @@ impl MailClient {
             .await
     }
 
-    /// Deletes the folder and the folders under it, with their messages, on the server
-    /// too: it can't be undone. On Gmail a label comes off its messages, which stay.
-    /// Queued changes are made first, so messages moved out of it aren't lost with it;
-    /// if some can't be, nothing is deleted. Only for a folder
-    /// [`can_change_folder`](crate::can_change_folder) allows.
+    /// Permanently deletes `folder`, its child folders, and their messages on the server
+    /// (or removes the label on Gmail without deleting messages).
+    ///
+    /// Replays queued operations first so messages moved out are preserved; if replay fails,
+    /// deletes nothing. Allowed only when [`can_change_folder`](crate::can_change_folder)
+    /// permits.
     pub async fn delete_folder(&self, folder: FolderId) -> Result<()> {
         self.shared
             .rt
@@ -572,7 +583,7 @@ impl MailClient {
             .await
     }
 
-    /// The page of the folder's messages `query` asks for, newest first.
+    /// Lists a page of messages in `folder` matching `query`, newest first.
     pub async fn list_messages(
         &self,
         folder: FolderId,
@@ -582,8 +593,8 @@ impl MailClient {
             .await
     }
 
-    /// The messages of the INBOX of every account (of those of `accounts`, if given) as
-    /// one list, paged like [`list_messages`](Self::list_messages).
+    /// Lists a merged page of `INBOX` messages across `accounts` (or all accounts when
+    /// `None`), paged like [`list_messages`](Self::list_messages).
     pub async fn list_inboxes(
         &self,
         accounts: Option<Vec<AccountId>>,
@@ -600,37 +611,37 @@ impl MailClient {
         .await
     }
 
-    /// Of `messages`, those that exist, without their bodies, in no particular order:
-    /// which account and folder each is in.
+    /// Returns message summaries without bodies for existing IDs in `messages` in
+    /// arbitrary order.
     pub async fn message_summaries(&self, messages: Vec<MessageId>) -> Result<Vec<MessageSummary>> {
         self.read(move |db| db.messages().summaries(&messages))
             .await
     }
 
-    /// The message as stored locally; `body` is `None` until downloaded, and as an older
-    /// version parsed it until [`download_message`](Self::download_message) makes it again.
+    /// Returns the locally cached message (`body` is `None` until downloaded, and retains
+    /// older render output until [`download_message`](Self::download_message) rebuilds it).
     pub async fn get_message(&self, id: MessageId) -> Result<Option<Message>> {
         self.read(move |db| db.messages().get(id)).await
     }
 
-    /// Of `messages`, which [`Event::NewMail`]s announced, those still unread in their
-    /// account's INBOX, newest first: what to tell the user about. Mail read or moved
-    /// since, on another device or here, is left out.
+    /// Filters `messages` (typically from [`Event::NewMail`]) to those still unread in
+    /// their account's `INBOX`, newest first, for user notifications.
     pub async fn unread_in_inbox(&self, messages: Vec<MessageId>) -> Result<Vec<MessageSummary>> {
         self.read(move |db| db.messages().unread_in_inbox(&messages, &inbox_ids(db)?))
             .await
     }
 
-    /// How many messages are unread in the accounts' INBOXes together (on Gmail, labelled
-    /// INBOX): what the tray shows.
+    /// Returns the total unread count across all accounts' `INBOX` folders (or `INBOX`
+    /// labels on Gmail).
     pub async fn count_unread_in_inboxes(&self) -> Result<u32> {
         self.read(move |db| Ok(inboxes(db)?.iter().map(|f| f.unread_count).sum()))
             .await
     }
 
-    /// The message with its body, downloading it first if needed (which leaves the
-    /// message unread on the server). Fails with [`Error::OutOfSync`] if the server no
-    /// longer has the message as it was synced.
+    /// Returns `id` with its body, downloading it via `BODY.PEEK` if needed (leaving it
+    /// unread on the server).
+    ///
+    /// Fails with [`Error::OutOfSync`] if the server no longer holds the synced message.
     pub async fn download_message(&self, id: MessageId) -> Result<Message> {
         self.shared
             .rt
@@ -638,8 +649,8 @@ impl MailClient {
             .await
     }
 
-    /// The decoded content of an attachment or inline part, downloading it first if
-    /// needed.
+    /// Returns the decoded bytes of attachment or inline part `id`, downloading it first
+    /// if needed.
     pub async fn attachment_content(&self, id: AttachmentId) -> Result<Vec<u8>> {
         self.shared
             .rt
@@ -647,14 +658,14 @@ impl MailClient {
             .await
     }
 
-    /// Starts fetching the remote images (`http`, `https`) that a message's HTML refers
-    /// to, for a reader showing them because the user asked: loading one tells the sender
-    /// the message was read, and from where, so nothing calls this on its own. Images in
-    /// the cache come from it at once, with no request; the others are fetched with no
-    /// cookies and no referrer, a few at a time, each given up on after 30 seconds or
-    /// 10 MiB, and cached. At most 200 of them. The stream gives each URL with its image, or why it couldn't be had, as it
-    /// finishes; dropping it stops the rest. Fails only if the HTTP client can't be set
-    /// up.
+    /// Fetches remote `http`/`https` images referenced by message HTML when requested by the
+    /// user (never called automatically, as fetching reveals message reads to senders).
+    ///
+    /// - Cached images yield immediately without network requests.
+    /// - Uncached images (up to 200 URLs) are fetched concurrently without cookies or
+    ///   referrers (30s / 10 MiB limit each) and cached.
+    /// - Dropping the returned [`RemoteImageStream`] cancels remaining fetches. Fails only
+    ///   if HTTP client initialization fails.
     pub async fn fetch_remote_images(&self, urls: Vec<String>) -> Result<RemoteImageStream> {
         let engine = self.engine()?;
         let fetcher = {
@@ -672,9 +683,8 @@ impl MailClient {
         ))
     }
 
-    /// The remote images among `urls` that were shown before and are still cached, with
-    /// no request: they may show without asking the user again, as loading them tells
-    /// nobody anything.
+    /// Returns cached remote images from `urls` without making network requests, allowing
+    /// previously approved images to display immediately.
     pub async fn cached_remote_images(
         &self,
         urls: Vec<String>,
@@ -686,8 +696,7 @@ impl MailClient {
             .await
     }
 
-    /// The bytes the cache of remote images takes on disk. It keeps at most 256 MiB,
-    /// dropping the images used longest ago.
+    /// Returns disk usage in bytes of the remote image cache (LRU-capped at 256 MiB).
     pub async fn image_cache_size(&self) -> Result<u64> {
         let storage = self.engine()?.storage();
         self.shared
@@ -696,8 +705,7 @@ impl MailClient {
             .await
     }
 
-    /// Deletes every cached remote image; returns the bytes freed. Messages show their
-    /// remote images again only when asked.
+    /// Clears all cached remote images and returns the number of bytes freed.
     pub async fn clear_image_cache(&self) -> Result<u64> {
         let storage = self.engine()?.storage();
         self.shared
@@ -706,8 +714,7 @@ impl MailClient {
             .await
     }
 
-    /// The message exactly as the server stores it (the `.eml`), downloading it first if
-    /// needed.
+    /// Returns the raw RFC 5322 message bytes (`.eml`), downloading them first if needed.
     pub async fn raw_message(&self, id: MessageId) -> Result<Vec<u8>> {
         self.shared
             .rt
@@ -715,13 +722,14 @@ impl MailClient {
             .await
     }
 
-    /// Sets `add` and clears `remove` (`\Seen`, `\Flagged`, `\Answered`) on the
-    /// messages. The change is made locally at once and reaches the server at the next
-    /// sync or [`replay_pending`](Self::replay_pending), or right away with
-    /// [`sync_in_background`](MailClientBuilder::sync_in_background); one the server
-    /// refuses is undone. Fails, changing nothing, if a message doesn't exist. Returns
-    /// the accounts whose messages changed, and the ops queued for their servers
-    /// ([`ChangeReport`]); so do the other changes to messages below.
+    /// Adds `add` and clears `remove` flags (`\Seen`, `\Flagged`, `\Answered`) on
+    /// `messages`.
+    ///
+    /// Updates local state immediately and replays to the server on the next sync,
+    /// [`replay_pending`](Self::replay_pending), or promptly under
+    /// [`sync_in_background`](MailClientBuilder::sync_in_background); server refusals roll
+    /// back the change. Fails atomically if any message is missing and returns a
+    /// [`ChangeReport`].
     pub async fn set_flags(
         &self,
         messages: Vec<MessageId>,
@@ -734,11 +742,11 @@ impl MailClient {
             .await
     }
 
-    /// Moves the messages to `to`, a folder of their account, out of `shown_in`, the
-    /// folder they are looked at in (`None` for search results). What that does is
-    /// [`MovePlan::of`]: on a standard account they move to `to`; on Gmail a move between
-    /// labels takes the label `shown_in` off and adds `to`, and only Trash and Spam
-    /// are places to move to. They show there at once; the server follows as with
+    /// Moves `messages` from `shown_in` (`None` for search results) to `to`.
+    ///
+    /// Follows [`MovePlan::of`]: standard accounts move messages to `to`, while Gmail moves
+    /// between labels swap `shown_in` for `to` (moving only for Trash and Spam). Updates
+    /// local state immediately and queues server replay as in
     /// [`set_flags`](Self::set_flags).
     ///
     /// [`MovePlan::of`]: catmail_types::MovePlan::of
@@ -754,11 +762,11 @@ impl MailClient {
             .await
     }
 
-    /// Archives the messages ([`MovePlan::archive`] tells what that does): moves them to
-    /// their account's Archive folder, those not in an Archive folder already, or on
-    /// Gmail takes `\Inbox` off. Fails, changing nothing, if a standard account whose
-    /// message would move has no Archive folder. The server follows as with
-    /// [`set_flags`](Self::set_flags).
+    /// Archives `messages` per [`MovePlan::archive`] (moves to Archive on standard accounts,
+    /// or removes `\Inbox` on Gmail).
+    ///
+    /// Fails atomically if any affected standard account lacks an Archive folder. Queues
+    /// server replay as in [`set_flags`](Self::set_flags).
     ///
     /// [`MovePlan::archive`]: catmail_types::MovePlan::archive
     pub async fn archive_messages(&self, messages: Vec<MessageId>) -> Result<ChangeReport> {
@@ -768,10 +776,11 @@ impl MailClient {
             .await
     }
 
-    /// Adds the Gmail labels `add` to the messages and takes `remove` off; both are label
-    /// folders of the messages' account, not Starred (that is `\Flagged`). INBOX added to
-    /// a message in Trash or Spam moves it to INBOX, as Gmail does. The server follows as
-    /// with [`set_flags`](Self::set_flags).
+    /// Applies Gmail labels `add` and removes `remove` on `messages` (excluding Starred,
+    /// which maps to `\Flagged`).
+    ///
+    /// Adding `INBOX` to a message in Trash or Spam moves it back to `INBOX`. Queues server
+    /// replay as in [`set_flags`](Self::set_flags).
     pub async fn label_messages(
         &self,
         messages: Vec<MessageId>,
@@ -784,10 +793,11 @@ impl MailClient {
             .await
     }
 
-    /// Moves each message to its account's Trash, or deletes it for good, as `mode`
-    /// says: one change, whatever accounts the messages are of. [`DeleteOutcome`] tells
-    /// beforehand which go for good, to ask the user first. The server follows as with
-    /// [`set_flags`](Self::set_flags).
+    /// Moves `messages` to Trash or permanently deletes them according to `mode` in a
+    /// single operation across accounts.
+    ///
+    /// Use [`DeleteOutcome`] beforehand to inspect which messages will be permanently
+    /// deleted. Queues server replay as in [`set_flags`](Self::set_flags).
     ///
     /// [`DeleteOutcome`]: catmail_types::DeleteOutcome
     pub async fn delete_messages(
@@ -801,12 +811,12 @@ impl MailClient {
             .await
     }
 
-    /// Makes the account's queued changes on the server now, without syncing, and saves
-    /// changed drafts to its Drafts folder. Waits for a sync of the account to finish
-    /// first (it does the same). A failure once it has started (not reaching the server,
-    /// a lost connection) leaves the rest queued and is the report's `error`, which also
-    /// counts what was done before (refusals, already undone, among it). Fails if the
-    /// account is removed, or its queue can't be read to begin with.
+    /// Replays `account`'s queued operations and uploads modified drafts without syncing.
+    ///
+    /// Waits for any active sync of `account` first. Mid-replay errors (unreachable server
+    /// or lost connection) leave remaining ops queued and appear in `ReplayReport::error`
+    /// alongside counts already processed. Fails if the account is removed or the queue
+    /// cannot be read.
     pub async fn replay_pending(&self, account: AccountId) -> Result<ReplayReport> {
         self.shared
             .rt
@@ -814,14 +824,14 @@ impl MailClient {
             .await
     }
 
-    /// Changes not yet made on the server, and those it refused or that no longer
-    /// apply, oldest first; all accounts' with `None`.
+    /// Lists queued, failed, and conflicting operations oldest first for `account` (or all
+    /// accounts when `None`).
     pub async fn list_pending(&self, account: Option<AccountId>) -> Result<Vec<PendingOp>> {
         self.shared.rt.run(ops::list(self.engine()?, account)).await
     }
 
-    /// Forgets every failed or conflicting change of the account (of every account with
-    /// `None`), and returns them: what to tell the user about, once.
+    /// Clears and returns all settled (failed or conflicting) operations for `account` (or
+    /// all accounts when `None`) so the UI can report them once.
     pub async fn dismiss_settled(&self, account: Option<AccountId>) -> Result<Vec<PendingOp>> {
         self.shared
             .rt
@@ -829,29 +839,28 @@ impl MailClient {
             .await
     }
 
-    /// Forgets a failed or conflicting change. Pending ones can't be dismissed.
+    /// Clears a single failed or conflicting operation; queued operations cannot be
+    /// dismissed.
     pub async fn dismiss_pending(&self, id: PendingOpId) -> Result<()> {
         self.shared.rt.run(ops::dismiss(self.engine()?, id)).await
     }
 
-    /// Searches subjects, senders and recipients of all synced messages, and the text
-    /// of downloaded bodies. Newest first. Messages [`search_server`](Self::search_server)
-    /// found, given in the query's `found_on_server`, are among the results too.
+    /// Searches subjects, addresses, and downloaded bodies locally, newest first.
+    ///
+    /// Includes server matches passed via `query.found_on_server` from
+    /// [`search_server`](Self::search_server).
     pub async fn search(&self, query: SearchQuery) -> Result<Vec<MessageSummary>> {
         self.read(move |db| db.messages().search(&query)).await
     }
 
-    /// Asks the servers about the query's text, in its account (every account with
-    /// `None`) and folder, and returns the messages they found whose bodies aren't
-    /// downloaded, by id: those [`search`](Self::search) can't find by their text. Put
-    /// them in the query's `found_on_server`, for every page and every read again of the
-    /// results.
+    /// Searches servers for `query`'s text across `query.accounts` (or all accounts when
+    /// `None`) and `query.folder`, returning IDs of matching messages without downloaded
+    /// bodies.
     ///
-    /// Every folder search covers is searched, one after another: this can take a while.
-    /// A server that can't be reached, or won't search the text, adds nothing; no error
-    /// says so. Messages a server has that aren't synced yet are left out. Dropping the
-    /// future stops the search after the command at hand, leaving the connection to the
-    /// next one.
+    /// Pass the returned IDs in `query.found_on_server` to [`search`](Self::search).
+    /// Searches folders sequentially, which may take time; unreachable or incapable
+    /// servers return no matches without failing. Dropping the future stops the search
+    /// after the current command and frees the search connection.
     pub async fn search_server(&self, query: SearchQuery) -> Result<Vec<MessageId>> {
         let engine = self.engine()?;
         let abandoned = search::Abandoned::default();
@@ -862,12 +871,13 @@ impl MailClient {
             .await
     }
 
-    /// Logs in to the servers [`search_server`](Self::search_server) would ask about the
-    /// account's messages (every account's with `None`), for a search about to start not
-    /// to wait for the login: as a search box is focused. Returns
-    /// once connected; does nothing for an account with a search connection open, or
-    /// that a search wouldn't ask. A server that can't be reached isn't an error; it is
-    /// only logged. Unused, the connection closes after a while.
+    /// Pre-connects search sessions for `account` (or all accounts when `None`) so an
+    /// upcoming [`search_server`](Self::search_server) avoids login latency (for example,
+    /// when focusing a search box).
+    ///
+    /// Skips accounts that already have an active search connection or cannot search text.
+    /// Connection errors are logged rather than returned; idle connections close after a
+    /// timeout.
     pub async fn connect_for_search(&self, account: Option<AccountId>) -> Result<()> {
         let engine = self.engine()?;
         self.shared
@@ -876,16 +886,15 @@ impl MailClient {
             .await
     }
 
-    /// A new draft, sent as the account's identity `from` (its default with `None`).
-    /// Addresses are checked as they will be needed for sending.
+    /// Creates a draft on `account` using identity `from` (default identity when `None`).
     ///
-    /// Drafts are copied to the account's Drafts folder, the copy replaced after every
-    /// change, at the next sync or [`replay_pending`](Self::replay_pending), or right
-    /// away with [`sync_in_background`](MailClientBuilder::sync_in_background).
-    ///
-    /// `files` are attached as [`attach_file`](Self::attach_file) would, but along with
-    /// the draft: if one can't be, the error ([`Error::Attach`]) names it and no draft is
-    /// made. A file given by its content must have a name without directories.
+    /// - Validates recipient and sender addresses as required for sending.
+    /// - Draft changes sync to `Drafts` on the next sync,
+    ///   [`replay_pending`](Self::replay_pending), or automatically under
+    ///   [`sync_in_background`](MailClientBuilder::sync_in_background).
+    /// - Attaches `files` atomically like [`attach_file`](Self::attach_file); if any file
+    ///   fails ([`Error::Attach`]), no draft is created. Byte-slice attachments require a
+    ///   bare filename without path separators.
     pub async fn create_draft(
         &self,
         account: AccountId,
@@ -900,14 +909,15 @@ impl MailClient {
             .await
     }
 
-    /// A new draft answering the message, to its sender (or Reply-To) and, with `all`,
-    /// to everyone else it went to, quoting it ([`DraftContent::quote`]: its text, and its
-    /// HTML with the images it shows) and threaded to it. Sent as `from`, one of the
-    /// message's account's identities; with `None`, as the identity the message came from
-    /// or went to (see [`identity_by_address`]), else the default. `text` is the body,
-    /// sent above the quote. Downloads the body first if needed, and the images the quote
-    /// shows; one that can't be had, or doesn't fit in what the attachments may add up to,
-    /// is left out. `files` are attached as in [`create_draft`](Self::create_draft).
+    /// Creates a reply draft to `message` addressed to its sender (or `Reply-To`), plus all
+    /// other recipients when `all` is true.
+    ///
+    /// - Quotes and threads the original message ([`DraftContent::quote`]) below `text`.
+    /// - Uses `from` if provided, otherwise matches the address the message came from or
+    ///   was sent to ([`identity_by_address`]), falling back to the account default.
+    /// - Downloads the message body and displayed quote images if needed (skipping images
+    ///   that fail or exceed attachment limits) and attaches `files` as in
+    ///   [`create_draft`](Self::create_draft).
     ///
     /// [`identity_by_address`]: Self::identity_by_address
     pub async fn reply(
@@ -925,9 +935,8 @@ impl MailClient {
             .await
     }
 
-    /// Whether [`reply`](Self::reply) with `all` would write to anyone more than without:
-    /// false when the message's sender (or Reply-To) is its only other party. Reads the
-    /// message's headers only, without downloading its body.
+    /// Returns `true` if [`reply`](Self::reply) with `all = true` adds recipients beyond
+    /// the sender or `Reply-To`, reading headers only without downloading the body.
     pub async fn can_reply_all(&self, message: MessageId) -> Result<bool> {
         let engine = self.engine()?;
         self.shared
@@ -936,15 +945,16 @@ impl MailClient {
             .await
     }
 
-    /// A new draft forwarding the message to the recipients `forwarding` names (none with
-    /// [`Forwarding::default`]): `Fwd:` and its subject, the message with its headers as
-    /// the quote ([`DraftContent::quote`]) below `forwarding.text`, and copies of its
-    /// attachments and of the images it shows. Addresses are checked as in
-    /// [`create_draft`](Self::create_draft). Downloads the body and attachments first if
-    /// needed; fails, creating nothing, if an attachment can't be had (an image is left
-    /// out, as in [`reply`](Self::reply)). Sent as `from`, one of the message's account's identities, its
-    /// default with `None`. `files` are attached besides the message's attachments, as in
-    /// [`create_draft`](Self::create_draft).
+    /// Creates a forward draft for `message` addressed to `forwarding` recipients (empty
+    /// with [`Forwarding::default`]).
+    ///
+    /// - Sets `Fwd:` subject, quotes headers and body ([`DraftContent::quote`]) below
+    ///   `forwarding.text`, and copies original attachments and displayed images.
+    /// - Downloads the body and attachments first if needed; fails atomically if an
+    ///   attachment fails, while unreachable images are omitted as in
+    ///   [`reply`](Self::reply).
+    /// - Uses `from` (default identity when `None`) and attaches `files` as in
+    ///   [`create_draft`](Self::create_draft).
     pub async fn forward(
         &self,
         message: MessageId,
@@ -959,9 +969,9 @@ impl MailClient {
             .await
     }
 
-    /// What making `answer` to the message ([`reply`](Self::reply),
-    /// [`forward`](Self::forward)) downloads from its server, in bytes, about: nothing
-    /// once all it takes is here. For a caller that keeps to a download budget.
+    /// Estimates the server download size in bytes needed to build `answer`
+    /// ([`reply`](Self::reply) or [`forward`](Self::forward)), returning `0` if already
+    /// cached locally.
     pub async fn answer_download_size(&self, message: MessageId, answer: Answer) -> Result<u64> {
         let engine = self.engine()?;
         self.shared
@@ -970,19 +980,19 @@ impl MailClient {
             .await
     }
 
-    /// Changes what the draft says, and the identity it is sent as: one of
-    /// [`draft_senders`](Self::draft_senders). Only the parts `changes` gives are
-    /// replaced, in the draft as it is then. One of another account moves the draft
-    /// there, with its copy in the Drafts folder. An identity removed meanwhile leaves it
-    /// from the one it has: the default, which removing the identity made it. Fails with
-    /// [`Error::Conflict`] while it is in the outbox or open in an editor (see
-    /// [`edit_draft`](Self::edit_draft)), [`Error::InvalidInput`] for another account's
-    /// identity if the draft is a reply.
+    /// Updates draft fields and/or its sending identity (from
+    /// [`draft_senders`](Self::draft_senders)).
+    ///
+    /// Switching to an identity on another account moves the draft and its server copy.
+    /// If the current identity was deleted concurrently, falls back to the account default.
+    /// Fails with [`Error::Conflict`] while queued in the outbox or open in an editor
+    /// ([`edit_draft`](Self::edit_draft)), or [`Error::InvalidInput`] if moving a reply
+    /// to another account.
     pub async fn update_draft(&self, id: DraftId, changes: DraftChanges) -> Result<Draft> {
         self.update_as(id, changes, None).await
     }
 
-    /// `editor`: the draft the caller is the editor of, see [`DraftEditor`].
+    /// Updates `id`, allowing edits when `editor` matches the active [`DraftEditor`].
     async fn update_as(
         &self,
         id: DraftId,
@@ -996,13 +1006,14 @@ impl MailClient {
             .await
     }
 
-    /// Opens the draft in an editor: returns it, the [`DraftEditor`] the editor changes
-    /// it through, and the [`EditMark`] that keeps everyone else from changing what it
-    /// says or its attachments until dropped ([`update_draft`](Self::update_draft),
+    /// Opens draft `id` for exclusive editing, returning a [`DraftEditor`], an [`EditMark`]
+    /// lock guard, and the current [`Draft`].
+    ///
+    /// While `EditMark` is held, non-editor mutations ([`update_draft`](Self::update_draft),
     /// [`attach_file`](Self::attach_file),
-    /// [`remove_draft_attachment`](Self::remove_draft_attachment) fail with
-    /// [`Error::Conflict`]): an agent changing it meanwhile would have the user send
-    /// what they never saw, or the editor save over the change.
+    /// [`remove_draft_attachment`](Self::remove_draft_attachment)) fail with
+    /// [`Error::Conflict`] so background callers cannot overwrite or alter what the user
+    /// sees.
     pub async fn edit_draft(&self, id: DraftId) -> Result<(DraftEditor, EditMark, Draft)> {
         let engine = self.engine()?;
         let (mark, draft) = self
@@ -1017,12 +1028,11 @@ impl MailClient {
         Ok((editor, mark, draft))
     }
 
-    /// The identities the draft can be sent as: every account's, by account and each
-    /// one's default first. A reply goes from the account of the message it answers, as
-    /// one of its identities.
+    /// Lists valid sending identities for draft `id` (every account's identities, default
+    /// first, or only the original account's identities for a reply).
     pub async fn draft_senders(&self, id: DraftId) -> Result<Vec<Identity>> {
         let senders = self.read(move |db| db.drafts().senders(id)).await?;
-        // Every account has its default identity.
+        // Every account always has a default identity, so empty means missing draft.
         if senders.is_empty() {
             return Err(Error::DraftNotFound(id));
         }
@@ -1033,20 +1043,19 @@ impl MailClient {
         self.read(move |db| db.drafts().get(id)).await
     }
 
-    /// The account's drafts, most recently changed first, as a list shows them: without
-    /// the HTML of their text and quote ([`get_draft`](Self::get_draft) has it). Drafts
-    /// being sent are not among them; see [`list_outbox`](Self::list_outbox).
+    /// Lists `account`'s editable drafts most recently modified first, without body HTML
+    /// (use [`get_draft`](Self::get_draft) for full content, or
+    /// [`list_outbox`](Self::list_outbox) for queued sends).
     pub async fn list_drafts(&self, account: AccountId) -> Result<Vec<DraftSummary>> {
         self.read(move |db| db.drafts().list(account)).await
     }
 
-    /// How many drafts [`list_drafts`](Self::list_drafts) returns.
+    /// Returns the count of editable drafts returned by [`list_drafts`](Self::list_drafts).
     pub async fn count_drafts(&self, account: AccountId) -> Result<usize> {
         self.read(move |db| db.drafts().count(account)).await
     }
 
-    /// Deletes the draft, and its copy on the server the way changes to messages are
-    /// made.
+    /// Deletes draft `id` locally and queues deletion of its server copy.
     pub async fn delete_draft(&self, id: DraftId) -> Result<()> {
         let engine = self.engine()?;
         self.shared
@@ -1055,10 +1064,11 @@ impl MailClient {
             .await
     }
 
-    /// Attaches a copy of the file, or the content given: changing or deleting the file
-    /// afterwards doesn't affect the draft.
-    /// Fails with [`Error::Conflict`] while the draft is open in an editor (see
-    /// [`edit_draft`](Self::edit_draft)).
+    /// Copies `file` into the blob store and attaches it to `draft` (subsequent changes or
+    /// deletions of the source file do not affect the draft).
+    ///
+    /// Fails with [`Error::Conflict`] while `draft` is open in an editor
+    /// ([`edit_draft`](Self::edit_draft)).
     pub async fn attach_file(
         &self,
         draft: DraftId,
@@ -1081,8 +1091,10 @@ impl MailClient {
             .await
     }
 
-    /// Returns the draft as it is now. Fails with [`Error::Conflict`] while the draft is
-    /// open in an editor (see [`edit_draft`](Self::edit_draft)).
+    /// Removes attachment `id` and returns the updated draft.
+    ///
+    /// Fails with [`Error::Conflict`] while the draft is open in an editor
+    /// ([`edit_draft`](Self::edit_draft)).
     pub async fn remove_draft_attachment(&self, id: DraftAttachmentId) -> Result<Draft> {
         self.remove_attachment_as(id, None).await
     }
@@ -1099,17 +1111,17 @@ impl MailClient {
             .await
     }
 
-    /// Hands the draft to the outbox. The message is built now, exactly as it will be
-    /// sent; the draft stays locked until it is sent (then it is deleted) or the send is
-    /// cancelled. Sending happens in the background if the client was built with
-    /// [`MailClientBuilder::send_in_background`], else on
-    /// [`flush_outbox`](Self::flush_outbox). Fails with [`Error::Conflict`] while the
-    /// draft is open in an editor (see [`edit_draft`](Self::edit_draft)).
+    /// Queues draft `id` in the outbox, freezing its built MIME message and locking the
+    /// draft until sent or cancelled.
+    ///
+    /// Sends automatically if [`MailClientBuilder::send_in_background`] is enabled;
+    /// otherwise call [`flush_outbox`](Self::flush_outbox). Fails with [`Error::Conflict`]
+    /// while open in an editor ([`edit_draft`](Self::edit_draft)).
     pub async fn send_draft(&self, id: DraftId) -> Result<OutboxEntry> {
         self.send_as(id, None, None).await
     }
 
-    /// `editor`: the draft the caller is the editor of, see [`DraftEditor`].
+    /// Queues `id` for sending, bypassing the edit lock for `editor` (see [`DraftEditor`]).
     async fn send_as(
         &self,
         id: DraftId,
@@ -1123,10 +1135,10 @@ impl MailClient {
             .await
     }
 
-    /// The draft as [`send_draft`](Self::send_draft) would send it, for the user to
-    /// confirm before someone other than its editor (an agent) sends it with
-    /// [`send_previewed`](Self::send_previewed). Fails where `send_draft` would, and
-    /// with [`Error::Conflict`] while the draft is open in an editor.
+    /// Returns a [`SendPreview`] of how [`send_draft`](Self::send_draft) would send `id`
+    /// so a user can confirm before [`send_previewed`](Self::send_previewed).
+    ///
+    /// Enforces the same validation and [`Error::Conflict`] checks as `send_draft`.
     pub async fn preview_send(&self, id: DraftId) -> Result<SendPreview> {
         let engine = self.engine()?;
         self.shared
@@ -1135,9 +1147,8 @@ impl MailClient {
             .await
     }
 
-    /// [`send_draft`](Self::send_draft), if the draft is still the `revision` a
-    /// [`preview_send`](Self::preview_send) showed: what the user confirmed is what goes
-    /// out. Fails with [`Error::Conflict`] otherwise.
+    /// Queues `id` like [`send_draft`](Self::send_draft), failing with [`Error::Conflict`]
+    /// if the draft changed since `revision` from [`preview_send`](Self::preview_send).
     pub async fn send_previewed(
         &self,
         id: DraftId,
@@ -1146,16 +1157,16 @@ impl MailClient {
         self.send_as(id, None, Some(revision)).await
     }
 
-    /// Every entry still in the outbox (sent ones are gone), oldest first; all
-    /// accounts' with `None`.
+    /// Lists active outbox entries oldest first for `account` (or all accounts when `None`).
     pub async fn list_outbox(&self, account: Option<AccountId>) -> Result<Vec<OutboxEntry>> {
         self.read(move |db| db.outbox().list(account)).await
     }
 
-    /// Sends everything queued and saves what was sent to Sent, now, without waiting
-    /// for backoff. Waits for background sending of the account to pause first. Reports
-    /// the entries worked on, as they ended up, and why the SMTP server couldn't be used
-    /// if it couldn't; failures are recorded there, not returned.
+    /// Flushes `account`'s outbox immediately without waiting for backoff timers, pausing
+    /// any background outbox worker first.
+    ///
+    /// Returns updated entries and per-identity connection errors in [`FlushReport`] rather
+    /// than failing on SMTP connectivity errors.
     pub async fn flush_outbox(&self, account: AccountId) -> Result<FlushReport> {
         self.shared
             .rt
@@ -1163,8 +1174,8 @@ impl MailClient {
             .await
     }
 
-    /// Tries a failed or unknown send again (an unknown one may then arrive twice), or
-    /// saving an accepted one to Sent. Due at once.
+    /// Schedules an immediate retry for a failed or `unknown` send, or for saving an
+    /// accepted message to Sent (retrying an `unknown` entry risks duplicate delivery).
     pub async fn retry_outbox(&self, id: OutboxId) -> Result<OutboxEntry> {
         let engine = self.engine()?;
         self.shared
@@ -1173,8 +1184,8 @@ impl MailClient {
             .await
     }
 
-    /// For a send with an unknown outcome that the user found was delivered: it is only
-    /// saved to Sent from now on.
+    /// Marks an `unknown` outbox entry as delivered after user confirmation so it only
+    /// saves to Sent without resending.
     pub async fn mark_outbox_sent(&self, id: OutboxId) -> Result<OutboxEntry> {
         let engine = self.engine()?;
         self.shared
@@ -1183,11 +1194,11 @@ impl MailClient {
             .await
     }
 
-    /// Removes the entry. If the message never went out (queued, failed, unknown), its
-    /// draft can be edited again; if it was sent, this only gives up saving it to Sent.
-    /// A send of this entry in progress is waited for, and the decision applies to where
-    /// it left the entry; one still waiting its turn goes at once. Returns the entry as
-    /// it was.
+    /// Cancels outbox entry `id` and returns its state prior to removal.
+    ///
+    /// Queued entries withdraw immediately; in-flight attempts finish first so the action
+    /// matches their outcome. Unsent drafts become editable again, while sent entries only
+    /// abandon saving to Sent.
     pub async fn cancel_outbox(&self, id: OutboxId) -> Result<OutboxEntry> {
         let engine = self.engine()?;
         self.shared
@@ -1196,8 +1207,8 @@ impl MailClient {
             .await
     }
 
-    /// Deletes stored bodies and attachments nothing refers to any more (after messages
-    /// or accounts were removed). Safe to run at any time.
+    /// Deletes unreferenced body and attachment blobs older than the GC grace period; safe
+    /// to call at any time.
     pub async fn collect_garbage(&self) -> Result<GcReport> {
         let storage = self.engine()?.storage();
         self.shared
@@ -1206,18 +1217,16 @@ impl MailClient {
             .await
     }
 
-    /// Writes a backup of what no server has to the new file `dest`: the accounts and
-    /// sending addresses, rules, blocked senders, drafts and the outbox, with the config
-    /// directory's settings if `options` names it. No mail (a sync brings it back) unless
-    /// `options` ask for it ([`BackupScope::Full`](crate::BackupScope::Full)): then what
-    /// is kept of it here goes along, and the file is about as large as the data
-    /// directory. No sign-in with a provider; the passwords only if `options` has a
-    /// passphrase, which the file is then encrypted with. Returns what the file says of
-    /// itself. The engine goes on working meanwhile. Fails with
-    /// [`Error::AlreadyExists`] rather than write over a file, unless `options` says to.
+    /// Writes a backup of local state (accounts, identities, rules, blocked senders,
+    /// drafts, outbox, and optional config files) to `dest`.
     ///
-    /// `job` follows it and stops it: it fails with [`Error::Cancelled`] then, and no
-    /// file is left.
+    /// - Include cached mail with [`BackupScope::Full`](crate::BackupScope::Full) (archive
+    ///   size roughly matches the data directory); otherwise sync restores mail later.
+    /// - Passwords are included only when `options` provides an encryption passphrase; OAuth
+    ///   grants are never exported.
+    /// - Runs concurrently with normal engine work. Fails with [`Error::AlreadyExists`] if
+    ///   `dest` exists without overwrite enabled, or [`Error::Cancelled`] via `job`
+    ///   (leaving no output file).
     pub async fn back_up(
         &self,
         dest: impl Into<PathBuf>,
@@ -1232,29 +1241,21 @@ impl MailClient {
             .await
     }
 
-    /// Reads the backup `file` and checks it, to take the place of what the data
-    /// directory holds when the engine next opens: the frontend closes this engine and
-    /// opens another (the app restarts). Until then nothing has changed, and what the
-    /// engine does meanwhile is lost with the data replaced. Fails with
-    /// [`Error::Backup`] if the file can't be restored.
+    /// Reads and verifies `file`, staging it to replace the data directory the next time an
+    /// engine opens (typically after restarting the app).
     ///
-    /// In the restored data, messages that were waiting to be sent are held back
-    /// ([`OutboxStatus::Unknown`](crate::OutboxStatus::Unknown)): the computer the backup came from has most likely
-    /// sent them. Accounts whose passwords aren't in this computer's keyring report a
-    /// rejected login until given again ([`set_account_password`](Self::set_account_password),
-    /// [`oauth_sign_in_again`](Self::oauth_sign_in_again)).
-    ///
-    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes the key the
-    /// passphrase opened it with ([`backup::unlock`]). The passwords in it go into the
-    /// keyring now, in entries of their own, and out of it again if the restore is given
-    /// up on.
-    ///
-    /// The backup's files of the config directory are the caller's to put back
-    /// ([`StagedRestore::write_config`]).
-    ///
-    /// `job` follows the reading of the file (one with the mail in it takes a while),
-    /// and stops it until the file is read and checked: [`Error::Cancelled`], nothing
-    /// staged.
+    /// - Fails with [`Error::Backup`] if invalid, leaving current data intact.
+    /// - Restored queued outbox entries become
+    ///   [`OutboxStatus::Unknown`](crate::OutboxStatus::Unknown) so they do not resend
+    ///   automatically. Accounts missing keyring credentials report auth failures until
+    ///   re-entered ([`set_account_password`](Self::set_account_password),
+    ///   [`oauth_sign_in_again`](Self::oauth_sign_in_again)).
+    /// - Encrypted backups ([`backup::is_encrypted`]) take `key` from [`backup::unlock`];
+    ///   extracted passwords are stored in dedicated keyring entries and cleaned up if the
+    ///   restore is discarded.
+    /// - Caller applies returned config files via [`StagedRestore::write_config`].
+    /// - `job` tracks progress and cancels with [`Error::Cancelled`] before staging
+    ///   completes.
     pub async fn stage_restore(
         &self,
         file: impl Into<PathBuf>,
@@ -1278,10 +1279,11 @@ impl MailClient {
             .await
     }
 
-    /// Writes `contents` to a new file in [`Config::handoff_dir`], readable by this user
-    /// only, for another program (a browser) to open, and returns its path. The file is
-    /// left there: the other program reads it after this returns. It goes when the engine
-    /// next opens, or when a later hand-off finds it older than ten minutes.
+    /// Writes `contents` to a user-only temporary file in [`Config::handoff_dir`] for an
+    /// external program (such as a browser) and returns its path.
+    ///
+    /// Files remain readable after return and are cleaned up on next engine open or after
+    /// 10 minutes on subsequent hand-offs.
     pub async fn hand_off(&self, extension: &str, contents: Vec<u8>) -> Result<PathBuf> {
         let engine = self.engine()?;
         let dir = self.config().handoff_dir();
@@ -1289,7 +1291,7 @@ impl MailClient {
         self.shared
             .rt
             .run_blocking(move || {
-                // Held until written: the engine holds the data directory's lock.
+                // Keep the engine (and its data directory lock) alive while writing.
                 let _engine = engine;
                 builder::remove_old_files(&dir, builder::KEEP_HANDED_OFF);
                 let mut file = tempfile::Builder::new()
@@ -1304,7 +1306,7 @@ impl MailClient {
     }
 }
 
-/// Each account's INBOX (on Gmail, the INBOX label), where it has one.
+/// Returns each account's `INBOX` folder (or `INBOX` label on Gmail), if present.
 fn inboxes(db: &Db<'_>) -> catmail_store::Result<Vec<Folder>> {
     let mut inboxes = Vec::new();
     for account in db.accounts().list()? {
@@ -1318,9 +1320,10 @@ fn inbox_ids(db: &Db<'_>) -> catmail_store::Result<Vec<FolderId>> {
     Ok(inboxes(db)?.iter().map(|f| f.id).collect())
 }
 
-/// What an editor changes the draft it has open through, from
-/// [`MailClient::edit_draft`]: its changes to that draft go through while the
-/// [`EditMark`] keeps everyone else's out. Cheap to clone.
+/// Exclusive editor handle returned by [`MailClient::edit_draft`].
+///
+/// Mutations through this handle succeed while [`EditMark`] keeps other callers out.
+/// Cheap to clone.
 #[derive(Clone)]
 pub struct DraftEditor {
     client: MailClient,
@@ -1340,14 +1343,14 @@ impl DraftEditor {
         self.draft
     }
 
-    /// [`MailClient::update_draft`], as the editor: an editor saves everything it shows
-    /// ([`DraftChanges::all`]).
+    /// Saves editor changes via [`MailClient::update_draft`] (editors typically pass
+    /// [`DraftChanges::all`]).
     pub async fn update(&self, changes: DraftChanges) -> Result<Draft> {
         let draft = self.draft;
         self.client.update_as(draft, changes, Some(draft)).await
     }
 
-    /// [`MailClient::attach_file`], as the editor.
+    /// Attaches a file via [`MailClient::attach_file`] as the active editor.
     pub async fn attach_file(&self, file: impl Into<NewFile>) -> Result<DraftAttachment> {
         let draft = self.draft;
         Ok(self
@@ -1357,11 +1360,11 @@ impl DraftEditor {
             .0)
     }
 
-    /// An image for the draft's HTML: attached like a file
-    /// ([`attach_file`](Self::attach_file)), with a Content-ID the HTML shows it by
-    /// (`cid:`). Sent only while the HTML has it. The file must be named as an image
-    /// ([`named_as_image`](crate::named_as_image)). Returns the attachment, and the file
-    /// its content is in, as [`images`](Self::images) does.
+    /// Attaches an inline image for HTML rendering (`cid:`) and returns the attachment and
+    /// its blob file path (as in [`images`](Self::images)).
+    ///
+    /// Requires an image filename extension ([`named_as_image`](crate::named_as_image)).
+    /// Only images still referenced by the HTML are included when sending.
     pub async fn attach_image(
         &self,
         file: impl Into<NewFile>,
@@ -1372,9 +1375,8 @@ impl DraftEditor {
             .await
     }
 
-    /// The images of the draft's HTML, to show them: each one's Content-ID, and the file
-    /// its content is in, which stays as it is while the attachment does. Not to be
-    /// changed.
+    /// Returns `(content_id, blob_path)` pairs for inline images in this draft so the
+    /// editor can display them; callers must not modify the returned files.
     pub async fn images(&self) -> Result<Vec<(String, PathBuf)>> {
         let (draft, storage) = (self.draft, self.client.engine()?.storage());
         self.client
@@ -1388,8 +1390,8 @@ impl DraftEditor {
             .await
     }
 
-    /// Removes the images the draft's HTML no longer shows, once the editor is done with
-    /// it (closing, sending): until then its undo can bring them back.
+    /// Deletes inline images no longer referenced by the draft's HTML when closing or
+    /// sending (kept until then so undo can restore them).
     pub async fn drop_unshown_images(&self) -> Result<()> {
         let (draft, engine) = (self.draft, self.client.engine()?);
         self.client
@@ -1399,13 +1401,14 @@ impl DraftEditor {
             .await
     }
 
-    /// [`MailClient::send_draft`], as the editor.
+    /// Queues the draft for sending via [`MailClient::send_draft`] as the active editor.
     pub async fn send(&self) -> Result<OutboxEntry> {
         let draft = self.draft;
         self.client.send_as(draft, Some(draft), None).await
     }
 
-    /// [`MailClient::remove_draft_attachment`], as the editor: only one of its draft's.
+    /// Removes attachment `id` via [`MailClient::remove_draft_attachment`] as the active
+    /// editor (restricted to this draft's attachments).
     pub async fn remove_attachment(&self, id: DraftAttachmentId) -> Result<Draft> {
         self.client.remove_attachment_as(id, Some(self.draft)).await
     }
@@ -1426,7 +1429,7 @@ mod tests {
     fn closed_resolves_once_the_last_handle_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let open = || {
-            // Its own runtime, as the GUI's; background tasks hold the engine weakly.
+            // Owned runtime like the GUI; background tasks hold only weak engine refs.
             MailClient::builder(Config::with_data_dir(dir.path()))
                 .secrets(Arc::new(MemorySecrets::default()))
                 .sync_in_background(Some(SyncSchedule::default()))
@@ -1449,7 +1452,7 @@ mod tests {
                 .await
                 .expect("the engine closes with its last handle");
         });
-        // Closed means the data directory is free again.
+        // Closing releases the data directory lock.
         open().unwrap();
     }
 
@@ -1457,7 +1460,7 @@ mod tests {
     async fn the_engine_resumes_once_the_wall_clock_jumps_ahead() {
         let dir = tempfile::tempdir().unwrap();
         let client = open_client(dir.path(), Arc::new(MemorySecrets::default()));
-        // How far the wall clock is set ahead of the real one.
+        // Offset added to the simulated wall clock relative to monotonic time.
         let ahead = Arc::new(Mutex::new(Duration::ZERO));
         let clocks = {
             let ahead = ahead.clone();
@@ -1493,8 +1496,8 @@ mod tests {
         tokio::time::sleep(every * 10).await;
         assert!(engine.since_woke(woke), "resumed once per jump");
 
-        // The frontend resumes first; the jump is noticed after. Locked, so no reading
-        // falls in between.
+        // Frontend calls `resume` first while holding the clock lock, then the wall clock
+        // jumps; the sleep detector should not trigger a second resume.
         let told = {
             let mut ahead = ahead.lock().unwrap();
             engine.resume();

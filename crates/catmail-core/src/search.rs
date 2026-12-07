@@ -1,27 +1,24 @@
-//! Searching the servers for what local search can't find: the text of messages whose
-//! bodies aren't downloaded ([`MailClient::search_server`](crate::MailClient::search_server)).
+//! Server-side text search for messages whose bodies are not downloaded locally
+//! ([`MailClient::search_server`](crate::MailClient::search_server)).
 //!
-//! Every location the local search covers is searched in turn, EXAMINE then UID SEARCH,
-//! on a connection of the account's own: the pooled ones stay free for opening messages.
-//! The one the connection has open already goes first, without EXAMINE. Accounts are
-//! searched at once. A frontend may have the connection made ahead of a search
-//! ([`connect_ahead`]), which then doesn't wait for the login. What a server finds is mapped back to the rows stored
-//! for its folder in the same UIDVALIDITY, and only those without a body are kept: local
-//! search finds the others itself. Messages the server has that sync hasn't brought yet
-//! are left to sync.
-//!
-//! A search whose caller stopped waiting for it ([`Abandoned`]) stops after the command at
-//! hand and leaves the connection to the next one, so that pauses in typing don't pile
-//! searches up on the server. The connection is closed once no search used it for
-//! [`IDLE`].
-//!
-//! A server that can't search the text or can't be reached adds nothing: the local results
-//! are all there are. One that can't search text at all ([`Session::uid_search_text`] or
-//! [`Session::heeds_text`] says) isn't asked again; one refusing `CHARSET UTF-8`
-//! (`BADCHARSET`: Exchange only searches US-ASCII) isn't asked again about text that
-//! isn't ASCII ([`needs_charset`]). Both only for the engine's life. Nor are
-//! accounts asked whose login was rejected, or that went over their limit, until a sync
-//! gets through: each try would count against them.
+//! How server search works:
+//! - Each account uses a dedicated search connection so the pooled connections remain free
+//!   for opening messages. Callers can pre-connect with [`connect_ahead`] to avoid login
+//!   latency when typing starts.
+//! - All target accounts are searched concurrently. Within an account, the already-open
+//!   folder is searched first (skipping `EXAMINE`), followed by the remaining folders via
+//!   `EXAMINE` and `UID SEARCH`.
+//! - Server matches are mapped back to local rows matching the folder and `UIDVALIDITY`,
+//!   keeping only messages without a downloaded body (local search already covers the
+//!   rest). Unsynced server messages are left for sync.
+//! - If the caller drops the future ([`Abandoned`]), the search finishes only the
+//!   in-flight command and yields the connection to the next search so typing pauses do
+//!   not queue up server commands. Idle connections close after [`IDLE`].
+//! - Unreachable or incapable servers return no extra matches. Servers that do not search
+//!   text ([`Session::uid_search_text`] or [`Session::heeds_text`]) or reject `UTF-8`
+//!   (`BADCHARSET`, such as Exchange supporting only US-ASCII via [`needs_charset`]) are
+//!   remembered for the engine's lifetime. Accounts with rejected logins or rate limits
+//!   are skipped until a sync succeeds.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -36,17 +33,16 @@ use crate::engine::Engine;
 use crate::engine::search_slot::Searches;
 use crate::{Error, Result, engine::connection};
 
-/// How long the search connection stays open after the last search: long enough for the
-/// next query typed, or refined, to need no login.
+/// Idle timeout before closing an unused search connection, chosen so typing pauses or
+/// query refinements reuse the session without re-authenticating.
 const IDLE: Duration = Duration::from_secs(2 * 60);
 
-/// The most messages taken from what one folder's search finds, of those whose bodies
-/// aren't downloaded, the newest (highest UIDs): a word in every message would otherwise
-/// carry tens of thousands of ids into every read of the results.
+/// Maximum uncached matches kept per folder (newest by UID) to prevent broad terms from
+/// flooding every result query with tens of thousands of IDs.
 const MAX_PER_FOLDER: usize = 1000;
 
-/// Set once the caller of a search stopped waiting for it: the engine's task runs on
-/// regardless of the caller's future (see `Runtime::run`), so it looks.
+/// Signals that the caller dropped the search future; the engine task runs detached
+/// (see `Runtime::run`), so it polls this flag between commands.
 #[derive(Clone, Default)]
 pub(crate) struct Abandoned(Arc<AtomicBool>);
 
@@ -55,7 +51,7 @@ impl Abandoned {
         self.0.load(Ordering::Relaxed)
     }
 
-    /// Sets it when dropped: kept by the caller's future.
+    /// Returns a guard owned by the caller's future that sets this flag when dropped.
     pub fn on_drop(&self) -> impl Drop + use<> {
         struct Guard(Abandoned);
         impl Drop for Guard {
@@ -67,9 +63,8 @@ impl Abandoned {
     }
 }
 
-/// Searches the servers of `query`'s accounts (of every account with none) for its text,
-/// within its folder if it has one, and returns the messages found whose bodies aren't
-/// downloaded, by id; what it found until then once `abandoned`.
+/// Searches the servers for `query`'s text across `query.accounts` (or all accounts) and
+/// returns matching message IDs without downloaded bodies, stopping early if `abandoned`.
 pub(crate) async fn on_servers(
     engine: Arc<Engine>,
     query: SearchQuery,
@@ -99,21 +94,22 @@ pub(crate) async fn on_servers(
     Ok(found)
 }
 
-/// What a search of the server for a rule found in INBOX.
+/// Results of a rule search on `INBOX`.
 pub(crate) struct RuleSearch {
-    /// The messages whose bodies aren't downloaded that have the terms: every one.
+    /// All messages without a downloaded body that matched the search terms.
     pub found: Vec<MessageId>,
-    /// With `cover`, those whose bodies aren't downloaded that the search covered: it
-    /// found what they have. Not those it couldn't: moved to INBOX locally, still
-    /// elsewhere on the server.
+    /// Messages without a downloaded body that the search covered (omitting messages moved
+    /// to `INBOX` locally that still reside elsewhere on the server), populated when `cover`
+    /// is true.
     pub covered: Vec<MessageId>,
 }
 
-/// What the server finds of `terms` in the account's INBOX `inbox` (a Gmail label: in All
-/// Mail), for a rule; `None` unless the server answered for every location: unreachable,
-/// refusing, or unable to search text. Unlike [`on_servers`], what a rule leaves out of a
-/// search it may act on: nothing is cut. With `cover`, which messages it covered too (for
-/// words not to have). `None` too once `abandoned`: what it found until then is not all.
+/// Searches `account`'s `inbox` (or All Mail for Gmail labels) for `terms` on behalf of a
+/// rule, returning `None` if abandoned or if any location fails to answer.
+///
+/// Unlike [`on_servers`], this does not truncate matches per folder because rules can act
+/// on excluded messages. When `cover` is true, also returns all message IDs covered by the
+/// search (for negated term evaluation).
 pub(crate) async fn for_rule(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -122,7 +118,7 @@ pub(crate) async fn for_rule(
     cover: bool,
     abandoned: &Abandoned,
 ) -> Result<Option<RuleSearch>> {
-    // Nor waits for the connection.
+    // Skip waiting for the search connection if already abandoned.
     if abandoned.is_set() {
         return Ok(None);
     }
@@ -132,14 +128,12 @@ pub(crate) async fn for_rule(
                 .searched_on_server(Some(&[account]), Some(inbox))
         })
         .await?;
-    // Without an entry, either the server can't search text or no body is missing: then
-    // nothing could be covered anyway.
+    // If no folders are returned, the server cannot search text or no bodies are missing.
     let Some((_, folders)) = searched.into_iter().next() else {
         return Ok(None);
     };
     let of = folders.len();
-    // Before the search: a message stored after it wasn't searched. Of every location,
-    // as the search counts only if each answered.
+    // Snapshot covered messages before searching so messages synced later are excluded.
     let generations: Vec<(FolderId, u32)> = (folders.iter())
         .filter_map(|f| Some((f.id, f.uidvalidity?)))
         .collect();
@@ -170,12 +164,12 @@ pub(crate) async fn for_rule(
     }))
 }
 
-/// Logs in to the servers [`on_servers`] would ask about `account`'s messages (every
-/// account's with `None`) ahead of a search, so that it doesn't wait for the login: the
-/// connection is the searches' own, closed after [`IDLE`] unless one used it. An account
-/// whose connection is open, or in use (a search under way has one, or is making one),
-/// is left alone. Failures are only logged; a rejected login keeps searches from trying
-/// again, as their own would.
+/// Pre-connects search sessions for `account` (or all searchable accounts when `None`) so
+/// upcoming searches do not wait for login.
+///
+/// Accounts whose search connection is already open or in use are skipped. Errors are only
+/// logged, though rejected logins still pause further search attempts until a sync
+/// succeeds.
 pub(crate) async fn connect_ahead(engine: Arc<Engine>, account: Option<AccountId>) -> Result<()> {
     let accounts = engine
         .read(move |db| {
@@ -197,7 +191,7 @@ async fn connect_account_ahead(engine: &Arc<Engine>, account: AccountId) {
     let Some(mut held) = slot.try_lock() else {
         return;
     };
-    // About no text: any server that searches some is logged in to.
+    // Pass empty terms to pre-connect any server that supports at least ASCII search.
     if !held.may_ask(
         account,
         &[],
@@ -206,8 +200,8 @@ async fn connect_account_ahead(engine: &Arc<Engine>, account: AccountId) {
     ) {
         return;
     }
-    // Held meanwhile: a search starting now waits for this connection, not one of its own.
-    // One open already is left as it is.
+    // Hold the slot while connecting so incoming searches wait on this connection; leave
+    // an already-open session untouched.
     let mut cancellation = engine.cancellation(account);
     let mut session = held.take();
     let result = tokio::select! {
@@ -229,8 +223,7 @@ async fn connect_account_ahead(engine: &Arc<Engine>, account: AccountId) {
     close_when_idle(engine, account, uses);
 }
 
-/// What one account's server found in `folders`; nothing if it couldn't be asked, and
-/// what it found until then if it failed on the way. Failures are only logged.
+/// Searches `folders` for one account and returns partial matches if a later step fails.
 async fn in_account(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -242,7 +235,7 @@ async fn in_account(
     } = ask;
     let mut cancellation = engine.cancellation(account);
     let slot = engine.search_slot(account);
-    // An abandoned search finishes its command first.
+    // Wait for any in-flight search (which stops after its current command when abandoned).
     let mut held = slot.lock().await;
     if abandoned.is_set()
         || !held.may_ask(
@@ -262,7 +255,7 @@ async fn in_account(
         result = in_folders(engine, account, &mut session, &folders, ask, &mut progress) => result,
         () = cancellation.cancelled() => Err(Error::Cancelled),
     };
-    // Which syntax the server got, known once connected; never the text searched.
+    // Log the negotiated search syntax without logging the query text.
     let syntax = session
         .as_ref()
         .map(|s| tracing::field::debug(s.text_search()));
@@ -270,8 +263,8 @@ async fn in_account(
     let error = result.err();
     progress.answered = error.is_none();
     held.ended(session, error.as_ref(), progress.searches);
-    // What tells "the server found nothing" (matched) from "it found only what is here"
-    // (found), and where the time went: opening folders or the server searching them.
+    // Distinguish "server found nothing" (`matched`) from "server found only downloaded
+    // messages" (`found`), and break down time spent opening vs. searching folders.
     tracing::info!(%account, searched = progress.searched, of = folders.len(),
         matched = progress.matched, found = progress.found.len(), syntax, charset,
         terms = terms.len(), opened = progress.opened, examine = ?progress.examine,
@@ -284,27 +277,25 @@ async fn in_account(
     progress
 }
 
-/// What the search of an account came to so far: kept when it fails on the way.
+/// Accumulated search progress for one account, preserved across partial failures.
 #[derive(Default)]
 struct Progress {
     found: Vec<MessageId>,
-    /// Folders searched, and the messages the server matched in them, with a body or not.
+    /// Number of folders searched and total server matches (with or without local bodies).
     searched: usize,
     matched: usize,
-    /// Folders of those that had to be opened (the others were open already), the time
-    /// spent opening them, and the server searching all of them.
+    /// Number of folders that required `EXAMINE`, plus time spent opening and searching.
     opened: usize,
     examine: Duration,
     search: Duration,
-    /// What text the server turned out to search: left at `Any` unless it refused some.
+    /// Detected server text-search capability; stays `Any` unless the server refuses.
     searches: Searches,
-    /// The search ended without an error: each folder not searched (fewer than asked
-    /// for) was still left out for a reason, logged.
+    /// True when the search completed without error; any skipped folders were logged.
     answered: bool,
 }
 
-/// What a search asks each folder: `terms`, keeping at most `limit` of the messages
-/// found there, until `abandoned`.
+/// Parameters for searching each folder: `terms`, per-folder result `limit`, and
+/// `abandoned` signal.
 #[derive(Clone, Copy)]
 struct Ask<'a> {
     terms: &'a [SearchTerm],
@@ -312,8 +303,8 @@ struct Ask<'a> {
     limit: usize,
 }
 
-/// Searches `folders` one by one on the connection in `session` (connecting if it is
-/// empty), adding what each finds to `progress`, until the search is abandoned.
+/// Searches `folders` sequentially on `session` (connecting on demand) until finished or
+/// abandoned, recording results in `progress`.
 async fn in_folders(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -327,8 +318,8 @@ async fn in_folders(
         abandoned,
         limit,
     } = ask;
-    // The one the connection has open first, which needs no EXAMINE: the last searched,
-    // so each search of several folders opens one fewer.
+    // Search the currently examined folder first to skip an `EXAMINE` and reduce folder
+    // switches across back-to-back searches.
     let open = session.as_ref().and_then(|s| s.examined_mailbox());
     let mut folders: Vec<&FolderSyncState> = folders.iter().collect();
     folders.sort_by_key(|f| open.is_none_or(|(name, _)| f.remote_name != name));
@@ -336,17 +327,16 @@ async fn in_folders(
         if abandoned.is_set() {
             return Ok(());
         }
-        // Owned, not borrowed: see `connection::with_session`.
+        // Clone values for the `'static` closure required by `connection::on_session`.
         let (remote, synced, terms) =
             (state.remote_name.clone(), state.uidvalidity, terms.to_vec());
         let abandoned = abandoned.clone();
         let began = Instant::now();
         let searched = connection::on_session(engine, account, session, async move |s| {
             let began = Instant::now();
-            // Its UIDVALIDITY holds while it is open; what else EXAMINE would bring
-            // (EXISTS) the connection keeps up to date. Not if sync found the folder
-            // rebuilt since: only a command lets the server end the connection, as it
-            // should then, or EXAMINE tell of the new generation.
+            // Reuse the open mailbox if its name and `UIDVALIDITY` still match; if sync
+            // detected a rebuild since then, the next command either triggers server
+            // disconnect or `EXAMINE` reveals the new `UIDVALIDITY`.
             let examined = s
                 .examined_mailbox()
                 .filter(|&(name, uidvalidity)| name == remote && synced == Some(uidvalidity))
@@ -362,7 +352,7 @@ async fn in_folders(
             if synced != Some(uidvalidity) {
                 return Ok(Searched::Rebuilt);
             }
-            // Searching the text may scan the whole folder.
+            // Check cancellation before scanning folder text.
             if abandoned.is_set() {
                 return Ok(Searched::Abandoned);
             }
@@ -379,7 +369,7 @@ async fn in_folders(
                 Ok(None) => return Ok(Searched::Unsearchable),
                 Err(e) => return refused(e),
             };
-            // Making sure of them may take another search of the text.
+            // Check cancellation before issuing a verification text search.
             if abandoned.is_set() {
                 return Ok(Searched::Abandoned);
             }
@@ -421,14 +411,14 @@ async fn in_folders(
                 progress.found.extend(ids);
             }
             Searched::Abandoned => return Ok(()),
-            // Its messages are about to be synced again.
+            // Wait for sync to refresh the rebuilt folder.
             Searched::Rebuilt => {
                 tracing::debug!(%account, folder, "folder rebuilt on the server; not searched");
             }
             Searched::Unopened(e) => {
                 tracing::debug!(%account, folder, error = %e, "couldn't open the folder to search it");
             }
-            // As it would be in every other folder.
+            // Stop searching remaining folders once the server refuses search.
             Searched::Refused(e) => {
                 tracing::info!(%account, folder, error = %e,
                     "the server refused to search; no more of its folders searched");
@@ -451,29 +441,28 @@ async fn in_folders(
 }
 
 enum Searched {
-    /// The UIDs matching, ascending, and how long opening the folder (`None` if it was
-    /// open already) and searching it took.
+    /// Matching UIDs in ascending order, plus `EXAMINE` duration (`None` if already open)
+    /// and search duration.
     Found {
         uids: Vec<u32>,
         examine: Option<Duration>,
         search: Duration,
     },
-    /// Abandoned once the folder was open, or before making sure of what was found.
+    /// Search was abandoned after opening the folder or before verifying matches.
     Abandoned,
-    /// Its UIDVALIDITY on the server isn't the one synced.
+    /// Server `UIDVALIDITY` differs from the synced local state.
     Rebuilt,
     Unopened(Error),
-    /// The server wouldn't search it.
+    /// Server refused to search this folder.
     Refused(Error),
-    /// The server refused `CHARSET UTF-8`, as it would in any folder: it only searches
-    /// ASCII text.
+    /// Server rejected `CHARSET UTF-8`, indicating it supports only ASCII search.
     AsciiOnly(Error),
-    /// The server can't search text, in any folder.
+    /// Server cannot search message text in any folder.
     Unsearchable,
 }
 
-/// Closes the account's search connection after [`IDLE`], unless another search used it
-/// after the one numbered `uses`. Holds the engine weakly meanwhile.
+/// Closes `account`'s search connection after [`IDLE`] if no newer search started after
+/// generation `uses`; holds a weak engine reference while waiting.
 fn close_when_idle(engine: &Arc<Engine>, account: AccountId, uses: u64) {
     let (weak, mut closing): (Weak<Engine>, _) = (Arc::downgrade(engine), engine.closing());
     tokio::spawn(async move {

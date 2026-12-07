@@ -1,5 +1,4 @@
-//! The server end to end: HTTP requests as an agent sends them, to a client synced with
-//! the fake IMAP server.
+//! End-to-end MCP HTTP server tests against `catmail-testkit` fake IMAP servers.
 
 mod drafts;
 mod limits;
@@ -35,8 +34,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// alice@example.com, synced, with INBOX ("one", "two"), Archive and Trash; a server
-    /// on a free port and a token for it, of the highest tier: every tool.
+    /// Creates a fixture for `alice@example.com` (INBOX with `"one"` and `"two"`, Archive,
+    /// and Trash) with a full-access `SendUnasked` token.
     async fn new(options: ServeOptions) -> Self {
         let mut state = ServerState::new("alice", "pw");
         state.inbox().append_simple("one");
@@ -103,7 +102,8 @@ impl Fixture {
         send(self.server.local_addr(), "/mcp", &all, body).await
     }
 
-    /// The result of calling `tool` with `arguments`, which must have succeeded.
+    /// Calls `tool` with `arguments`, asserting it succeeds and returning
+    /// `structuredContent`.
     async fn call(&self, tool: &str, arguments: Value) -> Value {
         self.call_as(&self.secret, tool, arguments).await
     }
@@ -118,7 +118,7 @@ impl Fixture {
         self.call_result_as(&self.secret, tool, arguments).await
     }
 
-    /// The JSON-RPC reply's `result`, or its `error`.
+    /// Calls `tool` with `arguments`, returning the JSON-RPC `result` or `error` object.
     async fn call_result_as(&self, secret: &str, tool: &str, arguments: Value) -> Value {
         let (status, body) = self
             .post_as(
@@ -153,8 +153,8 @@ impl Fixture {
         self.tokens.add(name, access).unwrap().secret
     }
 
-    /// The ids of the messages `list_messages` lists in folder `folder` (every INBOX
-    /// with `None`), newest first.
+    /// Returns message IDs from `list_messages` for `folder` (`None` for all INBOXes),
+    /// newest first.
     async fn ids(&self, folder: Option<i64>) -> Vec<i64> {
         message_ids(&self.call("list_messages", json!({"folder": folder})).await)
     }
@@ -172,7 +172,7 @@ impl Fixture {
     }
 }
 
-/// The ids of the `messages` a tool listed, in order.
+/// Extracts message IDs from a `list_messages` or `search` response.
 fn message_ids(listed: &Value) -> Vec<i64> {
     listed["messages"]
         .as_array()
@@ -182,7 +182,7 @@ fn message_ids(listed: &Value) -> Vec<i64> {
         .collect()
 }
 
-/// The JSON-RPC reply's `result`, or its `error`.
+/// Unwraps a 200 OK JSON-RPC response into its `result` or `error` object.
 fn result_of(status: StatusCode, body: &str) -> Value {
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply: Value = serde_json::from_str(body).unwrap();
@@ -192,14 +192,14 @@ fn result_of(status: StatusCode, body: &str) -> Value {
     reply["result"].clone()
 }
 
-/// Adds `user`@example.com, on `fake` with password "pw", and syncs it.
+/// Adds and syncs `<user>@example.com` against `fake` with password `"pw"`.
 async fn add_account(client: &MailClient, fake: &FakeImap, user: &str) -> i64 {
     let mut new = local_account(user, fake.port(), fake.port());
     new.display_name = (user == "alice").then(|| "Alice".into());
     add_synced_account(client, new, "pw").await.0
 }
 
-/// One HTTP/1.1 POST to the server at `addr`, as `localhost` unless `headers` says.
+/// Sends a single HTTP/1.1 POST to `addr` (defaulting `Host` to `localhost`).
 async fn send(
     addr: SocketAddr,
     path: &str,
@@ -209,8 +209,8 @@ async fn send(
     try_send(addr, path, headers, body).await.unwrap()
 }
 
-/// [`send`], failing if the connection does: a server turning a request away before
-/// reading all of it may close it while the body is still being written.
+/// Like [`send`], but returns transport errors when the server closes an early-rejected
+/// connection mid-body.
 async fn try_send(
     addr: SocketAddr,
     path: &str,
@@ -226,8 +226,8 @@ async fn try_send(
     send_bytes(addr, http::Method::POST, path, &all, body).await
 }
 
-/// One HTTP/1.1 request of `method` to the server at `addr`, as `localhost` unless
-/// `headers` says, with `body` as it is: what `curl -T` sends an upload's URL.
+/// Sends a single HTTP/1.1 request of `method` and raw `body` to `addr` (mirroring
+/// `curl -T` upload requests).
 async fn send_bytes(
     addr: SocketAddr,
     method: http::Method,
@@ -239,7 +239,7 @@ async fn send_bytes(
     send_on(stream, addr, method, path, headers, body).await
 }
 
-/// [`send_bytes`] on `stream`, connected to `addr`.
+/// Sends [`send_bytes`] over an already-connected `stream`.
 async fn send_on(
     stream: tokio::net::TcpStream,
     addr: SocketAddr,
@@ -266,8 +266,8 @@ async fn send_on(
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
-/// A request whose body is to come, sent as `head`: returns once hyper asks for the body
-/// (`100 Continue`, which `head` has to expect), so the handler has begun reading it.
+/// Opens a request expecting `100 Continue` and returns once hyper has started reading
+/// the body.
 async fn awaiting_body(addr: SocketAddr, head: &str) -> tokio::net::TcpStream {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(head.as_bytes()).await.unwrap();
@@ -293,7 +293,7 @@ fn is_reset(e: &hyper::Error) -> bool {
                 io.kind(),
                 std::io::ErrorKind::ConnectionReset
                     | std::io::ErrorKind::BrokenPipe
-                    // Windows' word for a reset while writing (WSAECONNABORTED).
+                    // Windows error code for a connection reset during write (WSAECONNABORTED).
                     | std::io::ErrorKind::ConnectionAborted
             )
         })
@@ -310,9 +310,9 @@ fn initialize() -> Value {
     })
 }
 
-/// Whether the server at `addr` takes `secret`. That something answers there doesn't say:
-/// a stopped server's port is free for any listener, another test's server among them,
-/// and a connection to a port nothing listens on can meet itself.
+/// Checks whether the server at `addr` accepts `secret` (checking the token rather than
+/// bare TCP reachability, which can collide with reused ports or Linux loopback
+/// self-connect).
 async fn answers(addr: SocketAddr, secret: &str) -> bool {
     let Ok(stream) = tokio::net::TcpStream::connect(addr).await else {
         return false;
@@ -325,14 +325,14 @@ async fn answers(addr: SocketAddr, secret: &str) -> bool {
     ];
     let body = initialize().to_string().into_bytes();
     let sent = send_on(stream, addr, http::Method::POST, "/mcp", &headers, body);
-    // A listener that never accepts holds the request.
+    // A non-accepting listener stalls requests indefinitely.
     matches!(
         tokio::time::timeout(Duration::from_secs(10), sent).await,
         Ok(Ok((StatusCode::OK, _)))
     )
 }
 
-/// Returns once nothing listens on `addr` any more: the server began to stop.
+/// Polls until connecting to `addr` fails, confirming the listener has closed.
 async fn stopped_listening(addr: SocketAddr) {
     let refused = async {
         while tokio::net::TcpStream::connect(addr).await.is_ok() {
@@ -344,8 +344,8 @@ async fn stopped_listening(addr: SocketAddr) {
         .expect("the server kept listening");
 }
 
-/// alice@example.com's INBOX with one message from Mallory, with a text file and a
-/// binary one attached.
+/// Builds a server state with a single INBOX message from Mallory containing text and
+/// binary attachments.
 fn with_attachments() -> ServerState {
     let mut state = ServerState::new("alice", "pw");
     let raw = "From: Mallory <m@example.com>\r\nTo: Alice <alice@example.com>\r\n\

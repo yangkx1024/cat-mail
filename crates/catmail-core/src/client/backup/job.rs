@@ -1,5 +1,5 @@
-//! A backup being written or read, as whoever started it sees it: how far along it is,
-//! and a way to stop it. One that holds the mail takes minutes.
+//! Progress tracking and cancellation handle for backup and restore jobs (full-mail
+//! operations can take minutes).
 
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -9,8 +9,7 @@ use tokio::sync::watch;
 
 use crate::{Error, Result};
 
-/// How far a backup or a restore is, in bytes of what it has to read: the database and
-/// the files of a backup being made, the file of one being restored.
+/// Byte-level progress of an active backup or restore operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub done: u64,
@@ -18,7 +17,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// From 0 to 1.
+    /// Returns completion fraction in `[0.0, 1.0]`.
     pub fn fraction(self) -> f32 {
         if self.total == 0 {
             return 1.0;
@@ -27,26 +26,26 @@ impl Progress {
     }
 }
 
-/// How often the progress is told of, at most: in this many steps from start to end.
+/// Maximum number of progress updates emitted across the job's byte span.
 const STEPS: u64 = 200;
 
-/// A backup or a restore under way: made by whoever starts one, given along
-/// ([`MailClient::back_up`](crate::MailClient::back_up),
-/// [`MailClient::stage_restore`](crate::MailClient::stage_restore)) and kept, to follow
-/// it and to stop it. One for each.
+/// Progress and cancellation handle passed to
+/// [`MailClient::back_up`](crate::MailClient::back_up) and
+/// [`MailClient::stage_restore`](crate::MailClient::stage_restore) (one per operation).
 ///
-/// Stopped, the backup or restore fails with [`Error::Cancelled`] and leaves nothing
-/// behind: no file, nothing staged. A [`cancel`](Self::cancel) that comes as it ends is
-/// too late, and it succeeds.
+/// Cancelling fails the operation with [`Error::Cancelled`] and cleans up partial output.
+/// A [`cancel`](Self::cancel) called after the final commit point lets the operation
+/// succeed.
 #[derive(Clone, Debug, Default)]
 pub struct Job(Arc<Inner>);
 
 #[derive(Debug, Default)]
 struct Inner {
     cancelled: AtomicBool,
-    /// Past where it can be stopped: what fails from here on failed of itself.
+    /// Set once the operation passes its point of no return; later failures report their
+    /// own error instead of cancellation.
     settled: AtomicBool,
-    /// Every byte read, where `progress` has the count it last told of.
+    /// Cumulative bytes read across `Counted` readers; `progress` holds the last emitted count.
     done: AtomicU64,
     progress: watch::Sender<Option<Progress>>,
 }
@@ -56,7 +55,7 @@ impl Job {
         Self::default()
     }
 
-    /// Stops it at the next chance, which is soon.
+    /// Requests cancellation; the operation stops at its next read or checkpoint.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
     }
@@ -65,24 +64,26 @@ impl Job {
         self.0.cancelled.load(Ordering::SeqCst)
     }
 
-    /// How far it is. `None` until it knows how much there is: while the database is
-    /// copied for a backup, which has no measure.
+    /// Returns current progress, or `None` while the total byte count is not yet known
+    /// (such as while snapshotting the database).
     pub fn progress(&self) -> Option<Progress> {
         *self.0.progress.borrow()
     }
 
-    /// Waits until the progress is other than `seen`, and returns it. Never ends once
-    /// the job has: for beside what the job is for, dropped with it. Needs no runtime.
+    /// Waits until progress differs from `seen` and returns it.
+    ///
+    /// Never resolves after the job finishes, so callers pair it with the operation future
+    /// rather than awaiting indefinitely. Does not require a Tokio runtime.
     pub async fn progress_after(&self, seen: Option<Progress>) -> Option<Progress> {
         let mut progress = self.0.progress.subscribe();
         match progress.wait_for(|now| *now != seen).await {
             Ok(now) => *now,
-            // The sender is this job's own.
+            // `Job` itself owns the sender, so this branch is unreachable while alive.
             Err(_) => seen,
         }
     }
 
-    /// [`Error::Cancelled`] once it was stopped.
+    /// Returns [`Error::Cancelled`] if cancelled.
     pub(crate) fn check(&self) -> Result<()> {
         match self.is_cancelled() {
             true => Err(Error::Cancelled),
@@ -90,7 +91,7 @@ impl Job {
         }
     }
 
-    /// [`check`](Self::check), for where the work speaks of files.
+    /// Returns an `io::Error` if cancelled, for use inside `std::io::Read` adapters.
     pub(crate) fn check_io(&self) -> io::Result<()> {
         match self.is_cancelled() {
             true => Err(io::Error::other("cancelled")),
@@ -98,17 +99,17 @@ impl Job {
         }
     }
 
-    /// [`check_io`](Self::check_io) for the last time: not stopped by now, the work goes
-    /// on to its end whatever [`cancel`](Self::cancel) says, and a failure after this
-    /// is its own ([`outcome`](Self::outcome)), not that it was stopped.
+    /// Checks for cancellation one final time and marks the job settled so later errors
+    /// surface directly rather than mapping to [`Error::Cancelled`] in
+    /// [`outcome`](Self::outcome).
     pub(crate) fn settle(&self) -> io::Result<()> {
         self.check_io()?;
         self.0.settled.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    /// What a failure of the job's work is to its caller: that it was stopped, if it
-    /// was, whatever the work made of that.
+    /// Translates errors into [`Error::Cancelled`] when the job was cancelled before
+    /// settling.
     pub(crate) fn outcome<T>(&self, result: Result<T>) -> Result<T> {
         let stopped = self.is_cancelled() && !self.0.settled.load(Ordering::SeqCst);
         match result {
@@ -117,7 +118,7 @@ impl Job {
         }
     }
 
-    /// There are `total` bytes to read, none of them read yet.
+    /// Initializes progress reporting for `total` bytes.
     pub(crate) fn begin(&self, total: u64) {
         self.0.done.store(0, Ordering::SeqCst);
         self.0
@@ -125,7 +126,7 @@ impl Job {
             .send_replace(Some(Progress { done: 0, total }));
     }
 
-    /// `from`, counted as it is read, and failing once the job is stopped.
+    /// Wraps `from` to track read progress and abort with an I/O error if cancelled.
     pub(crate) fn reading<R: Read>(&self, from: R) -> Counted<R> {
         Counted {
             from,
@@ -138,7 +139,7 @@ impl Job {
         let Some(Progress { done: told, total }) = self.progress() else {
             return;
         };
-        // Not for every buffer: whoever follows it redraws for each.
+        // Throttle updates to `STEPS` increments so UI observers do not redraw on every read.
         let step = (total / STEPS).max(1);
         if done >= total || done.saturating_sub(told) >= step {
             let done = done.min(total);
@@ -147,7 +148,7 @@ impl Job {
     }
 }
 
-/// See [`Job::reading`].
+/// Reader wrapper returned by [`Job::reading`].
 pub(crate) struct Counted<R> {
     from: R,
     job: Job,
@@ -176,7 +177,7 @@ mod tests {
 
         let mut counted = job.reading(&data[..]);
         let mut buf = [0u8; 3];
-        // Less than a step: not told of.
+        // Reads smaller than one step do not trigger an update yet.
         counted.read_exact(&mut buf).unwrap();
         assert_eq!(job.progress().unwrap().done, 0);
         let mut buf = [0u8; 2];
@@ -188,7 +189,7 @@ mod tests {
         assert_eq!((end.done, end.total), (1000, 1000));
         assert_eq!(end.fraction(), 1.0);
 
-        // Whoever follows it hears of what it hasn't seen.
+        // Callers passing stale progress receive the latest value immediately.
         let seen = Some(Progress {
             done: 5,
             total: 1000,
@@ -213,7 +214,7 @@ mod tests {
         assert!(matches!(job.outcome(failed), Err(Error::Cancelled)));
         assert!(job.outcome(Ok(())).is_ok(), "too late to stop it");
 
-        // Too late to stop it: what fails then is told as it is.
+        // After settling, report the actual failure instead of cancellation.
         let late = Job::new();
         late.settle().unwrap();
         late.cancel();

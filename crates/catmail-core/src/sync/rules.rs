@@ -1,15 +1,14 @@
-//! What sync needs before running the rules on arriving mail.
+//! Prepares message bodies for rules that evaluate arriving mail during sync.
 //!
-//! The rules themselves are run by the store ([`Rules::run`](catmail_store::Rules::run)) in
-//! the transaction that stores arriving mail (`sync::fetch_new`), against the index, as a
-//! search would; they are read in that transaction, so what runs is what the user sees
-//! then. A rule's words may be in the body: before that transaction, the bodies the
-//! rules may read ([`wanted`]) are fetched on the connection sync has open in that folder
-//! ([`prefetch::ahead`](crate::body::prefetch::ahead)), and stored with the mail. The
-//! server isn't asked about the words: each searches text its own way, or not at all,
-//! where the index matches the same way for every account and for the rule's preview.
-//! One whose body couldn't be fetched has only its headers to go by; words not to have
-//! then keep a rule from taking it.
+//! [`Rules::run`](catmail_store::Rules::run) runs inside the `sync::fetch_new`
+//! transaction against the local full-text index using the latest committed rules. When
+//! active rules inspect message bodies, [`wanted`] identifies which arriving messages
+//! need their bodies preloaded on the open sync connection via
+//! [`prefetch::ahead`](crate::body::prefetch::ahead) before committing.
+//!
+//! Rules always evaluate against the local index rather than server `SEARCH` so matching
+//! behaves identically across all providers and rule previews. If a body fails to download,
+//! rules see headers only, and negated body terms prevent that rule from matching.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,10 +21,10 @@ use catmail_types::{
 use crate::Result;
 use crate::engine::Engine;
 
-/// Whether mail arrives in location `folder` of the account (INBOX, or Gmail's All
-/// Mail), where rules and blocked senders run: `None` if not, else whether a rule of the
-/// account reads bodies now, worth looking for the ones to fetch ([`wanted`]). A rule
-/// changed during the sync is read again as each batch is stored.
+/// Checks whether `folder` receives arriving mail for `account` (`INBOX`, or `All Mail`
+/// on Gmail). Returns `None` for other folders, or `Some(reads_bodies)` indicating
+/// whether any enabled rule currently inspects message bodies and needs [`wanted`]. Rules
+/// edited mid-sync are re-read when each batch commits.
 pub(crate) async fn arriving(
     engine: &Arc<Engine>,
     account: AccountId,
@@ -48,11 +47,11 @@ pub(crate) async fn arriving(
         .await
 }
 
-/// Of `fetched`, a batch about to be stored in location `folder`, the arriving mail
-/// (at UID `from` or above) whose bodies the rules may read: as the store finds them
-/// ([`Rules::reading_bodies`](catmail_store::Rules::reading_bodies)), with the batch
-/// stored in a transaction that is then undone. UIDs and sizes, for
-/// [`prefetch::ahead`](crate::body::prefetch::ahead).
+/// Returns `(uid, size)` pairs for newly arriving messages in `fetched` (at or above
+/// `from`) whose bodies active rules may inspect, for
+/// [`prefetch::ahead`](crate::body::prefetch::ahead). Stages `fetched` inside a rolled-back
+/// transaction so [`Rules::reading_bodies`](catmail_store::Rules::reading_bodies) can
+/// evaluate header and folder criteria before committing.
 pub(crate) async fn wanted(
     engine: &Arc<Engine>,
     account: AccountId,

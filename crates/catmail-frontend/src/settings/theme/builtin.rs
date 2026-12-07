@@ -1,11 +1,11 @@
-//! The themes that come with catmail, kept as terminal palettes and derived like
-//! imported ones, so built-in and imported themes follow the same rules.
+//! Built-in themes stored as terminal palettes and derived with the same rules as
+//! imported themes.
 
 use super::derive::theme_config;
 use super::palette::{Rgb, TerminalPalette};
 use super::{DEFAULT_DARK, DEFAULT_LIGHT, ThemeConfig};
 
-/// (name, background, foreground, ANSI 0–15).
+/// `(name, background, foreground, ANSI 0..=15)`.
 type Scheme = (&'static str, u32, u32, [u32; 16]);
 
 const SCHEMES: &[Scheme] = &[
@@ -128,8 +128,8 @@ pub(super) fn palettes() -> Vec<TerminalPalette> {
         .collect()
 }
 
-/// In the order above: the defaults, then the others with each light and dark variant
-/// together.
+/// Returns built-in themes in display order: defaults first, followed by light/dark
+/// pairs.
 pub fn builtin_themes() -> Vec<ThemeConfig> {
     palettes().iter().map(theme_config).collect()
 }

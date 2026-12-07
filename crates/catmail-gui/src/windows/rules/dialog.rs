@@ -1,8 +1,9 @@
-//! A rule's dialog: a new rule, one being edited, or a draft an AI agent proposed, under
-//! review. The same form for the three; a review says who proposed the rule and what it
-//! changes, and applies the draft as the user saw it: one the agent changed meanwhile is
-//! shown again instead. What the form holds, what the account offers and what it all
-//! says are `catmail_frontend::mailbox::rules`'.
+//! Modal dialog for creating, editing, or reviewing mail sorting rules.
+//!
+//! Uses a shared form for all three modes. When reviewing an AI agent proposal, it
+//! highlights proposed changes, names the proposing agent, and reloads the draft if the
+//! agent edits it before the user applies it. Form state, account capabilities, and
+//! localized text come from `catmail_frontend::mailbox::rules`.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -26,21 +27,20 @@ use crate::shell::{Scope, Window};
 use crate::toast::{Level, notify, report};
 use crate::windows::rules::{Rules, attempt};
 
-/// How many of the messages the conditions take are shown, the newest.
+/// Number of newest matching messages shown in the rule preview.
 const SHOWN: u32 = 3;
 
-/// How long the conditions rest before the INBOX is counted: as a search waits for a
-/// pause in typing, a little longer, the server being asked each time.
+/// Debounce delay before querying the server to count matching INBOX messages.
 const PREVIEW_DELAY: Duration = Duration::from_millis(500);
 
-/// The column of the fields' names.
+/// Fixed width in pixels for the left label column.
 const NAMES: f32 = 104.0;
 
 #[derive(Clone)]
 enum Kind {
     New,
     Edit(RuleId),
-    /// A draft, at the revision shown.
+    /// Agent-proposed draft rule at the revision currently shown.
     Review {
         id: RuleId,
         revision: u32,
@@ -48,18 +48,18 @@ enum Kind {
     },
 }
 
-/// What the dialog opens with.
+/// Parameters for opening the rule dialog.
 #[derive(Clone)]
 pub struct Request {
     kind: Kind,
     account: AccountId,
     form: RuleForm,
-    /// The draft changed while it was under review: said over what it is now.
+    /// Set to `true` when the agent updated the draft while the user was reviewing it.
     changed: bool,
 }
 
 impl Request {
-    /// A new rule of `account`'s, the form filled in so far.
+    /// Opens the dialog for a new rule on `account` pre-filled with `form`.
     pub fn new(account: AccountId, form: RuleForm) -> Self {
         Self {
             kind: Kind::New,
@@ -78,7 +78,7 @@ impl Request {
         }
     }
 
-    /// The draft `rule`, among the `rules` the window has.
+    /// Opens the review dialog for draft `rule` within the window's `rules` list.
     pub fn review(rule: &Rule, rules: &[Rule]) -> Self {
         Self {
             kind: Kind::Review {
@@ -93,7 +93,7 @@ impl Request {
     }
 }
 
-/// The dialog, while it is open.
+/// Active rule dialog request while the modal is open.
 #[derive(Clone, Default)]
 struct Open(Option<Request>);
 
@@ -112,13 +112,13 @@ pub fn dialog(w: Window) -> impl IntoElement {
     })
 }
 
-/// What saving came to.
+/// Outcome of submitting the rule dialog.
 enum Saved {
-    /// The rule is in place; applied to the mail in INBOX too, if that was asked.
+    /// Rule was saved, with the optional INBOX application result.
     Done(Option<catmail_core::Result<RuleApplied>>),
-    /// The draft is another now: the agent changed it while it was shown.
+    /// Agent modified the draft while the dialog was open; reload the new revision.
     Changed(Box<Rule>),
-    /// The draft is gone: its agent took it back.
+    /// Agent withdrew or deleted the draft before the user applied it.
     Gone,
 }
 
@@ -142,7 +142,7 @@ async fn save(
                 Ok((_, applied)) => return Ok(Saved::Done(applied)),
                 Err(e) => e,
             };
-            // Not active: the draft is as it was, another now, or gone.
+            // Activation failed: check whether the agent modified or deleted the draft.
             return match client.rule(id).await {
                 Ok(now) if now.state == RuleState::Draft && now.revision != revision => {
                     Ok(Saved::Changed(Box::new(now)))
@@ -178,7 +178,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
     let new = matches!(kind, Kind::New);
     let account = signal(account);
     let form = signal(form);
-    // The form's menus: their choices write the form, so they go with it.
+    // Scope for popup menus that mutate `form` signals.
     let scope = Scope::current();
     let offers = computed(move || {
         with_entry(w, account.get(), |entry| {
@@ -186,12 +186,11 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
         })
     });
     let (preview, current) = preview_of(account, form);
-    // Of the conditions as they are: what was counted for others isn't what would be
-    // taken.
+    // True only when the preview reflects the current conditions and matches at least one message.
     let matched =
         move || current.get() && preview.with(|p| p.as_ref().is_some_and(|p| p.total > 0));
     let apply = signal(false);
-    // Asked again once they change: it was for the mail shown.
+    // Reset the "apply to INBOX" checkbox whenever conditions change.
     effect(move || {
         if !current.get() {
             apply.set(false);
@@ -203,8 +202,9 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
     let submit_ = {
         let kind = kind.clone();
         move || {
-            // Before the form is checked: a draft that lost its folder meanwhile reads
-            // as one that can't be saved, and would never be shown as it is now.
+            // Check whether the draft changed or disappeared before validating the form;
+            // otherwise a missing target folder would fail validation instead of refreshing
+            // the review.
             if let Kind::Review { id, revision, .. } = &kind {
                 let moved_on = w.local::<Rules>().with_untracked(|r| {
                     rules::draft_moved_on(&r.0, *id, *revision).map(|now| now.cloned())
@@ -217,7 +217,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             }
             let id = account.get_untracked();
             let spec = with_account(w, id, |entry| form.with_untracked(|f| f.spec(entry)));
-            // Its account went, and the rule with it.
+            // Close the dialog if its account was removed while the form was open.
             let Some(spec) = spec else {
                 return close(w);
             };
@@ -243,14 +243,14 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
         });
     };
 
-    // A field's input, holding what the form has for it.
+    // Builds a text input bound to `field` in the rule form.
     let input = move |field: Field| {
         text_input()
             .label(i18n::live(field.label()))
             .default_value(form.with_untracked(|f| f.text(field).to_owned()))
             .on_change(move |text: &str| form.update(|f| f.type_in(field, text.to_owned())))
     };
-    // A new rule starts at its first condition; only the name may be left out.
+    // Auto-focus the first condition when empty; only the rule name is optional.
     let empty = form.with_untracked(|f| f.text(Field::From).is_empty());
     let text_row = {
         let review = review.clone();
@@ -292,7 +292,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
                 .child(size(Field::SmallerThan)),
         )
     };
-    // A box of the form; in a review, one the draft changes or that takes mail away.
+    // Renders a condition or action checkbox, highlighting edits or destructive actions during review.
     let boxed = {
         let review = review.clone();
         move |which: Check, label: i18n::Text| {
@@ -345,7 +345,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
             .min_h(px(0.0))
             .gap(px(12.0))
             .child(form::title(i18n::key(title_key)))
-            // The form scrolls in a window too short for it; its buttons stay in reach.
+            // Keep the action buttons pinned below a scrollable form body for short windows.
             .child(
                 scroll().flex_shrink(1.0).child(
                     view()
@@ -415,7 +415,7 @@ fn rule_form(w: Window, request: Request) -> impl IntoElement {
     )
 }
 
-/// The dialog closes on a rule saved; a draft changed meanwhile shows again as it is.
+/// Handles save completion: closes on success or deletion, or reloads a modified draft.
 fn saved_(w: Window, saved: Saved) {
     match saved {
         Saved::Done(applied) => {
@@ -440,10 +440,10 @@ fn saved_(w: Window, saved: Saved) {
     }
 }
 
-/// The messages in the account's INBOX the conditions take, counted again once they
-/// rest; `None` while they take none or all, or the count failed. And whether that is
-/// the count of the account and conditions as they are now: until the next one comes,
-/// the last stays.
+/// Debounces and fetches an INBOX preview of messages that match the current conditions.
+///
+/// Returns `(preview, is_current)` signals; `preview` stays `None` when conditions match
+/// nothing or everything, and `is_current` turns `false` until the latest query returns.
 fn preview_of(
     account: Signal<AccountId>,
     form: Signal<RuleForm>,
@@ -457,7 +457,7 @@ fn preview_of(
         let Some(criteria) = criteria.get() else {
             return preview.set(None);
         };
-        // The effect's: conditions changed meanwhile drop the count of the old ones.
+        // Spawn in the effect scope so changing conditions cancels any pending query.
         spawn(async move {
             timer(PREVIEW_DELAY).await;
             let found = client().preview_rule(account, criteria, SHOWN, true).await;
@@ -471,7 +471,7 @@ fn preview_of(
     (preview, current)
 }
 
-/// How many messages match, over the newest of them.
+/// Displays the match count and up to [`SHOWN`] recent matching message lines.
 fn matches(preview: Signal<Option<RulePreview>>) -> impl IntoElement {
     let total = move || preview.with(|p| p.as_ref().map_or(0, |p| p.total));
     let lines = move || {
@@ -505,8 +505,7 @@ fn matches(preview: Signal<Option<RulePreview>>) -> impl IntoElement {
         ))
 }
 
-/// The account the rule is for: chosen for a new one while there are several, said for
-/// one that exists.
+/// Renders an account picker for new rules (when multiple accounts exist) or a static email label.
 fn account_row(
     w: Window,
     scope: Scope,
@@ -570,7 +569,7 @@ fn choose_folder(scope: Scope, form: Signal<RuleForm>, offers: Memo<Offers>) {
     scope.open_menu(choices.into_iter().map(item).collect());
 }
 
-/// A field by its name, the names in a column.
+/// Renders a form row with a fixed-width label column on the left.
 fn row(label: impl Label, content: impl IntoElement) -> View {
     view()
         .flex_row()
@@ -580,7 +579,7 @@ fn row(label: impl Label, content: impl IntoElement) -> View {
         .child(content)
 }
 
-/// A field's name, on the line of its input's text.
+/// Renders a field label aligned vertically with single-line input text.
 fn name(label: impl Label) -> Text {
     text(label.into_label())
         .text_sm()
@@ -588,7 +587,7 @@ fn name(label: impl Label) -> Text {
         .text_color(move || theme().foreground)
 }
 
-/// Under a field a draft changes: what the rule has there now.
+/// Shows the rule's previous value beneath a field modified by a draft proposal.
 fn was_text(was: i18n::Text) -> AnyElement {
     text(i18n::live(was))
         .text_xs()
@@ -596,7 +595,7 @@ fn was_text(was: i18n::Text) -> AnyElement {
         .into_element()
 }
 
-/// A line over the form: who proposed the draft, or (`warns`) that it changed.
+/// Renders a status banner at the top of the review form for agent info or change warnings.
 fn note(said: i18n::Text, warns: bool) -> View {
     let color = move || match warns {
         true => theme().destructive,
@@ -623,8 +622,7 @@ fn divider() -> View {
     view().h(px(1.0)).bg(move || theme().border)
 }
 
-/// The color of a choice's name in a review: one the draft changes, or (`warns`) one
-/// that takes mail away.
+/// Returns the label color for a review item, highlighting edits or destructive actions.
 fn tone(changes: bool, warns: bool) -> AdaptiveColor {
     match (warns, changes) {
         (true, _) => theme().destructive,
@@ -633,7 +631,7 @@ fn tone(changes: bool, warns: bool) -> AdaptiveColor {
     }
 }
 
-/// A checkbox with its name after it; dimmed, and taking no presses, unless `offered`.
+/// Renders a labeled checkbox that appears dimmed and disabled when `offered` returns `false`.
 fn check(
     label: impl Label,
     checked: impl Fn() -> bool + Copy + 'static,

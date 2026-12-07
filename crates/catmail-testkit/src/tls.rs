@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-/// A self-signed certificate for `localhost` / `127.0.0.1`, generated per test.
+/// A self-signed TLS certificate for `localhost` and `127.0.0.1`, generated per test.
 #[derive(Clone)]
 pub struct TestCert {
     cert: CertificateDer<'static>,
@@ -17,8 +17,8 @@ impl TestCert {
         let cert = CertificateDer::from(key.cert.der().to_vec());
         let private_key =
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()));
-        // The ring provider the client in catmail-proto uses; deprecated in rustls 0.23.48
-        // for its lack of post-quantum key exchange, which the tests don't need.
+        // Match the ring crypto provider used by catmail-proto; rustls 0.23.48 deprecates
+        // it because it lacks post-quantum key exchange, which tests do not need.
         #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();
         let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
@@ -33,7 +33,7 @@ impl TestCert {
         }
     }
 
-    /// The DER certificate a client must trust to talk to the server.
+    /// Returns the DER-encoded certificate that clients must trust to connect.
     pub fn cert_der(&self) -> &[u8] {
         &self.cert
     }
@@ -50,11 +50,11 @@ pub(crate) enum TlsMode {
     StartTls,
 }
 
-/// A connection, plaintext or TLS, as a fake server's session reads and writes it.
+/// A plaintext or TLS byte stream used by a fake server session.
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
-/// Locks a fake server's state: a test that panicked holding it doesn't stop the server.
+/// Locks a fake server's mutex, recovering the inner state if a test panicked while holding it.
 pub(crate) fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }

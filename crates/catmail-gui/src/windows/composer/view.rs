@@ -1,5 +1,4 @@
-//! How the composer looks: the header fields, the text, the attachments and the bar of
-//! commands.
+//! Composer window layout: header fields, rich-text body, attachment chips, and action toolbar.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -34,7 +33,7 @@ pub fn composer(
     opening: Opening,
     close_requests: futures_channel::mpsc::UnboundedReceiver<()>,
 ) -> impl IntoElement {
-    // Borrowed, not copied: the draft has the whole message quoted.
+    // Borrow fields instead of cloning the full draft, which may contain a large quoted message.
     let Opening {
         identities,
         draft,
@@ -81,9 +80,9 @@ pub fn composer(
     let title =
         computed(move || i18n::text(&w.local::<Typed>().with(|t| window_title(&t.subject))));
     chrome::follow_title(title);
-    // Ctrl+W is the window's, which asks the view to close.
+    // Ctrl+W is handled by the window shell, which forwards close requests via `close_requests`.
     on_key("mod+enter", move |_| send(w));
-    // The window's keys come first: Escape closes the link dialog, when it is open.
+    // Intercept Escape at the window level so it closes the link dialog before closing the composer.
     on_key("escape", move |_| {
         if w.local::<LinkDialog>().with_untracked(|d| d.0.is_some()) {
             close_link_dialog(w);
@@ -151,8 +150,7 @@ fn field_row(label: impl Label) -> View {
         )
 }
 
-/// A text field of the header, borderless in its row. Read-only while the window is
-/// ending: what it is saving or sending was taken when that began.
+/// Borderless header input that becomes read-only once sending or closing begins.
 fn header_input(
     w: Window,
     value: String,
@@ -240,8 +238,7 @@ fn fields(w: Window, focus_body: bool) -> impl IntoElement {
         )
 }
 
-/// From: who the draft is from, or a choice when it can be sent as more than one
-/// identity.
+/// Renders the sender identity label, or a clickable selector when multiple identities exist.
 fn from(w: Window) -> impl IntoElement {
     let title = move || {
         w.local::<From>().with(|f| {
@@ -318,7 +315,7 @@ fn address_row(
             move || error().is_some(),
             move || {
                 text(move || error().map(|e| i18n::text(&e)).unwrap_or_default())
-                    // Under the field, past the label column and the row's gap.
+                    // Align the error text under the input column (64 px label plus 12 px gap).
                     .pl(px(76.0))
                     .pb(px(8.0))
                     .text_xs()
@@ -343,8 +340,7 @@ fn body(w: Window, focus_body: bool) -> impl IntoElement {
         .text_color(move || theme().foreground)
 }
 
-/// Many of them scroll, in no more than a few rows: the bar under them stays in the
-/// window, however small.
+/// Renders attached file chips in a capped scroll region so the bottom toolbar stays visible.
 fn attachments(w: Window) -> impl IntoElement {
     when(
         move || w.local::<Attachments>().with(|a| !a.0.is_empty()),
@@ -479,8 +475,7 @@ fn footer(w: Window) -> impl IntoElement {
         ))
 }
 
-/// The formatting the bar has: the icon, the name key, the key, the mark or node it puts
-/// on (or takes off) the selection, and the editor's command that does.
+/// Toolbar formatting actions: `(icon, i18n_key, shortcut, active_name, editor_command)`.
 const FORMATS: [(Icon, &str, &str, &str, &str); 5] = [
     (
         Icon::Bold,
@@ -519,7 +514,7 @@ const FORMATS: [(Icon, &str, &str, &str, &str); 5] = [
     ),
 ];
 
-/// One of [`FORMATS`]: on while the selection has its mark, or is in its node.
+/// Renders a toolbar formatting button from [`FORMATS`], highlighted while its mark or node is active.
 fn format_button(
     w: Window,
     (which, name_key, key, active, command): (
@@ -551,8 +546,7 @@ fn format_button(
     })
 }
 
-/// Where the selection links to, asked while the dialog is open: an address, or none to
-/// take the link off.
+/// Modal dialog for setting or removing a link URL on the current selection.
 fn link_dialog(w: Window) -> impl IntoElement {
     dynamic(move || match w.local::<LinkDialog>().get().0 {
         Some(href) => link_form(w, href).into_element(),
@@ -563,7 +557,7 @@ fn link_dialog(w: Window) -> impl IntoElement {
 fn link_form(w: Window, href: String) -> impl IntoElement {
     let value = signal(href.clone());
     let refused = signal(false);
-    // Linked, the dialog and its signals are gone.
+    // When `link_to` succeeds, it closes the dialog and disposes `value` and `refused`.
     let submit = move || {
         if !link_to(w, &value.get_untracked()) {
             refused.set(true);

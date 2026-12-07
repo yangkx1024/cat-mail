@@ -1,10 +1,8 @@
-//! What a fetched message becomes when stored: parsed into text, HTML, attachments and
-//! snippet, with the raw message and the parts that came with it in the blob store. And
-//! reading a stored blob back.
+//! Parsing fetched messages into stored body content, attachments, snippets, and blob-store
+//! entries.
 //!
-//! Downloading ([`body`](crate::body), the prefetch) and rebuilding bodies made by an
-//! older content version ([`rebuild`](crate::body::rebuild)) both make bodies this way. It
-//! needs only the blob store, not the engine.
+//! Shared by on-demand downloads ([`body`](crate::body)), background prefetch, and
+//! stale-body rebuilds ([`rebuild`](crate::body::rebuild)); depends only on `Storage`.
 
 use std::collections::HashMap;
 
@@ -14,14 +12,14 @@ use catmail_store::{NewAttachment, NewBody};
 use crate::Result;
 use crate::engine::storage::Storage;
 
-/// A body as fetched, to be parsed with [`parse`].
+/// Message payload fetched from IMAP, ready for [`parse`].
 pub(crate) enum Fetched {
     Whole(Vec<u8>),
     Parts(Box<Parts>),
 }
 
 impl Fetched {
-    /// The bytes that came from the server, about.
+    /// Returns the approximate byte count downloaded from the server.
     pub fn len(&self) -> u64 {
         match self {
             Self::Whole(raw) => raw.len() as u64,
@@ -35,8 +33,8 @@ impl Fetched {
     }
 }
 
-/// A message fetched in parts, by section: its text and the MIME headers of the parts
-/// whose names lost bytes in the structure.
+/// Large message fetched piecemeal by MIME section, including headers for parts whose
+/// filenames were truncated in `BODYSTRUCTURE`.
 pub(crate) struct Parts {
     structure: mime::MimeNode,
     text: HashMap<String, Vec<u8>>,
@@ -57,8 +55,8 @@ impl Parts {
     }
 }
 
-/// Parses a fetched body into what is stored, putting the raw message and the parts
-/// that came with it in the blob store. Blocking.
+/// Parses `fetched` into a [`NewBody`], storing the raw message and extracted parts in
+/// `storage` (blocking).
 pub(crate) fn parse(storage: &Storage, fetched: Fetched) -> Result<NewBody> {
     let (content, raw) = match fetched {
         Fetched::Whole(raw) => (mime::parse_message(&raw), Some(raw)),
@@ -67,7 +65,7 @@ pub(crate) fn parse(storage: &Storage, fetched: Fetched) -> Result<NewBody> {
     new_body(storage, content, raw.as_deref())
 }
 
-/// Stores the raw message and every part that came with it in the blob store. Blocking.
+/// Persists the raw message and part payloads from `content` in `storage` (blocking).
 pub(crate) fn new_body(storage: &Storage, content: Content, raw: Option<&[u8]>) -> Result<NewBody> {
     let raw = raw.map(|raw| storage.put_bytes(raw)).transpose()?;
     let attachments = content

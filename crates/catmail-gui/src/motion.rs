@@ -1,5 +1,5 @@
-//! The app's motion: its tokens, and the moves more than one view makes. Every one of
-//! them is instant with reduced motion.
+//! Shared motion tokens and layout transitions. Every transition resolves immediately when
+//! reduced motion is enabled.
 
 use std::time::Duration;
 
@@ -10,22 +10,21 @@ use nsh_core::prelude::*;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
 
-/// Moving into place: rows sliding, a chevron turning.
+/// Standard transition duration for sliding rows and rotating chevrons.
 const BASE_MS: f32 = 240.0;
-/// Leaving, which is faster than coming.
+/// Exit duration, faster than entrance.
 const FAST_MS: f32 = 180.0;
-/// How long a glide ([`GLIDE`]) runs, with a frame to spare.
+/// Total duration to await [`GLIDE`], including a one-frame buffer.
 const GLIDE_OVER_MS: f32 = BASE_MS + 20.0;
 
-/// How the layout's changes glide: frames move between where they were and where they
-/// go (ease-in-out), what comes in fades in.
+/// Layout animation that fades in added elements and eases updated elements between frames.
 const GLIDE: LayoutAnimation = LayoutAnimation {
     create: Some(LayoutTransition::new(LayoutCurve::EaseOut, BASE_MS)),
     update: Some(LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE_MS)),
     delete: None,
 };
 
-/// Runs `act` each time `on` changes, not for its first value.
+/// Invokes `act` whenever `on` changes value, skipping the initial value.
 fn on_toggle(on: impl Fn() -> bool + 'static, act: impl Fn() + 'static) {
     let was = stored(untracked(&on));
     effect(move || {
@@ -36,24 +35,23 @@ fn on_toggle(on: impl Fn() -> bool + 'static, act: impl Fn() + 'static) {
     });
 }
 
-/// Whether rows read again glide ([`glide_rows`]): not while [`still_rows`] holds them.
+/// Suppresses [`glide_rows`] animations while `true` ([`still_rows`]).
 #[derive(Clone, Copy, Default, PartialEq)]
 struct RowsStill(bool);
 
-/// From now until `still_rows(false)`, rows read again don't glide ([`glide_rows`]): a
-/// list changes its shape at once, with a scroll that keeps a row where it was. A glide in
-/// that commit would animate the change too, under the scroll, which nsh doesn't move the
-/// rows along with (`list::follow_selection`): the list was left scrolled past its start.
-/// The commits around it may glide as usual, the pane's too ([`glide_when`]).
+/// Suppresses [`glide_rows`] animations while `still` is true.
+///
+/// Used when a list changes shape simultaneously with a compensating scroll adjustment
+/// (`list::follow_selection`). Because nsh does not shift layout animations alongside scroll
+/// offsets, animating those rows would leave the list scrolled past its start. Adjacent
+/// commits and pane transitions ([`glide_when`]) continue to animate normally.
 pub fn still_rows(w: Window, still: bool) {
     w.local::<RowsStill>().set(RowsStill(still));
 }
 
-/// The rows of a list change in the next commit (messages arriving, going away): the
-/// rows that stay slide to their new places, the ones that come fade in, the ones that
-/// go fade out. A glide asked for later in the same turn ([`glide_when`]) takes its
-/// place: nsh animates a commit with the last one. Nothing while [`still_rows`] holds
-/// them.
+/// Animates list row additions, removals, and reorderings in the current commit unless
+/// reduced motion or [`still_rows`] is active. Later [`glide_when`] calls in the same turn
+/// override this animation because nsh applies the last animation requested per commit.
 pub fn glide_rows(w: Window) {
     if reduce_motion() || w.local::<RowsStill>().get_untracked().0 {
         return;
@@ -64,8 +62,8 @@ pub fn glide_rows(w: Window) {
     });
 }
 
-/// Each time `on` changes, the whole commit's layout glides (the right pane sliding in or
-/// out, the list beside it keeping its shape: `list::follow_selection`).
+/// Animates the entire layout commit whenever `on` toggles (for example, opening or closing
+/// the reader pane while `list::follow_selection` keeps the list aligned).
 pub fn glide_when(on: impl Fn() -> bool + 'static) {
     on_toggle(on, || {
         if reduce_motion() {
@@ -76,19 +74,16 @@ pub fn glide_when(on: impl Fn() -> bool + 'static) {
     });
 }
 
-/// Waits until a glide asked for now ([`glide_when`]) is over: at once with reduced motion,
-/// which glides nothing.
+/// Waits until a [`glide_when`] animation finishes, returning immediately if reduced motion
+/// is enabled.
 pub async fn glide_over() {
     if !reduce_motion() {
         timer(Duration::from_millis(GLIDE_OVER_MS as u64)).await;
     }
 }
 
-/// With `CATMAIL_GUI_FRAMES` set: logs the display frames of the next `ms` (an
-/// animation's): how long its first frame took to come, the gaps between the frames, and
-/// how many were missed (a gap of more than one and a half of the usual one), to compare
-/// changes by numbers rather than by eye. In the log file (`catmail_gui` at info) and on
-/// stderr.
+/// When `CATMAIL_GUI_FRAMES` is set, logs frame timings over `ms` milliseconds to the
+/// `catmail_gui` log and stderr (first-frame latency, frame gaps, and missed frames).
 fn meter_frames(what: &'static str, ms: f32) {
     if std::env::var_os("CATMAIL_GUI_FRAMES").is_none() {
         return;
@@ -129,16 +124,16 @@ fn meter_frames(what: &'static str, ms: f32) {
     });
 }
 
-/// The gaps between an animation's frames, summed up.
+/// Summary statistics of frame intervals during an animation.
 #[derive(Debug, PartialEq)]
 struct FrameStats {
     fps: f64,
     p50: f64,
     p95: f64,
     max: f64,
-    /// Frames that should have come and didn't: a gap of n usual ones misses n - 1. The
-    /// usual gap is the median, the display's period: not the shortest, as a frame that
-    /// comes early after a late one would make every gap on time look missed.
+    /// Estimated missed frames (`n - 1` per gap of `n` median display periods). Uses the
+    /// median period rather than the minimum so an early frame after a late one does not
+    /// make normal frames look missed.
     missed: u32,
 }
 
@@ -165,13 +160,12 @@ impl FrameStats {
     }
 }
 
-/// A section that folds away under what heads it: `Collapsible`'s reveal, the clipped
-/// height springing open and shut.
+/// Builds a collapsible container that animates its clipped height open and closed.
 pub fn fold(open: impl Fn() -> bool + 'static) -> CollapsibleElement {
     collapsible().open(open).reveal(true)
 }
 
-/// A chevron that points right while `open` is false and turns down as it opens.
+/// Renders a chevron that points right when `open` is false and rotates downward when true.
 pub fn chevron(open: impl Fn() -> bool + 'static, size: f32) -> Svg {
     icon(|| Icon::ChevronRight, size)
         .rotate(move || deg(if open() { 90.0 } else { 0.0 }))
@@ -196,7 +190,7 @@ mod tests {
 
     #[test]
     fn frame_stats_take_an_early_frame_for_no_period() {
-        // A frame 11 ms after one 22 ms late: the gaps on time miss nothing.
+        // An 11 ms frame following a late 22 ms frame must not count normal gaps as missed.
         let s = FrameStats::of(vec![16.6, 22.2, 11.0, 16.6, 16.7, 16.6]).unwrap();
         assert_eq!(s.missed, 0);
     }

@@ -1,10 +1,10 @@
-//! What a server derives from a raw message: BODYSTRUCTURE and body sections.
+//! Derives IMAP `BODYSTRUCTURE` and `BODY[section]` responses from raw message bytes.
 
 use mail_parser::{MessageParser, MessagePart};
 
 use super::wire::{literal, quote};
 
-/// The BODYSTRUCTURE of `raw`, in wire form (may contain literals).
+/// Returns the IMAP `BODYSTRUCTURE` of `raw` in wire format (which may contain literals).
 pub(crate) fn body_structure(raw: &[u8]) -> Vec<u8> {
     match MessageParser::new().parse(raw) {
         Some(message) => node(message.root_part()),
@@ -12,8 +12,8 @@ pub(crate) fn body_structure(raw: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The content of section `spec` (`""` for the whole message, else `1.2`), still
-/// transfer-encoded, as `BODY[spec]` returns it; with `1.2.MIME` the part's header.
+/// Extracts the transfer-encoded bytes for `BODY[spec]` (`""` for the whole message,
+/// `"1.2"` for a part body, or `"1.2.MIME"` for a part header).
 pub(crate) fn section(raw: &[u8], spec: &str) -> Option<Vec<u8>> {
     if spec.is_empty() {
         return Some(raw.to_vec());
@@ -29,7 +29,7 @@ pub(crate) fn section(raw: &[u8], spec: &str) -> Option<Vec<u8>> {
         if part.is_multipart() {
             part = part.children().nth(n.checked_sub(1)?)?;
         } else if depth > 0 || n != 1 {
-            // A message that isn't multipart has just part 1.
+            // Non-multipart messages have only part 1.
             return None;
         }
     }
@@ -78,7 +78,7 @@ fn node(part: MessagePart<'_>) -> Vec<u8> {
     } else if kind.eq_ignore_ascii_case("text") {
         out.extend(format!(" {lines}").as_bytes());
     }
-    // Extension data: MD5, then disposition.
+    // Extension data: body MD5 (NIL), then Content-Disposition.
     out.extend(b" NIL ");
     match part.content_disposition() {
         Some(d) => {
@@ -119,8 +119,7 @@ fn nstring(s: Option<&str>) -> Vec<u8> {
     s.map_or_else(|| b"NIL".to_vec(), string)
 }
 
-/// A quoted string, or a literal if it isn't plain ASCII (as with decoded non-ASCII
-/// file names).
+/// Encodes `s` as an IMAP quoted string if it is single-line ASCII, or as a literal otherwise.
 fn string(s: &str) -> Vec<u8> {
     if s.bytes().all(|b| b.is_ascii() && b != b'\r' && b != b'\n') {
         quote(s).into_bytes()

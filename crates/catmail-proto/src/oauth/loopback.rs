@@ -1,6 +1,6 @@
-//! Where the browser is sent back to: a listener on 127.0.0.1 (RFC 8252 §7.3). It reads
-//! one request line and answers with a short page; that is all a redirect needs, and no
-//! HTTP server is pulled in for it.
+//! Minimal HTTP loopback listener on `127.0.0.1` (RFC 8252 §7.3) for OAuth redirects. Reads
+//! one HTTP request line and replies with a static status page, avoiding a full HTTP server
+//! dependency.
 
 use std::time::Duration;
 
@@ -11,17 +11,16 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{Authorization, Error};
 
-/// How long a connection may take to send its request. Browsers open connections ahead
-/// of need that may never send one; they mustn't hold the others up.
+/// Per-connection read and write timeout so speculative browser preconnects do not block sign-in.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// The most of a request read; a redirect's is well under it.
+/// Maximum HTTP request head size accepted; OAuth redirects are much smaller.
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
 const SIGNED_IN: &str = "Signed in. You can close this page and go back to catmail.";
 const NOT_SIGNED_IN: &str = "Sign-in didn't finish. Go back to catmail to try again.";
 const NOT_IT: &str = "Not a sign-in.";
 
-/// A listener on a free port of 127.0.0.1, for one sign-in's answer.
+/// Ephemeral `127.0.0.1` TCP listener receiving one OAuth redirect.
 pub struct Loopback {
     listener: TcpListener,
     redirect_uri: String,
@@ -39,17 +38,19 @@ impl Loopback {
         })
     }
 
-    /// Where the browser is to be sent back to. The IP address, not `localhost`, which a
-    /// browser may look up as `::1` first (RFC 8252 §8.3); Microsoft doesn't take IPv6
-    /// loopback addresses.
+    /// Returns the loopback redirect URI.
+    ///
+    /// Uses `127.0.0.1` rather than `localhost` because browsers may resolve `localhost` to `::1`
+    /// first (RFC 8252 §8.3), and Microsoft rejects IPv6 loopback redirects.
     pub fn redirect_uri(&self) -> &str {
         &self.redirect_uri
     }
 
-    /// The code `authorization` is answered with. A request that isn't its answer (the
-    /// browser's favicon, a stale tab of an earlier sign-in) gets 400 and the wait goes
-    /// on; a refusal ends it. Waits as long as it takes: the caller sets a deadline, and
-    /// drops it to cancel.
+    /// Waits for the redirect matching `authorization` and returns its authorization code.
+    ///
+    /// Unrelated requests (such as `/favicon.ico` or stale tabs) receive `400 Bad Request` while
+    /// waiting continues; an authorization denial ends the wait with an error. Callers enforce
+    /// timeouts or cancel by dropping the future.
     pub async fn code(&self, authorization: &Authorization) -> Result<String, Error> {
         let mut reading = FuturesUnordered::new();
         loop {
@@ -60,7 +61,7 @@ impl Loopback {
                 }
                 Some(read) = reading.next(), if !reading.is_empty() => {
                     let Ok((mut stream, target)) = read else { continue };
-                    // The target starts with the `/` the redirect ends with.
+                    // Strip leading `/` because `self.redirect_uri` already ends with `/`.
                     let url = format!("{}{}", self.redirect_uri, &target[1..]);
                     match authorization.code_from(&url) {
                         Err(Error::NotTheAnswer) => {
@@ -81,7 +82,7 @@ impl Loopback {
     }
 }
 
-/// The connection and its request's target (`/?code=…`), once its head has arrived.
+/// Reads the HTTP request head and returns `(stream, request_target)` (e.g., `/?code=…`).
 async fn read_request(mut stream: TcpStream) -> std::io::Result<(TcpStream, String)> {
     let head = tokio::time::timeout(REQUEST_TIMEOUT, async {
         let mut head = Vec::new();
@@ -91,7 +92,7 @@ async fn read_request(mut stream: TcpStream) -> std::io::Result<(TcpStream, Stri
             if n == 0 || head.len() + n > MAX_REQUEST_BYTES {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
-            // Only what arrived, and the end of what came before it, can hold the end.
+            // Scan only newly appended bytes plus the last 3 previous bytes for `\r\n\r\n`.
             let from = head.len().saturating_sub(3);
             head.extend_from_slice(&buf[..n]);
             if head[from..].windows(4).any(|w| w == b"\r\n\r\n") {
@@ -121,7 +122,7 @@ async fn respond(stream: &mut TcpStream, status: &str, text: &str) {
          Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{page}",
         page.len()
     );
-    // The browser may be gone; the code arrived all the same.
+    // Ignore write or shutdown errors if the browser already closed the socket.
     let write = async {
         stream.write_all(response.as_bytes()).await?;
         stream.shutdown().await

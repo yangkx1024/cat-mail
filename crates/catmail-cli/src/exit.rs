@@ -1,20 +1,19 @@
-//! Exit codes beyond success and failure, so that scripts can tell "try again later"
-//! and "may have been delivered" apart from other failures.
+//! Custom exit codes so scripts can distinguish queued work and uncertain delivery from
+//! hard failures.
 
 use std::fmt;
 
-/// How a command that didn't do everything ended. Ordered by how much it needs the
-/// user: a command that ends several ways exits with the greatest.
+/// Outcome category for commands with partial or deferred work, ordered by severity so
+/// the highest wins when multiple outcomes occur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Outcome {
-    /// Nothing was refused or lost: what couldn't be done is kept, and `catmail sync`,
-    /// `ops flush` or `outbox flush` does it later. Exits with 3.
+    /// Local work was accepted and queued for later sync (`catmail sync`, `ops flush`,
+    /// or `outbox flush`). Exits with 3.
     Queued,
-    /// Anything else, from a server refusal to a typo. Exits with 1, as do errors
-    /// that aren't [`Exit`]s.
+    /// Command failure such as a server refusal or invalid input. Exits with 1, as do
+    /// non-[`Exit`] errors.
     Failed,
-    /// A message may or may not have been delivered; only the user can tell. Exits
-    /// with 4.
+    /// Delivery outcome is uncertain; user verification is required. Exits with 4.
     Unknown,
 }
 
@@ -28,7 +27,7 @@ impl Outcome {
     }
 }
 
-/// An error that exits with its [`Outcome`]'s code.
+/// An error carrying an [`Outcome`] that determines the process exit code.
 #[derive(Debug)]
 pub(crate) struct Exit {
     pub(crate) outcome: Outcome,
@@ -52,13 +51,12 @@ impl fmt::Display for Exit {
 
 impl std::error::Error for Exit {}
 
-/// 128 + SIGPIPE, as a shell reports a program that signal killed. Under `pipefail`,
-/// `catmail search x | head` fails as `cat file | head` does.
+/// 128 + SIGPIPE, matching standard shell status when a downstream consumer closes
+/// stdout (e.g., `catmail search x | head` under `pipefail`).
 const STDOUT_CLOSED: u8 = 141;
 
-/// What a command that ended with `result` exits with; `stdout_closed` if whoever read
-/// its output stopped before the end. How the command failed comes first: a reader
-/// that went away must not hide that a message may have been delivered.
+/// Returns the exit code for `result`. Errors take precedence over `stdout_closed` so a
+/// broken pipe never masks an `Unknown` delivery status.
 pub(crate) fn code(result: &anyhow::Result<()>, stdout_closed: bool) -> u8 {
     match result {
         Err(e) => outcome(e).code(),

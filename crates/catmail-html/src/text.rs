@@ -1,8 +1,6 @@
-//! The text of a message's HTML as a reader shows it, for the stored text, snippets,
-//! search and agents: laid out by its DOM (a paragraph, table cell or list item to a
-//! line), with what its style sheets hide (`display: none`) left out. And the text it
-//! hides in front of that: the line that mail written for message lists puts there for
-//! the list (a "preheader"), which readers don't show but other mail clients' lists do.
+//! Extracts plain text and preheader text from sanitized HTML for storage, snippets,
+//! search, and agents. Lays out paragraphs, table cells, and list items while omitting
+//! CSS-hidden elements (`display: none`).
 
 use std::rc::Rc;
 
@@ -10,29 +8,24 @@ use html2text::RcDom;
 use html2text::config;
 use html2text::render::{TaggedLine, TextDecorator};
 
-/// Wider than any line of mail, so that none wraps: a line of the text is a line of the
-/// reader's. Not `usize::MAX`, which html2text adds to.
+/// Virtual line width wider than any email line so lines do not wrap (`usize::MAX`
+/// overflows inside `html2text`).
 const WIDTH: usize = 1 << 20;
 
-/// The text a reader shows of `html`, which [`sanitize_html`](crate::sanitize_html)
-/// produced. Laid out as mail clients write the plain text of their HTML: a line per
-/// paragraph, table cell and list item, `* ` and `1. ` before list items, `> ` before
-/// quoted lines, a link's address after its text (`text <url>`) unless the text is the
-/// address; no marks for headings or emphasis, nothing for images. Empty if nothing
-/// is shown, or if the HTML can't be laid out.
+/// Converts sanitized HTML into plain text with `* ` / `1. ` lists, `> ` quotes, and
+/// `text <url>` links (omitting URLs that match the link text, heading/emphasis markers,
+/// and images). Returns an empty string if empty or unparseable.
 pub fn text(html: &str) -> String {
     parse(html).map_or_else(String::new, |dom| shown(&dom).0)
 }
 
-/// [`text`] of `html`, and the text `html` hides in front of it (see `preheader`),
-/// parsed once.
+/// Extracts [`text`] and any hidden leading preheader text in a single parse.
 pub fn text_and_preheader(html: &str) -> (String, Option<String>) {
     let Some(dom) = parse(html) else {
         return (String::new(), None);
     };
     let (shown, styled) = shown(&dom);
-    // Without style that hides text (html2text hides on `display`, and on a height of
-    // zero with `overflow`), the HTML shows all it has.
+    // Without `display` or `overflow` CSS, `html2text` hides no elements.
     if !styled
         || !["display", "overflow"]
             .iter()
@@ -46,12 +39,9 @@ pub fn text_and_preheader(html: &str) -> (String, Option<String>) {
     (shown, preheader)
 }
 
-/// The lines of `all` (every text of the HTML, hidden or not) before the first that
-/// `shown` has: what the HTML hides in front of what it shows. That is where mail for
-/// lists puts its preheader, hidden from readers, followed by a run of invisible
-/// characters that keeps the start of the body out of the list's line. On one line,
-/// without those characters ([`visible`]) and without unfilled mailing-list fields
-/// (`*|MC_PREVIEW_TEXT|*`); `None` if nothing is left.
+/// Finds text hidden before the first visible line of `shown` (a marketing preheader).
+/// Strips invisible filler characters ([`visible`]) and unfilled template placeholders
+/// (`*|MC_PREVIEW_TEXT|*`), returning `None` if empty.
 fn preheader(all: &str, shown: &str) -> Option<String> {
     let lead = match shown.lines().map(str::trim).find(|line| !line.is_empty()) {
         Some(first) => {
@@ -59,11 +49,13 @@ fn preheader(all: &str, shown: &str) -> Option<String> {
                 *end += line.len();
                 Some((*end - line.len(), line.trim_end()))
             });
-            // The first line that is it, or ends with it: hidden inline in front of it.
+            // Match the first line equal to or ending with `first` (when preheader text
+            // is hidden inline).
             let end = lines.find_map(|(start, line)| {
                 line.strip_suffix(first).map(|lead| start + lead.len())
             })?;
-            // Otherwise laid out differently than shown: what is hidden can't be told apart.
+            // Layout changed too much between `all` and `shown` to isolate leading hidden
+            // text.
             &all[..end]
         }
         None => all,
@@ -76,11 +68,9 @@ fn preheader(all: &str, shown: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-/// `s` without the characters that take no room when shown: zero-width spaces and
-/// joiners, soft hyphens, direction marks and the like, which mail for lists repeats
-/// after a preheader to keep the body out of the list's line. A zero-width joiner stays
-/// between two characters it joins, and a variation selector after the character it
-/// selects for: emoji are made of them.
+/// Strips invisible spacer characters (zero-width spaces, soft hyphens, direction marks)
+/// often repeated after preheaders. Keeps zero-width joiners between visible characters
+/// and variation selectors after visible characters so emoji sequences remain intact.
 pub fn visible(s: &str) -> String {
     let shown = |c: char| !c.is_whitespace() && c != JOINER && !is_selector(c);
     let mut out = String::with_capacity(s.len());
@@ -113,7 +103,8 @@ fn is_selector(c: char) -> bool {
     matches!(c, '\u{FE00}'..='\u{FE0F}')
 }
 
-/// Whether `c` takes no room and joins nothing (see [`visible`]).
+/// Returns `true` for zero-width and formatting characters that do not join emoji
+/// ([`visible`]).
 fn is_invisible(c: char) -> bool {
     matches!(
         c,
@@ -138,8 +129,8 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
-/// A web or mail address split after its scheme (`https://`, `http://` or `mailto:`, in
-/// any case), as plain text writes the addresses of links.
+/// Splits a web or email URL after its scheme (`https://`, `http://`, or `mailto:`,
+/// case-insensitive).
 pub fn split_address(s: &str) -> Option<(&'static str, &str)> {
     ["https://", "http://", "mailto:"]
         .into_iter()
@@ -161,8 +152,8 @@ fn parse(html: &str) -> Option<RcDom> {
     config::plain().parse_html(html.as_bytes()).ok()
 }
 
-/// The text of `dom` with what its style sheets and `style` attributes hide left out,
-/// and whether they were: style it can't read is ignored rather than losing the text.
+/// Renders `dom` with document CSS enabled, falling back to unstyled rendering if
+/// `html2text` rejects the CSS.
 fn shown(dom: &RcDom) -> (String, bool) {
     match render(dom, true) {
         Ok(text) => (text, true),
@@ -170,9 +161,9 @@ fn shown(dom: &RcDom) -> (String, bool) {
     }
 }
 
-/// The text of `dom`, laid out with its style if `doc_css`.
+/// Renders `dom` to plain text, optionally applying document CSS.
 fn render(dom: &RcDom, doc_css: bool) -> Result<String, html2text::Error> {
-    // Tables a cell to a line, without borders.
+    // Render table cells sequentially without ASCII borders.
     let mut config = config::with_decorator(Plain).raw_mode(true);
     if doc_css {
         config = config.use_doc_css();
@@ -181,9 +172,8 @@ fn render(dom: &RcDom, doc_css: bool) -> Result<String, html2text::Error> {
     Ok(write_lines(&config.render_to_lines(tree, WIDTH)?))
 }
 
-/// The link a piece of text is in, if its address is to be written. Equal only to
-/// itself, not to another link to the same address: html2text gives it to every piece
-/// of the link's text, in each block inside the link.
+/// Identity-compared link URL attached to text runs by `html2text`. Compares by pointer
+/// so adjacent links to the same URL stay separate.
 #[derive(Clone, Debug, Default)]
 struct Link(Option<Rc<str>>);
 
@@ -198,9 +188,8 @@ impl PartialEq for Link {
 
 impl Eq for Link {}
 
-/// Writes plain text, with marks only where a reader of plain text needs them. Links
-/// are annotated, and their addresses written once their text is known
-/// ([`write_lines`]).
+/// Plain-text `TextDecorator` that collects link annotations for [`write_lines`] instead
+/// of emitting Markdown markers.
 #[derive(Clone, Copy, Debug)]
 struct Plain;
 
@@ -208,7 +197,7 @@ impl TextDecorator for Plain {
     type Annotation = Link;
 
     fn decorate_link_start(&mut self, url: &str) -> (String, Link) {
-        // An address to read: not a part of the message (`cid:`) or a place in it.
+        // Skip internal `cid:` and fragment links.
         let shown = url
             .split_once(':')
             .is_some_and(|(scheme, _)| !scheme.eq_ignore_ascii_case("cid"));
@@ -259,7 +248,7 @@ impl TextDecorator for Plain {
         Link::default()
     }
 
-    /// Nothing: an image's text (`alt`) shows only when the image doesn't.
+    /// Omit `alt` text so images do not clutter plain text.
     fn decorate_image(&mut self, _src: &str, _title: &str) -> (String, Link) {
         (String::new(), Link::default())
     }
@@ -292,16 +281,16 @@ impl TextDecorator for Plain {
         String::new()
     }
 
-    /// No list of links at the end: each address follows its text.
+    /// Omit the trailing reference link list because URLs appear inline.
     fn finalise(&mut self, _urls: Vec<String>) -> Vec<TaggedLine<Link>> {
         Vec::new()
     }
 }
 
-/// The lines html2text laid out, joined, with each link's address after its text, as
-/// `text <url>`, unless the text is the address or there is none (a linked image).
+/// Joins rendered lines and appends `<url>` after link text unless the text is empty or
+/// already matches the URL.
 fn write_lines(lines: &[TaggedLine<Vec<Link>>]) -> String {
-    /// A link's address, and where its text starts and ends in `out`.
+    /// Active link URL and its byte range in `out`.
     type Open = (Rc<str>, usize, usize);
     fn close(out: &mut String, link: Option<Open>) {
         let Some((url, start, end)) = link else {
@@ -335,11 +324,11 @@ fn write_lines(lines: &[TaggedLine<Vec<Link>>]) -> String {
     out
 }
 
-/// Whether a link's text is its address, written as people write addresses: without the
-/// scheme, a trailing `/`, or a mail link's fields (`?subject=…`), and the host in any
-/// case. The path and query must match exactly: case can matter there (a reset token).
+/// Returns `true` if `text` displays the same destination as `url` (ignoring scheme,
+/// trailing `/`, `mailto:` query parameters, and host case while keeping path and query
+/// case-sensitive).
 fn same_address(text: &str, url: &str) -> bool {
-    /// The host (or mail address) and the rest.
+    /// Returns `(host_or_email, path_query_fragment)`.
     fn bare(address: &str) -> (&str, &str) {
         let address = address.trim();
         let address = match split_address(address) {
@@ -354,7 +343,7 @@ fn same_address(text: &str, url: &str) -> bool {
     host.eq_ignore_ascii_case(url_host) && rest == url_rest
 }
 
-/// `text` as HTML text or an attribute's value.
+/// Escapes `&`, `<`, `>`, and `"` for HTML text and attribute values.
 pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -362,11 +351,8 @@ pub fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The text of a message quoted, as HTML: a paragraph a line (`empty` for an empty
-/// line), its lines that start with `>` (what it quotes in turn, RFC 3676 §4.5) in as
-/// many nested `<blockquote>`s, with the attributes `cite` (` type="cite"`, or none). The
-/// one place a `>` is read as a quote: in a text mail clients wrote, never in what the
-/// user types.
+/// Converts plain-text lines into HTML `<p>` paragraphs, nesting leading `>` quote markers
+/// (RFC 3676 §4.5) in `<blockquote{cite}>` elements. Uses `empty` for blank lines.
 pub fn quoted_text_html(text: &str, cite: &str, empty: &str) -> String {
     let mut out = String::new();
     let mut depth = 0;
@@ -395,12 +381,12 @@ pub fn quoted_text_html(text: &str, cite: &str, empty: &str) -> String {
     out
 }
 
-/// How deeply quotes nest at most: no conversation gets there, and a line of a thousand
-/// `>` must not become as many elements.
+/// Maximum nested `<blockquote>` depth to prevent pathological `>` runs from creating
+/// thousands of elements.
 const MAX_QUOTE_DEPTH: usize = 32;
 
-/// How deeply the line is quoted (`>> a`, `> > a`), and the rest of it: each `>` may be
-/// followed by a space. Past [`MAX_QUOTE_DEPTH`] the `>` are left in the text.
+/// Counts up to [`MAX_QUOTE_DEPTH`] leading `>` markers (with optional trailing space)
+/// and returns `(depth, remainder)`.
 fn quote_depth(mut line: &str) -> (usize, &str) {
     let mut depth = 0;
     while depth < MAX_QUOTE_DEPTH
@@ -515,9 +501,9 @@ mod tests {
     fn visible_keeps_what_joins_emoji() {
         assert_eq!(visible("plain"), "plain");
         assert_eq!(visible("a\u{200c}\u{34f}b\u{ad}c\u{feff}"), "abc");
-        // Joiners and selectors as filler, between spaces or on their own.
+        // Lone joiners and selectors act as filler and are stripped.
         assert_eq!(visible("x \u{200d} \u{200d}\u{fe0f} \u{200d}y"), "x   y");
-        // Emoji: a joiner between two, a selector after one, both.
+        // Valid ZWJ and variation-selector emoji sequences stay intact.
         for emoji in [
             "\u{1f469}\u{200d}\u{1f4bb}",
             "\u{2764}\u{fe0f}",
@@ -539,7 +525,7 @@ mod tests {
         assert_eq!(text, "Dear reader,\n\nOur sale\n");
         assert_eq!(preheader.as_deref(), Some("Up to 50% off this week"));
 
-        // Hidden inline, on the line of the first shown text.
+        // Preheader hidden inline on the same line as the first visible text.
         let html = sanitize_html(
             "<span style=\"display:none\">Preview text</span>Hello world\
              <p>Body</p><p>Hello world</p>",
@@ -548,7 +534,7 @@ mod tests {
         assert_eq!(text, "Hello world\n\nBody\n\nHello world\n");
         assert_eq!(preheader.as_deref(), Some("Preview text"));
 
-        // An unfilled field is no preheader.
+        // Unfilled template variables are ignored.
         let html =
             sanitize_html("<span style=\"display:none\">*|MC_PREVIEW_TEXT|*</span><p>Hi</p>");
         assert_eq!(text_and_preheader(&html).1, None);
@@ -558,16 +544,16 @@ mod tests {
     fn no_preheader_without_hidden_text_in_front() {
         for html in [
             "<p>Hello</p><p>there</p>",
-            // Hidden later on, not in front.
+            // Hidden text later in the body is not a preheader.
             "<p>Hello</p><p style=\"display:none\">hidden</p><p>there</p>",
-            // Only characters that take no room.
+            // Invisible filler characters alone do not form a preheader.
             "<div style=\"display:none\">&zwnj;&#847;&shy;</div><p>Hello</p>",
         ] {
             let (text, preheader) = text_and_preheader(&sanitize_html(html));
             assert!(text.starts_with("Hello"), "{html}");
             assert_eq!(preheader, None, "{html}");
         }
-        // Nothing shown at all: what is hidden is the whole preheader.
+        // When nothing is visible, the hidden text is the entire preheader.
         let (text, preheader) =
             text_and_preheader(&sanitize_html("<div style=\"display:none\">Preview</div>"));
         assert_eq!((text.as_str(), preheader.as_deref()), ("", Some("Preview")));

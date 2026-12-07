@@ -1,6 +1,5 @@
-//! Setup shared by tests against `catmail-testkit`'s local fake servers: clients and
-//! accounts on them, a provider's side of signing in, and a keyring that can hold up
-//! writes.
+//! Shared test fixtures for `catmail-testkit` fake servers: client builders, local accounts,
+//! fake OAuth providers, and a controllable in-memory secret store.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,17 +19,18 @@ use crate::{
     ServerConfig, Verify,
 };
 
-/// An ID token's `tid` for a Microsoft personal account.
+/// Tenant ID (`tid`) present in Microsoft personal account ID tokens.
 pub const PERSONAL_TENANT: &str = crate::engine::oauth::PERSONAL_TENANT;
 
-/// A client on `dir`, on the test's runtime, keeping its secrets in `secrets`.
+/// Returns a [`MailClientBuilder`] configured for `dir`, the current Tokio runtime, and
+/// `secrets`.
 pub fn client_builder(dir: &Path, secrets: Arc<dyn SecretStore>) -> MailClientBuilder {
     MailClient::builder(Config::with_data_dir(dir))
         .runtime(Handle::current())
         .secrets(secrets)
 }
 
-/// A plaintext server on localhost, for tests against `catmail-testkit`.
+/// Builds a plaintext localhost [`ServerConfig`] for tests against `catmail-testkit`.
 pub fn local_server(port: u16) -> ServerConfig {
     ServerConfig {
         host: "127.0.0.1".into(),
@@ -39,7 +39,7 @@ pub fn local_server(port: u16) -> ServerConfig {
     }
 }
 
-/// `user`@example.com on plaintext local servers, with no display name.
+/// Builds a [`NewAccount`] for `user@example.com` on local plaintext IMAP and SMTP ports.
 pub fn local_account(user: &str, imap_port: u16, smtp_port: u16) -> NewAccount {
     NewAccount {
         email: format!("{user}@example.com"),
@@ -50,7 +50,7 @@ pub fn local_account(user: &str, imap_port: u16, smtp_port: u16) -> NewAccount {
     }
 }
 
-/// Adds `account` without checking the login, syncs it once, and returns its id.
+/// Adds `account` with [`Verify::Skip`], syncs it once, and returns its [`AccountId`].
 pub async fn add_synced_account(
     client: &MailClient,
     account: NewAccount,
@@ -65,12 +65,11 @@ pub async fn add_synced_account(
     id
 }
 
-/// A provider's side of signing in, faked: its token endpoint, handing out [`TOKEN`]
-/// and behaving as `provider`'s (Google's clients have a secret, Microsoft replaces the
-/// refresh token with each refresh), and Microsoft Graph, taking [`TOKEN`] too. They run
-/// on the runtime they are started on.
+/// Fake OAuth provider endpoints running on the current Tokio runtime.
 ///
-/// [`TOKEN`]: Self::TOKEN
+/// The token endpoint issues [`TOKEN`](Self::TOKEN) and mimics `provider` rules (Google
+/// uses a client secret; Microsoft rotates refresh tokens and pairs with a fake Graph
+/// server).
 pub struct OAuthFakes {
     pub provider: OAuthProvider,
     pub endpoint: FakeTokenEndpoint,
@@ -78,9 +77,9 @@ pub struct OAuthFakes {
 }
 
 impl OAuthFakes {
-    /// The login name in the endpoint's ID token.
+    /// Login email encoded in the fake endpoint's ID token.
     pub const USER: &str = "alice@example.com";
-    /// The access token the endpoint hands out.
+    /// Static access token issued by the fake endpoint.
     pub const TOKEN: &str = "good-token";
 
     pub async fn start(provider: OAuthProvider) -> Self {
@@ -98,20 +97,20 @@ impl OAuthFakes {
         }
     }
 
-    /// A fake IMAP server's state, taking [`TOKEN`](Self::TOKEN) for
-    /// [`USER`](Self::USER) as the provider's server does.
+    /// Builds a fake IMAP [`ServerState`] accepting [`USER`](Self::USER) with
+    /// [`TOKEN`](Self::TOKEN).
     pub fn imap() -> ServerState {
         ServerState::xoauth2(Self::USER, Self::TOKEN)
     }
 
-    /// A fake SMTP server's state, taking [`TOKEN`](Self::TOKEN) for
-    /// [`USER`](Self::USER) as the provider's server does.
+    /// Builds a fake SMTP [`SmtpState`] accepting [`USER`](Self::USER) with
+    /// [`TOKEN`](Self::TOKEN).
     pub fn smtp() -> SmtpState {
         SmtpState::xoauth2(Self::USER, Self::TOKEN)
     }
 
-    /// `builder`, signing in to the provider against these fakes as client `catmail`, with
-    /// mail on plaintext servers on `imap_port` and `smtp_port`.
+    /// Configures `builder` to sign in to `self.provider` against these fake endpoints and
+    /// local plaintext ports.
     pub fn sign_in_against(
         &self,
         builder: MailClientBuilder,
@@ -133,21 +132,21 @@ impl OAuthFakes {
     }
 }
 
-/// The client secret of `provider`'s client: Google's clients have one, Microsoft's
-/// don't.
+/// Returns the test client secret for `provider` (present for Google, absent for Microsoft).
 fn client_secret(provider: OAuthProvider) -> Option<&'static str> {
     (provider == OAuthProvider::Google).then_some("not-so-secret")
 }
 
-/// Secrets in memory, as the keyring keeps them, that can hold up writes as a keyring
-/// waiting for the user to unlock it does. Writes are made on blocking threads, never on
-/// the runtime's.
+/// In-memory [`SecretStore`] that can block writes on demand to simulate a locked OS keyring.
+///
+/// Because `set` uses a `Condvar`, callers must invoke it on a blocking thread rather than an
+/// async runtime worker.
 #[derive(Default)]
 pub struct TestSecrets {
     state: Mutex<State>,
-    /// Lets the writes held go on.
+    /// Releases blocked `set` calls.
     opened: Condvar,
-    /// A write came to the gate while it was closed.
+    /// Signals when a `set` call blocks while the gate is closed.
     arrived: Notify,
 }
 
@@ -155,20 +154,20 @@ pub struct TestSecrets {
 struct State {
     secrets: HashMap<String, SecretString>,
     held: bool,
-    /// Writes waiting for the gate to open.
+    /// Number of `set` calls currently waiting on the gate.
     waiting: usize,
-    /// Writes begun, held or not.
+    /// Total number of `set` calls started.
     writes: usize,
 }
 
 impl TestSecrets {
-    /// Holds up writes until what it returns is dropped.
+    /// Blocks subsequent [`SecretStore::set`] calls until the returned guard is dropped.
     pub fn hold_writes(&self) -> WritesHeld<'_> {
         self.state().held = true;
         WritesHeld(self)
     }
 
-    /// Waits until a write is held up by [`hold_writes`](Self::hold_writes).
+    /// Waits until at least one write is blocked by [`hold_writes`](Self::hold_writes).
     pub async fn write_held(&self) {
         loop {
             let mut arrived = pin!(self.arrived.notified());
@@ -180,18 +179,18 @@ impl TestSecrets {
         }
     }
 
-    /// How many writes were begun.
+    /// Returns the total number of [`SecretStore::set`] calls started.
     pub fn writes(&self) -> usize {
         self.state().writes
     }
 
-    /// What is stored under `key`.
+    /// Returns the secret stored under `key`, if any.
     pub fn value(&self, key: &str) -> Option<String> {
         let state = self.state();
         Some(state.secrets.get(key)?.expose_secret().to_owned())
     }
 
-    /// What is stored, in no order.
+    /// Returns all stored secret values in arbitrary order.
     pub fn values(&self) -> Vec<String> {
         let state = self.state();
         let secrets = state.secrets.values();
@@ -227,7 +226,7 @@ impl SecretStore for TestSecrets {
     }
 }
 
-/// Writes held up by [`TestSecrets::hold_writes`]; they go on once it's dropped.
+/// Guard that keeps [`TestSecrets`] writes blocked until dropped.
 #[must_use = "the writes go on once it's dropped"]
 pub struct WritesHeld<'a>(&'a TestSecrets);
 

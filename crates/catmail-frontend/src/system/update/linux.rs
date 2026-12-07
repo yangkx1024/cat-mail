@@ -1,21 +1,14 @@
-//! Updates in the Flatpak, through the Flatpak portal (`org.freedesktop.portal.Flatpak`),
-//! which every Flatpak app may talk to:
+//! Flatpak update monitoring and installation via `org.freedesktop.portal.Flatpak`.
 //!
-//! - Its update monitor (`CreateUpdateMonitor`) checks the app's remote every half hour (the
-//!   portal's `--poll-timeout`; the first check half an hour after the first monitor, none
-//!   on a metered network) and says `UpdateAvailable` with the commits running, installed
-//!   and in the repository whenever those change. Nothing checks sooner: a new monitor
-//!   doesn't. One is kept for as long as the app runs, on a thread of its own, made again
-//!   if the portal leaves the bus.
-//! - `Update` installs the repository's commit. The first time, the portal asks the user
-//!   in a dialog of its own, and keeps the answer; its `Progress` signals say how it goes.
-//!   It doesn't install a version that asks for more permissions.
-//! - `Spawn` with `LATEST_VERSION` starts the installed version ([`restart`]), from the
-//!   portal: it outlives the app, which quits.
-//!
-//! A system installation's updates need no password either: flatpak allows them to the
-//! active session (polkit's `org.freedesktop.Flatpak.app-update`), the commits being
-//! signed.
+//! - `CreateUpdateMonitor` polls the remote every 30 minutes (or on portal schedule, skipped on
+//!   metered networks) and emits `UpdateAvailable` with running, installed, and remote commits.
+//!   Creating a new monitor does not force an earlier check.
+//! - One monitor runs on a dedicated thread for the app's lifetime and recreates itself if the
+//!   portal exits the bus.
+//! - `Update` installs the remote commit after the first user confirmation dialog and reports
+//!   `Progress` signals; updates requesting additional permissions are rejected. System updates
+//!   require no password via polkit (`org.freedesktop.Flatpak.app-update`).
+//! - `Spawn` with `LATEST_VERSION` launches the newly installed version after quitting ([`restart`]).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -32,30 +25,29 @@ use crate::system::portal_bus;
 const PORTAL: &str = "org.freedesktop.portal.Flatpak";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/Flatpak";
 const MONITOR: &str = "org.freedesktop.portal.Flatpak.UpdateMonitor";
-/// Names the monitor's object.
+/// Request handle token naming the update monitor D-Bus object.
 const TOKEN: &str = "catmail_updates";
-/// How long after the portal has left (crashed, restarted) the app asks for a monitor
-/// again, which starts it again.
+/// Delay before recreating the update monitor after the portal exits the bus.
 const AGAIN: Duration = Duration::from_secs(60);
-/// `FLATPAK_SPAWN_FLAGS_LATEST_VERSION`: the installed version rather than the running one.
+/// `FLATPAK_SPAWN_FLAGS_LATEST_VERSION` flag instructing the portal to launch the installed version.
 const LATEST_VERSION: u32 = 2;
-/// What the app runs as (the manifest's `command`).
+/// Executable name defined in the Flatpak manifest.
 const COMMAND: &str = "catmail-gui";
 
-/// The monitor, running.
+/// Handle to the running Flatpak update monitor thread.
 pub struct Updates {
     installs: mpsc::UnboundedSender<()>,
 }
 
 impl Updates {
-    /// Installs the repository's version: the watch says how it goes.
+    /// Requests installation of the available update; status updates arrive via the watch callback.
     pub fn install(&self) {
         let _ = self.installs.unbounded_send(());
     }
 }
 
-/// Watches for updates in the Flatpak, saying each change of what there is to `said` (on
-/// the monitor's thread). `None` outside the Flatpak, or without a thread for it.
+/// Starts a background thread that monitors Flatpak updates and invokes `said` when status changes.
+/// Returns `None` outside Flatpak or if the thread fails to spawn.
 pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> {
     if !crate::in_flatpak() {
         return None;
@@ -78,9 +70,9 @@ pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> 
     Some(Updates { installs })
 }
 
-/// Starts the installed version, as `catmail-gui` with the variables the app reads
-/// (`CATMAIL_*`, `RUST_LOG`): the same data directory, settings and logging. Blocks until
-/// the portal has started it, which waits for this one to let go of the data directory.
+/// Launches the newly installed Flatpak version (`catmail-gui`) while forwarding `CATMAIL_*` and
+/// `RUST_LOG` environment variables. Blocks until the portal spawns the process, which waits for
+/// this instance to release the data directory lock.
 pub fn restart() -> Result<(), Error> {
     if !crate::in_flatpak() {
         return Err(Error::NotInFlatpak);
@@ -97,8 +89,8 @@ pub fn restart() -> Result<(), Error> {
     }
 }
 
-/// Keeps a monitor, made again `again` after the portal leaves, telling `said` what it
-/// says, and installs when `asked`. Ends when a monitor can't be had.
+/// Maintains an update monitor, recreating it after `again` when the portal leaves the bus.
+/// Exits if creating the monitor fails.
 async fn follow(
     bus: &zbus::Connection,
     said: &impl Fn(Option<Update>),
@@ -118,12 +110,12 @@ async fn follow(
         if let Some(failed) = tracker.portal_left() {
             said(Some(failed));
         }
-        // Nothing else runs on this thread.
+        // Blocking sleep is safe because this thread runs no other tasks.
         std::thread::sleep(again);
     }
 }
 
-/// What a monitor hears.
+/// Events processed by the update monitor loop.
 enum News {
     Available(zbus::Message),
     Progress(zbus::Message),
@@ -131,7 +123,7 @@ enum News {
     PortalLeft,
 }
 
-/// Makes a monitor and follows it, until the portal leaves (`Ok`).
+/// Creates one update monitor and processes signals until the portal leaves the bus (`Ok`).
 async fn monitor(
     bus: &zbus::Connection,
     said: &impl Fn(Option<Update>),
@@ -140,8 +132,7 @@ async fn monitor(
 ) -> zbus::Result<()> {
     let path = monitor_path(&portal_bus::unique_name(bus)?, TOKEN);
     let monitor = portal_bus::proxy(bus, PORTAL, &path, MONITOR).await?;
-    // Listened to before the monitor is made, as its signals may come before the call
-    // returns.
+    // Subscribe before calling `CreateUpdateMonitor` so early signals are not missed.
     let available = monitor.receive_signal("UpdateAvailable").await?;
     let progress = monitor.receive_signal("Progress").await?;
     let portal = portal_bus::proxy(bus, PORTAL, PORTAL_PATH, PORTAL).await?;
@@ -192,7 +183,7 @@ async fn monitor(
             News::Install => {
                 said(Some(tracker.install()));
                 tracing::info!("installing the update");
-                // The portal answers at once, and goes on in the background.
+                // `Update` returns immediately while installation continues asynchronously.
                 let none = HashMap::<&str, Value>::new();
                 match monitor.call_method("Update", &("", none)).await {
                     Ok(_) => continue,
@@ -209,12 +200,12 @@ async fn monitor(
     Ok(())
 }
 
-/// The monitor the portal makes for the caller `sender` and its `token`.
+/// Builds the D-Bus object path for the portal's update monitor.
 fn monitor_path(sender: &str, token: &str) -> String {
     portal_bus::handle_path(&format!("{PORTAL_PATH}/update_monitor"), sender, token)
 }
 
-/// The commits an `UpdateAvailable` says.
+/// Parses commit hashes from an `UpdateAvailable` signal.
 fn commits(signal: &zbus::Message) -> zbus::Result<Commits> {
     let info: HashMap<String, OwnedValue> = signal.body().deserialize()?;
     let commit = |key| text(&info, key);
@@ -225,7 +216,7 @@ fn commits(signal: &zbus::Message) -> zbus::Result<Commits> {
     })
 }
 
-/// The progress a `Progress` says.
+/// Parses installation progress from a `Progress` signal.
 fn progress_of(signal: &zbus::Message) -> zbus::Result<Progress> {
     let info: HashMap<String, OwnedValue> = signal.body().deserialize()?;
     let number = |key| {
@@ -255,16 +246,16 @@ fn text(info: &HashMap<String, OwnedValue>, key: &str) -> String {
         .to_owned()
 }
 
-/// Of the process's environment `vars`, what the app reads, for the version it starts.
+/// Filters `vars` to `CATMAIL_*` and `RUST_LOG` for forwarding to the restarted instance.
 fn carried(vars: impl Iterator<Item = (OsString, OsString)>) -> HashMap<String, String> {
     vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| name.starts_with("CATMAIL_") || name == "RUST_LOG")
         .collect()
 }
 
-/// Asks the portal to start the installed version with `envs`: its pid.
+/// Asks the Flatpak portal to spawn the latest installed version and returns its PID.
 async fn spawn_latest(bus: &zbus::Connection, envs: HashMap<String, String>) -> zbus::Result<u32> {
-    // Byte strings, ended with NUL as GLib reads them.
+    // GLib expects NUL-terminated byte strings for `cwd` and `argv`.
     let nul_ended = |bytes: &[u8]| [bytes, b"\0"].concat();
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let cwd = nul_ended(cwd.as_os_str().as_encoded_bytes());
@@ -287,13 +278,13 @@ mod tests {
     use crate::system::update::Failure;
     use crate::system::update::tracker::ACCESS_DENIED;
 
-    /// How long a test waits for what it expects.
+    /// Maximum wait time for async portal responses in tests.
     const PATIENCE: Duration = Duration::from_secs(10);
 
-    /// What the fake portal was asked.
+    /// Calls received by the mock Flatpak portal.
     #[derive(Debug, PartialEq)]
     enum Asked {
-        /// A monitor, for the caller, at the path.
+        /// Update monitor created for `(caller, object_path)`.
         Monitor(String, String),
         Update,
         Spawn {
@@ -352,7 +343,7 @@ mod tests {
         }
     }
 
-    /// The fake portal on `bus`, and what it is asked.
+    /// Registers the mock Flatpak portal on `bus` and returns its connection and recorded calls.
     fn portal(bus: &Bus) -> (zbus::blocking::Connection, std_mpsc::Receiver<Asked>) {
         let (asked, asks) = std_mpsc::channel();
         let portal = bus
@@ -366,8 +357,7 @@ mod tests {
         (portal, asks)
     }
 
-    /// The app watching on `bus`, made again `again` after the portal leaves: how to ask
-    /// it to install, and what it says.
+    /// Spawns `follow` against `bus` and returns the install trigger sender and observed updates.
     fn watching(
         bus: &Bus,
         again: Duration,
@@ -387,7 +377,7 @@ mod tests {
         (installs, said)
     }
 
-    /// The portal's signal `name` at the monitor `(caller, path)`, saying `info`.
+    /// Emits signal `name` with `info` on the mock monitor `(caller, path)`.
     fn signal(
         portal: &zbus::blocking::Connection,
         (caller, path): &(String, String),
@@ -492,8 +482,7 @@ mod tests {
         let (first, asks) = portal(&bus);
         let (_installs, said) = watching(&bus, Duration::from_millis(500));
         monitor_made(&asks);
-        // The portal crashes, and the bus has another (as it would start one) before the
-        // app asks again.
+        // Simulate the portal crashing and restarting on the bus before the retry timer elapses.
         drop(first);
         let (portal, asks) = portal(&bus);
         let monitor = monitor_made(&asks);

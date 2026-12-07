@@ -1,5 +1,5 @@
-//! One IMAP connection over any async byte stream: writes commands, reads whole responses
-//! and parses them with imap-proto.
+//! Low-level IMAP connection driver: writes commands, frames complete server responses, and
+//! parses them with `imap-proto`.
 
 use std::future::Future;
 use std::time::Duration;
@@ -18,30 +18,29 @@ use crate::credentials::Sasl;
 pub(crate) use crate::Stream;
 use crate::net::with_timeout;
 
-/// A response other than a status or a continuation request: EXISTS, FETCH, LIST, …
+/// Non-status untagged server response (`EXISTS`, `FETCH`, `LIST`, etc.).
 pub(crate) type Data = imap_proto::Response<'static>;
 
-/// How many bytes the server may send in answer to one command, counting each response
-/// as [`RESPONSE_COST`] more. Each response is capped at [`MAX_RESPONSE`], but not how
-/// many there are, and a command's whole answer is kept until it completes. The largest
-/// answer we ask for is one whole message, so only a broken or hostile server gets near
-/// this.
+/// Maximum total bytes the server may send in response to one command, counting [`RESPONSE_COST`]
+/// per response. Individual responses are bounded by [`MAX_RESPONSE`], and a command buffers its
+/// entire reply until completion. Because our largest request is a single message, only a broken
+/// or hostile server approaches this limit.
 const MAX_ANSWER: usize = 256 * 1024 * 1024;
 
-/// What keeping one response costs beyond its bytes: the parsed `Data` is 112 bytes even
-/// for a 12-byte `* 1 EXISTS`, so counting bytes alone would let a flood of small ones
-/// take many times [`MAX_ANSWER`].
+/// Per-response memory overhead added to [`MAX_ANSWER`] accounting: a parsed `Data` occupies 112
+/// bytes even for a 12-byte `* 1 EXISTS`, so counting wire bytes alone would allow a flood of
+/// tiny responses to exceed [`MAX_ANSWER`] several times over.
 const RESPONSE_COST: usize = 128;
 
-/// How much of a command is written under one timeout, as SMTP's DATA is.
+/// Chunk size written under a single I/O timeout, matching SMTP `DATA`.
 const WRITE_PIECE: usize = 64 * 1024;
 
-/// How many messages with changed flags a connection keeps track of while idling; past
-/// that it only remembers that flags changed.
+/// Maximum number of flag-changed sequence numbers tracked during `IDLE` or `NOOP`; beyond this,
+/// the connection only remembers that flags changed.
 const MAX_CHANGED_FLAGS: usize = 1000;
 
-/// A response code (`[UIDVALIDITY 7]`), or the name of one imap-proto doesn't know
-/// (`[NOMODSEQ]`), upper-cased.
+/// Parsed response code (`[UIDVALIDITY 7]`), or an upper-cased code name unknown to `imap-proto`
+/// (`[NOMODSEQ]`).
 #[derive(Debug)]
 pub(crate) enum Code {
     Known(ResponseCode<'static>),
@@ -53,7 +52,7 @@ impl Code {
         if let Some(code) = outcome.code {
             return Some(Self::Known(code));
         }
-        // imap-proto leaves a code it doesn't know in the text.
+        // `imap-proto` leaves unrecognized `[CODE]` tokens inside the human-readable text.
         let code = outcome
             .information?
             .strip_prefix('[')?
@@ -68,20 +67,20 @@ impl Code {
     }
 }
 
-/// What the server sent while a command ran, up to and including its tagged OK.
+/// Collected server responses for a command up to its tagged completion.
 #[derive(Debug, Default)]
 pub(crate) struct Response {
     pub data: Vec<Data>,
-    /// Codes from untagged status responses (`* OK [UIDVALIDITY 7]`) and the tagged OK.
+    /// Response codes from untagged status lines (`* OK [UIDVALIDITY 7]`) and the tagged `OK`.
     pub codes: Vec<Code>,
-    /// Responses that couldn't be parsed and were dropped. Nonzero means `data` may be
-    /// missing something; only [`Connection::execute_lossy`] returns such a response.
+    /// Number of unparseable responses dropped; nonzero means `data` may be incomplete (returned
+    /// only by [`Connection::execute_lossy`]).
     pub skipped: usize,
 }
 
 impl Response {
-    /// Adds what the server sent in answer to the same command again, for other messages.
-    /// Into an empty one, takes `other` as it is rather than copying it.
+    /// Merges another paginated response for the same command into `self`, moving `other` directly
+    /// when `self` is empty.
     pub fn merge(&mut self, other: Self) {
         if self.data.is_empty() && self.codes.is_empty() {
             *self = Self {
@@ -95,11 +94,12 @@ impl Response {
         self.skipped += other.skipped;
     }
 
-    /// Whether the server stopped short at its limit on messages in one command
-    /// (`[MESSAGELIMIT <limit> <LastUID>]`, RFC 9738, in the tagged OK or an untagged NO),
-    /// and if so the lowest UID it got to, if it said. A code imap-proto can't read (`[MESSAGELIMIT
-    /// 0 0]`, its numbers not the nonzero ones they must be) still says it stopped: where
-    /// is then unknown.
+    /// Returns whether the server stopped at a per-command message limit (`[MESSAGELIMIT <limit>
+    /// <LastUID>]`, RFC 9738, in the tagged `OK` or an untagged `NO`).
+    ///
+    /// Returns `Some(Some(last_uid))` when reported, or `Some(None)` if `last_uid` was omitted or
+    /// `imap-proto` could not parse the code (e.g., `[MESSAGELIMIT 0 0]`, whose zero values violate
+    /// the spec).
     pub fn message_limit(&self) -> Option<Option<u32>> {
         let mut limited = None;
         for code in &self.codes {
@@ -119,25 +119,24 @@ impl Response {
     }
 }
 
-/// What is left of a response for the command to decide on.
+/// Disposition of a single parsed server response while executing a command.
 enum Step {
-    /// The server asks for the rest of the command (`+`).
+    /// Server requested the next command continuation (`+`).
     Continue,
-    /// The command's tagged completion.
+    /// Tagged completion line for the active command.
     Done(Status, Outcome<'static>),
     Other,
 }
 
-/// How [`Connection::step`] treats untagged responses.
+/// Controls how [`Connection::step`] processes untagged responses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// An ordinary command: data is kept in `Response::data`, and FETCHes are usually
-    /// answers to our own FETCH.
+    /// Standard command: buffers data in `Response::data`, assuming `FETCH` lines answer our own
+    /// command.
     Command,
-    /// NOOP: only the status and change reports matter; any FETCH or unparsable line is a
-    /// change to the selected mailbox.
+    /// `NOOP` poll: discards data and treats any `FETCH` or unparseable line as a mailbox change.
     Noop,
-    /// IDLE: like `Noop`, with untimed reads between `+` and `DONE`.
+    /// `IDLE`: like `Noop`, using untimed reads between `+` and `DONE`.
     Idle,
 }
 
@@ -160,25 +159,21 @@ pub(crate) struct Connection {
     last_tag: u32,
     buf: Box<[u8]>,
     timeout: Duration,
-    /// Bytes read since the current command was sent, and how many it may have
-    /// ([`MAX_ANSWER`] but in tests).
+    /// Accounting bytes read for the active command against `max_answer` ([`MAX_ANSWER`] in
+    /// production, overridden in tests).
     received: usize,
     max_answer: usize,
-    /// Set from sending a command until its tagged completion is read. A command given up
-    /// half-way (an error while reading its answer, or its future dropped by a timeout or
-    /// a `select!`) leaves it set, so the rest of its answer can't be taken for the
-    /// answer to the next one.
+    /// Set when a command is sent and cleared when its tagged completion arrives. Remains set if a
+    /// command aborts mid-flight (on read error, timeout, or dropped `select!` future) so stale
+    /// responses cannot be mistaken for a later command's reply.
     out_of_step: bool,
-    /// What the server said about the selected mailbox in passing, in the answers to any
-    /// command (servers report new mail and expunges whenever they can): the last EXISTS
-    /// less the EXPUNGEs since, and whether it reported a change since the mailbox was
-    /// opened. A change is an EXISTS with a new count, an EXPUNGE, a VANISHED, and in
-    /// IDLE or NOOP a FETCH (outside those, that is usually the answer to our own FETCH).
+    /// Unsolicited mailbox state observed since the mailbox opened: latest `EXISTS` adjusted for
+    /// `EXPUNGE`, plus whether any change occurred (`EXISTS` change, `EXPUNGE`, `VANISHED`, or an
+    /// unsolicited `FETCH` during `IDLE`/`NOOP`).
     exists: u32,
     changed: bool,
-    /// The sequence numbers of those FETCHes, ascending, kept up to date with EXPUNGEs;
-    /// `None` once it can't tell which messages they were (too many, a VANISHED, a line
-    /// it couldn't parse).
+    /// Ascending sequence numbers from unsolicited `FETCH` responses, adjusted across `EXPUNGE`s;
+    /// `None` if overflowed, invalidated by `VANISHED`, or obscured by an unparseable line.
     changed_flags: Option<Vec<u32>>,
 }
 
@@ -200,9 +195,8 @@ impl Connection {
         }
     }
 
-    /// Gives up the stream, e.g. to wrap it in TLS. Any bytes the server sent after the
-    /// last response are dropped with the framer, so nothing sent in plaintext can be
-    /// mistaken for a reply inside the TLS session.
+    /// Unwraps the underlying stream (for example, to upgrade to TLS). Drops the framer buffer so
+    /// unconsumed plaintext bytes cannot leak into the TLS session.
     pub fn into_stream(self) -> Box<dyn Stream> {
         self.stream
     }
@@ -223,13 +217,13 @@ impl Connection {
         }
     }
 
-    /// Sends one command and collects everything up to its tagged completion.
-    /// NO and BAD become [`Error::Command`]. If any response couldn't be parsed, the
-    /// answer is [`Error::Incomplete`]: most results (LIST, SEARCH, EXAMINE, flags) are
-    /// only meaningful whole, and a missing line would read as something deleted. For
-    /// the same reason, an answer the server cut short at its limit on messages in one
-    /// command is [`Error::Truncated`] (see [`Response::message_limit`]); the commands
-    /// that go on below where it stopped use [`execute_lossy`](Self::execute_lossy).
+    /// Sends `command` and collects its full response up to the tagged completion.
+    ///
+    /// Converts `NO` and `BAD` to [`Error::Command`]. Fails with [`Error::Incomplete`] if any
+    /// response line fails to parse (since missing lines in `LIST`, `SEARCH`, `EXAMINE`, or flag
+    /// fetches would look like deleted data), and fails with [`Error::Truncated`] if the server
+    /// hits a message limit (see [`Response::message_limit`]). Commands that paginate use
+    /// [`execute_lossy`](Self::execute_lossy) instead.
     pub async fn execute(&mut self, command: Command) -> Result<Response> {
         let name = command.name;
         let response = self.execute_lossy(command).await?;
@@ -242,17 +236,16 @@ impl Connection {
         Ok(response)
     }
 
-    /// Like [`execute`](Self::execute), but returns an answer with unparsable responses
-    /// too, counted in [`Response::skipped`]. Only for results that are useful in part and
-    /// whose caller notices what is missing.
+    /// Sends `command` like [`execute`](Self::execute), but keeps partial results when individual
+    /// lines fail to parse, recording the drop count in [`Response::skipped`].
     pub async fn execute_lossy(&mut self, command: Command) -> Result<Response> {
         self.run(command, Mode::Command).await
     }
 
-    /// Sends NOOP and returns whether the server has reported a change to the selected
-    /// mailbox since it was opened (in this answer or an earlier one). Like IDLE, NOOP
-    /// has no FETCH of its own, so any FETCH in its answer is a flag change, and an
-    /// unparsable line counts as a change too.
+    /// Sends `NOOP` and returns whether the server reported any mailbox change since opening.
+    ///
+    /// Because `NOOP` never sends `FETCH` commands, any `FETCH` or unparseable line in the reply
+    /// counts as a change.
     pub async fn noop(&mut self) -> Result<bool> {
         self.run(Command::new("NOOP"), Mode::Noop).await?;
         Ok(self.changed)
@@ -278,7 +271,7 @@ impl Connection {
                     response.codes.extend(Code::of(outcome));
                     return Ok(response);
                 }
-                // Too many messages for the server: nothing was done (RFC 9738 §3.1).
+                // Too many messages for the server: nothing was modified (RFC 9738 §3.1).
                 Step::Done(
                     _,
                     Outcome {
@@ -303,8 +296,8 @@ impl Connection {
                         text: text(&outcome),
                     });
                 }
-                // Also a NO before all of the command was sent (an APPEND refused before
-                // its message): the rest is simply not sent.
+                // Includes early rejections before all command segments are sent (e.g., APPEND
+                // rejected before its literal); remaining segments are simply skipped.
                 Step::Done(_, outcome) => {
                     return Err(Error::Command {
                         command: command.name,
@@ -316,22 +309,23 @@ impl Connection {
         }
     }
 
-    /// Runs IDLE (RFC 2177) until the server reports a change to the selected mailbox,
-    /// `stop` resolves or `max` passes, then ends it with DONE. Returns whether the server
-    /// reported a change. Reads while idling have no timeout but `max`: a quiet server is
-    /// the point.
+    /// Runs `IDLE` (RFC 2177) until the server reports a change, `stop` resolves, or `max` elapses,
+    /// then terminates with `DONE` and returns whether a change was reported.
+    ///
+    /// Reads during `IDLE` use only `max` rather than the command I/O timeout so quiet connections
+    /// stay open.
     pub async fn idle(&mut self, stop: impl Future<Output = ()>, max: Duration) -> Result<bool> {
         let tag = self.next_tag()?;
         self.write(&[format!("{tag} IDLE\r\n")]).await?;
-        // `sleep` copes with any `max`; adding it to an instant may overflow.
+        // Use `sleep` rather than `Instant + max` to avoid overflow for large `max`.
         let mut timer = std::pin::pin!(tokio::time::sleep(max));
         let mut stop = std::pin::pin!(stop);
-        // Between the server's `+` and our DONE.
+        // True between the server's `+` continuation and our `DONE`.
         let mut idling = false;
-        // Once DONE is sent there is no idling again, whatever the server says: `stop`
-        // may have resolved, and must not be polled after that.
+        // Never re-enter idling after sending `DONE`, because `stop` may already have completed and
+        // must not be polled again.
         let mut done = false;
-        // What IDLE brings counts only as a change.
+        // Discard IDLE responses after tracking mailbox changes.
         let mut ignored = Response::default();
         loop {
             let raw = if !idling {
@@ -339,7 +333,7 @@ impl Connection {
             } else if self.changed {
                 None
             } else {
-                // Reading is cancel-safe: nothing read is lost if `stop` wins.
+                // `next_response_untimed` is cancel-safe, so buffered bytes are preserved if `stop` wins.
                 tokio::select! {
                     raw = self.next_response_untimed() => Some(raw?),
                     () = &mut stop => None,
@@ -354,7 +348,7 @@ impl Connection {
             };
             match self.step(&raw, &tag, "IDLE", &mut ignored, Mode::Idle)? {
                 Step::Continue => idling = !done,
-                // Also how a server ends IDLE on its own: a tagged OK before DONE.
+                // Handle servers that end IDLE early with a tagged OK before we send DONE.
                 Step::Done(Status::Ok, _) => return Ok(self.changed),
                 Step::Done(_, outcome) => {
                     return Err(Error::Command {
@@ -367,22 +361,21 @@ impl Connection {
         }
     }
 
-    /// Runs `AUTHENTICATE` with `sasl`: its initial response to the first challenge, and
-    /// [`Sasl::after_refusal`] to any later one. A rejection becomes
-    /// [`Error::AuthFailed`].
+    /// Runs `AUTHENTICATE` with `sasl`, sending `sasl.initial` to the first challenge and
+    /// [`Sasl::after_refusal`] to any follow-up challenge. Rejections map to [`Error::AuthFailed`].
     pub async fn authenticate(&mut self, sasl: Sasl) -> Result<Response> {
         let tag = self.next_tag()?;
         self.write(&[format!("{tag} AUTHENTICATE {}\r\n", sasl.mechanism)])
             .await?;
         let mut initial = Some(&sasl.initial);
-        // Nothing in the answer is authoritative, so unparsable responses don't matter.
+        // Unparseable untagged lines during AUTHENTICATE do not affect success.
         let mut response = Response::default();
         loop {
             let raw = self.next_response(true).await?;
             match self.step(&raw, &tag, "AUTHENTICATE", &mut response, Mode::Command)? {
                 Step::Continue => {
-                    // A second challenge means the server didn't take the answer; it
-                    // sends the tagged NO once answered.
+                    // A second challenge means authentication failed; abort cleanly so the server
+                    // sends the tagged NO.
                     let answer = match initial.take() {
                         Some(data) => Zeroizing::new(STANDARD.encode(&**data).into_bytes()),
                         None => Zeroizing::new(sasl.after_refusal().as_bytes().to_vec()),
@@ -399,10 +392,8 @@ impl Connection {
         }
     }
 
-    /// Takes in one response to the command tagged `tag`, as every command does: keeps
-    /// data in `response` (for ordinary commands; NOOP and IDLE only track changes) and
-    /// the codes of untagged statuses, counts what can't be parsed, fails on BYE. Returns
-    /// what is left for the command itself.
+    /// Dispatches one raw server response for `tag`, recording untagged data and status codes,
+    /// counting skipped lines, and failing on `BYE`.
     fn step(
         &mut self,
         raw: &[u8],
@@ -412,9 +403,8 @@ impl Connection {
         mode: Mode,
     ) -> Result<Step> {
         let Some(data) = parse(raw) else {
-            // One response we can't parse (a buggy BODYSTRUCTURE, say) shouldn't take the
-            // whole session down, but the result may now be incomplete; in IDLE or NOOP,
-            // whatever it was, look at the mailbox (and its flags) again.
+            // Skip a single malformed response (such as a broken BODYSTRUCTURE) instead of killing
+            // the session; mark the mailbox changed when watching so callers re-sync flags.
             tracing::warn!(
                 command,
                 bytes = raw.len(),
@@ -460,9 +450,9 @@ impl Connection {
         Ok(Step::Other)
     }
 
-    /// A new tag, once the connection is known to be in step (see `out_of_step`): a caller
-    /// that kept it after giving up a command can't use it by mistake. The command is
-    /// under way from here.
+    /// Allocates the next command tag and marks the connection in-flight (see `out_of_step`).
+    ///
+    /// Fails if a prior command aborted mid-response so the connection cannot be reused out of sync.
     fn next_tag(&mut self) -> Result<String> {
         if self.out_of_step {
             return Err(Error::Protocol(
@@ -475,27 +465,26 @@ impl Connection {
         Ok(format!("C{}", self.last_tag))
     }
 
-    /// A mailbox was just opened, with `exists` messages: reported changes count from
-    /// here.
+    /// Resets mailbox change tracking when a mailbox opens with `exists` messages.
     pub fn mailbox_opened(&mut self, exists: u32) {
         self.exists = exists;
         self.changed = false;
         self.changed_flags = Some(Vec::new());
     }
 
-    /// The selected mailbox's message count, as of the server's last word.
+    /// Returns the last reported `EXISTS` count for the selected mailbox.
     pub fn exists(&self) -> u32 {
         self.exists
     }
 
-    /// Whether the server reported a change to the selected mailbox since it was opened.
+    /// Returns `true` if the server reported any change to the selected mailbox since opening.
     pub fn mailbox_changed(&self) -> bool {
         self.changed
     }
 
-    /// The sequence numbers of the messages whose flags the server reported changed in
-    /// the selected mailbox in IDLE or NOOP, since it was opened or this was last called;
-    /// `None` if flags changed but it can't tell where.
+    /// Drains sequence numbers of messages with flag changes reported during `IDLE` or `NOOP`.
+    ///
+    /// Returns `None` if flags changed but individual sequence numbers could not be tracked.
     pub fn take_changed_flags(&mut self) -> Option<Vec<u32>> {
         self.changed_flags.replace(Vec::new())
     }
@@ -509,7 +498,7 @@ impl Connection {
             Data::Expunge(seq) => {
                 self.exists = self.exists.saturating_sub(1);
                 self.changed = true;
-                // Later messages move down one.
+                // Shift sequence numbers above the expunged message down by one.
                 let seq = *seq;
                 if let Some(changed) = &mut self.changed_flags {
                     let i = changed.partition_point(|&n| n < seq);
@@ -521,7 +510,7 @@ impl Connection {
             }
             Data::Vanished { .. } => {
                 self.changed = true;
-                // Renumbers by UIDs, which the sequence numbers can't be matched with.
+                // VANISHED reports UIDs rather than sequence numbers, invalidating sequence tracking.
                 if self.changed_flags.as_ref().is_some_and(|c| !c.is_empty()) {
                     self.changed_flags = None;
                 }
@@ -541,8 +530,7 @@ impl Connection {
         }
     }
 
-    /// The next whole response. With `limited`, counts it against the command's answer
-    /// (see [`MAX_ANSWER`]).
+    /// Reads the next complete response, enforcing [`MAX_ANSWER`] when `limited` is `true`.
     async fn next_response(&mut self, limited: bool) -> Result<Vec<u8>> {
         loop {
             if let Some(raw) = self.framer.next() {
@@ -572,7 +560,7 @@ impl Connection {
         Ok(())
     }
 
-    /// Like `next_response` without a timeout, for IDLE. Cancel-safe.
+    /// Reads the next complete response without an I/O timeout for `IDLE`. Cancel-safe.
     async fn next_response_untimed(&mut self) -> Result<Vec<u8>> {
         loop {
             if let Some(raw) = self.framer.next() {
@@ -582,9 +570,8 @@ impl Connection {
         }
     }
 
-    /// Writes `chunks` one after the other, then flushes. The timeout is for each piece
-    /// of [`WRITE_PIECE`], not for the whole: a message being appended takes as long as
-    /// the link needs, and only a stalled one is given up.
+    /// Writes `chunks` sequentially and flushes, applying `self.timeout` per [`WRITE_PIECE`] so
+    /// slow links can append large messages without timing out while stalled links still fail.
     async fn write(&mut self, chunks: &[impl AsRef<[u8]>]) -> Result<()> {
         for chunk in chunks {
             for piece in chunk.as_ref().chunks(WRITE_PIECE) {
@@ -595,8 +582,8 @@ impl Connection {
         Ok(())
     }
 
-    /// Hands the next bytes from the server to the framer. Cancel-safe: the bytes are
-    /// handed over in the same step that reads them.
+    /// Reads bytes from the server and feeds them to the framer. Cancel-safe because bytes are
+    /// buffered into `self.framer` in the same step.
     async fn read(&mut self) -> Result<()> {
         let n = self.stream.read(&mut self.buf).await?;
         if n == 0 {
@@ -613,7 +600,7 @@ impl Connection {
     }
 }
 
-/// The response in `raw`, if imap-proto parses all of it.
+/// Parses `raw` if `imap-proto` consumes all bytes, falling back to [`capability_data`].
 fn parse(raw: &[u8]) -> Option<Data> {
     match imap_proto::Response::parse(raw) {
         Ok((&[], response)) => Some(response.into_owned()),
@@ -621,8 +608,8 @@ fn parse(raw: &[u8]) -> Option<Data> {
     }
 }
 
-/// `* CAPABILITY …`, which imap-proto refuses without IMAP4rev1: a server may offer only
-/// IMAP4rev2 (RFC 9051). Also the code `[CAPABILITY …]`, see [`Code::of`].
+/// Parses `* CAPABILITY …` when `imap-proto` rejects lists omitting `IMAP4rev1` (such as
+/// IMAP4rev2-only servers, RFC 9051). See also `[CAPABILITY …]` in [`Code::of`].
 fn capability_data(raw: &[u8]) -> Option<Data> {
     let line = std::str::from_utf8(raw).ok()?.strip_suffix("\r\n")?;
     let (star, rest) = line.split_at_checked(13)?;
@@ -630,7 +617,7 @@ fn capability_data(raw: &[u8]) -> Option<Data> {
         .then(|| Data::Capabilities(capabilities(rest)))
 }
 
-/// A space-separated capability list.
+/// Parses a space-separated capability list.
 fn capabilities(list: &str) -> Vec<Capability<'static>> {
     list.split(' ')
         .filter(|c| !c.is_empty())
@@ -679,7 +666,7 @@ mod tests {
             matches!(&err, Error::Protocol(text) if text.contains("more than")),
             "{err}"
         );
-        // What is left of the answer must not be read as the next command's.
+        // Remaining unread responses must not be read by the next command.
         let err = conn.execute(Command::new("NOOP")).await.unwrap_err();
         assert!(
             matches!(&err, Error::Protocol(text) if text.contains("half-way")),
@@ -695,7 +682,7 @@ mod tests {
             let mut theirs = BufReader::new(theirs);
             let mut command = String::new();
             theirs.read_line(&mut command).await.unwrap();
-            // 12 KiB on the wire, each kept as a parsed response many times its size.
+            // 12 KiB on the wire, stored as parsed responses many times larger.
             let flood = b"* 1 EXISTS\r\n".repeat(1024);
             _ = theirs.get_mut().write_all(&flood).await;
             _ = theirs.get_mut().write_all(b"C1 OK done\r\n").await;
@@ -720,7 +707,7 @@ mod tests {
             let mut command = String::new();
             theirs.read_line(&mut command).await.unwrap();
             assert_eq!(command, "C1 NOOP\r\n");
-            // Answered only once the caller has given up on it.
+            // Server answers only after the caller cancels.
             answer.await.unwrap();
             let late = b"* 3 EXISTS\r\nC1 OK done\r\n";
             _ = theirs.get_mut().write_all(late).await;
@@ -789,7 +776,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        // 3 became 2 and then went; 4 became 3 and then 2.
+        // Sequence 3 shifted to 2 and was expunged; sequence 4 shifted to 3 and then 2.
         assert_eq!(conn.take_changed_flags(), Some(vec![2]));
         assert_eq!(conn.take_changed_flags(), Some(Vec::new()));
         server.await.unwrap();
@@ -815,7 +802,7 @@ mod tests {
         let mut conn = Connection::new(Box::new(ours), Duration::from_secs(10));
         conn.mailbox_opened(5);
 
-        // An `async` block panics if polled once it has ended.
+        // An `async` block panics if polled after completion.
         let stop = async { _ = stop.await };
         assert!(!conn.idle(stop, Duration::from_secs(10)).await.unwrap());
         server.await.unwrap();
@@ -823,7 +810,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_write_is_not_a_stalled_one() {
-        // 16 KiB every 50 ms: a piece takes 200 ms, the whole 1.6 s.
+        // 16 KiB every 50 ms: each chunk takes 200 ms, while the full transfer takes 1.6 s.
         let (ours, mut theirs) = tokio::io::duplex(16 * 1024);
         let size = 512 * 1024;
         let server = tokio::spawn(async move {
@@ -853,7 +840,7 @@ mod tests {
             }
         });
         let mut conn = Connection::new(Box::new(ours), Duration::from_secs(10));
-        // Room for one answer, not for two.
+        // Large enough for one reply, smaller than two combined.
         conn.max_answer = 300 * (12 + RESPONSE_COST);
         for _ in 0..3 {
             let response = conn.execute(Command::new("NOOP")).await.unwrap();
@@ -908,7 +895,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut theirs = BufReader::new(theirs);
             let answers = [
-                // Same count as when opened: NetEase sends this on flag changes.
+                // Unchanged EXISTS count (sent by NetEase on flag updates).
                 "* 5 EXISTS\r\nC1 OK done\r\n",
                 "* 3 FETCH (FLAGS (\\Seen))\r\n* 1 EXPUNGE\r\nC2 OK done\r\n",
                 "* GARBLED (((\r\nC3 OK done\r\n",
@@ -926,7 +913,7 @@ mod tests {
         assert_eq!(conn.take_changed_flags(), Some(Vec::new()));
 
         assert!(conn.noop().await.unwrap());
-        // 3 moved down to 2 after `* 1 EXPUNGE`.
+        // Sequence 3 shifted to 2 after `* 1 EXPUNGE`.
         assert_eq!(conn.take_changed_flags(), Some(vec![2]));
 
         conn.mailbox_opened(4);

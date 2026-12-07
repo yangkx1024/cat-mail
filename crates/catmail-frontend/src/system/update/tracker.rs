@@ -1,10 +1,8 @@
-//! What the Flatpak portal's update monitor says (the commits, an installation's
-//! progress), made into the [`Update`] to show.
+//! Translates Flatpak portal update monitor signals into [`Update`] states.
 
 use super::{Failure, Update};
 
-/// The commits the monitor reports: the one running, the one installed (what a restart
-/// runs), and the repository's (what installing deploys).
+/// Commit hashes reported by the portal: running commit, locally installed commit, and remote commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Commits {
     pub running: String,
@@ -12,33 +10,31 @@ pub(super) struct Commits {
     pub remote: String,
 }
 
-/// How an installation is going, as the portal reports it.
+/// Update installation progress reported by the portal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Progress {
-    /// Operation `op` of `n_ops` (from 0), `percent` done; no numbers before the first.
+    /// Operation `op` of `n_ops` (0-indexed) at `percent` completion.
     Running {
         op: u32,
         n_ops: u32,
         percent: u32,
     },
-    /// Nothing to install: what's installed is the repository's.
+    /// Remote commit is already installed locally.
     Empty,
     Done,
-    /// The error's D-Bus name and message.
+    /// D-Bus error name and message.
     Failed {
         error: String,
         message: String,
     },
 }
 
-/// The D-Bus errors the portal fails an installation with, that say where else it can
-/// be done: it can't (more permissions, or no Access portal), it couldn't ask the user
-/// (its Access portal isn't there to call), the user said no.
+/// D-Bus error names indicating permission, missing portal, or user-denial failures.
 const NOT_SUPPORTED: &str = "org.freedesktop.DBus.Error.NotSupported";
 const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 pub(super) const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 
-/// What the monitor has said, made into the [`Update`] to show.
+/// Stateful translator tracking Flatpak monitor commits and active installations into [`Update`] values.
 #[derive(Default)]
 pub(super) struct Tracker {
     commits: Commits,
@@ -46,29 +42,29 @@ pub(super) struct Tracker {
 }
 
 impl Tracker {
-    /// The monitor's news of the commits.
+    /// Updates tracked commit hashes and returns the resulting [`Update`] state.
     pub fn available(&mut self, commits: Commits) -> Option<Update> {
         self.commits = commits;
         if self.installing {
-            // The installation's progress says how it ends.
+            // Progress signals determine when the active installation finishes.
             return Some(Update::Installing(None));
         }
         self.settled()
     }
 
-    /// Installing was asked for.
+    /// Marks an installation as in progress.
     pub fn install(&mut self) -> Update {
         self.installing = true;
         Update::Installing(None)
     }
 
-    /// Asking to install failed: the portal never started.
+    /// Clears active installation state after a portal call fails before starting.
     pub fn not_installing(&mut self, why: String) -> Update {
         self.installing = false;
         Update::Failed(Failure::Other(why))
     }
 
-    /// The portal left the bus: an installation under way went with it.
+    /// Fails any active installation if the portal exits the bus.
     pub fn portal_left(&mut self) -> Option<Update> {
         self.installing
             .then(|| self.not_installing("the Flatpak portal stopped".into()))
@@ -81,8 +77,7 @@ impl Tracker {
                 Some(Update::Installing(overall(op, n_ops, percent)))
             }
             Progress::Empty => {
-                // The repository's is installed already (by the software center, since the
-                // last check): what runs may be older still.
+                // Another tool (such as the software center) installed the remote commit since the last check.
                 self.commits.local.clone_from(&self.commits.remote);
                 self.settled()
             }
@@ -98,7 +93,7 @@ impl Tracker {
         }
     }
 
-    /// What the commits say, with no installation under way.
+    /// Computes the [`Update`] state from the current commits when no installation is running.
     fn settled(&self) -> Option<Update> {
         let Commits {
             running,
@@ -115,8 +110,7 @@ impl Tracker {
     }
 }
 
-/// The portal's `message` for the error `error`, without the `GDBus.Error:<error>: ` GLib
-/// puts in front of one that came over D-Bus; the error itself if there's no message.
+/// Strips the `GDBus.Error:<error>: ` prefix added by GLib, falling back to `error` if the message is empty.
 fn plain(error: &str, message: &str) -> String {
     let message = message
         .strip_prefix("GDBus.Error:")
@@ -126,8 +120,7 @@ fn plain(error: &str, message: &str) -> String {
     if message.is_empty() { error } else { message }.to_owned()
 }
 
-/// How far an installation of `n_ops` operations is, in percent, in operation `op` (from
-/// 0) `percent` done. `None` before the portal says.
+/// Computes overall completion percentage across `n_ops` operations, returning `None` when `n_ops` is zero.
 fn overall(op: u32, n_ops: u32, percent: u32) -> Option<u8> {
     if n_ops == 0 {
         return None;
@@ -155,17 +148,17 @@ mod tests {
             tracker.available(commits("a", "a", "b")),
             Some(Update::Available)
         );
-        // The software center installed it meanwhile.
+        // Software center installed the remote commit in the background.
         assert_eq!(
             tracker.available(commits("a", "b", "b")),
             Some(Update::Ready)
         );
-        // Installed, and the repository has a newer one still: installing it comes first.
+        // A newer remote commit supersedes restarting into the locally installed one.
         assert_eq!(
             tracker.available(commits("a", "b", "c")),
             Some(Update::Available)
         );
-        // Back to what runs (the update was rolled back).
+        // Remote rollback matches the running commit again.
         assert_eq!(tracker.available(commits("a", "a", "a")), None);
     }
 
@@ -183,13 +176,13 @@ mod tests {
             tracker.progress(running(1, 2, 50)),
             Some(Update::Installing(Some(75)))
         );
-        // A check while it installs doesn't take it back to available.
+        // Monitor checks during installation keep the Installing state.
         assert_eq!(
             tracker.available(commits("a", "a", "b")),
             Some(Update::Installing(None))
         );
         assert_eq!(tracker.progress(Progress::Done), Some(Update::Ready));
-        // The monitor's next check agrees.
+        // Subsequent monitor check confirms Ready state.
         assert_eq!(
             tracker.available(commits("a", "b", "b")),
             Some(Update::Ready)
@@ -216,7 +209,7 @@ mod tests {
             other,
             Some(Update::Failed(Failure::Other("no network".into())))
         );
-        // The portal couldn't show its dialog.
+        // Portal could not display its permission dialog.
         let no_dialog = failed(
             SERVICE_UNKNOWN,
             "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable",
@@ -225,7 +218,7 @@ mod tests {
             tracker.progress(no_dialog),
             Some(Update::Failed(Failure::Elsewhere))
         );
-        // Not installing any more: the next check says what there is.
+        // Subsequent check reports Available again after installation stops.
         assert_eq!(
             tracker.available(commits("a", "a", "b")),
             Some(Update::Available)
@@ -237,7 +230,7 @@ mod tests {
         let mut tracker = Tracker::default();
         tracker.available(commits("a", "a", "b"));
         tracker.install();
-        // The software center had installed it just before.
+        // Software center finished installing the update right before the check.
         assert_eq!(tracker.progress(Progress::Empty), Some(Update::Ready));
     }
 
@@ -247,7 +240,7 @@ mod tests {
         assert_eq!(overall(0, 1, 40), Some(40));
         assert_eq!(overall(0, 2, 100), Some(50));
         assert_eq!(overall(1, 2, 0), Some(50));
-        // Out of range, as no portal should say.
+        // Out-of-range inputs clamp to 100%.
         assert_eq!(overall(5, 2, 300), Some(100));
     }
 

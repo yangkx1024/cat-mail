@@ -1,8 +1,8 @@
-//! The window: the sidebar, the list, and the message open in a web view.
+//! Main mailbox window containing the sidebar, message list, and active detail pane.
 //!
-//! State is the window's own (`shell::local`: one signal per type, per window). The
-//! client's futures are awaited in nsh tasks on nsh's engine thread; the engine does the
-//! work on its own runtime.
+//! Window state lives in `shell::local` (one signal per type, per window). Async
+//! `MailClient` calls are awaited in nsh tasks on the nsh engine thread while the mail
+//! engine executes work on its own runtime.
 
 pub mod commands;
 pub mod compose;
@@ -37,7 +37,7 @@ use crate::{form, shell, shell::chrome, toast, windows::settings};
 use catmail_frontend::mailbox::list::Listing;
 use listing::{Selected, SelectedPlace};
 
-/// What the engine's events ask to read again, held back between reads. Not reactive.
+/// Pending refresh flags coalesced from engine events between reload intervals (not reactive).
 #[derive(Clone, Default)]
 struct Throttled(Rc<RefCell<Throttle>>);
 
@@ -48,8 +48,7 @@ enum Opening {
     Failed(crate::engine::Failure),
 }
 
-/// The main window's view: empty while the engine opens (usually a moment), then the
-/// mailbox, or why there is none.
+/// Builds the main window view: blank while the engine opens, then either the mailbox or an error page.
 pub fn window(w: Window) -> impl IntoElement {
     settings::follow(w);
     chrome::unified();
@@ -71,17 +70,14 @@ pub fn window(w: Window) -> impl IntoElement {
             Opening::Open => mailbox(w).into_element(),
             Opening::Failed(failure) => chrome::page(failed(w, failure)).into_element(),
         }))
-        // Over whichever page there is: a backup is made and restored from several, and
-        // each asks in these.
+        // Mounted above all pages so backup and restore dialogs work from any state.
         .child(crate::windows::backup::options_dialog(w))
         .child(crate::windows::backup::progress_dialog(w))
         .child(form::name_dialog(w))
         .child(toast::toasts(w))
 }
 
-/// Why there is no mailbox and, where a backup can take the place of what couldn't be
-/// opened (damaged, or a later catmail's), the way to restore one: the settings, where
-/// restoring otherwise is, need the engine.
+/// Displays the startup failure reason and, when the store is restorable, a backup restore button (Settings is unavailable without an open engine).
 fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
     let restore = failure.restorable.then(|| {
         view()
@@ -123,22 +119,22 @@ fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
 
 fn mailbox(w: Window) -> impl IntoElement {
     sidebar::load(w);
-    // Those refused while no window was open.
+    // Report any server-refused changes that settled while no window was open.
     commands::report_refused_changes(w);
     crate::windows::rules::load(w);
     spawn(watch_events(w));
     effect(move || {
         let place = w.local::<SelectedPlace>().with(|s| s.0);
-        // Leaving a search for a place: the place's rows, not the results.
+        // Clear any active search when switching to a sidebar place.
         untracked(|| {
             listing::clear_search(w);
             listing::show(w, place.map(Place::source));
         });
     });
     effect(move || reader::follow_selection(w));
-    // The next main window opens where this one was.
+    // Remember the selected place so the next main window reopens here.
     effect(move || shell::left_at(w.local::<SelectedPlace>().with(|s| s.0)));
-    // The tray's and the notifications': before this mailbox opened, and from now on.
+    // Handle tray and notification requests queued before or arriving after the mailbox opens.
     let (asked, mut asks) = shell::follow_asks();
     for ask in asked {
         on_ask(w, ask);
@@ -148,7 +144,7 @@ fn mailbox(w: Window) -> impl IntoElement {
             on_ask(w, ask);
         }
     });
-    // No account: the sign-in page, which can't be left.
+    // Show the non-cancellable sign-in page when no accounts exist.
     effect(move || {
         let none = w
             .local::<Accounts>()
@@ -162,18 +158,18 @@ fn mailbox(w: Window) -> impl IntoElement {
     on_key("mod+shift+n", move |_| accounts::sync(w));
     on_key("F5", move |_| accounts::sync(w));
     on_key("mod+f", move |_| list::focus_search(w));
-    // Open at once, for looking at it without a mouse (screenshots).
+    // Open Settings immediately when requested via environment variable (for automated screenshots).
     if std::env::var_os("CATMAIL_GUI_SETTINGS").is_some() {
         settings::open(w);
     }
-    // Escape closes what is open: a dialog first, which takes it then.
+    // Clear selection on Escape when no modal dialog consumes the key.
     form::keys_without_dialog(w, move || {
         on_key("escape", move |_| w.local::<Selected>().set(Selected(None)));
     });
     view()
         .flex_1()
         .child(dynamic(move || match w.local::<SignIn>().get().0 {
-            // Its own bar at the top, with its way out.
+            // Render the sign-in page with its own header bar and back action.
             Some(cancellable) => login::sign_in_page(w, cancellable).into_element(),
             None => panes::panes(w).into_element(),
         }))
@@ -190,9 +186,7 @@ fn on_ask(w: Window, ask: Ask) {
     }
 }
 
-/// Follows the engine's events (`Refresh::after`): what they change is
-/// read again, a burst of them (a sync sends one per batch of messages) a read per
-/// interval.
+/// Subscribes to engine events and throttles UI reloads per `REFRESH_INTERVAL` during sync bursts.
 async fn watch_events(w: Window) {
     let mut events = client().subscribe();
     loop {
@@ -207,7 +201,7 @@ async fn watch_events(w: Window) {
 
 fn on_event(w: Window, event: Option<&Event>) {
     if event.is_none() {
-        // Before reading the sidebar again, so the read isn't taken for an old one.
+        // Mark missed events before reloading the sidebar so the reload is not treated as stale.
         sidebar::missed_events(w);
     }
     let shown = w.local::<Listing>().with_untracked(|l| l.source().cloned());
@@ -217,7 +211,7 @@ fn on_event(w: Window, event: Option<&Event>) {
     match event {
         Some(&Event::AccountStatusChanged { account }) => sidebar::status_changed(w, account),
         Some(&Event::DraftsChanged { account }) => sidebar::count_drafts(w, account),
-        // Missed events may have been some.
+        // A lagged stream may have dropped a `ChangesRefused` event.
         Some(Event::ChangesRefused { .. }) | None => commands::report_refused_changes(w),
         _ => {}
     }
@@ -227,8 +221,7 @@ fn throttle(w: Window) -> Rc<RefCell<Throttle>> {
     w.local::<Throttled>().with_untracked(|t| t.0.clone())
 }
 
-/// Reads the sidebar, the list, the rules or the blocked senders again, as
-/// [`Throttle::ask`] or [`Throttle::elapsed`] said, and waits out an interval after that.
+/// Reloads the sections flagged by [`Throttle::ask`] or [`Throttle::elapsed`], then waits one `REFRESH_INTERVAL` before flushing deferred refreshes.
 fn read_again(w: Window, refresh: Refresh) {
     if refresh.is_empty() {
         return;

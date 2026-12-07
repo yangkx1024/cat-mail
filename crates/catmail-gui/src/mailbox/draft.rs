@@ -1,4 +1,4 @@
-//! The right pane for a draft: what it says, and editing or deleting it.
+//! Detail pane for inspecting, editing, or deleting a selected draft.
 
 use std::rc::Rc;
 
@@ -23,7 +23,7 @@ use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
-/// The pane, while a draft is selected.
+/// Builds the draft detail pane bound to the currently selected draft.
 pub fn pane(w: Window) -> impl IntoElement {
     let draft = computed(move || listing::selected_draft(w));
     view()
@@ -78,8 +78,7 @@ fn confirm_delete(w: Window, id: DraftId, subject: Option<&str>) {
     });
 }
 
-/// What the draft says: the server's complaint if it couldn't keep a copy, its subject,
-/// recipients, attachments and text.
+/// Renders the draft preview: any server upload error, subject, recipients, attachments, and plain-text body.
 fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
     let muted = move || theme().muted_foreground;
     let lines = [
@@ -119,7 +118,7 @@ fn page(draft: Rc<DraftSummary>) -> impl IntoElement {
             .flex_wrap()
             .gap(px(8.0))
             .children(draft.attachments.iter().map(|a| {
-                // The text below is plain: the images in the formatted one show here.
+                // The body preview below is plain text, so inline images appear in the attachment list too.
                 let which = if a.in_text() {
                     Icon::Photo
                 } else {

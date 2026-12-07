@@ -1,10 +1,10 @@
-//! Gentle reminders of an update (Sparkle's). While the app runs without a window, as an
-//! accessory app, Sparkle would show an update a scheduled check finds at once: behind
-//! the other apps, or in front if the app has just launched (at login). It leaves that to
-//! the app then, which posts a notification instead. Clicking it, or opening a window,
-//! shows the update in front. With a window the app is regular, and Sparkle's own way is
-//! gentle already: it waits for the user to come back to the app. Without leave to
-//! notify, the update shows as Sparkle would have shown it.
+//! Gentle update reminders for background residency (`SPUStandardUserDriverDelegate`).
+//!
+//! When no window is open (`Accessory` policy), Sparkle would present scheduled updates
+//! immediately behind other apps or in front right after login. Instead, this delegate
+//! suppresses Sparkle's dialog and posts a silent notification; clicking the notification or
+//! opening a window shows the update dialog. If notification permission is denied, the
+//! update falls back to Sparkle's dialog immediately.
 
 use std::cell::Cell;
 
@@ -18,18 +18,17 @@ use objc2_foundation::NSObject;
 
 use crate::shell;
 
-/// The id of the reminder's notification, nsh's: a press of it shows the update
-/// ([`super::pressed`]).
+/// Notification ID used for update reminders ([`super::pressed`]).
 pub(super) const REMINDER: &str = "update";
 
 thread_local! {
-    /// A reminder is out: the update waits for the user.
+    /// True while a silent update reminder notification is waiting for user attention.
     static WAITING: Cell<bool> = const { Cell::new(false) };
 }
 
 define_class!(
-    /// Sparkle's user driver delegate: the reminders (`SPUStandardUserDriverDelegate`).
-    /// Sparkle asks it with `respondsToSelector:`, so it needs no protocol of Sparkle's.
+    /// Sparkle `SPUStandardUserDriverDelegate` implementation for gentle update reminders.
+    /// Sparkle probes methods with `respondsToSelector:`, so no protocol declaration is needed.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CatmailUpdateReminders"]
@@ -43,7 +42,7 @@ define_class!(
             Bool::YES
         }
 
-        /// Sparkle shows the update, unless the app runs without a window.
+        /// Lets Sparkle present updates directly whenever a window is open (`Regular` policy).
         #[unsafe(method(standardUserDriverShouldHandleShowingScheduledUpdate:andInImmediateFocus:))]
         fn sparkle_shows(&self, _update: &AnyObject, _immediate_focus: Bool) -> Bool {
             let app = NSApplication::sharedApplication(self.mtm());
@@ -57,13 +56,13 @@ define_class!(
             }
         }
 
-        /// The user has seen the update, or chosen what to do with it.
+        /// Clears the reminder once the user views or acts on the update.
         #[unsafe(method(standardUserDriverDidReceiveUserAttentionForUpdate:))]
         fn attended(&self, _update: &AnyObject) {
             withdraw();
         }
 
-        /// Dismissed, skipped, or an error.
+        /// Clears the reminder when the update session finishes, skips, or errors.
         #[unsafe(method(standardUserDriverWillFinishUpdateSession))]
         fn finishing(&self) {
             withdraw();
@@ -73,21 +72,20 @@ define_class!(
 
 impl Reminders {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        // SAFETY: NSObject's `init`, on a subclass that adds nothing.
+        // SAFETY: `NSObject`'s `init` called on an allocated subclass with no ivars.
         unsafe { msg_send![Self::alloc(mtm), init] }
     }
 }
 
-/// The app has a window again: an update waiting for the user shows now, in front.
+/// Presents a pending update dialog when the app reopens a window.
 pub fn came_back() {
     if WAITING.get() {
         super::show();
     }
 }
 
-/// Posts the reminder of `update` (an `SUAppcastItem`), from the app's root. The system
-/// refuses it when the app may not notify (turned off, or never asked: the engine asks
-/// once it opens), and the update shows then as Sparkle would have shown it.
+/// Posts a silent notification for `update` (`SUAppcastItem`) from the app root, or falls
+/// back to Sparkle's dialog if notification permission is unavailable.
 fn remind(update: &AnyObject) {
     let version = super::version(update).to_string();
     tracing::info!(%version, "reminding of the update");
@@ -106,7 +104,7 @@ fn remind(update: &AnyObject) {
     });
 }
 
-/// Takes the reminder away, if there is one.
+/// Dismisses the pending update reminder notification if active.
 fn withdraw() {
     if WAITING.replace(false) {
         shell::in_app(|| close_notification(REMINDER));

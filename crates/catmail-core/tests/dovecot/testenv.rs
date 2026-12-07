@@ -1,8 +1,7 @@
-//! The real servers `testenv/dovecot/run.sh` starts, from the variables it prints, and
-//! what the tests against them (`imap`, `submission`) share.
+//! Shared helpers for tests running against real servers started by
+//! `testenv/dovecot/run.sh` (`imap`, `submission`), configured via environment variables.
 //!
-//! Without those variables the tests skip; `CATMAIL_TESTENV_REQUIRED=1` turns the skip
-//! into a failure (CI).
+//! Tests skip if the variables are unset, or fail if `CATMAIL_TESTENV_REQUIRED=1` (CI).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

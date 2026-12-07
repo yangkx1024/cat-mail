@@ -1,8 +1,11 @@
-//! Accounts and the identities they send as: adding them (logging in to their servers
-//! first, if asked), changing and removing them, with their passwords in the keyring.
-//! Adding writes the keyring entry before the row naming it ([`Storage::insert_with_secret`](crate::engine::storage::Storage::insert_with_secret));
-//! removing deletes the row (`RETURNING secret_key`) before the entry. A password given
-//! again is written over the entry its row names, never where a removal has been.
+//! Account and sending-identity lifecycle: creation, verification, credential updates,
+//! and removal.
+//!
+//! Account creation writes the keyring entry before inserting the database row that names
+//! it ([`Storage::insert_with_secret`](crate::engine::storage::Storage::insert_with_secret)).
+//! Removal deletes the row (`RETURNING secret_key`) before deleting the keyring entry.
+//! Replacing a password overwrites the entry named by the row and never writes after
+//! removal.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,40 +28,42 @@ use crate::{
     Error, Result, body::prefetch, drafts, drafts::addresses, engine::connection, sync::watch,
 };
 
-/// Whether [`MailClient::add_account`](crate::MailClient::add_account) and
-/// [`MailClient::add_identity`](crate::MailClient::add_identity) log in to the servers
-/// before storing anything.
+/// Controls whether [`MailClient::add_account`](crate::MailClient::add_account) and
+/// [`MailClient::add_identity`](crate::MailClient::add_identity) verify credentials against
+/// the mail servers before storing anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verify {
-    /// Log in first; store nothing if that fails.
+    /// Log in to the servers first; fail without storing anything if login fails.
     Login,
-    /// Store without contacting the servers (offline, or a server not up yet).
+    /// Store the account or identity without contacting the servers (for offline use or
+    /// unready servers).
     Skip,
 }
 
-/// Starts the background work the engine does per account (sync, prefetch of bodies), if
-/// it does any: for an account added, or kept after a removal failed. Call from inside the
-/// engine runtime.
+/// Starts per-account background tasks (sync and body prefetch) after adding an account or
+/// recovering from a failed removal.
+///
+/// Must be called from inside the engine runtime.
 fn spawn_background(engine: &Arc<Engine>, account: AccountId) {
     watch::spawn(engine, account);
     prefetch::spawn(engine, account);
 }
 
-/// Cleans up and checks a new account before anything is stored or contacted.
+/// Normalizes and validates a new account before storing it or contacting servers.
 pub(crate) fn check_new_account(new: &mut NewAccount, password: &SecretString) -> Result<()> {
     new.display_name = drafts::clean_name(new.display_name.as_deref());
     validate_new_account(new)?;
     check_password(password)
 }
 
-/// Cleans up and checks a new identity before anything is stored or contacted.
+/// Normalizes and validates a new sending identity before storing it or contacting servers.
 pub(crate) fn check_new_identity(new: &mut NewIdentity, password: &SecretString) -> Result<()> {
     new.display_name = drafts::clean_name(new.display_name.as_deref());
     validate_new_identity(new)?;
     check_password(password)
 }
 
-/// Stores the account, checked with [`check_new_account`], and its password: see
+/// Stores a validated account and its password; see
 /// [`MailClient::add_account`](crate::MailClient::add_account).
 pub(crate) async fn add_account(
     engine: Arc<Engine>,
@@ -79,10 +84,11 @@ pub(crate) async fn add_account(
     .await
 }
 
-/// Stores the account, checked with [`check_new_account`], logging in as `auth` says
-/// with `secret` in the keyring: with [`Verify::Login`], first logs in with
-/// `credentials`. An access token in `credentials` is kept for the account, lasting
-/// until `expires`: it needn't be refreshed first.
+/// Stores a validated account using `auth` and writes `secret` to the keyring.
+///
+/// When `verify` is [`Verify::Login`], logs in with `credentials` first. If `credentials`
+/// holds an access token with `expires`, caches it so the engine does not refresh right
+/// away.
 pub(crate) async fn add(
     engine: Arc<Engine>,
     new: NewAccount,
@@ -153,7 +159,7 @@ pub(crate) async fn add(
     engine.emit(Event::AccountAdded {
         account: account.id,
     });
-    // For background sync to start on, or the next request.
+    // Leave the verified session in the pool for background sync or the next request.
     if let Some(session) = session {
         engine.pool(account.id).put(session);
     }
@@ -161,8 +167,8 @@ pub(crate) async fn add(
     Ok(account)
 }
 
-/// Stores another address the account sends as, checked with [`check_new_identity`]:
-/// see [`MailClient::add_identity`](crate::MailClient::add_identity).
+/// Stores an additional sending identity for `account`; see
+/// [`MailClient::add_identity`](crate::MailClient::add_identity).
 pub(crate) async fn add_identity(
     engine: Arc<Engine>,
     account: AccountId,
@@ -235,8 +241,7 @@ pub(crate) async fn set_account_password(
         }
         Verify::Skip => None,
     };
-    // No refresh could write it back, as one could a provider's sign-in: nothing to hold
-    // while it is written.
+    // Password accounts never undergo background token refresh, so no refresh lock is needed.
     let stored = blocking({
         let storage = engine.storage();
         move || storage.replace_secret(&key, &password, |db| db.accounts().secret_key(account))
@@ -252,7 +257,7 @@ pub(crate) async fn set_account_password(
         return Err(e);
     }
     tracing::info!(%account, "the account's password was given again");
-    // For background sync to start on, or the next request.
+    // Leave the verified session in the pool for background sync or the next request.
     if let Some(session) = session {
         engine.pool(account).put(session);
     }
@@ -313,8 +318,8 @@ pub(crate) async fn set_identity_password(
     engine.identity_signed_in_again(account, id).await
 }
 
-/// Makes a change to an identity that returns its account and how many drafts it
-/// changed, `None` if there is no such identity. Blocking.
+/// Applies `change` to an identity and emits change events, returning
+/// [`Error::IdentityNotFound`] if the identity does not exist (blocking).
 pub(crate) fn update_identity(
     engine: &Engine,
     id: IdentityId,
@@ -331,7 +336,7 @@ pub(crate) fn update_identity(
     Ok(())
 }
 
-/// See [`MailClient::remove_identity`](crate::MailClient::remove_identity). Blocking.
+/// See [`MailClient::remove_identity`](crate::MailClient::remove_identity) (blocking).
 pub(crate) fn remove_identity(engine: &Engine, id: IdentityId) -> Result<()> {
     let storage = engine.storage();
     let deleted = storage
@@ -352,14 +357,15 @@ pub(crate) fn remove_identity(engine: &Engine, id: IdentityId) -> Result<()> {
 /// See [`MailClient::remove_account`](crate::MailClient::remove_account).
 pub(crate) async fn remove_account(engine: Arc<Engine>, id: AccountId) -> Result<()> {
     let _stopped = engine.start_removal(id).await;
-    // Held while the keyring entry goes: a refresh under way would write it back.
+    // Hold the token slot while deleting keyring entries so an in-flight refresh cannot
+    // recreate them.
     let mut tokens = engine.tokens(id).await;
     let result = blocking({
         let engine = engine.clone();
         move || {
             let storage = engine.storage();
             let deleted = storage.write(|db| {
-                // Its identities and rules go with it.
+                // Deleting the account cascades to its identities and rules.
                 let identities = db.identities().secret_keys(id)?;
                 let had_rules = !db.rules().list(Some(id))?.is_empty();
                 Ok((db.accounts().delete(id)?).map(|key| (key, identities, had_rules)))
@@ -382,9 +388,8 @@ pub(crate) async fn remove_account(engine: Arc<Engine>, id: AccountId) -> Result
         *tokens = TokenSlot::default();
     }
     if let Err(e) = &result {
-        // Nothing was removed.
+        // Removal failed before deleting anything; restore background sync.
         engine.cancel_removal(id);
-        // Its background sync stopped for the removal; the account stays.
         if !matches!(e, Error::AccountNotFound(_)) {
             spawn_background(&engine, id);
         }
@@ -399,15 +404,14 @@ pub(crate) fn check_password(password: &SecretString) -> Result<()> {
     Ok(())
 }
 
-/// Logs in to the account's IMAP and SMTP servers, both at once, and out of the SMTP
-/// server again; returns what the SMTP server announced, and the IMAP connection.
+/// Logs in to the account's IMAP and SMTP servers concurrently, quits SMTP, and returns
+/// the announced SMTP capabilities alongside the open IMAP session.
 async fn check_account(
     engine: &Engine,
     new: &NewAccount,
     credentials: &Credentials,
 ) -> Result<(SmtpAnnounced, Session)> {
-    // IMAP's failure is the one to report if both fail, and once it has failed SMTP's
-    // answer isn't waited for.
+    // Report the IMAP failure if both fail, without waiting for SMTP.
     let mut imap = std::pin::pin!(connection::login(engine, &new.imap, credentials));
     let mut smtp = std::pin::pin!(check_smtp(engine, &new.smtp, credentials));
     let (session, smtp) = tokio::select! {
@@ -432,14 +436,13 @@ async fn check_identity(
     check_smtp(engine, &new.smtp, &credentials).await
 }
 
-/// A server as the log shows it: where, and how it is secured. The address and username
-/// stay out of the log.
+/// Formats a server endpoint for logs without exposing email addresses or usernames.
 fn server(server: &ServerConfig) -> String {
     format!("{}:{} {}", server.host, server.port, server.security)
 }
 
-/// Logs in to the SMTP server `server` and out again; returns what it announced. Its
-/// failure as [`Error::OutgoingServer`].
+/// Logs in to `server`, records its announced capabilities, and quits; wraps failures in
+/// [`Error::OutgoingServer`].
 async fn check_smtp(
     engine: &Engine,
     server: &ServerConfig,
@@ -454,7 +457,7 @@ async fn check_smtp(
 }
 
 fn validate_new_identity(new: &NewIdentity) -> Result<()> {
-    // It goes into MAIL FROM and the From header.
+    // Validated as a header/envelope address because it goes into `MAIL FROM` and `From`.
     addresses::check_address(&new.email)?;
     if new.username.is_empty() {
         return Err(Error::InvalidInput("username must not be empty".into()));
@@ -464,8 +467,8 @@ fn validate_new_identity(new: &NewIdentity) -> Result<()> {
 
 fn validate_new_account(new: &NewAccount) -> Result<()> {
     let invalid = |msg: &str| Err(Error::InvalidInput(msg.into()));
-    // Not checked as an address to send from: an account whose address can't be sent
-    // from yet (non-ASCII) still reads its mail, and is refused when queueing.
+    // Only check basic syntax here; non-ASCII addresses can still read mail and are rejected
+    // at send time.
     let Some((local, domain)) = new.email.split_once('@') else {
         return invalid("email must contain `@`");
     };
@@ -581,7 +584,7 @@ mod tests {
         assert_eq!(secrets.value(&key(identity.id)).as_deref(), Some("api-key"));
         assert_eq!(secrets.values().len(), 2);
 
-        // A duplicate leaves no password behind, nor does a missing account.
+        // Duplicate or missing-account failures must not leave an orphaned password.
         let again = client
             .add_identity(account.id, new.clone(), "other".into(), Verify::Skip)
             .await;
@@ -623,7 +626,7 @@ mod tests {
         }
     }
 
-    /// news@example.com, added to the account with a login of its own.
+    /// Adds `news@example.com` to the account with its own SMTP login.
     async fn add_news(client: &MailClient, account: AccountId) -> Identity {
         client
             .add_identity(
@@ -655,7 +658,7 @@ mod tests {
             .await;
         assert!(matches!(missing, Err(Error::AccountNotFound(_))));
 
-        // The identity made with the account logs in as the account does.
+        // The default identity shares the account's login.
         let own = client.list_identities(account).await.unwrap().remove(0);
         assert!(!own.own_login);
         let set_identity =
@@ -679,7 +682,7 @@ mod tests {
             Err(Error::IdentityNotFound(_))
         ));
 
-        // Nothing is written for what is gone.
+        // Refuse password updates once the account or identity has been removed.
         client.remove_account(account).await.unwrap();
         assert!(matches!(set("pw").await, Err(Error::AccountNotFound(_))));
         assert!(matches!(
@@ -706,7 +709,7 @@ mod tests {
                     .await
             }
         });
-        // The write is in flight: the removal deletes the row and the entry before it.
+        // While the write is paused, delete the row and its keyring entry.
         secrets.write_held().await;
         client.remove_identity(identity.id).await.unwrap();
         drop(held);
@@ -731,7 +734,7 @@ mod tests {
                     .await
             }
         });
-        // The write is in flight: the removal deletes the row and the entry before it.
+        // While the write is paused, delete the row and its keyring entry.
         secrets.write_held().await;
         client.remove_account(account).await.unwrap();
         drop(held);
@@ -825,7 +828,7 @@ mod tests {
                     .await
             }
         });
-        // The password write is in flight; the row must not be visible yet.
+        // While the password write is paused, the database row must not be visible yet.
         secrets.write_held().await;
         let id = AccountId(1);
         assert!(matches!(

@@ -1,4 +1,4 @@
-//! How often a token calls and how much it downloads.
+//! End-to-end tests for per-token call rate and daily download limits.
 
 use super::*;
 
@@ -18,7 +18,7 @@ async fn a_token_calls_only_so_often() {
     assert_eq!(refused["isError"], true, "{refused}");
     let text = refused["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("over_limit: too many calls"), "{text}");
-    // Another token's calls are its own.
+    // Separate tokens have independent call limits.
     let other = f.token("other", Access::default());
     f.call_as(&other, "list_accounts", json!({})).await;
 }
@@ -34,7 +34,7 @@ async fn a_token_downloads_only_so_much_a_day() {
         sizes.push(u64::from(message.size.unwrap()));
     }
     drop(f);
-    // Room for the first message, not for both.
+    // Enough budget for the first message, not both.
     let options = ServeOptions {
         limits: TokenLimits {
             download_per_day: sizes[0] + sizes[1] - 1,
@@ -45,7 +45,7 @@ async fn a_token_downloads_only_so_much_a_day() {
     let f = Fixture::new(options).await;
     let ids = f.ids(None).await;
     f.call("read_message", json!({"id": ids[0]})).await;
-    // Downloaded: it costs nothing again.
+    // Already downloaded: re-reading costs nothing.
     f.call("read_message", json!({"id": ids[0]})).await;
     let refused = f.call_result("read_message", json!({"id": ids[1]})).await;
     assert_eq!(refused["isError"], true, "{refused}");
@@ -53,7 +53,7 @@ async fn a_token_downloads_only_so_much_a_day() {
     assert!(text.starts_with("over_limit"), "{text}");
     let message = f.client.get_message(MessageId(ids[1])).await.unwrap();
     assert!(message.unwrap().body.is_none());
-    // Another token has a budget of its own.
+    // Separate tokens have independent download budgets.
     let other = f.token("other", Access::default());
     f.call_as(&other, "read_message", json!({"id": ids[1]}))
         .await;
@@ -69,7 +69,7 @@ async fn a_draft_failing_after_its_download_keeps_it_charged() {
         sizes.push(u64::from(message.size.unwrap()));
     }
     drop(f);
-    // Room for the first message, not for both.
+    // Enough budget for the first message, not both.
     let options = ServeOptions {
         limits: TokenLimits {
             download_per_day: sizes[0] + sizes[1] - 1,
@@ -79,7 +79,7 @@ async fn a_draft_failing_after_its_download_keeps_it_charged() {
     };
     let f = Fixture::new(options).await;
     let ids = f.ids(None).await;
-    // The file's name is checked once the message is here.
+    // Filename is validated after the message body is downloaded.
     let bad_file = json!([{"name": "../bad.txt", "base64": "aGk="}]);
     let refused = f
         .call_result(
@@ -105,7 +105,7 @@ async fn a_forward_as_an_attachment_costs_the_raw_message_once() {
         sizes.push(u64::from(message.size.unwrap()));
     }
     drop(f);
-    // Room for the first message, not for both.
+    // Enough budget for the first message, not both.
     let options = ServeOptions {
         limits: TokenLimits {
             download_per_day: sizes[0] + sizes[1] - 1,
@@ -117,7 +117,7 @@ async fn a_forward_as_an_attachment_costs_the_raw_message_once() {
     let ids = f.ids(None).await;
     let whole = |id| json!({"message": id, "as_attachment": true});
     f.call("read_message", json!({"id": ids[0]})).await;
-    // Read whole, so its raw form is here: nothing more to download.
+    // Already read in full, so raw MIME bytes are cached and cost nothing extra.
     let draft = f.call("forward", whole(ids[0])).await;
     assert_eq!(
         draft["attachments"][0]["mime_type"], "message/rfc822",

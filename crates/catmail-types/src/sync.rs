@@ -2,13 +2,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountId, FolderId, ReportedError};
 
-/// What one sync of an account did.
+/// Summary of a single account sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncReport {
     pub account: AccountId,
     pub folders: Vec<FolderSyncReport>,
-    /// Drafts the server refused to store in its Drafts folder, uploaded before the
-    /// folders synced; [`Draft::upload_error`](crate::Draft::upload_error) says why.
+    /// Number of drafts rejected by the server during pre-sync upload;
+    /// [`Draft::upload_error`](crate::Draft::upload_error) holds the error.
     pub drafts_failed: u32,
 }
 
@@ -16,27 +16,27 @@ pub struct SyncReport {
 pub struct FolderSyncReport {
     pub folder: FolderId,
     pub name: String,
-    /// Messages fetched for the first time.
+    /// New messages fetched from the server.
     pub added: u32,
-    /// Stored messages whose flags changed.
+    /// Existing messages whose flags changed.
     pub updated: u32,
-    /// Messages gone from the server.
+    /// Messages removed from the server.
     pub removed: u32,
-    /// Queued local changes made on the server first.
+    /// Queued local operations applied to the server.
     pub ops_applied: u32,
-    /// Queued local changes the server refused; they were undone locally.
+    /// Queued local operations rejected by the server and reverted locally.
     pub ops_failed: u32,
-    /// Arriving messages that rules took, or that came from blocked senders.
+    /// Arriving messages matched by rules or blocked-sender filters.
     #[serde(default)]
     pub sorted: u32,
-    /// The server reported a new UIDVALIDITY, so the folder was refetched from scratch.
+    /// Whether the server changed UIDVALIDITY, requiring a full folder re-sync.
     pub uidvalidity_changed: bool,
-    /// Set if this folder failed while the rest of the account synced.
+    /// Folder-level error if this folder failed while other folders continued syncing.
     pub error: Option<ReportedError>,
 }
 
 impl SyncReport {
-    /// Queued local changes the server refused, in every folder.
+    /// Returns the total number of queued operations rejected across all folders.
     pub fn changes_refused(&self) -> u32 {
         self.folders.iter().map(|f| f.ops_failed).sum()
     }
@@ -59,7 +59,7 @@ impl FolderSyncReport {
     }
 }
 
-/// What a blob garbage collection removed.
+/// Summary of a blob garbage collection run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcReport {
     pub removed: u64,

@@ -1,4 +1,5 @@
-//! Local changes (flags, moves, deletions) and their replay against the fake IMAP server.
+//! Tests queued local message operations (flags, moves, deletions) and server replay
+//! against the fake IMAP server.
 
 use catmail_core::{
     DeleteMode, DraftBody, DraftContent, Error, ErrorKind, Event, Flags, MessageId, OpKind,
@@ -747,9 +748,9 @@ async fn a_move_whose_expunge_answer_was_lost_finds_the_copy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_expunge_answer_without_copyuid_is_reported() {
-    // As above, but the server didn't say where the copy went (no UIDPLUS): deleting the
-    // message fails, saying where it may still be, rather than leaving it to turn up
-    // there, or deleting another message taken for the copy.
+    // Without UIDPLUS, the server did not report the copy's UID: fail the deletion and
+    // tell the user where the copy may be rather than risking data loss or deleting the
+    // wrong message.
     let (env, two) = copy_move_env(true).await;
     env.fake.state().faults.uidplus = false;
     env.fake.state().faults.drop_after_expunge = true;
@@ -879,8 +880,8 @@ async fn an_unknowable_copy_leaves_the_original() {
     assert_eq!(names(&env.remote("INBOX")), ["one", "two"]);
 }
 
-/// As [`copy_move_env`], on a server that answers STATUS with nothing and leaves UIDNEXT
-/// out of EXAMINE, as NetEase does; Archive holds `archived` messages already.
+/// Mirrors [`copy_move_env`] on a server whose `STATUS` returns nothing and whose
+/// `EXAMINE` omits `UIDNEXT` (as NetEase does); Archive starts with `archived` messages.
 async fn bare_status_env(archived: usize) -> (Env, MessageId) {
     let mut state = copy_move_state(true);
     state.faults.bare_status = true;

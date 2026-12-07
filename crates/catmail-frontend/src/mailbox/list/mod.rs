@@ -1,8 +1,6 @@
-//! The middle pane's rows apart from how they look: what a source lists and how it is
-//! read a page at a time, the rows grouped by day, where the selection goes when they
-//! are read again, which messages a check menu takes, and what a row says. The list's
-//! reads and the lines it shows are [`ListModel`]'s and [`Listing`]'s, where the
-//! selection goes `selection`'s.
+//! Message list data, paging, day grouping, and row formatting:
+//! - [`ListModel`] and [`Listing`]: row fetching, pagination, and day-grouped layout
+//! - `selection`: selection preservation across reloads and pending removals or reveals
 
 mod model;
 mod selection;
@@ -25,31 +23,30 @@ use crate::mailbox::Source;
 pub use model::{Fetch, Line, LineKey, ListModel, Listing, Loaded, Rows, ServerSearch, Typed};
 pub use selection::Select;
 
-/// Rows read at a time.
+/// Number of rows fetched per page.
 pub const PAGE: u32 = 200;
 
-/// How long typing in the search field pauses before it searches.
+/// Debounce delay after typing in the search field before running local search.
 pub const SEARCH_DELAY: Duration = Duration::from_millis(200);
 
-/// How long search results show before the servers are asked about the text too. A
-/// search the user moves on from still has the server finish the command at hand (a scan
-/// of a whole folder's text, on servers without an index), which the next one waits for:
-/// this keeps the pauses in typing from asking, at the cost of server results showing a
-/// little later than they could.
+/// Delay before escalating a search query to IMAP servers.
+/// Servers without a full-text index scan the whole folder for each query and serialize
+/// subsequent commands, so waiting avoids firing server searches between keystrokes.
 pub const SERVER_SEARCH_DELAY: Duration = Duration::from_secs(1);
 
-/// The most labels a row shows by name; the rest are counted.
+/// Maximum number of label pills displayed by name on a row before showing a `+N` count.
 pub const ROW_LABELS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     Message(MessageSummary),
-    /// Shared: the right pane shows it, and its text can be a whole forwarded message.
+    /// Reference-counted because the reading pane shares the summary, which may contain a
+    /// full forwarded message.
     Draft(Rc<DraftSummary>),
     Outbox(OutboxEntry),
 }
 
-/// A row's identity, which survives reloads.
+/// Stable row identifier preserved across list reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowId {
     Message(MessageId),
@@ -73,8 +70,7 @@ impl Row {
         }
     }
 
-    /// When it happened, as far as the list goes: a message's date, when a draft was last
-    /// changed, when an entry was put in the outbox.
+    /// Returns the row's sort timestamp (message date, draft update time, or outbox creation time).
     pub fn date(&self) -> Option<i64> {
         match self {
             Row::Message(m) => m.date,
@@ -84,10 +80,9 @@ impl Row {
     }
 }
 
-/// Reads `limit` rows of `source` that `filter` takes, after `after`; and whether there
-/// may be more. `found_on_server` are the search results the servers found that local
-/// search can't (see `MailClient::search_server`). The drafts and the outbox aren't
-/// filtered.
+/// Fetches up to `limit` rows from `source` matching `filter` after `after`, along with
+/// whether more rows may exist. `found_on_server` supplies extra message IDs matched by
+/// server-side search (`MailClient::search_server`). Drafts and outbox ignore `filter`.
 pub(crate) async fn fetch(
     client: &MailClient,
     source: &Source,
@@ -96,7 +91,7 @@ pub(crate) async fn fetch(
     limit: u32,
     after: Option<MessageCursor>,
 ) -> catmail_core::Result<(Vec<Row>, bool)> {
-    // A full page may have more after it.
+    // Returning a full page indicates more rows may follow.
     let page = |messages: Vec<MessageSummary>| {
         let more = messages.len() == limit as usize;
         (messages.into_iter().map(Row::Message).collect(), more)
@@ -121,23 +116,23 @@ pub(crate) async fn fetch(
         }
         Source::Outbox(account) => {
             let entries = client.list_outbox(Some(*account)).await?;
-            // Newest first, like everything else in the list.
+            // Display newest first to match message lists.
             (entries.into_iter().rev().map(Row::Outbox).collect(), false)
         }
     })
 }
 
-/// A run of rows from the same day, shown under its heading.
+/// Contiguous run of rows sharing the same day heading.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Day {
     day: Option<Date>,
     label: Text,
-    /// Its first row, counted top to bottom.
+    /// Index of the first row in this group (top to bottom).
     start: usize,
     len: usize,
 }
 
-/// The rows grouped by day: the list's sections.
+/// List rows grouped into contiguous day sections.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Days(Vec<Day>);
 
@@ -148,9 +143,9 @@ impl Days {
         days
     }
 
-    /// Groups `rows[from..]`, the rows after those already grouped (by the same
-    /// calendar). The rows are newest first, so a day is one run; if they weren't, a day
-    /// would just get a heading more than once.
+    /// Groups `rows[from..]` into day sections using `calendar`, extending the last section
+    /// when consecutive rows share a day. Rows are ordered newest-first, though out-of-order
+    /// dates simply start a new heading run.
     fn extend(&mut self, rows: &[Row], from: usize, calendar: &Calendar) {
         for (ix, row) in rows.iter().enumerate().skip(from) {
             let day = calendar.day(row.date());
@@ -175,7 +170,7 @@ impl Days {
     }
 }
 
-/// The views of a list of messages the menu beside its checkbox shows, in its order.
+/// Flag filter choices shown in the list header's selection dropdown, in display order.
 pub const FILTERS: [FlagFilter; 5] = [
     FlagFilter::All,
     FlagFilter::Read,
@@ -194,8 +189,8 @@ pub fn filter_label(filter: FlagFilter) -> Text {
     })
 }
 
-/// The names of the message's user labels but `except` (the label listed: every row has
-/// it), sorted; `labels` names those shown (see `AccountFolders::user_labels`).
+/// Returns sorted user label names for `message`, excluding `except` (the currently
+/// viewed label) and looking up display names in `labels` (`AccountFolders::user_labels`).
 pub fn label_names<S: Clone + Ord>(
     labels: &HashMap<FolderId, S>,
     message: &MessageSummary,
@@ -211,7 +206,7 @@ pub fn label_names<S: Clone + Ord>(
     names
 }
 
-/// The addresses of whom `message` went to: To, or Cc when it has no To.
+/// Formats `message` recipient addresses using `To`, falling back to `Cc` when `To` is empty.
 pub fn recipients(message: &MessageSummary) -> Text {
     let to = if message.to.is_empty() {
         &message.cc
@@ -230,12 +225,12 @@ pub fn draft_recipients(draft: &DraftSummary) -> Text {
     }
 }
 
-/// Who an outbox entry goes to, for its row.
+/// Formats an outbox entry's recipients for display on its list row.
 pub fn outbox_recipients(entry: &OutboxEntry) -> Text {
     Text::key("list.to_recipients").arg("recipients", Text::list(&entry.recipients))
 }
 
-/// What a screen reader says of a message row; `labels` are the names of its labels.
+/// Builds an accessible screen-reader summary for a message row.
 pub fn message_label(
     message: &MessageSummary,
     labels: &[impl AsRef<str>],
@@ -266,14 +261,14 @@ pub fn message_label(
         .arg("labels", labels)
 }
 
-/// How loud an outbox entry's state is, if it needs the user.
+/// Visual severity for outbox statuses that need user action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Warning,
     Danger,
 }
 
-/// How an outbox entry's state reads, and how loud it is if it needs the user.
+/// Returns the status label and optional severity for an outbox entry.
 pub fn outbox_status(entry: &OutboxEntry) -> (Text, Option<Severity>) {
     let text = Text::key(match entry.status {
         OutboxStatus::Queued if entry.attempts > 0 => "outbox.status.waiting_retry",
@@ -292,7 +287,7 @@ pub fn outbox_status(entry: &OutboxEntry) -> (Text, Option<Severity>) {
     (text, severity)
 }
 
-/// What the list says when `source` lists nothing.
+/// Returns the empty-state message when `source` yields no rows under `filter`.
 pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
     Text::key(match source {
         None => "list.empty.no_folder",
@@ -309,13 +304,12 @@ pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
     })
 }
 
-/// Which of six hues a sender's avatar takes, picked by the address so a sender keeps
-/// theirs.
+/// Picks one of six avatar palette indices deterministically from `seed`.
 pub fn avatar_hue(seed: &str) -> usize {
     (crate::fnv1a(seed.to_lowercase().bytes()) % 6) as usize
 }
 
-/// The letter an avatar shows: the first of the name, upper case.
+/// Returns the uppercase first character of `name` for avatar badges.
 pub fn initial(name: &str) -> String {
     name.chars().take(1).collect::<String>().to_uppercase()
 }

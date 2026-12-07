@@ -1,18 +1,16 @@
-//! Opening at login on Linux: an XDG autostart entry,
-//! `$XDG_CONFIG_HOME/autostart/net.yangkx.catmail.desktop`, which the desktop (GNOME,
-//! KDE Plasma, ...) starts at login with `--background` and lists in its autostart
-//! settings. The entry is the setting: one the desktop turned off (`Hidden=true`,
-//! `X-GNOME-Autostart-enabled=false`) reads as off, and turning it on writes it whole
-//! again. It is the app's, whichever copy wrote it, as a login item is the bundle's on
-//! macOS. The Flatpak's sandbox can't write there: the Background portal writes it
-//! ([`portal`]).
+//! Linux XDG autostart implementation (`$XDG_CONFIG_HOME/autostart/net.yangkx.catmail.desktop`).
+//!
+//! - Desktop environments launch the entry at login with `--background` and expose it in autostart settings.
+//! - The desktop entry file is the source of truth: entries disabled by the desktop (`Hidden=true`
+//!   or `X-GNOME-Autostart-enabled=false`) read as off, and enabling rewrites the file for the current executable.
+//! - Inside Flatpak, requests delegate to [`portal`] because the sandbox cannot write to the host autostart directory.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{Error, State, portal};
 
-/// The entry's `Name`, as the desktop's autostart settings list it.
+/// Desktop entry `Name` shown in the desktop environment's autostart settings.
 const NAME: &str = "catmail";
 
 pub fn available(config: Option<&Path>) -> bool {
@@ -53,14 +51,14 @@ pub fn launched_at_login() -> bool {
     false
 }
 
-/// `$XDG_CONFIG_HOME/autostart/<app id>.desktop`, as the portal names it too.
+/// Returns `$XDG_CONFIG_HOME/autostart/<app id>.desktop`, matching the path written by the portal.
 fn entry_path() -> Option<PathBuf> {
     let dirs = directories::BaseDirs::new()?;
     let name = format!("{}.desktop", crate::APP_ID);
     Some(dirs.config_dir().join("autostart").join(name))
 }
 
-/// On while the entry is there and the desktop's settings haven't turned it off.
+/// Returns `On` if the desktop entry exists and has not been disabled in desktop settings.
 fn state_of(path: &Path) -> State {
     match std::fs::read(path) {
         Ok(bytes) if enabled(&String::from_utf8_lossy(&bytes)) => State::On,
@@ -74,14 +72,13 @@ fn state_of(path: &Path) -> State {
     }
 }
 
-/// Writes the entry that starts `exe` at login, over whatever is there: also one
-/// another copy of the app wrote, or one the desktop's settings turned off.
+/// Writes a fresh autostart desktop entry for `exe`, overwriting any existing or desktop-disabled entry.
 fn enable(path: &Path, exe: &Path) -> io::Result<()> {
     crate::fs::write_atomically(path, entry(exe)?.as_bytes())
 }
 
-/// The entry that starts `exe` at login, opening no window. `TryExec` lets the desktop
-/// skip it once `exe` is gone.
+/// Builds desktop entry contents that start `exe` with `--background`; `TryExec` lets the desktop
+/// ignore stale executable paths.
 fn entry(exe: &Path) -> io::Result<String> {
     let exe = exe
         .to_str()
@@ -99,8 +96,8 @@ fn entry(exe: &Path) -> io::Result<String> {
     ))
 }
 
-/// One argument of `Exec`, quoted: `"`, `` ` ``, `$` and `\` escaped inside the quotes,
-/// `%` doubled (a field code otherwise).
+/// Quotes an `Exec` argument per the Desktop Entry specification, escaping `"`, `` ` ``, `$`, `\`
+/// and doubling `%`.
 fn quoted(arg: &str) -> String {
     let mut out = String::from("\"");
     for c in arg.chars() {
@@ -117,15 +114,14 @@ fn quoted(arg: &str) -> String {
     out
 }
 
-/// A string value, its backslashes escaped as every value's are (so `Exec`'s are
-/// doubled again).
+/// Escapes backslashes in a desktop entry string value (applied to `Exec` arguments after quoting,
+/// doubling backslashes again).
 fn string(value: &str) -> String {
     value.replace('\\', "\\\\")
 }
 
-/// Whether the desktop starts entry `text`: neither `Hidden` (the entry removed by the
-/// user, in the specification) nor GNOME's `X-GNOME-Autostart-enabled=false` (turned
-/// off in its settings). A key given twice counts as its last, as GLib reads it.
+/// Returns `true` if `text` is enabled: neither `Hidden=true` nor `X-GNOME-Autostart-enabled=false`
+/// in `[Desktop Entry]`. Later keys override earlier ones, matching GLib.
 fn enabled(text: &str) -> bool {
     let mut group = "";
     let (mut hidden, mut on) = (false, true);
@@ -162,7 +158,7 @@ mod tests {
                 crate::APP_ID
             )
         );
-        // Quoted, then escaped as a string: a backslash is four.
+        // Quoting followed by desktop-string escaping doubles backslashes to four.
         let text = entry(Path::new(r#"/a "b" $c 100%/d\e"#)).unwrap();
         assert!(
             text.contains(r#"Exec="/a \\"b\\" \\$c 100%%/d\\\\e" --background"#),
@@ -181,7 +177,7 @@ mod tests {
         enable(&path, exe).unwrap();
         assert_eq!(state_of(&path), State::On);
 
-        // Turned off in the desktop's settings; a key of another group is no setting.
+        // Desktop settings disable the entry; keys in other groups have no effect.
         let ours = std::fs::read_to_string(&path).unwrap();
         for off in [
             "Hidden=true",
@@ -194,7 +190,7 @@ mod tests {
         std::fs::write(&path, format!("{ours}[Desktop Action x]\nHidden=true\n")).unwrap();
         assert_eq!(state_of(&path), State::On);
 
-        // Turning it on again writes it whole; another copy's is written over.
+        // Re-enabling rewrites the entry cleanly and overwrites copies from other executables.
         std::fs::write(&path, format!("{ours}Hidden=true\n")).unwrap();
         enable(&path, exe).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), ours);

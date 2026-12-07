@@ -1,5 +1,4 @@
-//! The right pane for an outbox entry: what happened to it, and the choices it leaves
-//! (`catmail_frontend::outbox`).
+//! Detail pane for inspecting an outbox entry's delivery state and recovery actions (`catmail_frontend::outbox`).
 
 use catmail_core::{OutboxEntry, OutboxStatus};
 use catmail_frontend::format;
@@ -22,7 +21,7 @@ use crate::shell::i18n::{self, Label};
 use crate::shell::theme::SelectableText as _;
 use crate::toast::report;
 
-/// The pane, while an outbox entry is selected.
+/// Builds the outbox detail pane bound to the currently selected outbox entry.
 pub fn pane(w: Window) -> impl IntoElement {
     let entry = computed(move || listing::selected_outbox(w));
     view()
@@ -64,7 +63,7 @@ fn page(w: Window, entry: OutboxEntry) -> impl IntoElement {
     )
 }
 
-/// What happened to the entry, and the choices it leaves.
+/// Renders the entry's status alert or note along with available user recovery buttons.
 fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
     let muted = move || theme().muted_foreground;
     let state = match State::of(entry) {
@@ -83,7 +82,7 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
                 .text_color(muted)
                 .into_element();
         }
-        // Why it is where it is, under the state's own words.
+        // Show any additional error detail below the main status text.
         State::Note { text: says, reason } => view()
             .gap(px(12.0))
             .child(
@@ -105,7 +104,7 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
         .into_iter()
         .enumerate()
         .map(|(ix, choice)| {
-            // The likeliest choice stands out.
+            // Highlight the first (recommended) action as the primary button.
             text_button(choice.label(status), ix == 0, move || {
                 choose(w, choice, status)
             })
@@ -119,8 +118,7 @@ fn state(w: Window, entry: &OutboxEntry) -> impl IntoElement {
         .into_element()
 }
 
-/// A note that needs the user: an icon, a title, and what it is about, in `tone` (the
-/// warning color, or the destructive one).
+/// Renders a bordered status banner with `which` icon, `title`, and `about` in `tone`.
 fn alert(
     which: Icon,
     tone: fn() -> AdaptiveColor,
@@ -157,7 +155,7 @@ fn alert(
         .into_element()
 }
 
-/// Does what the user chose; sending again what may have arrived asks first.
+/// Executes `choice`, prompting for confirmation first when resending an uncertain delivery.
 fn choose(w: Window, choice: Choice, status: OutboxStatus) {
     let Some(confirm) = choice.confirm(status) else {
         run(w, choice);

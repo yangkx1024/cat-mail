@@ -5,27 +5,30 @@ use directories::ProjectDirs;
 
 use crate::{Error, Result};
 
-/// The application id: the macOS bundle id, the Flatpak's, Wayland's app id; the
-/// platform directories are made of its three parts. See `docs/architecture/packaging.md`.
+/// The application ID used as the macOS bundle ID, Flatpak ID, and Wayland app ID.
+/// Platform directory paths are built from its three parts; see
+/// `docs/architecture/packaging.md`.
 pub const APP_ID: &str = "net.yangkx.catmail";
 
-/// Where catmail keeps its local state.
+/// Local storage paths for catmail state.
 #[derive(Debug, Clone)]
 pub struct Config {
     data_dir: PathBuf,
 }
 
 impl Config {
-    /// Platform default: `$XDG_DATA_HOME/catmail` on Linux,
-    /// `~/Library/Application Support/net.yangkx.catmail` on macOS,
+    /// Returns the default data directory for the current platform:
+    /// `$XDG_DATA_HOME/catmail` on Linux,
+    /// `~/Library/Application Support/net.yangkx.catmail` on macOS, and
     /// `%APPDATA%\yangkx\catmail\data` on Windows.
     pub fn platform_default() -> Result<Self> {
         let dirs = project_dirs().ok_or(Error::NoDataDir)?;
         Ok(Self::with_data_dir(dirs.data_dir()))
     }
 
-    /// Where frontends keep their settings: `$XDG_CONFIG_HOME/catmail` on Linux,
-    /// `~/Library/Application Support/net.yangkx.catmail` on macOS,
+    /// Returns the platform directory where frontends store their settings:
+    /// `$XDG_CONFIG_HOME/catmail` on Linux,
+    /// `~/Library/Application Support/net.yangkx.catmail` on macOS, and
     /// `%APPDATA%\yangkx\catmail\config` on Windows.
     pub fn platform_config_dir() -> Option<PathBuf> {
         project_dirs().map(|dirs| dirs.config_dir().to_path_buf())
@@ -53,13 +56,14 @@ impl Config {
         self.data_dir.join("lock")
     }
 
-    /// Files a frontend hands to other programs, such as a message page for the browser.
-    /// Opening the engine empties it.
+    /// Directory for temporary files that frontends pass to external programs, such as a
+    /// message page opened in a browser. Opening the engine clears this directory.
     pub fn handoff_dir(&self) -> PathBuf {
         self.data_dir.join("handoff")
     }
 
-    /// Remote images the user chose to show, so they show again without a request.
+    /// Cache directory for remote images the user chose to display, so later views do not
+    /// fetch them again.
     pub fn image_cache_dir(&self) -> PathBuf {
         self.data_dir.join("remote-images")
     }
@@ -68,21 +72,22 @@ impl Config {
         self.data_dir.join("logs")
     }
 
-    /// A backup being restored, read and checked here until the engine next opens and
-    /// puts it in the live files' place; see `backup::restore`.
+    /// Staging directory where a restored backup is read and verified until the next
+    /// engine startup swaps it into place; see `backup::restore`.
     pub(crate) fn restore_dir(&self) -> PathBuf {
         self.data_dir.join("restore")
     }
 
-    /// Where a backup's snapshot of the database is made. Opening the engine empties it.
+    /// Temporary directory where database snapshots for backups are assembled. Opening the
+    /// engine clears this directory.
     pub(crate) fn backup_work_dir(&self) -> PathBuf {
         self.data_dir.join("backup.tmp")
     }
 
-    /// Makes the data directory ready for an engine, before [`lock`](Self::lock): creates
-    /// it if needed (see `create_data_dir`), failing with [`Error::DataDirNotOwned`] if
-    /// it belongs to another user, and says so if other users can list it. Opening the
-    /// engine does this, unless given the lock
+    /// Prepares the data directory before [`lock`](Self::lock). Creates the directory if
+    /// needed (see `create_data_dir`), returns [`Error::DataDirNotOwned`] if another user
+    /// owns it, and logs a warning if other users can list it. Opening the engine runs
+    /// this step unless the caller provides a lock
     /// ([`MailClient::builder_locked`](crate::MailClient::builder_locked)).
     pub fn prepare_data_dir(&self) -> Result<()> {
         create_data_dir(&self.data_dir)?;
@@ -90,10 +95,11 @@ impl Config {
         Ok(())
     }
 
-    /// Locks the data directory, made ready by [`prepare_data_dir`](Self::prepare_data_dir),
-    /// for one engine. Fails with [`Error::AlreadyRunning`] if another engine, in this or
-    /// another process, has it. Only the lock: retrying it while another has it costs one
-    /// file opened. Opening the engine does this, unless given the lock.
+    /// Locks the data directory (after [`prepare_data_dir`](Self::prepare_data_dir)) for
+    /// exclusive use by one engine. Returns [`Error::AlreadyRunning`] if another engine
+    /// in this or another process holds the lock. Retrying while another process holds it
+    /// only opens one file. Opening the engine runs this step unless the caller provides
+    /// a lock.
     pub fn lock(&self) -> Result<DataDirLock> {
         let file = File::options()
             .create(true)
@@ -111,7 +117,8 @@ impl Config {
     }
 }
 
-/// The data directory, locked for one engine until this is dropped; see [`Config::lock`].
+/// Exclusive lock on the data directory, held until this value is dropped; see
+/// [`Config::lock`].
 #[derive(Debug)]
 pub struct DataDirLock {
     config: Config,
@@ -124,24 +131,24 @@ impl DataDirLock {
     }
 }
 
-/// Creates the data directory readable by the user alone: the database holds every
-/// message's headers and text, and the drafts. Parent directories are made as usual. An
-/// existing directory is left as it is (it may be one the user chose, such as their
-/// home; the files the engine makes in it are private anyway), but it must belong to
-/// this user.
+/// Creates the data directory so only the current user can read it, because the database
+/// holds message headers, message text, and drafts. Parent directories use normal
+/// permissions. If the target directory already exists (for example, the user's home
+/// directory), this keeps its permissions untouched because files created inside it are
+/// private anyway, though the current user must still own it.
 pub(crate) fn create_data_dir(dir: &Path) -> Result<()> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
-    // Windows: the new directory inherits the user profile's ACL.
+    // On Windows, the new directory inherits the user profile's ACL.
     catmail_store::create_private_dir(dir)?;
     check_data_dir_owner(dir)
 }
 
-/// Its owner could swap the files in it, and a symbolic link someone else planted where
-/// the directory was expected (in a shared location) points to one they own. A link to
-/// a directory of the user's own is fine. Windows: the directory's ACL is the user's to
-/// set.
+/// Verifies that the current user owns `dir`. Another owner could swap files inside it,
+/// or a symlink planted in a shared directory could point to an attacker-controlled
+/// directory. A symlink to a directory owned by the current user is allowed. On Windows,
+/// the user controls the directory's ACL.
 fn check_data_dir_owner(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -155,8 +162,8 @@ fn check_data_dir_owner(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Says so if other users can list the directory: once, as it is made ready for the
-/// engine, though the log file creates it too.
+/// Logs a warning once when `dir` is prepared if other users can list it, even though the
+/// log file setup also creates it.
 fn warn_if_listable(dir: &Path) {
     #[cfg(unix)]
     {
@@ -177,8 +184,8 @@ fn warn_if_listable(dir: &Path) {
     let _ = dir;
 }
 
-/// Linux names them after the application alone, Windows after the organization and the
-/// application, macOS after the whole id.
+/// Builds platform directory lookup from `APP_ID`. Linux uses only the application name,
+/// Windows uses the organization and application, and macOS uses all three parts.
 fn project_dirs() -> Option<ProjectDirs> {
     let mut parts = APP_ID.splitn(3, '.');
     ProjectDirs::from(parts.next()?, parts.next()?, parts.next()?)

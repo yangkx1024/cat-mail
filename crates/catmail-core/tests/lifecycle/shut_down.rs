@@ -1,4 +1,4 @@
-//! Shutting the client down, whoever still holds it.
+//! Tests client shutdown behavior while callers still hold handles.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ async fn shutting_down_a_client_on_its_own_runtime_stops_the_work_under_way() {
     state.inbox().append_simple("Lunch?");
     let fake = FakeImap::start(state).await;
     let dir = tempfile::tempdir().unwrap();
-    // No runtime given: the client makes its own, as in the GUI.
+    // Without an external runtime, the client creates its own (as in the GUI).
     let client = MailClient::builder(Config::with_data_dir(dir.path()))
         .secrets(Arc::new(MemorySecrets::default()))
         .open()
@@ -63,7 +63,7 @@ async fn shutting_down_closes_the_engine_for_every_handle_once_its_work_is_done(
     let other = env.client.clone();
     env.client.shut_down();
     assert!(matches!(other.list_accounts().await, Err(Error::Closed)));
-    // Not even what only writes to the data directory, which may be another engine's now.
+    // Even local-only writes to the data directory fail once another engine could own it.
     let handed_off = other.hand_off("eml", b"Lunch?".to_vec()).await;
     assert!(matches!(handed_off, Err(Error::Closed)), "{handed_off:?}");
     assert!(matches!(
@@ -71,7 +71,7 @@ async fn shutting_down_closes_the_engine_for_every_handle_once_its_work_is_done(
         Err(RecvError::Closed)
     ));
 
-    // On the borrowed runtime, the sync under way finishes, then the engine closes.
+    // On a borrowed runtime, the active sync finishes before the engine closes.
     tokio::pin!(closed);
     let open = tokio::time::timeout(Duration::from_millis(100), &mut closed).await;
     assert!(open.is_err(), "closed while a sync still held it");

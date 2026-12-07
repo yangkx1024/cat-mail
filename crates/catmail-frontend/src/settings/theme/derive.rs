@@ -1,26 +1,29 @@
-//! A theme from a terminal palette, by the color keys the GUI reads (GPUI Kit's names,
-//! which theme files are written in; see `catmail-gui`'s `theme.rs` and [`super::Swatch`]).
+//! Derives a UI theme from a terminal palette using the GPUI Kit theme JSON color keys.
 //!
-//! A color scheme gives a background, a foreground and 16 ANSI colors; the app needs a
-//! few dozen colors. Every one it reads is derived here, so none falls back to nsh's
-//! (neutral grey) defaults and clashes with the scheme. Other keys aren't written; a
-//! theme file that has them (an older one, or GPUI Kit's own) still loads, and they are
-//! ignored. The rules are the design's "Terminal palette → UI roles" board:
+//! See `crates/catmail-gui/src/shell/theme.rs` and [`super::Swatch`] for how the GUI
+//! consumes these keys.
 //!
-//! - surfaces and borders are the background mixed a little toward the foreground;
-//! - the accent is the blue slot, the status colors red, green, yellow and cyan, each
-//!   the normal or bright variant, whichever first reads at 3:1 on the background;
-//! - secondary text is raised to 4.5:1 (or the foreground's own contrast, if lower).
+//! A terminal scheme supplies only background, foreground, and 16 ANSI colors. Every UI
+//! color key is derived here so nothing falls back to nsh's neutral grey defaults.
+//! Unrecognized keys in existing GPUI Kit theme JSON files are preserved on load and
+//! ignored.
 //!
-//! Mixing is in gamma-encoded sRGB, like CSS `color-mix(in srgb, …)`.
+//! Role derivation rules:
+//! - Surfaces and borders mix the background slightly toward the foreground.
+//! - Accent uses the blue ANSI slot and status colors use red, green, yellow, and cyan,
+//!   picking the normal or bright variant (preferring bright on dark themes) that first
+//!   reaches 3:1 contrast against the background without being grey.
+//! - Secondary text and links are mixed toward the foreground in 5% steps until they reach
+//!   4.5:1 contrast (or match the foreground's own contrast if lower).
+//! - Color mixing uses gamma-encoded sRGB, matching CSS `color-mix(in srgb, …)`.
 
 use serde_json::{Map, Value};
 
 use super::palette::{Rgb, TerminalPalette};
 use super::{ThemeConfig, ThemeMode, ThemeSet};
 
-/// The colors the derivation starts from, before they are spread over the keys.
-/// Kept separate so tests can check the contrast guarantees.
+/// Intermediate UI color roles derived from a palette before mapping to theme keys.
+/// Kept separate so tests can verify contrast ratios.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Roles {
     pub dark: bool,
@@ -28,20 +31,20 @@ pub(super) struct Roles {
     pub foreground: Rgb,
     pub sidebar: Rgb,
     pub popover: Rgb,
-    /// Hover and muted surfaces.
+    /// Hover and muted surface fill.
     pub hover: Rgb,
     pub border: Rgb,
     pub input: Rgb,
     pub muted_foreground: Rgb,
     pub primary: Rgb,
     pub on_primary: Rgb,
-    /// The selected sidebar item: neutral, so the accent stays on the message list.
+    /// Selected sidebar row fill (neutral so the accent remains on the message list).
     pub sidebar_selected: Rgb,
     pub danger: Rgb,
     pub success: Rgb,
     pub warning: Rgb,
     pub info: Rgb,
-    /// For charts only: magenta has no meaning in the UI.
+    /// Chart accent color (magenta is unused elsewhere in the UI).
     pub magenta: Rgb,
     pub link: Rgb,
 }
@@ -51,10 +54,9 @@ impl Roles {
         let (bg, fg, ansi) = (palette.background, palette.foreground, &palette.ansi);
         let dark = palette.is_dark();
         let ensure = |color: Rgb, on: Rgb, min: f64| raise(color, fg, on, min);
-        // The normal or bright variant of a hue: dark schemes try bright first. Some
-        // schemes make one of the two nearly the background, hence the 3:1 check rather
-        // than a fixed choice; Solarized's "bright" slots are its greys, so a grey is
-        // only taken when the hue itself doesn't read.
+        // Pick the normal or bright variant of an ANSI hue (trying bright first on dark
+        // themes). Skip grey slots (like Solarized's "bright" slots) unless neither hue
+        // meets 3:1 contrast.
         let choose = |n: usize| {
             let order = if dark {
                 [ansi[n + 8], ansi[n]]
@@ -93,8 +95,8 @@ impl Roles {
     }
 }
 
-/// `color` moved toward the foreground until it reads at `min` on `on`; the foreground
-/// itself if nothing short of it does. In twentieths, as the design board steps.
+/// Mixes `color` toward `fg` in 5% increments (20 steps) until contrast against `on`
+/// reaches `min`, falling back to `fg`.
 fn raise(color: Rgb, fg: Rgb, on: Rgb, min: f64) -> Rgb {
     (0..=20)
         .map(|step| color.mix(fg, f64::from(step) / 20.0))
@@ -102,16 +104,16 @@ fn raise(color: Rgb, fg: Rgb, on: Rgb, min: f64) -> Rgb {
         .unwrap_or(fg)
 }
 
-/// Too little chroma to stand for a hue. Solarized's grey "bright" slots spread 14 to 30
-/// between channels; the palest real accents (Gruvbox's bright blue, Nord's frost)
-/// spread more than 32.
+/// Returns `true` if `c` lacks chroma to represent a hue. Solarized grey "bright" slots
+/// span 14–30 across channels, while the palest accents (Gruvbox bright blue, Nord frost)
+/// span over 32.
 fn is_grey(c: Rgb) -> bool {
     let max = c.r.max(c.g).max(c.b);
     let min = c.r.min(c.g).min(c.b);
     max - min < 32
 }
 
-/// Of the background and foreground, the one that reads better on `color`.
+/// Returns whichever of `bg` or `fg` has higher contrast against `color`.
 fn on(color: Rgb, bg: Rgb, fg: Rgb) -> Rgb {
     if color.contrast(bg) >= color.contrast(fg) {
         bg
@@ -120,14 +122,14 @@ fn on(color: Rgb, bg: Rgb, fg: Rgb) -> Rgb {
     }
 }
 
-/// `color` at `alpha`, drawn over whatever is under it: a selected row keeps the
-/// sidebar's or the list's surface showing through.
+/// Formats `color` with opacity `alpha` so selected rows let the underlying sidebar or
+/// list surface show through.
 fn translucent(color: Rgb, alpha: f64) -> String {
     format!("{}{:02x}", color.to_hex(), (alpha * 255.0).round() as u8)
 }
 
-/// The translucent color that, drawn at `alpha` over `bg`, gives `target`: a scheme's
-/// opaque selection color survives the 30% the GUI draws a selection at, at most.
+/// Computes the translucent color that composites to `target` over `bg` at `alpha`,
+/// preserving opaque scheme selection colors under the GUI's 30% opacity cap.
 fn over(bg: Rgb, target: Rgb, alpha: f64) -> String {
     let channel = |b: u8, t: u8| {
         let (b, t) = (f64::from(b), f64::from(t));
@@ -141,7 +143,7 @@ fn over(bg: Rgb, target: Rgb, alpha: f64) -> String {
     translucent(color, alpha)
 }
 
-/// The theme for the palette, with every key the GUI reads set.
+/// Builds a [`ThemeConfig`] for `palette` with all UI color keys populated.
 pub fn theme_config(palette: &TerminalPalette) -> ThemeConfig {
     ThemeConfig {
         name: palette.name.clone(),
@@ -218,7 +220,8 @@ fn colors(palette: &TerminalPalette) -> Map<String, Value> {
     set("chart.4", hex(r.magenta));
     set("chart.5", hex(r.info));
 
-    // The raw ANSI hues, for whatever wants the scheme's own colors (avatars).
+    // Expose raw ANSI hues for components (such as avatars) that want the scheme's base
+    // colors.
     for (n, name) in ["red", "green", "yellow", "blue", "magenta", "cyan"]
         .into_iter()
         .enumerate()
@@ -228,8 +231,8 @@ fn colors(palette: &TerminalPalette) -> Map<String, Value> {
     colors
 }
 
-/// A theme file for the themes folder: pretty JSON of a GPUI Kit theme set, without
-/// the unset (null) fields, so it reads well when edited by hand.
+/// Serializes themes as pretty-printed GPUI Kit theme JSON, omitting null fields for
+/// readability.
 pub fn theme_set_json(configs: &[ThemeConfig]) -> String {
     let set = ThemeSet {
         name: configs.first().map(|c| c.name.clone()).unwrap_or_default(),
@@ -279,7 +282,8 @@ mod tests {
                 r.link.contrast(r.background) >= fg_contrast.min(4.5) - 1e-9,
                 "{name}: link"
             );
-            // Text on the accent: whichever of background and foreground reads better.
+            // Text on the accent picks whichever of background or foreground has higher
+            // contrast.
             let best = r
                 .primary
                 .contrast(r.background)
@@ -319,7 +323,7 @@ mod tests {
         let value = over(bg, selection, 0.3);
         let drawn = Rgb::parse(&value[..7]).unwrap();
         assert_eq!(&value[7..], "4d");
-        // Drawn at 30% over the background, it lands on the scheme's color.
+        // Compositing at 30% over the background reproduces the scheme's selection color.
         let composited = bg.mix(drawn, 0.3);
         assert!(
             composited.contrast(selection) < 1.02,

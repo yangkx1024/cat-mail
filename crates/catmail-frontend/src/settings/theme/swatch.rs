@@ -1,5 +1,5 @@
-//! A theme drawn small, as Settings › Appearance shows each: the colors its card takes,
-//! with what stands in for those the theme doesn't set.
+//! Extracts preview card colors for Settings › Appearance, with fallbacks for unset
+//! theme keys.
 
 use super::{Rgb, ThemeConfig};
 
@@ -14,23 +14,23 @@ impl Rgba {
         Self { rgb, alpha: 255 }
     }
 
-    /// As [`Rgb::parse`], keeping a trailing alpha (`#rrggbbaa`), as the theme files write
-    /// translucent colors.
+    /// Parses a color like [`Rgb::parse`], preserving trailing alpha (`#rrggbbaa`) used
+    /// for translucent theme colors.
     pub fn parse(s: &str) -> Option<Self> {
         let (rgb, alpha) = Rgb::parse_with_alpha(s)?;
         let alpha = alpha.unwrap_or(255);
         Some(Self { rgb, alpha })
     }
 
-    /// The color at `factor` of its opacity.
+    /// Scales the current alpha by `factor` (clamped to `0.0..=1.0`).
     pub fn opacity(self, factor: f32) -> Self {
         let alpha = (f32::from(self.alpha) * factor.clamp(0.0, 1.0)).round() as u8;
         Self { alpha, ..self }
     }
 }
 
-/// The colors of a theme's card: a sidebar beside the list, a line of text, a dim one and
-/// a selected row, over a strip of the theme's hues.
+/// Preview colors for a theme card: sidebar, list surface, text, muted text, selected
+/// row, and five hue chips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Swatch {
     pub background: Rgba,
@@ -40,13 +40,13 @@ pub struct Swatch {
     pub border: Rgba,
     pub muted: Rgba,
     pub selection: Rgba,
-    /// Danger, success, warning, primary and info, left to right.
+    /// Status and accent hues from left to right: danger, success, warning, primary, info.
     pub hues: [Rgba; 5],
 }
 
 impl Swatch {
-    /// What isn't set (or can't be read) is drawn from what is: the background is white
-    /// and the text black, the rest follow them and the primary color.
+    /// Extracts preview colors from `theme`, falling back to black-on-white and colors
+    /// derived from `background`, `foreground`, and `primary.background`.
     pub fn of(theme: &ThemeConfig) -> Self {
         let color = |key: &str| theme.color(key).and_then(Rgba::parse);
         let or = |key: &str, fallback: Rgba| color(key).unwrap_or(fallback);
@@ -96,7 +96,7 @@ mod tests {
             "foreground": "#f0f0f0",
             "primary.background": "#3070ff",
             "warning.background": "#ffaa00",
-            // Not a color the card can read: as if left out.
+            // Named colors cannot be parsed for the preview card; treated as unset.
             "danger.background": "red",
         })));
         let primary = rgba("#3070ff");

@@ -1,13 +1,13 @@
-//! The engine: the state every `MailClient` clone and every engine task share
-//! ([`Engine`]), and what it holds and hands out. The data directory and the keyring
-//! ([`storage`]: where they are, [`config`]; the passwords, [`secrets`]; remote images
-//! shown, [`image_cache`]); the providers accounts sign in to with OAuth and their access
-//! tokens ([`oauth`]); each account's idle connections ([`pool`]) and the rules for
-//! taking one ([`connection`]), what its servers last said ([`status`]), its searches'
-//! connection ([`search_slot`]) and the bodies being fetched for someone waiting
-//! ([`downloading`]); what it is set to do ([`settings`]); the events it announces after
-//! a commit ([`events`]); the runtime its work runs on ([`runtime`]); and noticing that
-//! the computer slept ([`sleep`]).
+//! Core shared engine state ([`Engine`]) accessed by every `MailClient` clone and
+//! background task.
+//!
+//! Organized by responsibility:
+//! - Persistence and credentials: [`storage`], [`config`], [`secrets`], [`image_cache`]
+//! - OAuth setup and token refresh: [`oauth`]
+//! - Pooled and dedicated server connections: [`pool`], [`connection`], [`search_slot`]
+//! - Account health, active downloads, and configuration: [`status`], [`downloading`],
+//!   [`settings`]
+//! - Events, runtime execution, and sleep detection: [`events`], [`runtime`], [`sleep`]
 
 pub(crate) mod config;
 pub(crate) mod connection;
@@ -53,43 +53,45 @@ use settings::EngineSettings;
 use status::{Activity, Failures, Recorded, Status};
 use storage::Storage;
 
-/// State shared by every `MailClient` clone and every engine task.
+/// Shared state used by every `MailClient` clone and engine task.
 pub(crate) struct Engine {
-    /// The data directory, locked, and the keyring.
+    /// Locked data directory and keyring wrapper.
     storage: Storage,
     events: broadcast::Sender<Event>,
-    /// Set by the builder, else the platform verifier, created on first use.
+    /// Custom TLS config from the builder, or the platform verifier initialized on first use.
     tls: OnceLock<TlsConfig>,
-    /// Created on first use: most sessions never load a remote image.
+    /// HTTP client initialized on first use because most sessions never load remote images.
     image_fetcher: OnceLock<ImageFetcher>,
-    /// The providers accounts can sign in to with OAuth, and how.
+    /// Configured OAuth providers and endpoints.
     oauth: HashMap<OAuthProvider, OAuthSetup>,
-    /// Created on first use: only accounts signed in with OAuth need it.
+    /// OAuth token HTTP client initialized on first use for OAuth accounts.
     token_client: OnceLock<TokenClient>,
-    /// Wakes the outbox worker, if one runs: something became due.
+    /// Signal used to wake the outbox worker when an entry becomes due.
     outbox_kick: Arc<Notify>,
     settings: EngineSettings,
-    /// Never sent to: dropped with the engine, which ends the background tasks holding
-    /// it weakly at once (see [`closing`](Self::closing)).
+    /// Never receives a value; closes when the engine drops to stop background tasks
+    /// holding weak references (see [`closing`](Self::closing)).
     closing: watch::Sender<()>,
-    /// When the computer last woke from sleep, as [`Engine::resume`] was told.
+    /// Timestamp when the system last woke from sleep, updated by [`Engine::resume`].
     woke: Arc<Cutoff>,
     accounts: Mutex<HashMap<AccountId, Arc<AccountState>>>,
-    /// Folders being deleted on the server (`folders::delete`): local changes to their
-    /// messages are refused meanwhile, as the deletion would take those along. Shared
-    /// with the write transactions that check it.
+    /// Folders currently being deleted on the server (`folders::delete`). Shared with
+    /// write transactions so local edits to their messages are rejected while deletion
+    /// runs.
     deleting: Arc<Mutex<HashSet<FolderId>>>,
-    /// Drafts open in an editor, and in how many (`drafts::EditMark`): changes to them
-    /// from anyone else are refused. Shared with the write transactions that check it.
+    /// Drafts currently open in an editor and their open counts (`drafts::EditMark`).
+    /// Shared with write transactions so external callers cannot overwrite open drafts.
     editing: Editing,
-    /// Bodies being fetched for someone waiting on them: another fetch waits for that.
+    /// Tracks active on-demand body downloads so duplicate requests wait instead of
+    /// refetching.
     downloading: Downloading,
 }
 
-/// Drafts open in an editor, by how many ([`Engine::editing`]).
+/// Map of open drafts to their active editor counts ([`Engine::editing`]).
 pub(crate) type Editing = Arc<Mutex<HashMap<DraftId, usize>>>;
 
-/// Folders marked as being deleted, by [`Engine::deleting`]; unmarked when dropped.
+/// Guard marking folders as undergoing deletion in [`Engine::deleting`]; clears them
+/// on drop.
 pub(crate) struct Deleting {
     set: Arc<Mutex<HashSet<FolderId>>>,
     folders: Vec<FolderId>,
@@ -104,69 +106,67 @@ impl Drop for Deleting {
     }
 }
 
-/// What the engine keeps per account.
+/// Per-account runtime state held by the engine.
 ///
-/// A removed account keeps its entry, marked `removed`, so work that looks at it later
-/// is cancelled at once rather than racing the removal. Account ids are never reused.
+/// Removed accounts keep their entry with `removed` set so late operations cancel
+/// immediately instead of racing removal. Account IDs are never reused.
 struct AccountState {
-    /// Serializes syncs. A sync of every folder holds it for one folder at a time (see
-    /// `sync::run`); the lock is fair, so whatever waits for it meanwhile goes next.
+    /// Serializes account syncs. Full sync acquires this folder-by-folder (see
+    /// `sync::run`); the mutex is fair so waiting user requests run between folders.
     sync: AccountLock,
-    /// Serializes work on the outbox, so an entry is never sent or saved twice at once.
+    /// Serializes outbox operations so an entry is never sent or saved to Sent twice at
+    /// once.
     send: AccountLock,
-    /// Set when removal starts; cancels running syncs and on-demand fetches.
+    /// Set to `true` when removal starts to cancel active syncs and on-demand fetches.
     removed: watch::Sender<bool>,
-    /// Logged-in connections for on-demand fetches (see [`pool`]).
+    /// Pooled IMAP connections for on-demand requests (see [`pool`]).
     pool: Arc<Pool>,
-    /// The connection searches on the server use (see [`search`](crate::search)).
+    /// Dedicated IMAP connection slot for server-side searches (see
+    /// [`search`](crate::search)).
     search: Arc<SearchSlot>,
-    /// Wakes the account's background sync, if one runs: local changes are waiting for
-    /// the server.
+    /// Wakes the account's background sync when local changes need server replay.
     wake: Arc<Notify>,
-    /// Tells the account's background sync, if one runs, to look at once whether its
-    /// connection and the last sync of every folder are from before a sleep (see
-    /// [`Engine::resume`]).
+    /// Wakes the account's background sync to discard pre-sleep connections and stale sync
+    /// state after system wake (see [`Engine::resume`]).
     resume: Arc<Notify>,
-    /// Notified each time a sync of every folder finishes (see
-    /// [`Engine::synced_signal`]).
+    /// Notifies waiters whenever a full sync finishes (see [`Engine::synced_signal`]).
     synced_signal: Arc<Notify>,
-    /// When the last sync of every folder finished. Neither this nor `folders_synced`
-    /// counts a sync begun before the computer last woke (see [`Engine::since_woke`]);
-    /// this doesn't count one begun before `asked` either.
+    /// When the last full sync finished. Excludes syncs started before the last wake
+    /// ([`Engine::since_woke`]) or before `asked`.
     synced: Mutex<Option<Instant>>,
-    /// When a sync of every folder was last asked for ([`Engine::ask_to_sync`]).
+    /// When a full sync was last requested ([`Engine::ask_to_sync`]).
     asked: Cutoff,
-    /// When each folder last completed a sync, for a sync of every folder to leave out
-    /// those another one completed since it began, and for the sync of an opened folder
-    /// to leave out one synced recently. Not `last_synced_at`: the wall clock can be set
-    /// back, and a time left in the future would have both skip the folder until the
-    /// clock caught up.
+    /// When each folder last finished syncing. Used to skip folders synced during a full
+    /// sync or recently synced when opened. Uses `Instant` rather than wall-clock
+    /// `last_synced_at` so setting the system clock back never leaves timestamps in the
+    /// future.
     folders_synced: Mutex<HashMap<FolderId, Instant>>,
     status: Mutex<Status>,
-    /// Its access token, if it signs in with OAuth (see [`tokens`](oauth::tokens)).
+    /// OAuth access and refresh token state (see [`tokens`](oauth::tokens)).
     tokens: Arc<tokio::sync::Mutex<TokenSlot>>,
-    /// When drafts were last changed, for holding back their upload while they are
-    /// being written. Entries older than the delay are dropped as they are found.
+    /// Last edit time per draft, used to delay background upload while the user is typing.
+    /// Entries older than `draft_upload_delay` are pruned lazily.
     draft_edits: Mutex<HashMap<DraftId, Instant>>,
 }
 
-/// Held while syncing (a folder of) an account, or while working on its outbox.
+/// Guard held while syncing an account or processing its outbox.
 pub(crate) struct Permit {
     _guard: OwnedMutexGuard<()>,
     cancellation: Cancellation,
 }
 
 impl Permit {
-    /// Runs `work` holding the permit, as [`Cancellation::run`].
+    /// Runs `work` under this permit, cancelling on account removal as
+    /// [`Cancellation::run`] does.
     pub async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
         self.cancellation.run(work).await
     }
 }
 
-/// A fair lock on work on an account, which counts the callers waiting for it: tests
-/// hold work at the fake server and wait until a call is queued behind it. Only the
-/// sync lock's count is read (`Engine::sync_waiting`, with `test-support`); the send lock counts too, so
-/// that both are taken the same way.
+/// Fair per-account mutex that counts queued waiters for tests. Tests block an active
+/// operation at the fake server and wait until a second call queues behind it. Only the
+/// sync lock count is exposed (`Engine::sync_waiting`, under `test-support`); `send`
+/// shares the same type for uniform locking.
 #[derive(Default)]
 struct AccountLock {
     mutex: Arc<tokio::sync::Mutex<()>>,
@@ -175,16 +175,16 @@ struct AccountLock {
 
 impl AccountLock {
     async fn lock(&self) -> OwnedMutexGuard<()> {
-        // Unconstrained: out of its task's budget, the first poll would be Pending without
-        // queueing the call. Only this one acquisition is exempt.
+        // Use `unconstrained` only for lock acquisition so a task out of coop budget
+        // still queues on the first poll instead of yielding before joining the queue.
         let mut locking = pin!(unconstrained(self.mutex.clone().lock_owned()));
-        // Uncounted however the wait ends, given up on too.
+        // Guard decrements `waiting` when dropped, even if the future is cancelled.
         let mut counted = None;
         poll_fn(|cx| {
             let poll = locking.as_mut().poll(cx);
-            // Counted only once the first poll has put the call in the lock's queue: a
-            // test that sees the count may let the holder go, and the lock must then
-            // pass to this call, not back to the holder.
+            // Increment only after the first `Pending` poll enqueued this waiter, so tests
+            // releasing the holder right after seeing the count hand the lock directly to
+            // this task.
             if poll.is_pending() && counted.is_none() {
                 self.waiting.fetch_add(1, Ordering::Release);
                 counted = Some(Uncount(&self.waiting));
@@ -229,24 +229,23 @@ impl Engine {
         }
     }
 
-    /// For blocking work, which needs no more of the engine; it holds the data directory
-    /// locked until dropped (see [`Storage::released`]).
+    /// Returns a storage handle for blocking work, keeping the data directory locked
+    /// until dropped (see [`Storage::released`]).
     pub fn storage(&self) -> Storage {
         self.storage.clone()
     }
 
-    /// What the builder set, which stays as it is.
+    /// Returns the immutable engine settings configured on the builder.
     pub fn settings(&self) -> EngineSettings {
         self.settings
     }
 
-    /// The drafts open in an editor, to mark one or check from inside a write
-    /// transaction.
+    /// Returns the open-draft map so write transactions can protect edited drafts.
     pub fn editing(&self) -> Editing {
         self.editing.clone()
     }
 
-    /// Marks `folders` as being deleted until the guard returned is dropped.
+    /// Marks `folders` as being deleted until the returned guard is dropped.
     pub fn deleting(&self, folders: Vec<FolderId>) -> Deleting {
         lock(&self.deleting).extend(folders.iter().copied());
         Deleting {
@@ -255,52 +254,51 @@ impl Engine {
         }
     }
 
-    /// The folders being deleted, to check from inside a write transaction.
+    /// Returns the deleting-folder set for write transactions to check.
     pub fn being_deleted(&self) -> Arc<Mutex<HashSet<FolderId>>> {
         self.deleting.clone()
     }
 
-    /// For background tasks that hold the engine weakly and wait long between rounds: on
-    /// a borrowed runtime they would otherwise outlive the client until their timer
-    /// fired. Per-account tasks have [`Cancellation::cancelled`] instead.
+    /// Returns a shutdown signal for background tasks that hold the engine weakly and
+    /// sleep for long intervals, so they exit promptly on borrowed runtimes instead of
+    /// waiting for their next timer. Per-account tasks use [`Cancellation::cancelled`].
     pub fn closing(&self) -> Closing {
         Closing::new(self.closing.subscribe())
     }
 
-    /// Called from inside the task performing the mutation, so dropping the caller's
-    /// future can't suppress the notification for a change that did happen.
+    /// Emits an event from inside the mutating task so dropping the caller's future
+    /// cannot suppress notifications for committed changes.
     pub fn emit(&self, event: Event) {
-        // No subscribers is fine.
+        // Ignore send errors when no subscriber is listening.
         let _ = self.events.send(event);
     }
 
-    /// The events emitted from now on; closed once the engine is.
+    /// Subscribes to subsequent engine events; closes when the engine drops.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
     }
 
-    /// Wakes the outbox worker, if one runs: something became due.
+    /// Wakes the outbox worker (if running) because an entry is ready to send.
     pub fn kick_outbox(&self) {
         self.outbox_kick.notify_one();
     }
 
-    /// What [`kick_outbox`](Self::kick_outbox) notifies, for the worker to wait on
-    /// without holding the engine.
+    /// Returns the outbox wakeup signal so the worker can wait without holding `Engine`.
     pub fn outbox_signal(&self) -> Arc<Notify> {
         self.outbox_kick.clone()
     }
 
-    /// Claims fetching the body of `id` (see [`Downloading`]).
+    /// Claims an on-demand body download for `id` (see [`Downloading`]).
     pub fn claim_body(&self, id: MessageId) -> Claim {
         self.downloading.claim(id)
     }
 
-    /// Whether someone is fetching the body of `id` and waiting on it.
+    /// Returns whether an active on-demand fetch currently claims the body of `id`.
     pub fn body_claimed(&self, id: MessageId) -> bool {
         self.downloading.claimed(id)
     }
 
-    /// Runs a read on the blocking pool of the current (engine) runtime.
+    /// Runs a read-only SQLite closure on the engine runtime's blocking pool.
     pub async fn read<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T> + Send + 'static,
@@ -309,7 +307,8 @@ impl Engine {
         blocking(move || storage.read(f)).await
     }
 
-    /// Runs a write transaction on the blocking pool. Emit events after this returns.
+    /// Runs a SQLite write transaction on the blocking pool. Emit events after this
+    /// returns.
     pub async fn write<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T> + Send + 'static,
@@ -318,8 +317,8 @@ impl Engine {
         blocking(move || storage.write(f)).await
     }
 
-    /// [`write`](Self::write), on disk even across a power cut; see
-    /// [`Store::write_durable`](catmail_store::Store::write_durable).
+    /// Runs a durable SQLite write transaction guaranteed across power loss (see
+    /// [`Store::write_durable`](catmail_store::Store::write_durable)).
     pub async fn write_durable<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Db<'_>) -> catmail_store::Result<T> + Send + 'static,
@@ -352,14 +351,14 @@ impl Engine {
         Ok(self.token_client.get_or_init(|| client).clone())
     }
 
-    /// How accounts sign in to `provider`, if this engine can.
+    /// Returns the OAuth setup for `provider`, or [`Error::NoOAuthClient`] if unconfigured.
     pub fn oauth_setup(&self, provider: OAuthProvider) -> Result<&OAuthSetup> {
         self.oauth
             .get(&provider)
             .ok_or(Error::NoOAuthClient(provider))
     }
 
-    /// The providers accounts can sign in to, in the order a sign-in page lists them.
+    /// Returns enabled OAuth providers in the display order defined by [`OAuthProvider::ALL`].
     pub fn oauth_providers(&self) -> Vec<OAuthProvider> {
         OAuthProvider::ALL
             .into_iter()
@@ -367,22 +366,21 @@ impl Engine {
             .collect()
     }
 
-    /// The account's access token, and whether its sign-in is over (see
-    /// [`tokens`](oauth::tokens)), once no one else is looking at them.
+    /// Acquires the async lock on `account`'s OAuth token slot (see
+    /// [`tokens`](oauth::tokens)).
     pub async fn tokens(&self, account: AccountId) -> OwnedMutexGuard<TokenSlot> {
         self.account(account).tokens.clone().lock_owned().await
     }
 
-    /// Whether the account is being removed, or was.
+    /// Returns whether `account` has been marked for removal.
     pub fn removed(&self, account: AccountId) -> bool {
         self.existing(account)
             .is_some_and(|state| *state.removed.borrow())
     }
 
-    /// The user signed in to the account again: what was found of its login being
-    /// turned down is forgotten, what the outbox put off for it comes due, and its
-    /// background sync and the outbox look at once. Identities with logins of their own
-    /// were not signed in to again: theirs waits on.
+    /// Clears rejected-login state after re-authentication, schedules queued outbox items
+    /// immediately, and wakes background sync and the outbox worker. Identities using
+    /// separate passwords are left untouched.
     pub async fn signed_in_again(&self, account: AccountId) -> Result<()> {
         let now = now();
         let own_logins = self
@@ -400,9 +398,8 @@ impl Engine {
         Ok(())
     }
 
-    /// The user gave `identity`, which sends with a login of its own, another password:
-    /// what was found of that login being turned down is forgotten, and what the outbox
-    /// put off for it comes due and is looked at at once.
+    /// Clears rejected-login state for `identity` after its separate password is updated,
+    /// schedules its outbox entries immediately, and kicks the outbox worker.
     pub async fn identity_signed_in_again(
         &self,
         account: AccountId,
@@ -420,17 +417,18 @@ impl Engine {
         Ok(())
     }
 
-    /// Waits for any other sync of `account` to finish.
+    /// Acquires the per-account sync permit, waiting for any active sync to finish.
     pub async fn sync_permit(&self, account: AccountId) -> Permit {
         self.permit(account, |state| &state.sync).await
     }
 
-    /// Waits for any other work on `account`'s outbox to finish.
+    /// Acquires the per-account outbox permit, waiting for any active send job to finish.
     pub async fn send_permit(&self, account: AccountId) -> Permit {
         self.permit(account, |state| &state.send).await
     }
 
-    /// How many calls wait for [`sync_permit`](Self::sync_permit) on `account`.
+    /// Returns the number of callers waiting for [`sync_permit`](Self::sync_permit) on
+    /// `account`.
     #[cfg(feature = "test-support")]
     pub fn sync_waiting(&self, account: AccountId) -> usize {
         self.existing(account)
@@ -450,37 +448,32 @@ impl Engine {
         }
     }
 
-    /// Wakes the account's background sync, if one runs, to make queued local changes
-    /// on the server. A wake while it is busy is kept for when it next waits. Ignored
-    /// while the server rejects the login ([`login_rejected`](Self::login_rejected)),
-    /// also one kept from before that was known: the changes wait for a login that works,
-    /// since each try is another rejected login, which servers count towards locking the
-    /// account. Ignored as well while the server says the account is over its download
-    /// limit ([`ServerProblem::over_limit`](catmail_types::ServerProblem::over_limit)), unless a sync was asked for: the changes
-    /// wait for it to lift rather than add to it (see [`ignores_wakes`](Self::ignores_wakes)).
+    /// Wakes `account`'s background sync to replay queued local changes (a wakeup during
+    /// active work is remembered for the next wait). Ignored while the server rejects
+    /// login (to avoid triggering lockouts with repeated failed logins) or while the
+    /// account is over its download limit without an explicit sync request (see
+    /// [`ignores_wakes`](Self::ignores_wakes)).
     pub fn wake(&self, account: AccountId) {
         self.account(account).wake.notify_one();
     }
 
-    /// Whether the latest attempt to sync the account found the login rejected.
+    /// Returns whether the latest sync attempt failed with a rejected login.
     pub fn login_rejected(&self, account: AccountId) -> bool {
         self.existing(account)
             .is_some_and(|state| lock(&state.status).login_rejected())
     }
 
-    /// Whether the latest attempt to sync the account found a failure background sync
-    /// waits out ([`ServerProblem::waited_out`](catmail_types::ServerProblem::waited_out)).
+    /// Returns whether the latest sync attempt hit a failure that background sync waits
+    /// out ([`ServerProblem::waited_out`](catmail_types::ServerProblem::waited_out)).
     pub fn waits_out(&self, account: AccountId) -> bool {
         self.existing(account)
             .is_some_and(|state| lock(&state.status).waits_out())
     }
 
-    /// Whether background sync ignores [`wake`](Self::wake) for now: the server says the
-    /// account is over its limit and no sync of every folder was asked for since
-    /// ([`begin_syncing`](Self::begin_syncing)), which the user waits for; or it rejects
-    /// the login, unless background sync is `logged_in` already (idling on a connection
-    /// from before), which a rejected login doesn't hold up. Also when another sync found
-    /// that out, not background sync itself.
+    /// Returns whether background sync should ignore [`wake`](Self::wake) right now:
+    /// either the account is over its download limit with no full sync requested since
+    /// ([`begin_syncing`](Self::begin_syncing)), or login is rejected and the worker is
+    /// not already `logged_in` (an existing `IDLE` connection can still proceed).
     pub fn ignores_wakes(&self, account: AccountId, logged_in: bool) -> bool {
         self.existing(account)
             .is_some_and(|state| lock(&state.status).ignores_wakes(logged_in))
@@ -494,13 +487,12 @@ impl Engine {
         self.account(account).resume.clone()
     }
 
-    /// After the computer slept: connections are likely dead, and the monotonic clock
-    /// the engine times its work by (`Instant`, tokio's timers) didn't count the sleep on
-    /// Linux and macOS. Connections made and syncs begun before now no longer count (see
-    /// [`since_woke`](Self::since_woke)), so every folder is due; background sync and
-    /// the outbox look at once. Ignored like [`wake`](Self::wake) while the server
-    /// rejects the login, which waits as long as ever; not while the account is over its
-    /// limit, whose wait the timers didn't count the sleep towards either.
+    /// Handles system wake from sleep. Pre-sleep connections are likely dead, and
+    /// monotonic timers (`Instant`) on Linux and macOS do not advance during sleep.
+    /// Invalidates pre-wake connections and syncs ([`since_woke`](Self::since_woke)) so
+    /// every folder becomes due, then wakes background sync and the outbox worker. Ignored
+    /// for login-rejected accounts, but not for over-limit accounts whose sleep time was
+    /// uncounted by monotonic timers.
     pub fn resume(&self) {
         self.woke.set(Instant::now());
         for state in lock(&self.accounts).values() {
@@ -509,39 +501,36 @@ impl Engine {
         self.kick_outbox();
     }
 
-    /// Whether `at` is after the computer last woke from sleep. A connection made before
-    /// is likely dead; a sync begun before may have seen the server before the sleep,
-    /// though it finished after.
+    /// Returns whether `at` occurred after the last system wake. Pre-wake connections are
+    /// likely dead, and syncs started before wake may reflect pre-sleep server state.
     pub fn since_woke(&self, at: Instant) -> bool {
         self.woke.since(at)
     }
 
-    /// Whether a connection is worth using (see [`pool::usable`]).
+    /// Returns whether `session` is still usable (opened after the last system wake; see
+    /// [`pool::usable`]).
     pub fn usable(&self, session: &Session) -> bool {
         pool::usable(&self.woke, session)
     }
 
-    /// Asks for every folder of the account to be synced at once (see
-    /// [`MailClient::sync_now`](crate::MailClient::sync_now)), as
-    /// [`begin_syncing`](Self::begin_syncing), and wakes background sync to make it.
+    /// Requests an immediate full sync of `account` (see
+    /// [`MailClient::sync_now`](crate::MailClient::sync_now)), marking it syncing via
+    /// [`begin_syncing`](Self::begin_syncing) and waking background sync.
     pub fn ask_to_sync(&self, account: AccountId) {
         if self.begin_syncing(account) {
             self.account(account).wake.notify_one();
         }
     }
 
-    /// Syncs of every folder of the account begun before now no longer count, so
-    /// background sync's next step makes one, and the account shows as syncing until an
-    /// attempt begun after this ends. Called on its own before background sync's task is
-    /// spawned, for its first step, so that an account just added shows as syncing at
-    /// once. Returns whether it did: not while the account is syncing already, which
-    /// the sync under way or due answers, nor while the server rejects the login, which
-    /// waits as long as ever (see [`wake`](Self::wake)).
+    /// Invalidates prior full syncs and marks `account` as syncing until a subsequent full
+    /// sync finishes. Called before spawning background sync so newly added accounts show
+    /// as syncing immediately. Returns `false` if already syncing or if login is
+    /// rejected (see [`wake`](Self::wake)).
     pub fn begin_syncing(&self, account: AccountId) -> bool {
         let state = self.account(account);
         {
-            // Held while asking: an attempt ending meanwhile can't take the account out
-            // of syncing after this put it in.
+            // Update `asked` under the status lock so a finishing sync cannot clear
+            // `syncing` right after we set it.
             let mut status = lock(&state.status);
             if !status.begin_syncing() {
                 return false;
@@ -552,11 +541,10 @@ impl Engine {
         true
     }
 
-    /// Records that the draft was just changed (or created), so background sync leaves
-    /// it for [`draft_upload_delay`](EngineSettings::draft_upload_delay): a frontend saving as the
-    /// user types would otherwise replace the copy on the server with each keystroke.
-    /// Returns whether it was not held back already. Only background sync (`watch`)
-    /// holds drafts back and forgets these: without it, nothing is recorded.
+    /// Records a draft edit timestamp so background sync waits
+    /// [`draft_upload_delay`](EngineSettings::draft_upload_delay) before uploading,
+    /// avoiding a server upload on every keystroke. Returns whether the draft was not
+    /// already held back. Does nothing when background sync (`watch`) is disabled.
     pub fn draft_edited(&self, account: AccountId, draft: DraftId) -> bool {
         if self.settings.sync_in_background.is_none() {
             return true;
@@ -566,16 +554,16 @@ impl Engine {
             .is_none_or(|at| at.elapsed() >= self.settings.draft_upload_delay)
     }
 
-    /// Forgets the draft's last change, once it is deleted or being sent.
+    /// Clears the edit hold for `draft` when deleted or queued for sending.
     pub fn draft_gone(&self, account: AccountId, draft: DraftId) {
         if let Some(state) = self.existing(account) {
             lock(&state.draft_edits).remove(&draft);
         }
     }
 
-    /// The account's drafts changed within the last
-    /// [`draft_upload_delay`](EngineSettings::draft_upload_delay), which background sync doesn't
-    /// upload yet. Uploads the user asks for don't wait.
+    /// Returns drafts edited within [`draft_upload_delay`](EngineSettings::draft_upload_delay)
+    /// that background sync should defer uploading. Explicit user uploads ignore this
+    /// hold.
     pub fn held_drafts(&self, account: AccountId) -> HashSet<DraftId> {
         let Some(state) = self.existing(account) else {
             return HashSet::new();
@@ -587,9 +575,9 @@ impl Engine {
             .collect()
     }
 
-    /// How long until the first draft held back is due for upload; zero for one that
-    /// became due after the last [`forget_settled_drafts`](Self::forget_settled_drafts)
-    /// (during a sync that left it alone, say), which the next one uploads.
+    /// Returns how long until the earliest held draft becomes due for upload, or zero if
+    /// one settled since the last [`forget_settled_drafts`](Self::forget_settled_drafts)
+    /// call.
     pub fn next_draft_due(&self, account: AccountId) -> Option<Duration> {
         lock(&self.existing(account)?.draft_edits)
             .values()
@@ -601,8 +589,8 @@ impl Engine {
             .min()
     }
 
-    /// Forgets the drafts no longer held back, as background sync begins a step, which
-    /// uploads them.
+    /// Prunes drafts whose upload delay has elapsed at the start of a background sync
+    /// step so they upload in that step.
     pub fn forget_settled_drafts(&self, account: AccountId) {
         if let Some(state) = self.existing(account) {
             lock(&state.draft_edits)
@@ -610,11 +598,10 @@ impl Engine {
         }
     }
 
-    /// Records that every folder of the account was just synced, by a sync that `began`
-    /// then.
+    /// Records completion of a full sync that started at `began` and notifies waiters.
     pub fn set_synced(&self, account: AccountId, began: Instant) {
         let state = self.account(account);
-        // Taken before the check: see `Cutoff::finished`.
+        // Sample `finished` before checking cutoffs (see `Cutoff::finished`).
         let finished = Instant::now();
         if self.full_sync_counts(&state, began) {
             *lock(&state.synced) = Some(finished);
@@ -622,37 +609,34 @@ impl Engine {
         state.synced_signal.notify_waiters();
     }
 
-    /// Notified to those waiting each time a sync of every folder of the account
-    /// finishes, whether or not it counts (see [`synced`](Self::synced)): nothing else
-    /// tells of one that changed nothing.
+    /// Returns the signal notified whenever a full sync finishes (even if it found no
+    /// changes or did not satisfy the latest request; see [`synced`](Self::synced)).
     pub fn synced_signal(&self, account: AccountId) -> Arc<Notify> {
         self.account(account).synced_signal.clone()
     }
 
-    /// When every folder of the account was last synced, if ever since the engine
-    /// started, the computer last woke and such a sync was last asked for.
+    /// Returns when a valid full sync last completed (after startup, last system wake,
+    /// and last explicit sync request).
     pub fn synced(&self, account: AccountId) -> Option<Instant> {
         let state = self.existing(account)?;
         let synced = *lock(&state.synced);
         synced.filter(|&at| self.full_sync_counts(&state, at))
     }
 
-    /// Whether a sync of every folder of the account, begun or finished `at`, counts:
-    /// after the computer last woke, and such a sync was last asked for.
+    /// Returns whether a full sync timestamp `at` is still valid (after the last system
+    /// wake and after the last explicit sync request).
     fn full_sync_counts(&self, state: &AccountState, at: Instant) -> bool {
         self.since_woke(at) && state.asked.since(at)
     }
 
-    /// Records that `folder` just completed a sync, which `began` then: its messages and
-    /// all their flags.
+    /// Records that `folder` completed a full message-and-flag sync started at `began`.
     pub fn set_folder_synced(&self, account: AccountId, folder: FolderId, began: Instant) {
         if let Some(at) = self.woke.finished(began, Instant::now) {
             lock(&self.account(account).folders_synced).insert(folder, at);
         }
     }
 
-    /// When `folder` last completed a sync, if ever since the engine started and the
-    /// computer last woke.
+    /// Returns when `folder` last completed a sync since startup and the last system wake.
     pub fn folder_synced(&self, account: AccountId, folder: FolderId) -> Option<Instant> {
         let synced = lock(&self.existing(account)?.folders_synced)
             .get(&folder)
@@ -660,10 +644,9 @@ impl Engine {
         synced.filter(|&at| self.since_woke(at))
     }
 
-    /// Records how an attempt to get through to the account's server for `activity`
-    /// ended, and announces what that changes in [`status`](Self::status). Returns the
-    /// failures in a row. The account being removed says nothing about the server, and
-    /// isn't recorded.
+    /// Records the result of a server attempt for `activity`, updates [`status`](Self::status),
+    /// emits status change events, and returns consecutive failure counts. Ignores
+    /// cancellations and missing-account/identity errors caused by removal.
     pub fn report<T>(
         &self,
         account: AccountId,
@@ -678,7 +661,8 @@ impl Engine {
             Ok(_) => None,
         };
         let state = self.account(account);
-        // Answered under the lock: an ask meanwhile would otherwise be taken as answered.
+        // Check `asked.since` under the status lock so concurrent requests cannot be marked
+        // answered prematurely.
         let Recorded {
             changed,
             problem_changed,
@@ -690,8 +674,7 @@ impl Engine {
             |began| state.asked.since(began),
             |at| !self.since_woke(at),
         );
-        // What frontends show, so what a report from a user is about: logged as it changes,
-        // not at each attempt.
+        // Log only when the user-visible problem state changes, not on every retry.
         if problem_changed {
             let identity = match activity {
                 Activity::Send(identity, _) => Some(identity),
@@ -707,15 +690,15 @@ impl Engine {
         if changed {
             self.emit(Event::AccountStatusChanged { account });
         }
-        // Background sync slowed down retrying when the login was rejected or the account
-        // went over its limit (see `wake`): through again, it needn't wait any longer.
+        // Wake background sync immediately once a waited-out login rejection or download
+        // limit clears (see `wake`).
         if let (Activity::Sync | Activity::SyncBegun(_), true) = (activity, waited) {
             state.wake.notify_one();
         }
         failures
     }
 
-    /// Drops what was found about sending as an identity that is gone.
+    /// Clears stored send errors for a deleted identity.
     pub fn forget_identity(&self, account: AccountId, identity: IdentityId) {
         let Some(state) = self.existing(account) else {
             return;
@@ -726,7 +709,7 @@ impl Engine {
         }
     }
 
-    /// What the latest attempts to get through to the account's servers found.
+    /// Returns the latest sync and send status for `account`.
     pub fn status(&self, account: AccountId) -> AccountStatus {
         let Some(state) = self.existing(account) else {
             return AccountStatus::default();
@@ -734,9 +717,9 @@ impl Engine {
         lock(&state.status).shown()
     }
 
-    /// For work on `account` without a permit. Obtain it before checking that the
-    /// account (or the row worked on) still exists: a removal is then seen whether it
-    /// started before or after.
+    /// Returns a cancellation handle for `account` work that does not hold a permit.
+    /// Acquire this before checking if the account or row exists so concurrent removal
+    /// is never missed.
     pub fn cancellation(&self, account: AccountId) -> Cancellation {
         Cancellation::new(self.account(account).removed.subscribe(), account)
     }
@@ -749,25 +732,25 @@ impl Engine {
         self.account(account).search.clone()
     }
 
-    /// Marks `account` removed: running syncs and fetches are cancelled, idle connections
-    /// closed. Waits until a running sync has stopped.
+    /// Marks `account` as removed, cancels running syncs and fetches, closes idle
+    /// connections, and waits for any active sync permit holder to finish.
     pub async fn start_removal(&self, account: AccountId) -> OwnedMutexGuard<()> {
         let state = self.account(account);
         state.removed.send_replace(true);
         state.pool.close();
-        // One a search holds goes with it, cancelled.
+        // Active search sessions cancel via `Cancellation` and drop when released.
         state.search.close_idle();
         state.sync.lock().await
     }
 
-    /// After [`start_removal`](Self::start_removal) found no such account: forget the
-    /// mark, or the account that gets this id later would start out removed.
+    /// Removes the `AccountState` entry if [`start_removal`](Self::start_removal) found no
+    /// account in the database, so a future account reusing the ID does not start removed.
     pub fn cancel_removal(&self, account: AccountId) {
         lock(&self.accounts).remove(&account);
     }
 
-    /// The account's state, created on first use. Only what work on the account needs
-    /// creates it: frontends can ask about any id, and the map never shrinks.
+    /// Returns or initializes `AccountState` for `account`. Read-only status queries use
+    /// [`existing`](Self::existing) instead so unknown IDs do not grow the map.
     fn account(&self, account: AccountId) -> Arc<AccountState> {
         lock(&self.accounts)
             .entry(account)
@@ -797,7 +780,8 @@ impl Engine {
             .clone()
     }
 
-    /// The account's state, if anything created it: what it holds starts out empty.
+    /// Returns `account`'s state if already initialized (so queries stay read-only and
+    /// never grow the map).
     fn existing(&self, account: AccountId) -> Option<Arc<AccountState>> {
         lock(&self.accounts).get(&account).cloned()
     }
@@ -834,13 +818,13 @@ mod tests {
         while waiting() == 0 {
             tokio::task::yield_now().await;
         }
-        // Counted only once queued: let go of, the lock goes to it, never to a newcomer.
+        // Count only once queued; releasing `holder` hands the lock directly to `queued`.
         drop(holder);
         assert!(lock.mutex.try_lock().is_err());
         drop(queued.await.unwrap());
         assert_eq!(waiting(), 0);
 
-        // Given up on while waiting, it is uncounted too.
+        // Cancelling a waiter also decrements `waiting`.
         let holder = lock.lock().await;
         let given_up = tokio::spawn({
             let lock = lock.clone();
@@ -864,8 +848,8 @@ mod tests {
         let queued = tokio::spawn({
             let lock = lock.clone();
             async move {
-                // Out of its budget, a task's polls of tokio's resources are Pending, the
-                // lock's before it queues the call.
+                // Exhaust the task's coop budget so a constrained lock would return Pending
+                // before actually joining the mutex queue.
                 poll_fn(|cx| {
                     while tokio::task::coop::has_budget_remaining() {
                         let coop = std::task::ready!(tokio::task::coop::poll_proceed(cx));
@@ -877,7 +861,7 @@ mod tests {
                 lock.lock().await
             }
         });
-        // One thread: the call runs only while this waits.
+        // Single-threaded runtime: `queued` only polls while this task yields.
         while waiting() == 0 {
             tokio::task::yield_now().await;
         }

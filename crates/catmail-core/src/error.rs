@@ -8,25 +8,25 @@ pub enum Error {
     #[error(transparent)]
     Store(StoreError),
 
-    /// Any other IMAP or network failure.
+    /// IMAP or network failure without a dedicated variant.
     #[error(transparent)]
     Imap(ImapError),
 
-    /// Any other SMTP failure.
+    /// SMTP failure without a dedicated variant.
     #[error(transparent)]
     Smtp(SmtpError),
 
     #[error(transparent)]
     Http(HttpError),
 
-    /// Checking an account's or identity's settings, its SMTP server failed so.
+    /// Outgoing SMTP server check failed during account or identity verification.
     #[error("outgoing mail server (SMTP): {0}")]
     OutgoingServer(Box<Error>),
 
-    /// Attaching a file to a new draft failed so; no draft was made.
+    /// Attaching a file to a new draft failed; no draft was created.
     #[error("failed to attach {file}: {error}")]
     Attach {
-        /// Its path, or the name it was given with its content.
+        /// File path, or the name given with raw attachment bytes.
         file: String,
         error: Box<Error>,
     },
@@ -34,42 +34,39 @@ pub enum Error {
     #[error("login rejected by the server ({0}); check the username and password")]
     AuthFailed(String),
 
-    /// An account that signs in with OAuth: the server turned down an access token just
-    /// handed out, so the sign-in is fine and the mailbox isn't open to it (IMAP or SMTP
-    /// turned off for it, an administrator's policy). The server's words say which.
+    /// Server rejected a freshly issued OAuth access token, indicating that IMAP or SMTP
+    /// is disabled for the account or blocked by policy.
     #[error(
         "the server turned down the sign-in ({0}); IMAP or SMTP may be turned off for the account"
     )]
     SignInRejected(String),
 
-    /// The account's OAuth sign-in is over (revoked, run out, or the provider wants the
-    /// user back in the browser), with why. Only signing in again helps
-    /// ([`MailClient::reauthorize`](crate::MailClient::reauthorize)); until then the
-    /// provider isn't asked again.
+    /// Account OAuth grant expired or was revoked; the user must sign in again via
+    /// [`MailClient::reauthorize`](crate::MailClient::reauthorize).
     #[error("{0}; sign in to the account again")]
     Reauthorize(String),
 
-    /// Signing in with OAuth, or getting an account a new access token, failed so.
+    /// OAuth browser sign-in or token refresh failed.
     #[error(transparent)]
     OAuth(OAuthError),
 
-    /// This build of catmail has no client registered with the provider (see
+    /// This build has no OAuth client registered for the provider (see
     /// [`MailClient::oauth_providers`](crate::MailClient::oauth_providers)).
     #[error("this build of catmail can't sign in to {}", .0.name())]
     NoOAuthClient(OAuthProvider),
 
-    /// The browser didn't come back from signing in before it was given up on.
+    /// Browser sign-in timed out before returning an authorization code.
     #[error("the sign-in in the browser took too long; start it again")]
     SignInTimedOut,
 
-    /// The server said the account went over its download (or command) limit, with
-    /// these words; on logging in too. It lifts on its own.
+    /// Server rejected login or commands because the account exceeded its download or
+    /// command limit.
     #[error(
         "the account went over the server's download limit ({0}); this lifts on its own, within a day at most"
     )]
     OverLimit(String),
 
-    /// The server lacks something the account's settings require, e.g. STARTTLS.
+    /// Server lacks a capability required by the account settings (such as STARTTLS).
     #[error("the server does not support {0}; check the security setting and port")]
     Unsupported(&'static str),
 
@@ -79,11 +76,12 @@ pub enum Error {
     #[error("credential store error: {0}")]
     Secrets(String),
 
-    /// The keyring has no password for the account or identity with this address (any
-    /// more): its data came from a backup, or the entry was deleted. Nothing is tried
-    /// until the user gives the password again
-    /// ([`MailClient::set_account_password`](crate::MailClient::set_account_password),
-    /// [`MailClient::set_identity_password`](crate::MailClient::set_identity_password)).
+    /// Keyring has no stored password for this account or identity (for example, after
+    /// restoring a backup or deleting the keyring entry).
+    ///
+    /// Call [`MailClient::set_account_password`](crate::MailClient::set_account_password)
+    /// or [`MailClient::set_identity_password`](crate::MailClient::set_identity_password)
+    /// to restore it.
     #[error("no stored password for {0}; enter it again")]
     NoPassword(String),
 
@@ -114,76 +112,73 @@ pub enum Error {
     #[error("rule {0} not found")]
     RuleNotFound(catmail_types::RuleId),
 
-    /// The token keeps as many drafts of rules in the account as it may; discarding one,
-    /// or the user's review, makes room.
+    /// Account already holds the maximum number of pending rule drafts awaiting user review.
     #[error(
         "you have {} drafts of rules in the account waiting for the user already",
         catmail_types::MAX_RULE_DRAFTS
     )]
     TooManyRuleDrafts,
 
-    /// Something with the same identity is stored already, e.g. an account with that
-    /// address.
+    /// Resource with the same identity already exists (such as an account with the same
+    /// email address).
     #[error("{0} already exists")]
     AlreadyExists(String),
 
-    /// The draft or outbox entry is in a state that doesn't allow this, e.g. editing a
-    /// draft that is being sent. The text says why.
+    /// Operation is invalid in the draft or outbox entry's current state (such as editing
+    /// a draft while it is sending).
     #[error("{0}")]
     Conflict(String),
 
-    /// The local copy no longer matches the server: the message was expunged, or its
-    /// folder got a new UIDVALIDITY. The next sync brings it up to date.
+    /// Local state no longer matches the server (the message was expunged or folder
+    /// `UIDVALIDITY` changed); sync the account first.
     #[error("{0}; sync the account and try again")]
     OutOfSync(&'static str),
 
-    /// A folder that had to be synced first wasn't: the server refused something about
-    /// it, as the folder's sync report says (INBOX, before a rule is applied to it).
+    /// Prerequisite folder sync failed (such as `INBOX` before applying a rule).
     #[error("couldn't sync {folder} first: {error}")]
     FolderNotSynced {
         folder: String,
         error: ReportedError,
     },
 
-    /// The account was removed while the operation ran, or whoever started it stopped it
-    /// (a backup, a restore).
+    /// Operation was cancelled because the account was removed or the caller aborted a
+    /// backup or restore.
     #[error("cancelled")]
     Cancelled,
 
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
-    /// The file can't be restored: not a backup, damaged or cut short, or made by a
-    /// later catmail. The text says which. Nothing was changed.
+    /// Backup file is unreadable, corrupted, truncated, or created by a newer version;
+    /// no state changed.
     #[error("{0}")]
     Backup(String),
 
-    /// The backup is encrypted with a passphrase, and none was given. Nothing was
+    /// Backup is encrypted and requires the passphrase it was created with; no state
     /// changed.
     #[error("the backup is encrypted: it takes the passphrase it was made with")]
     PassphraseNeeded,
 
-    /// The backup is encrypted, and the passphrase given isn't the one it was made
-    /// with. Nothing was changed; another may be tried.
+    /// Provided passphrase did not decrypt the backup; no state changed.
     #[error("the passphrase isn't the one the backup was made with")]
     WrongPassphrase,
 
     #[error("could not determine a data directory; pass one explicitly")]
     NoDataDir,
 
-    /// Asked of background sync, which this client doesn't run
-    /// ([`MailClientBuilder::sync_in_background`](crate::MailClientBuilder::sync_in_background)).
+    /// Called a background-sync method on a client created without
+    /// [`MailClientBuilder::sync_in_background`](crate::MailClientBuilder::sync_in_background).
     #[error("accounts aren't kept in sync in the background; sync each one instead")]
     NoBackgroundSync,
 
     #[error("another catmail instance is already using {}", .0.display())]
     AlreadyRunning(std::path::PathBuf),
 
-    /// Whoever owns the data directory could read or replace what is stored in it.
+    /// Data directory belongs to another user who could read or modify its contents.
     #[error("{} belongs to another user; choose a data directory of your own", .0.display())]
     DataDirNotOwned(std::path::PathBuf),
 
-    /// The client was shut down ([`MailClient::shut_down`](crate::MailClient::shut_down)).
+    /// Client was shut down via [`MailClient::shut_down`](crate::MailClient::shut_down).
     #[error("the engine was shut down")]
     Closed,
 
@@ -194,30 +189,28 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-/// A database failure. Its text says what happened; there is nothing to act on but
-/// reporting it.
+/// Database failure; callers can only report the error text.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct StoreError(catmail_store::Error);
 
-/// An IMAP failure without a variant of its own. Its text says what happened, and
-/// [`Error::kind`] what to make of it.
+/// Uncategorized IMAP failure; inspect [`Error::kind`] to decide how to handle it.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct ImapError(pub(crate) imap::Error);
 
-/// An SMTP failure without a variant of its own, as for [`ImapError`].
+/// Uncategorized SMTP failure; inspect [`Error::kind`] to decide how to handle it.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct SmtpError(pub(crate) smtp::Error);
 
-/// A failure to fetch a remote image, as for [`ImapError`].
+/// Remote image HTTP fetch failure; inspect [`Error::kind`] to decide how to handle it.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct HttpError(pub(crate) http::Error);
 
-/// An OAuth failure: the browser came back without a code, the token endpoint refused or
-/// couldn't be reached. As for [`ImapError`].
+/// OAuth failure (missing callback code, refused token endpoint, or unreachable server);
+/// inspect [`Error::kind`] to decide how to handle it.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct OAuthError(pub(crate) oauth::Error);
@@ -264,9 +257,8 @@ impl Error {
         }
     }
 
-    /// Whether trying the same again later may work, with nothing changed meanwhile: the
-    /// network failed, or the server refused for now (an SMTP 4xx reply, an account over
-    /// its download limit).
+    /// Returns `true` if retrying later without changes may succeed (for example, network
+    /// errors, SMTP 4xx replies, or rate limits).
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Smtp(SmtpError(e)) => !e.is_permanent(),
@@ -276,14 +268,13 @@ impl Error {
         }
     }
 
-    /// See [`ErrorKind::login_rejected`].
+    /// Delegates to [`ErrorKind::login_rejected`].
     pub(crate) fn login_rejected(&self) -> bool {
         self.kind().login_rejected()
     }
 
-    /// Whether a command failed but the connection to the server is still usable, so
-    /// whatever else was to be done on it can go on: the server refused the command, or
-    /// its answer couldn't be read completely, or the input was wrong for it.
+    /// Returns `true` if the server refused a command or returned an incomplete response
+    /// while leaving the connection usable.
     pub fn is_refusal(&self) -> bool {
         match self {
             Self::Imap(ImapError(e)) => !e.is_fatal(),
@@ -292,8 +283,8 @@ impl Error {
         }
     }
 
-    /// Whether the IMAP connection this happened on can no longer be used: it broke, or
-    /// the server said the account went over its limit.
+    /// Returns `true` if this error makes the IMAP connection unusable (connection dropped
+    /// or over limit).
     pub(crate) fn breaks_connection(&self) -> bool {
         match self {
             Self::OverLimit(_) => true,
@@ -302,13 +293,13 @@ impl Error {
         }
     }
 
-    /// Whether the IMAP connection broke (see [`imap::Error::is_disconnected`]): a command
-    /// sent on it may have been carried out, and a new connection may work.
+    /// Returns `true` if the IMAP connection dropped mid-command (see
+    /// [`imap::Error::is_disconnected`]), meaning the command may have executed.
     pub(crate) fn is_disconnected(&self) -> bool {
         self.imap().is_some_and(imap::Error::is_disconnected)
     }
 
-    /// The IMAP failure this is, if it is one without a variant of its own.
+    /// Returns the underlying uncategorized IMAP error, if this is [`Error::Imap`].
     pub(crate) fn imap(&self) -> Option<&imap::Error> {
         match self {
             Self::Imap(ImapError(e)) => Some(e),
@@ -328,10 +319,10 @@ impl From<&Error> for ReportedError {
 }
 
 impl From<imap::Error> for Error {
-    /// Lifts the failures a user can act on, so frontends needn't interpret protocol
-    /// errors. An account over its download limit is that first, whatever it came with:
-    /// a refused login, a BYE or a refused command. Then it isn't a refusal either: the
-    /// next command would fare no better.
+    /// Lifts actionable IMAP failures into dedicated [`Error`] variants.
+    ///
+    /// Over-limit alerts take precedence over auth failures, `BYE`, and command refusals
+    /// so callers do not retry them on a new connection.
     fn from(e: imap::Error) -> Self {
         use imap::Error as E;
         if let Some(text) = e.over_limit() {
@@ -346,7 +337,7 @@ impl From<imap::Error> for Error {
 }
 
 impl From<smtp::Error> for Error {
-    /// Lifts the failures a user can act on, as for IMAP.
+    /// Lifts actionable SMTP failures into dedicated [`Error`] variants.
     fn from(e: smtp::Error) -> Self {
         use smtp::Error as E;
         match e {

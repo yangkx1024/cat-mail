@@ -1,12 +1,13 @@
-//! Writing a message, each in its own window: From, To, Cc, Bcc, Subject, the text, a
-//! reply's or forward's quote (`quote.rs`), the attachments and the bar of commands. When
-//! it saves, sends and closes is `catmail_frontend::composer`'s ([`Lifecycle`]); here is
-//! what the window does with it, `view.rs` how it looks.
+//! Message composer window state and actions.
 //!
-//! The window is the shell's (`shell::opened`, which the mailbox gives [`mod@view`]), and
-//! closing it asks the view, which saves first and then closes it
-//! (`shell::composer_closed`). State is the window's own (`shell::local`): what starts a
-//! message runs in the mailbox's view, and is `mailbox::compose`.
+//! Each draft opens in its own window (`shell::opened`), launched from `mailbox::compose`.
+//! Window state lives in `shell::local`, and [`Lifecycle`] governs save, send, and close
+//! transitions. Closing the window delegates to the view so it can finish saving before
+//! calling `shell::composer_closed`.
+//!
+//! - `quote.rs`: Quoted reply or forward section beneath the editor.
+//! - `rich.rs`: Rich-text editor wrapper, image handling, and paste sanitization.
+//! - `view.rs`: Header fields, attachments, formatting toolbar, and link dialog UI.
 
 mod quote;
 mod rich;
@@ -38,8 +39,7 @@ use crate::shell::Window;
 use crate::shell::i18n;
 use crate::toast::report;
 
-/// The view of a composer window: on `opening`'s draft, asked to close through
-/// `close_requests` (its close button, Ctrl+W, quitting).
+/// Builds the root element for a composer window and handles shell close requests.
 pub fn view(
     w: Window,
     opening: Opening,
@@ -48,13 +48,13 @@ pub fn view(
     view::composer(w, opening, close_requests).into_element()
 }
 
-/// The draft and when it saves. Not reactive.
+/// Non-reactive composer state for the active draft and pending save timer.
 struct Composing {
     editor: DraftEditor,
     life: Lifecycle,
-    /// The save after typing pauses.
+    /// Debounced save task scheduled after user edits.
     debounce: Option<Spawned<()>>,
-    /// The address fields, to put the focus in one to fix.
+    /// References to the To, Cc, and Bcc inputs for focusing validation errors.
     inputs: [Option<ElementRef>; 3],
     rich: Rc<rich::Rich>,
 }
@@ -76,8 +76,7 @@ fn editor(w: Window) -> DraftEditor {
     composing(w).borrow().editor.clone()
 }
 
-/// The fields as typed: what a save takes. The inputs keep their own text, and the
-/// editor its own ([`Composing::rich`]).
+/// Current text in the header inputs; [`Composing::rich`] holds the body text separately.
 #[derive(Clone, Default)]
 struct Typed {
     to: String,
@@ -86,12 +85,11 @@ struct Typed {
     subject: String,
 }
 
-/// The link dialog, while it is open: the address it starts with.
+/// Initial URL shown when the insert-link dialog is open.
 #[derive(Clone, Default)]
 struct LinkDialog(Option<String>);
 
-/// Counts the changes of the text and of its selection: what the formatting shown reads
-/// again on.
+/// Monotonic counter incremented on selection changes to refresh toolbar active states.
 #[derive(Clone, Copy, Default)]
 struct Formatting(u64);
 
@@ -105,18 +103,16 @@ struct From {
 struct Shown {
     ending: Option<Finish>,
     status: Option<SaveStatus>,
-    /// Why the send or close the window was ending with didn't happen.
+    /// Error message shown when sending or closing fails.
     error: Option<i18n::Text>,
-    /// A field that doesn't hold addresses, shown under it once sending (or closing)
-    /// needs it to.
+    /// Invalid address field error shown when sending or closing requires valid recipients.
     field_error: Option<FieldError>,
     cc_bcc: bool,
-    /// The field that showed Cc and Bcc, which takes the focus as they appear.
+    /// Field to focus automatically when the Cc and Bcc rows expand.
     cc_bcc_focus: Option<Field>,
 }
 
-/// The files attached: the draft's attachments but the images of its text, which are
-/// in it.
+/// Non-inline attachments shown in the attachment strip (excludes inline body images).
 #[derive(Clone, Default)]
 struct Attachments(Vec<DraftAttachment>);
 
@@ -136,7 +132,7 @@ fn ending(w: Window) -> bool {
     w.local::<Shown>().with(|s| s.ending.is_some())
 }
 
-/// Shows what the lifecycle says of the saving and the ending.
+/// Copies lifecycle ending and save-status flags into reactive window state.
 fn sync(w: Window) {
     let (ending, status) = with_life(w, |l| (l.ending(), l.status()));
     w.local::<Shown>().update(|s| {
@@ -145,8 +141,7 @@ fn sync(w: Window) {
     });
 }
 
-/// The draft as typed. An address field that doesn't parse keeps its last saved value,
-/// and is reported.
+/// Collects current inputs into a [`Written`] draft, preserving the last valid value on parse errors.
 fn written(w: Window) -> (Written, Option<FieldError>) {
     let typed = w.local::<Typed>().with_untracked(Clone::clone);
     let chosen = w.local::<From>().with_untracked(|f| f.chosen);
@@ -169,14 +164,13 @@ fn written(w: Window) -> (Written, Option<FieldError>) {
     composing.life.written(fields, from)
 }
 
-/// The text changed: it is saved like a field. Its formatting is shown again on the
-/// selection's change, which every change of the text comes with.
+/// Marks the rich-text body as modified and schedules a debounced save.
 fn text_changed(w: Window) {
     rich(w).touch();
     changed(w);
 }
 
-/// The selection moved: the buttons show what is under it.
+/// Notifies toolbar buttons to re-read active formatting for the new selection.
 fn formatting_moved(w: Window) {
     w.local::<Formatting>().update(|f| f.0 += 1);
 }
@@ -185,14 +179,13 @@ fn format(w: Window, name: &'static str) {
     rich(w).run(name, serde_json::Value::Null);
 }
 
-/// Whether the selection has the mark, or is in the node, `name`; read again as it
-/// moves.
+/// Returns `true` if the current selection has the mark or node `name`.
 fn formatted(w: Window, name: &'static str) -> bool {
     w.local::<Formatting>().with(|_| ());
     rich(w).is_active(name)
 }
 
-/// Asks where the selection, or the link the caret is in, goes.
+/// Opens the link dialog pre-filled with the link at the current selection.
 fn ask_link(w: Window) {
     if untracked(move || ending(w)) {
         return;
@@ -201,8 +194,7 @@ fn ask_link(w: Window) {
     w.local::<LinkDialog>().set(LinkDialog(Some(href)));
 }
 
-/// The link dialog's address, as typed: links to it, or takes the link off with none.
-/// False, and the dialog stays, if it can't be a link.
+/// Applies or removes a link from `typed`, returning `false` if the URL is rejected.
 fn link_to(w: Window, typed: &str) -> bool {
     let linked = rich(w).set_link(link_href(typed).as_deref());
     if linked {
@@ -220,7 +212,7 @@ fn rich(w: Window) -> Rc<rich::Rich> {
     composing(w).borrow().rich.clone()
 }
 
-/// A field changed: the draft is saved once typing pauses.
+/// Records a draft edit and resets the debounced save timer.
 fn changed(w: Window) {
     if !with_life(w, Lifecycle::changed) {
         return;
@@ -266,7 +258,7 @@ fn send(w: Window) {
     }
 }
 
-/// The window asks to close: now if everything is saved, after saving what isn't.
+/// Handles a window close request, saving pending edits or flagging invalid addresses first.
 fn close_requested(w: Window) {
     let (_, problem) = written(w);
     match with_life(w, |l| l.close(problem.is_some())) {
@@ -304,8 +296,7 @@ fn finish(w: Window, how: Finish) {
     sync(w);
 }
 
-/// Saves what is left, then sends, deletes or just closes; the window goes when that
-/// worked.
+/// Runs the final save, send, or discard sequence and closes the window on success.
 fn run_finish(w: Window) {
     let (written, _) = written(w);
     let Some(steps) = with_life(w, |l| l.begin_finish(&written)) else {
@@ -346,7 +337,7 @@ fn show_field_error(w: Window, (field, message): FieldError) {
     }
 }
 
-/// Shows Cc and Bcc, the cursor in Cc.
+/// Expands the Cc and Bcc rows and focuses the Cc input.
 fn show_cc_bcc(w: Window) {
     w.local::<Shown>().update(|s| {
         s.cc_bcc = true;
@@ -354,8 +345,7 @@ fn show_cc_bcc(w: Window) {
     });
 }
 
-/// Puts the focus in `field`, shown already (one that appears takes it itself:
-/// [`Shown::cc_bcc_focus`]).
+/// Focuses an already-visible header `field` (newly revealed rows use [`Shown::cc_bcc_focus`]).
 fn focus(w: Window, field: Field) {
     w.spawn(async move {
         timer(std::time::Duration::ZERO).await;
@@ -378,12 +368,12 @@ fn attach(w: Window) {
     pick(w, i18n::t_now("composer.attach"), false);
 }
 
-/// Images chosen to show in the text, where the selection is.
+/// Opens a file picker to insert inline images at the cursor.
 fn insert_images(w: Window) {
     pick(w, i18n::t_now("composer.insert"), true);
 }
 
-/// Files chosen in a dialog that says `button`, added as [`add_files`] does.
+/// Opens a multi-file picker labeled `button` and attaches or inserts the chosen files.
 fn pick(w: Window, button: String, to_text: bool) {
     let picked = pick_paths(OpenDialog::files().multiple(true).button_label(button));
     w.spawn(async move {
@@ -404,7 +394,7 @@ fn dropped(w: Window, event: &FileDropEvent) {
     }
 }
 
-/// Pasted into the text: images go into it, other files are attached.
+/// Handles pasted files, inserting images inline and attaching other files.
 fn pasted(w: Window, paste: &RichEditorPastedFiles) {
     let mut files: Vec<NewFile> = paste
         .files
@@ -427,7 +417,7 @@ fn files_at(uris: &[String]) -> Vec<NewFile> {
         .collect()
 }
 
-/// Attaches the files; `to_text`, those named as images go into the text instead.
+/// Uploads `files` to the draft, inserting image files inline when `to_text` is `true`.
 fn add_files(w: Window, files: Vec<NewFile>, to_text: bool) {
     if !with_life(w, Lifecycle::begin_attachment) {
         return;
@@ -476,7 +466,7 @@ fn remove_attachment(w: Window, attachment: DraftAttachmentId) {
     });
 }
 
-/// An attachment change is done; a window waiting to end goes on, or stays if it failed.
+/// Advances a pending close or send after an attachment operation finishes.
 fn attached(w: Window, failed: bool) {
     match with_life(w, |l| l.attachment_ended(failed)) {
         AfterAttachment::Finish => run_finish(w),
@@ -489,8 +479,7 @@ fn attached(w: Window, failed: bool) {
     sync(w);
 }
 
-/// Reads the identities the draft can be sent as again whenever the engine says an
-/// account's changed, or came or went (or events were missed).
+/// Reloads available sender identities when accounts change or engine events lag.
 async fn follow_identities(w: Window, draft: DraftId) {
     let client = client();
     let mut events = client.subscribe();
@@ -515,8 +504,7 @@ async fn follow_identities(w: Window, draft: DraftId) {
     }
 }
 
-/// The identities changed. One removed is replaced by the identity the engine keeps in
-/// the stored draft, `stored`; what was typed stays.
+/// Updates sender choices, falling back to `stored` if the selected identity was removed.
 fn set_identities(w: Window, identities: &[Identity], stored: IdentityId) {
     let saved = with_life(w, |l| l.saved().from);
     w.local::<From>().update(|f| {

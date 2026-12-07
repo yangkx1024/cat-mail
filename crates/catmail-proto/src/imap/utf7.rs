@@ -1,13 +1,13 @@
-//! Modified UTF-7 mailbox names (RFC 3501 §5.1.3).
+//! Modified UTF-7 encoding and decoding for IMAP mailbox names (RFC 3501 §5.1.3).
 //!
-//! IMAP servers without UTF8=ACCEPT send non-ASCII mailbox names as `&`-escaped,
-//! modified-base64 UTF-16BE, e.g. `&V4NXPpCuTvY-` for `垃圾邮件`.
+//! Servers without `UTF8=ACCEPT` encode non-ASCII mailbox names as `&`-escaped modified base64
+//! over UTF-16BE (e.g., `&V4NXPpCuTvY-` for `垃圾邮件`).
 
 use base64::Engine;
 use base64::alphabet::Alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
-/// Standard base64 with `,` for `/` and no padding. Trailing bits must be zero.
+/// Standard base64 with `,` instead of `/`, no padding, and strict zero trailing bits.
 const MODIFIED_BASE64: GeneralPurpose = GeneralPurpose::new(
     &match Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,") {
         Ok(alphabet) => alphabet,
@@ -18,9 +18,9 @@ const MODIFIED_BASE64: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::RequireNone),
 );
 
-/// Decodes a wire mailbox name for display. Returns `None` if it is not valid
-/// modified UTF-7. A name that already contains non-ASCII characters (sent by a
-/// UTF8=ACCEPT server) is returned unchanged.
+/// Decodes a wire mailbox name for display, returning `None` if modified UTF-7 is invalid.
+///
+/// Returns names that already contain non-ASCII characters (from `UTF8=ACCEPT` servers) unchanged.
 pub fn decode(name: &str) -> Option<String> {
     if !name.is_ascii() {
         return Some(name.to_owned());
@@ -75,8 +75,7 @@ fn decode_utf16_run(encoded: &str) -> Option<String> {
         .map(|&pair| u16::from_be_bytes(pair))
         .collect();
     let decoded = String::from_utf16(&units).ok()?;
-    // A run that only encodes printable ASCII is not canonical; reject it so that
-    // `encode(decode(x)) == x` holds for everything we accept.
+    // Reject runs encoding printable ASCII as non-canonical so `encode(decode(x)) == x` holds.
     if decoded.chars().any(|c| (' '..='~').contains(&c)) {
         return None;
     }

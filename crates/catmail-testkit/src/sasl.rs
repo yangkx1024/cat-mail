@@ -1,16 +1,19 @@
-//! The SASL responses the fake IMAP and SMTP servers check, written out here rather than
-//! taken from the client's encoder, so that a test checks the encoder too.
+//! SASL response decoding and verification for the fake IMAP and SMTP servers.
+//!
+//! This module implements server-side checks independently of the client's encoder so
+//! tests verify the encoder output too.
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
-/// A base64 line as the client sent it, decoded; nothing for one that isn't base64.
+/// Decodes a base64 line from the client, returning an empty vector on invalid base64.
 pub(crate) fn decode(line: &str) -> Vec<u8> {
     BASE64_STANDARD.decode(line.trim()).unwrap_or_default()
 }
 
-/// Whether `response` (decoded) logs `user` in with `password`: by PLAIN, or by XOAUTH2,
-/// which takes the password as the one valid access token.
+/// Returns `true` if `response` authenticates `user` with `password`.
+///
+/// Supports `PLAIN` and `XOAUTH2`; `XOAUTH2` treats `password` as the valid access token.
 pub(crate) fn accepts(mechanism: &str, response: &[u8], user: &str, password: &str) -> bool {
     match mechanism {
         "PLAIN" => {
@@ -24,8 +27,7 @@ pub(crate) fn accepts(mechanism: &str, response: &[u8], user: &str, password: &s
     }
 }
 
-/// The challenge a refused XOAUTH2 token gets from Gmail, base64-encoded: the reason, as
-/// JSON.
+/// Returns Gmail's base64-encoded JSON error challenge for a rejected XOAUTH2 token.
 pub(crate) fn xoauth2_refusal() -> String {
     BASE64_STANDARD
         .encode(r#"{"status":"401","schemes":"Bearer","scope":"https://mail.google.com/"}"#)

@@ -1,6 +1,6 @@
-//! The themes on offer: the built-in ones, and the files in the themes folder (GPUI Kit
-//! theme JSON, which is also what importing a terminal color scheme writes there). A
-//! re-imported theme replaces the old one under the same name.
+//! Manages the available theme catalog: built-in themes and imported GPUI Kit theme
+//! JSON files in the themes directory. Re-importing a theme replaces the existing entry
+//! with the same name.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use crate::i18n::Text;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThemeEntry {
     pub config: Arc<ThemeConfig>,
-    /// The file it came from, for an imported theme.
+    /// Source file path for imported themes.
     pub path: Option<PathBuf>,
 }
 
@@ -31,15 +31,15 @@ impl ThemeEntry {
     }
 }
 
-/// Every theme on offer: the built-in ones, then the imported ones.
+/// Catalog of built-in and imported themes.
 #[derive(Debug, Clone, Default)]
 pub struct Themes {
     entries: Vec<ThemeEntry>,
 }
 
 impl Themes {
-    /// The built-in themes, and those in `dir` (the themes folder). A file can't take over
-    /// a built-in theme's name.
+    /// Loads built-in themes and JSON theme files from `dir`, preventing imported files
+    /// from shadowing built-in names.
     pub fn load(dir: Option<&Path>) -> Self {
         let mut themes = Themes::default();
         for config in builtin_themes() {
@@ -64,7 +64,7 @@ impl Themes {
         self.entries.iter().find(|e| e.name() == name)
     }
 
-    /// The theme the settings name, or `fallback` (a built-in one) if it is gone.
+    /// Returns the theme named `name`, or falls back to `fallback` if missing.
     pub fn pick(&self, name: &str, fallback: &str) -> Option<&ThemeEntry> {
         self.find(name).or_else(|| self.find(fallback))
     }
@@ -80,9 +80,9 @@ impl Themes {
         }
     }
 
-    /// Writes the imported themes into `dir` (the themes folder) and offers them. A name
-    /// taken by a built-in theme gets "(imported)" added; one taken by an imported theme
-    /// is replaced. Returns the names they are offered under.
+    /// Writes `themes` as GPUI Kit theme JSON files into `dir` and registers them.
+    /// Appends `"(imported)"` when a name collides with a built-in theme, and replaces
+    /// existing imported themes in place. Returns the installed theme names.
     pub fn install(&mut self, dir: &Path, themes: Vec<ImportedTheme>) -> Result<Vec<String>, Text> {
         let mut names = Vec::new();
         for imported in themes {
@@ -90,7 +90,7 @@ impl Themes {
             if self.find(&config.name).is_some_and(|e| !e.is_imported()) {
                 config.name = format!("{} (imported)", config.name);
             }
-            // A theme replaced keeps its file, and the other themes in that file stay.
+            // Replacing a theme reuses its file and preserves any other themes in that file.
             let path = match self.find(&config.name).and_then(|e| e.path.clone()) {
                 Some(path) => path,
                 None => self.free_file(dir, &config.name),
@@ -110,8 +110,8 @@ impl Themes {
         Ok(names)
     }
 
-    /// A file in `dir` for a new theme, named after it and nobody else's: names that
-    /// differ may still make the same file name (`A/B`, `A-B`).
+    /// Finds an unused filename in `dir` for a new theme, handling collisions from
+    /// sanitized names like `A/B` and `A-B`.
     fn free_file(&self, dir: &Path, name: &str) -> PathBuf {
         let taken = |path: &PathBuf| {
             path.exists() || self.entries.iter().any(|e| e.path.as_ref() == Some(path))
@@ -123,8 +123,8 @@ impl Themes {
     }
 }
 
-/// The GPUI Kit theme files in `dir`, each theme with the file it is in. Files that
-/// don't parse are skipped: one bad file shouldn't keep the app from starting.
+/// Reads all `.json` GPUI Kit theme files in `dir`, skipping malformed files so one bad
+/// file cannot prevent startup.
 fn read_themes_dir(dir: &Path) -> Vec<(ThemeConfig, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -149,14 +149,14 @@ fn read_themes_dir(dir: &Path) -> Vec<(ThemeConfig, PathBuf)> {
     themes
 }
 
-/// Longest file stem a numbered theme file keeps of its name, so the number always
-/// fits: `safe_filename` shortens long names, and would cut it off.
+/// Maximum byte length kept from a theme name before appending a numeric suffix so
+/// `safe_filename` truncation never drops the suffix.
 const NUMBERED_STEM_BYTES: usize = 150;
 
-/// The file in `dir` for a theme with this name, valid on every platform; with `n`, the
-/// `n`th one for that name.
+/// Builds a cross-platform filename in `dir` for `name`, with an optional collision
+/// suffix `n`.
 fn theme_file(dir: &Path, name: &str, n: Option<u32>) -> PathBuf {
-    // One name, not a folder and a file.
+    // Keep a single flat filename without path separators.
     let name = name.replace(['/', '\\'], "-");
     let mut stem = catmail_core::safe_filename(Some(&name), "theme");
     if let Some(n) = n {
@@ -174,7 +174,7 @@ pub struct ImportCandidate {
 }
 
 impl ImportCandidate {
-    /// What the confirmation asks.
+    /// Returns the confirmation dialog title for importing these themes.
     pub fn title(&self) -> Text {
         match self.themes.as_slice() {
             [theme] => Text::key("settings.appearance.import_one_title").arg("name", theme.name()),
@@ -182,14 +182,14 @@ impl ImportCandidate {
         }
     }
 
-    /// Under the title: the file, and what it is.
+    /// Returns the subtitle showing filename and detected format.
     pub fn about(&self) -> String {
         let format = self.themes.first().map(|t| t.format.label());
         format!("{} · {}", self.file_name, format.unwrap_or_default())
     }
 
-    /// The appearance the one theme it holds is for, which importing it switches to; none
-    /// for several.
+    /// Returns `Some(is_dark)` for single-theme imports so the app switches appearance to
+    /// match, or `None` for multi-theme files.
     pub fn single(&self) -> Option<bool> {
         match self.themes.as_slice() {
             [theme] => Some(theme.is_dark()),
@@ -198,17 +198,16 @@ impl ImportCandidate {
     }
 }
 
-/// When a file couldn't be imported, the title of what says so.
+/// Returns the error dialog title when importing `file_name` fails.
 pub fn import_title(file_name: &str) -> Text {
     Text::key("settings.appearance.import_failed_title").arg("name", file_name)
 }
 
-/// The largest file [`read_import`] reads. Theme files that hold dozens of themes stay
-/// in the hundreds of KiB; parsing makes copies, so a file picked by mistake shouldn't be
-/// read whole.
+/// Maximum file size read by [`read_import`]. Multi-theme files stay in the hundreds of
+/// KiB; capping size prevents accidental reads of huge unrelated files.
 const MAX_IMPORT_SIZE: u64 = 4 * 1024 * 1024;
 
-/// Reads and parses a color scheme file; not for the UI thread.
+/// Reads and parses a color scheme file from disk. Blocks on I/O; call off the UI thread.
 pub fn read_import(path: &Path) -> Result<ImportCandidate, Text> {
     use std::io::Read as _;
     let file_name = file_name(path);
@@ -225,7 +224,7 @@ pub fn read_import(path: &Path) -> Result<ImportCandidate, Text> {
     Ok(ImportCandidate { file_name, themes })
 }
 
-/// The name of the file at `path`, for showing.
+/// Extracts the display filename from `path`.
 pub fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -238,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_backup_carries_the_theme_files() {
-        // Whatever a theme is called: the list is the engine's.
+        // Backup config inclusion is defined in catmail-core.
         let dir = Path::new(crate::settings::THEMES_DIR);
         for theme in ["Catppuccin Mocha", "a/b\\c:d", ".hidden", &"x".repeat(400)] {
             for n in [None, Some(2)] {
@@ -265,7 +264,7 @@ mod tests {
         assert_eq!(name("CON"), Path::new("_CON.json"));
     }
 
-    /// What importing a GPUI Kit theme file holding `configs` gives.
+    /// Imports `configs` serialized as a GPUI Kit theme JSON file.
     fn imported(configs: &[ThemeConfig]) -> Vec<ImportedTheme> {
         import("themes.json", &theme_set_json(configs)).unwrap()
     }
@@ -338,7 +337,7 @@ mod tests {
             .unwrap();
         assert_eq!(names, [format!("{} (imported)", builtin.name)]);
         assert!(!themes.find(&builtin.name).unwrap().is_imported());
-        // Nor by a file put in the folder by hand.
+        // Manually placed files in the themes directory also cannot shadow built-in themes.
         let again = Themes::load(Some(dir.path()));
         assert!(!again.find(&builtin.name).unwrap().is_imported());
     }

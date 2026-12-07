@@ -1,13 +1,14 @@
-//! File names for attachments, which strangers choose.
+//! Sanitization of untrusted attachment filenames.
 
-/// Longest file name we create, in bytes; most file systems allow 255.
+/// Maximum output filename length in bytes (most filesystems cap at 255).
 const MAX_NAME_BYTES: usize = 200;
 
-/// A file name for saving an attachment that is safe on every platform: no directories,
-/// no characters Windows rejects, no control or bidi override characters (which make
-/// `invoice\u{202e}fdp.exe` look like a PDF), no reserved device names, not empty.
-/// `fallback` is used when nothing usable is left. Frontends still have to avoid
-/// overwriting existing files.
+/// Returns a cross-platform safe filename for saving an attachment, falling back to
+/// `fallback` if nothing usable remains.
+///
+/// Strips directory components, Windows-disallowed characters, control and bidi override
+/// characters (such as `invoice\u{202e}fdp.exe`), and reserved Windows device names.
+/// Frontends must still avoid overwriting existing files on disk.
 pub fn safe_filename(name: Option<&str>, fallback: &str) -> String {
     let base = name
         .unwrap_or_default()
@@ -49,7 +50,8 @@ pub fn safe_filename(name: Option<&str>, fallback: &str) -> String {
     shorten(cleaned)
 }
 
-/// Keeps the extension when cutting a long name.
+/// Truncates `name` to [`MAX_NAME_BYTES`] on UTF-8 boundaries while preserving short
+/// extensions.
 fn shorten(name: String) -> String {
     if name.len() <= MAX_NAME_BYTES {
         return name;

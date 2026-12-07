@@ -1,4 +1,4 @@
-//! `catmail read` and `catmail attachment`: a message and what it carries.
+//! `catmail read` and `catmail attachment`: display messages and save attachments.
 
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
@@ -14,27 +14,27 @@ use crate::output::{outln, print_message, printable, printable_text, user_labels
 
 #[derive(Args)]
 pub(crate) struct Read {
-    /// Message id, as shown by `catmail ls`
+    /// Message ID, as shown by `catmail ls`
     id: i64,
-    /// Print the sanitized HTML part instead of the text
+    /// Print the sanitized HTML body instead of plain text
     #[arg(long, conflicts_with = "raw")]
     html: bool,
-    /// Print the raw message source (the .eml)
+    /// Print the raw RFC 5322 message source (`.eml`)
     #[arg(long)]
     raw: bool,
-    /// Save the attachments into this directory
+    /// Save non-inline attachments into this directory
     #[arg(long, value_name = "DIR")]
     save: Option<PathBuf>,
-    /// Don't contact the server; show only what is stored
+    /// Show only locally cached data without contacting the server
     #[arg(long, conflicts_with_all = ["raw", "save"])]
     offline: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct SaveAttachment {
-    /// Attachment id, as shown by `catmail read`
+    /// Attachment ID, as shown by `catmail read`
     id: i64,
-    /// A new file to write it to [default: stdout, unless that is a terminal]
+    /// Output file path (must not exist) [default: stdout if not a terminal]
     #[arg(short, long)]
     output: Option<PathBuf>,
 }
@@ -60,7 +60,7 @@ pub(crate) async fn read(client: &MailClient, args: Read, json: bool) -> Result<
     let mut saved = Vec::new();
     if let Some(dir) = &args.save {
         std::fs::create_dir_all(dir)?;
-        // The ones listed; inline images are part of the HTML.
+        // Save listed file attachments only; inline images belong to the HTML body.
         for a in message.body.iter().flat_map(|b| b.files()) {
             let data = client.attachment_content(a.id).await?;
             let name = safe_filename(a.filename.as_deref(), &format!("attachment-{}", a.id));
@@ -72,7 +72,7 @@ pub(crate) async fn read(client: &MailClient, args: Read, json: bool) -> Result<
     if json {
         return json::print(&JsonRead {
             message: (&message).into(),
-            // Where each one went: a name already taken gets a number.
+            // Actual paths written (collision-disambiguated with ` (1)` etc.).
             saved: args.save.is_some().then_some(saved),
         });
     }

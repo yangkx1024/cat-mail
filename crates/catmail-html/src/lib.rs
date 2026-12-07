@@ -1,18 +1,17 @@
-//! A message's HTML: made safe to render, and what readers need from it.
+//! HTML sanitization and reader transformations for email bodies.
 //!
-//! [`sanitize_html`] is the one cleaning, applied when a body is parsed, before it is
-//! stored: no scripts or active content, style sheets and `style` attributes rewritten so
-//! that they can't fetch anything (`css.rs`). The other passes run on what it produced, with the same sanitizer,
-//! so they can't let through what it didn't: the images a reader resolves or blocks, the
-//! inline parts embedded for a browser, and the colors moved for a dark page (`dark.rs`).
-//! [`text()`] is what a reader shows of it as text, for the stored text, snippets and
+//! [`sanitize_html`] cleans incoming HTML before storage by stripping scripts and active
+//! content and rewriting stylesheets and `style` attributes so they cannot fetch remote
+//! resources (`css.rs`). Downstream passes re-run the same sanitizer to preserve those
+//! guarantees while resolving or blocking images, embedding inline parts, and recoloring
+//! for dark mode (`dark.rs`). [`text()`] extracts plain text for storage, snippets, and
 //! search.
 //!
-//! Pure functions over strings: no IO, nothing async, nothing of mail protocols.
+//! All functions are pure string transforms with no IO, async code, or protocol logic.
 //!
-//! Stored bodies keep what [`sanitize_html`] made of them when they were parsed. A change
-//! to its output fails a fingerprint test in `catmail-proto`, which then decides whether
-//! stored bodies are made again (`catmail_proto::mime::CONTENT_VERSION`).
+//! Stored message bodies keep the output of [`sanitize_html`] at parse time. Changing its
+//! output fails a fingerprint test in `catmail-proto`, which governs bumps to
+//! `catmail_proto::mime::CONTENT_VERSION`.
 
 #![forbid(unsafe_code)]
 

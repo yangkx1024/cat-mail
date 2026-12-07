@@ -1,4 +1,4 @@
-//! Reading: opening a message from the list, and the commands on it.
+//! Headless tests for reading messages, scrolling/layout transitions, search, and message commands.
 
 use catmail_frontend::new_mail::Target;
 use catmail_testkit::{FakeHttp, Reply, response};
@@ -43,7 +43,7 @@ fn escape_pressed_twice_still_lays_the_list_out_alone() {
 
     open_message(app, "Lunch on Friday");
     assert_ne!(app.screen().layout("text:Quarterly report").unwrap(), alone);
-    // The second selects nothing again while the pane slides out.
+    // Pressing Escape twice while the pane slides out still restores the wide single-line list.
     app.press_keys(&["escape", "escape"]).unwrap();
     app.wait(std::time::Duration::from_secs(1)).unwrap();
     assert_eq!(app.screen().layout("text:Quarterly report").unwrap(), alone);
@@ -56,10 +56,10 @@ fn pressing_a_notification_of_a_message_far_down_the_list_scrolls_to_it() {
     let oldest = older_subject(0);
     let (account, message) = mail.inbox_message(&oldest);
     let in_list = format!("id:list >> text:{oldest}");
-    // Too far down for its row to be made.
+    // Confirm the target row is initially unmounted outside the virtual list viewport.
     assert!(!desktop.app.screen().matches(&in_list).unwrap());
 
-    // As nsh's platform reports a press of the notification, to the app's root.
+    // Simulate a platform notification click delivered to the app root.
     let tag = Target::Message(account, message).tag();
     desktop.app.engine().control().dispatch_event(
         ROOT_ID,
@@ -85,7 +85,7 @@ fn a_message_still_downloading_shows_its_header_and_that_it_loads() {
     let gate = mail.imap.state().hold_body_fetches();
 
     app.press("Quarterly report").unwrap();
-    // As the list has it, while the body is on its way.
+    // While the body fetch is held, the reader displays the list header and loading text.
     app.wait_for_within("id:reader >> text:Loading the message…", WAIT)
         .unwrap();
     assert!(
@@ -127,7 +127,7 @@ fn a_press_outside_the_search_field_gives_the_keys_back_to_the_list() {
 
     app.press_key("mod+f").unwrap();
     open_message(app, "Quarterly report");
-    // In the search field, E would be typed there.
+    // Selecting a message blurs the search input so `e` triggers Archive instead of typing.
     app.press_key("e").unwrap();
     wait_until("the server archived it", || {
         mail.on_server("Archive") == ["Quarterly report"]
@@ -185,7 +185,7 @@ fn moves_a_message_to_the_folder_picked() {
     open_message(app, "Lunch on Friday");
     app.press_key("mod+shift+m").unwrap();
     app.wait_for_within("text:Move to", WAIT).unwrap();
-    // Sent, Archive, Trash: the second, chosen from the filter, which has the focus.
+    // Select the second folder (Archive) using arrow keys from the auto-focused filter input.
     app.press_key("down").unwrap();
     app.press_key("enter").unwrap();
     app.wait_for_gone("text:Move to", WAIT).unwrap();
@@ -206,7 +206,7 @@ fn the_move_to_picker_closes_from_its_button() {
     app.wait_for_within("text:Move to", WAIT).unwrap();
     app.press("Close").unwrap();
     app.wait_for_gone("text:Move to", WAIT).unwrap();
-    // Nothing moved.
+    // Verify the message stays in INBOX.
     assert!(app.screen().matches("Lunch on Friday").unwrap());
 }
 
@@ -230,12 +230,11 @@ fn shows_the_remote_images_asked_for() {
 
     open_message(app, "Newsletter");
     app.press("label:Show remote images").unwrap();
-    // All of them came: none left to offer. The button goes with the last, which is
-    // still shown.
+    // The button disappears once all remote images finish loading.
     app.wait_for_gone("label:Show remote images", WAIT).unwrap();
 }
 
-/// The heading's buttons go with the last message checked, while their press runs.
+/// Tests archiving multiple checked messages using the list header action button.
 #[test]
 fn archives_the_messages_checked_from_the_heading() {
     let mail = TestMail::start();

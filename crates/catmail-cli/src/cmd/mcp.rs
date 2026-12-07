@@ -1,6 +1,6 @@
-//! `catmail serve`: the engine kept running, as the app keeps it, with the MCP server
-//! on a local address for AI agents; and `catmail mcp token`, the tokens they present,
-//! which don't need the engine (see `docs/architecture/mcp.md`).
+//! `catmail serve` (long-running engine plus local MCP HTTP server) and `catmail mcp
+//! token` (token management, which does not open the store; see
+//! `docs/architecture/mcp.md`).
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -15,44 +15,43 @@ use crate::output::{errln, outln, print_table, printable};
 
 #[derive(Args)]
 pub(crate) struct Serve {
-    /// Port on 127.0.0.1 to listen on; other devices reach it through `tailscale serve`
-    /// or a tunnel
+    /// Port on 127.0.0.1 to listen on (use `tailscale serve` or a tunnel for remote access)
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum McpCommand {
-    /// The tokens agents connect with
+    /// Manage bearer tokens for MCP clients
     #[command(subcommand)]
     Token(TokenCommand),
 }
 
 #[derive(Subcommand)]
 pub(crate) enum TokenCommand {
-    /// Make a token for an agent; it is shown this once
+    /// Create a new token for an agent (the secret is displayed once)
     Add {
-        /// What it is for, e.g. the device the agent runs on
+        /// Token name, e.g. the device or agent name
         name: String,
-        /// What the agent may do: `read` (list, search, read and sync), `organize` (also
-        /// mark, move, archive, label and move to Trash), `draft` (also write drafts,
-        /// replies and forwards for you to send), `send` (also send drafts, each once you
-        /// confirm it in the agent) or `send_unasked` (also send drafts without asking)
+        /// Permission tier: `read` (list, search, read, sync), `organize` (plus mark,
+        /// move, archive, label, trash, rule drafts), `draft` (plus write/edit drafts),
+        /// `send` (plus send drafts after user confirmation), or `send_unasked` (send
+        /// drafts without prompting)
         #[arg(long, default_value_t = Tier::Read)]
         tier: Tier,
-        /// Only this account, by address; repeat for more. Every account by default,
-        /// those added later too
+        /// Restrict access to specific account email addresses (repeatable) [default: all
+        /// accounts, including future ones]
         #[arg(long = "account", value_name = "EMAIL")]
         accounts: Vec<String>,
     },
-    /// List the tokens
+    /// List existing tokens
     List,
-    /// Take a token away; agents using it are turned away at once
+    /// Revoke a token immediately
     Rm { name: String },
 }
 
-/// Serves until `stop` resolves. The client must be [`resident`](
-/// catmail_core::MailClientBuilder::resident).
+/// Runs the MCP server until `stop` resolves. Requires a [`resident`](
+/// catmail_core::MailClientBuilder::resident) client.
 pub(crate) async fn serve(
     client: &MailClient,
     tokens: Tokens,
@@ -143,7 +142,7 @@ pub(crate) fn mcp(tokens: &Tokens, command: McpCommand, json: bool) -> Result<()
     Ok(())
 }
 
-/// After a token is made: adding the server to the agents, with it.
+/// Formats client setup snippets for connecting agents with `secret`.
 fn connecting(secret: &str) -> String {
     let url = connect::local_url(DEFAULT_PORT);
     let mut text = String::from(

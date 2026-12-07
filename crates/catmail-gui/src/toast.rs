@@ -1,6 +1,7 @@
-//! Notifications: a stack at the window's bottom right, the newest nearest the corner, each
-//! going away by itself after a while. On nsh-base's unstyled toast primitives, styled
-//! here.
+//! Bottom-right notification toast stack, built on `nsh-base` toast primitives.
+//!
+//! Displays the newest toast nearest the corner and auto-dismisses each item after its
+//! timeout expires.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,7 +29,7 @@ pub enum Level {
 }
 
 impl Level {
-    /// How long it shows: what went wrong is read more slowly than a "Saved".
+    /// Returns how long the toast remains visible; warnings and errors stay longer than info.
     fn timeout(self) -> Duration {
         match self {
             Level::Info => Duration::from_secs(4),
@@ -37,8 +38,7 @@ impl Level {
     }
 }
 
-/// What a notification offers to do about what it says: its button's label, and what a
-/// press does.
+/// Optional action button displayed inside a toast notification.
 #[derive(Clone)]
 struct Offer {
     label: String,
@@ -52,7 +52,7 @@ struct Note {
     offer: Option<Offer>,
 }
 
-/// What it shows: a toast's note never changes.
+/// Compares rendered toast fields, since toast content never mutates after creation.
 impl PartialEq for Note {
     fn eq(&self, other: &Self) -> bool {
         fn shown(note: &Note) -> (Level, &str, Option<&str>) {
@@ -63,23 +63,23 @@ impl PartialEq for Note {
     }
 }
 
-/// The toasts and their lifecycle. Not reactive: [`Shown`] is what the stack shows.
+/// Non-reactive toast lifecycle manager; [`Shown`] mirrors the visible items to views.
 #[derive(Default)]
 struct Manager {
     toasts: Option<ToastManager<u64, Note>>,
     next: u64,
-    /// The lifecycle is being advanced: a task runs while there are toasts.
+    /// True while a polling task is advancing active toast animations and timeouts.
     ticking: bool,
 }
 
 #[derive(Clone, Default)]
 struct Toasts(Rc<RefCell<Manager>>);
 
-/// The toasts the stack shows, oldest first.
+/// Visible toasts ordered oldest first.
 #[derive(Clone, Default)]
 struct Shown(Vec<(u64, Note, ToastTransitionStatus)>);
 
-/// Whether the pointer is on the stack, which pauses the timeouts.
+/// Tracks whether the pointer hovers over the stack, pausing auto-dismiss timers.
 #[derive(Clone, Default)]
 struct Expanded(Option<ToastStackState>);
 
@@ -87,13 +87,13 @@ fn manager(w: Window) -> Rc<RefCell<Manager>> {
     w.local::<Toasts>().with_untracked(|t| t.0.clone())
 }
 
-/// Shows `text`, in the language shown now.
+/// Displays a toast notification with `text` in the active UI language.
 pub fn notify(w: Window, level: Level, text: impl Into<Text>) {
     show(w, level, text.into(), None);
 }
 
-/// [`notify`], with a button `label` beside the text that does `press` and closes the
-/// notification.
+/// Displays a toast notification with an action button `label` that invokes `press` and
+/// dismisses the toast.
 pub fn notify_offering(
     w: Window,
     level: Level,
@@ -137,8 +137,7 @@ fn sync(w: Window) {
     w.local::<Shown>().set(Shown(shown.unwrap_or_default()));
 }
 
-/// Advances the toasts' lifecycle while there are any: no timer runs when there are
-/// none.
+/// Drives toast timeouts and exit transitions only while at least one toast is active.
 fn tick(w: Window) {
     if std::mem::replace(&mut manager(w).borrow_mut().ticking, true) {
         return;
@@ -183,7 +182,7 @@ pub fn toasts(w: Window) -> impl IntoElement {
     overlay().absolute().right(px(16.0)).bottom(px(16.0)).child(
         toast_stack()
             .placement(Anchor::BottomRight)
-            // Escape closes the message open.
+            // Keep Escape available for closing the open message.
             .close_on_escape(false)
             .state(state)
             .w(px(360.0))
@@ -238,7 +237,7 @@ pub fn toasts(w: Window) -> impl IntoElement {
                                 press();
                                 dismiss(w, item.get_untracked().0);
                             })
-                            // Its text on the notification's first line.
+                            // Align the button label with the first line of notification text.
                             .my(px(-5.0))
                             .into_element()
                         }))
@@ -247,10 +246,10 @@ pub fn toasts(w: Window) -> impl IntoElement {
     )
 }
 
-/// `what` failed ("Couldn't load folders"), and why: a notification.
+/// Logs `what` and `error`, then displays an error toast combining both messages.
 pub fn report(w: Window, what: impl Into<Text>, error: impl std::fmt::Display) {
     let what = what.into();
-    // Untranslated: the log reads the same in every language.
+    // Log untranslated text so log files stay consistent across locales.
     tracing::warn!(error = format!("{error:#}"), "{what:?}");
     let what = i18n::text_now(&what);
     let text = i18n::tf_now("error.with_detail", &[("what", &what), ("error", &error)]);

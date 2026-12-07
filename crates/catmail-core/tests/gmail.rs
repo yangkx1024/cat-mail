@@ -1,6 +1,5 @@
-//! Gmail against the fake server in its Gmail mode: All Mail, Trash and Spam are synced
-//! as one, every other mailbox is a label kept with the messages (see
-//! `docs/architecture/labels.md`).
+//! Tests Gmail mode against the fake IMAP server: All Mail, Trash, and Spam sync as one
+//! unit while other mailboxes act as message labels (see `docs/architecture/labels.md`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -739,8 +738,8 @@ async fn deleted_and_moved_back_to_inbox_it_keeps_its_row() {
     assert_eq!(env.subjects(TRASH).await, ["old"]);
 }
 
-/// INBOX added to a message in Trash: Gmail would take `+\\Inbox` there as a move out of
-/// Trash, so it is the move to INBOX, made the same way.
+/// Adding INBOX to a message in Trash acts as a move to INBOX, because Gmail treats
+/// `+\\Inbox` in Trash as moving the message out of Trash.
 #[tokio::test(flavor = "multi_thread")]
 async fn inbox_added_in_trash_moves_the_message_out() {
     let env = synced_env(gmail()).await;
@@ -798,9 +797,8 @@ async fn refused_label_changes_are_undone() {
     );
 }
 
-/// Two changes to one label go to the server as one. A location that can't be selected
-/// leaves both queued, and the replay ends rather than trying it again for the one that
-/// was folded into the other.
+/// Consecutive edits to one label fold into one op; if the location cannot be selected,
+/// both stay queued and replay stops instead of retrying the superseded op.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_location_ends_the_replay_of_folded_changes() {
     let env = synced_env(gmail_later()).await;
@@ -823,8 +821,8 @@ async fn a_refused_location_ends_the_replay_of_folded_changes() {
     assert!(!ops.is_empty(), "still queued");
 }
 
-/// Drafts is a label, which keeps no UIDVALIDITY locally: the copy a newer one replaces
-/// is deleted all the same, under the generation APPENDUID gave.
+/// Drafts is a Gmail label with no local `UIDVALIDITY`; deleting a replaced draft copy
+/// still uses the generation returned by `APPENDUID`.
 #[tokio::test(flavor = "multi_thread")]
 async fn replaced_draft_copies_are_deleted() {
     let env = synced_env(gmail()).await;

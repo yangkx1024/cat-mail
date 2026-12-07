@@ -2,30 +2,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountId, Flags, FolderId, MessageCursor, MessageId};
 
-/// A full-text search over subjects, addresses and downloaded bodies.
+/// Full-text search across subjects, addresses, and downloaded bodies.
 ///
-/// `text` is a list of terms that must all match. A term is a word, a `"quoted
-/// phrase"`, or either prefixed with `from:`, `to:` (also covers Cc) or `subject:` to
-/// search only that field. Chinese, Japanese and Korean text matches as a substring;
-/// other words match whole (case and diacritics are ignored).
+/// Every term in `text` must match. A term is a word or `"quoted phrase"`, optionally
+/// prefixed with `from:`, `to:` (includes Cc), or `subject:`. CJK text matches as a
+/// substring; other words match whole words case- and diacritic-insensitively.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub text: String,
-    /// Only these accounts; `None` searches every account, an empty list none.
+    /// Accounts to search; `None` searches all accounts, and an empty list searches none.
     pub accounts: Option<Vec<AccountId>>,
     pub folder: Option<FolderId>,
-    /// Which page of the matches, and only those its filter takes: paged and filtered
-    /// as a list is.
+    /// Pagination cursor and flag filter for results.
     #[serde(flatten)]
     pub page: ListQuery,
-    /// Messages the servers found for this text whose bodies aren't downloaded (see
-    /// `MailClient::search_server`): they match too, within the account and folder.
+    /// IDs of un-downloaded messages matched by server search
+    /// (`MailClient::search_server`), included if they match the account and folder.
     #[serde(default)]
     pub found_on_server: Vec<MessageId>,
 }
 
 impl SearchQuery {
-    /// The first 50 matches, whatever their flags.
+    /// Searches for the first 50 matches regardless of flags.
     pub fn new(text: impl Into<String>) -> Self {
         Self::paged(text, ListQuery::new(50))
     }
@@ -41,19 +39,18 @@ impl SearchQuery {
     }
 }
 
-/// A page of a list of messages (a folder, the inboxes together, search results),
-/// newest first: the first `limit` that `filter` takes, or the `limit` after `after`.
+/// Page request for message lists or search results, ordered newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListQuery {
     pub limit: u32,
-    /// Only the messages after this one; the next page after a page ending with it.
+    /// Cursor returning results strictly after this message.
     pub after: Option<MessageCursor>,
     #[serde(default)]
     pub filter: ListFilter,
 }
 
 impl ListQuery {
-    /// The first `limit` messages, whatever their flags.
+    /// Requests the first `limit` messages regardless of flags.
     pub fn new(limit: u32) -> Self {
         Self {
             limit,
@@ -75,7 +72,8 @@ pub enum FlagFilter {
 }
 
 impl FlagFilter {
-    /// The flags it looks at, and what they must be: `flags & mask == want`.
+    /// Returns `(mask, expected)` bitmasks so matching messages satisfy
+    /// `flags & mask == expected`.
     pub const fn mask(self) -> (Flags, Flags) {
         match self {
             FlagFilter::All => (Flags::empty(), Flags::empty()),
@@ -87,9 +85,11 @@ impl FlagFilter {
     }
 }
 
-/// Which messages of a list (or of search results) to list: those whose flags `flags`
-/// takes, and `also` these whatever their flags, if the list has them. `also` keeps the
-/// rows shown in a view that a change took out of it (read in Unread) until it is left.
+/// Flag filter for message lists and search results.
+///
+/// Matches messages accepted by `flags`, plus any IDs in `also` regardless of their
+/// current flags so items remain visible in a filtered view (for example, after marking
+/// read in Unread) until the user leaves it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListFilter {
     #[serde(default)]
@@ -110,13 +110,14 @@ impl ListFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchTerm {
     pub field: SearchField,
-    /// As typed, without the quotes and the field's prefix. Holds a letter or a digit.
+    /// Raw term text without quotes or field prefix; always contains at least one
+    /// letter or digit.
     pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchField {
-    /// The subject, the addresses and the body.
+    /// Subject, addresses, and body.
     Anywhere,
     From,
     /// To and Cc.
@@ -125,11 +126,12 @@ pub enum SearchField {
 }
 
 impl SearchTerm {
-    /// Splits input into terms: whitespace-separated words or `"quoted phrases"`, each
-    /// optionally prefixed with `from:`, `to:` or `subject:`. A term without a letter or a
-    /// digit matches nothing and is left out. Control characters separate
-    /// words too, and become spaces inside a phrase: a pasted NUL would end an FTS5
-    /// string, and a line break an IMAP command.
+    /// Splits `input` into search terms: whitespace-separated words or `"quoted phrases"`,
+    /// optionally prefixed with `from:`, `to:`, or `subject:`.
+    ///
+    /// Drops terms with no alphanumeric characters. Control characters act as word
+    /// separators outside quotes and become spaces inside phrases to prevent NUL bytes
+    /// or line breaks from breaking FTS5 queries or IMAP commands.
     pub fn parse(input: &str) -> Vec<Self> {
         let mut terms = Vec::new();
         let mut chars = input.chars().peekable();
@@ -198,7 +200,7 @@ mod tests {
             })
         );
         assert_eq!(serde_json::from_value::<SearchQuery>(json).unwrap(), query);
-        // Without a filter, as before there was one.
+        // Legacy payload without `filter` deserializes with the default filter.
         let old = serde_json::json!({"text": "lunch", "accounts": null, "folder": null, "limit": 10, "after": null});
         assert_eq!(
             serde_json::from_value::<SearchQuery>(old).unwrap(),

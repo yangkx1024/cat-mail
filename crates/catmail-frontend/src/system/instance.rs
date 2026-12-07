@@ -1,11 +1,10 @@
-//! One app per data directory. The launch that locks the data directory for its engine is
-//! the app; a later launch hands its request (show the window) to it over a socket in the
-//! data directory and exits, instead of failing to open the engine there. The data
-//! directory is the user's alone, so only they can connect. See
-//! docs/architecture/background.md.
+//! Single-instance coordination per data directory.
 //!
-//! A socket's path is limited to about a hundred bytes. A longer data directory's socket
-//! goes in the user's runtime directory instead, named after the data directory.
+//! - The first launch acquires the data directory lock for its engine and listens on a local Unix socket.
+//! - Later launches forward activation requests over that socket and exit immediately.
+//! - Only the current user can access the socket because the data directory (or runtime fallback) is private.
+//! - When the data directory path exceeds the Unix socket length limit, the socket lives in the
+//!   user's runtime directory under a deterministic hash of the path. See `docs/architecture/background.md`.
 
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -21,48 +20,44 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
-/// Lets the app take the focus when it shows its window for the request: Windows lets the
-/// process the user started (the launch handing it over) bring its windows to the front,
-/// and pass that on, as an activation token does on Wayland.
+/// Grants foreground-focus permission on Windows so the running instance can raise its window
+/// when handling a forwarded request.
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "a Win32 call")]
 fn let_the_app_take_the_focus() {
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-    // SAFETY: a plain call.
+    // SAFETY: Calling `AllowSetForegroundWindow(ASFW_ANY)` is safe; it fails harmlessly if this process lacks foreground rights.
     if let Err(e) = unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
         tracing::debug!(error = %e, "can't let the app take the focus");
     }
 }
 
 const SOCKET: &str = "gui.sock";
-/// `sun_path` holds 108 bytes on Linux and Windows and 104 on macOS, the final NUL
-/// included.
+/// Maximum socket path length; `sun_path` holds 108 bytes on Linux/Windows and 104 bytes on macOS including NUL.
 const MAX_SOCKET_PATH: usize = 100;
-/// Bumped when a request or the reply changes in a way the other side can't read.
+/// Protocol version; increment when breaking request or reply serialization.
 const VERSION: u32 = 2;
-/// How long a launch waits for an answer.
+/// Timeout for reading or writing a single socket message.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// How long a launch waits for the one holding the data directory to start answering: the
-/// moment between its locking and its listening. Longer, and it's not an app (the CLI).
+/// Maximum wait for a starting instance to bind its socket after taking the lock;
+/// longer waits indicate a non-GUI process such as the CLI.
 const STARTING: Duration = Duration::from_secs(1);
-/// How long a launch waits for an app that is quitting to let go of the data directory:
-/// its MCP server's requests end (at most five seconds) and its engine closes.
+/// Maximum wait for a quitting instance to close its MCP server (up to 5 s) and release the data directory lock.
 const QUITTING: Duration = Duration::from_secs(30);
-/// A request is one short line; anything longer isn't one.
+/// Maximum byte length accepted for a single-line JSON request.
 const MAX_REQUEST: u64 = 64 * 1024;
 
-/// What a launch asks the running app for.
+/// Request forwarded from a secondary launch to the running instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
-    /// Show the main window. On Wayland the asking launch's activation token lets it take
-    /// the focus; the app stays on the display it is connected to.
+    /// Focus and show the main window; on Wayland, carries an activation token so the existing
+    /// instance can raise its window.
     Activate { activation_token: Option<String> },
 }
 
 impl Request {
-    /// Show the main window, with this process's activation token (`XDG_ACTIVATION_TOKEN`,
-    /// only set on Linux).
+    /// Creates an activation request carrying `XDG_ACTIVATION_TOKEN` when running on Linux or FreeBSD.
     pub fn activate() -> Self {
         let activation_token = cfg!(any(target_os = "linux", target_os = "freebsd"))
             .then(|| std::env::var("XDG_ACTIVATION_TOKEN").ok())
@@ -79,7 +74,7 @@ struct Envelope {
     request: Request,
 }
 
-/// Read before the rest, so a launch of another version gets told rather than a parse error.
+/// Parsed before the full request so mismatched protocol versions return a clear version error.
 #[derive(Deserialize)]
 struct Version {
     version: u32,
@@ -88,9 +83,8 @@ struct Version {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Reply {
     error: Option<String>,
-    /// The app is quitting and takes no more requests: the launch waits for it to let go
-    /// of the data directory, and is the app then. `error` says so too, for launches that
-    /// don't know this.
+    /// Signals that the running instance is shutting down; the caller waits for the lock to
+    /// clear and takes over. `error` remains populated for older clients.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quitting: bool,
 }
@@ -111,7 +105,7 @@ impl Reply {
     }
 }
 
-/// Why a launch couldn't hand its request to the running app.
+/// Error returned when handing a request to the running instance fails.
 #[derive(Debug, thiserror::Error)]
 pub enum HandError {
     #[error("the running catmail didn't answer")]
@@ -120,37 +114,35 @@ pub enum HandError {
     Refused(String),
 }
 
-/// Requests from later launches, in the order they came.
+/// Stream of incoming requests from secondary launches in arrival order.
 pub type Requests = mpsc::UnboundedReceiver<Request>;
 
 pub enum Claim {
-    /// The running app took the request; this launch has nothing more to do.
+    /// Another running instance accepted the request; this launch can exit.
     Handed,
-    /// This launch is the app for the data directory, holding it for its engine. Later
-    /// launches' requests arrive on `requests`; `None` if they can't reach it (logged), and
-    /// they will find the data directory taken.
+    /// This launch owns the data directory lock and receives future requests on `requests`
+    /// (`None` if socket binding failed).
     First {
         lock: DataDirLock,
         requests: Option<Requests>,
     },
-    /// The data directory can't be had: something that doesn't answer holds it (the CLI),
-    /// or it can't be opened at all. Opening the engine says which.
+    /// The data directory is held by a non-GUI process (such as the CLI) or cannot be opened;
+    /// engine initialization reports the cause.
     Unavailable,
 }
 
-/// Makes this launch the app for the data directory, or hands `request` to the one that
-/// is. Fails if that one doesn't take the request.
+/// Acquires the data directory lock for this launch, or forwards `request` to the running instance.
 pub fn claim(config: &Config, request: &Request) -> Result<Claim, HandError> {
     claim_in(config, runtime_dir().as_deref(), request)
 }
 
-/// [`claim`], with `runtime` for sockets too long for the data directory.
+/// Internal entry point for [`claim`] that accepts an explicit fallback `runtime` directory.
 fn claim_in(
     config: &Config,
     runtime: Option<&Path>,
     request: &Request,
 ) -> Result<Claim, HandError> {
-    // Once: the lock is retried below. Opening the engine says why it can't be had.
+    // Prepare the directory once; lock acquisition retries below, and engine startup reports directory errors.
     if config.prepare_data_dir().is_err() {
         return Ok(Claim::Unavailable);
     }
@@ -159,7 +151,7 @@ fn claim_in(
     loop {
         match config.lock() {
             Ok(lock) => {
-                // The lock says nobody else serves the socket.
+                // Holding the data directory lock guarantees no other instance is serving the socket.
                 let requests = socket_path(config.data_dir(), runtime)
                     .and_then(|socket| serve(&socket))
                     .inspect_err(
@@ -171,8 +163,8 @@ fn claim_in(
             Err(catmail_core::Error::AlreadyRunning(_)) => {}
             Err(_) => return Ok(Claim::Unavailable),
         }
-        // Held, so it exists and has a path. Asked again even once the app has said it is
-        // quitting: another launch waiting for it may take over and answer.
+        // Retry while another instance holds the lock, even if it is quitting, because another
+        // waiting launch may take over first.
         if let Ok(socket) = socket_path(config.data_dir(), runtime) {
             match hand(&socket, request)? {
                 Handing::Taken => return Ok(Claim::Handed),
@@ -187,11 +179,9 @@ fn claim_in(
     }
 }
 
-/// Where the app for the data directory `dir` (which must exist) listens: in it, or if
-/// that path is too long, in `runtime` under a name made from it. Decided on the canonical
-/// path, so a link to the directory or a relative path to it finds the same socket. Both
-/// launches derive the same path, whichever version each is: the name doesn't depend on
-/// Rust's hasher.
+/// Returns the socket path for `dir` (which must exist), falling back to `runtime` when the path
+/// exceeds [`MAX_SOCKET_PATH`]. Canonicalizes `dir` so symlinks and relative paths resolve to the
+/// same deterministic FNV-1a hashed socket name across builds.
 fn socket_path(dir: &Path, runtime: Option<&Path>) -> io::Result<PathBuf> {
     let dir = dunce::canonicalize(dir)?;
     let inside = dir.join(SOCKET);
@@ -210,8 +200,8 @@ fn socket_path(dir: &Path, runtime: Option<&Path>) -> io::Result<PathBuf> {
     Ok(runtime.join(name))
 }
 
-/// The user's own directory for sockets: `$XDG_RUNTIME_DIR` on Linux (never `/tmp`, where
-/// others can write), the per-user temporary directory elsewhere.
+/// Returns the user-private runtime socket directory (`$XDG_RUNTIME_DIR` on Linux/FreeBSD,
+/// avoiding `/tmp`; per-user temporary directory elsewhere).
 fn runtime_dir() -> Option<PathBuf> {
     if cfg!(any(target_os = "linux", target_os = "freebsd")) {
         directories::BaseDirs::new()?
@@ -222,16 +212,16 @@ fn runtime_dir() -> Option<PathBuf> {
     }
 }
 
-/// How handing a request to the app went, when it didn't fail.
+/// Outcome of attempting to hand a request to an existing instance.
 enum Handing {
     Taken,
     Nobody,
-    /// The app is quitting: it will let go of the data directory.
+    /// The running instance is shutting down and will release the data directory lock.
     Quitting,
 }
 
 fn hand(socket: &Path, request: &Request) -> Result<Handing, HandError> {
-    // Missing, or left by a run that ended: nobody to hand it to.
+    // No listener exists if the socket is missing or stale.
     let Ok(stream) = UnixStream::connect(socket) else {
         return Ok(Handing::Nobody);
     };
@@ -257,12 +247,12 @@ fn hand(socket: &Path, request: &Request) -> Result<Handing, HandError> {
     }
 }
 
-/// Listens on `socket` for the rest of the process.
+/// Binds `socket` and spawns a background thread that forwards incoming requests.
 fn serve(socket: &Path) -> io::Result<Requests> {
-    // Left by a run that ended without removing it.
+    // Remove any stale socket file left by an ungraceful exit.
     crate::fs::remove_if_present(socket)?;
     let listener = UnixListener::bind(socket)?;
-    // The directory already keeps others out unless the user widened it.
+    // Restrict socket permissions in case the user widened directory permissions.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -293,7 +283,7 @@ fn answer(stream: &UnixStream, sender: &mpsc::UnboundedSender<Request>) -> io::R
         Ok(VERSION) => match serde_json::from_str::<Envelope>(&line) {
             Ok(Envelope { request, .. }) => match sender.unbounded_send(request) {
                 Ok(()) => Reply::default(),
-                // The app let go of the receiving end: it is quitting.
+                // The receiver was dropped, so the instance is shutting down.
                 Err(_) => Reply::quitting(),
             },
             Err(e) => Reply::error(format!("unknown request: {e}")),
@@ -335,7 +325,7 @@ mod tests {
         }
     }
 
-    /// Claims the data directory, as nobody holds it.
+    /// Claims the data directory lock when no other instance is running.
     fn first(config: &Config, runtime: Option<&Path>) -> (DataDirLock, Requests) {
         match claim_in(config, runtime, &activate("first")).unwrap() {
             Claim::First { lock, requests } => (lock, requests.expect("not serving")),
@@ -391,11 +381,11 @@ mod tests {
             socket,
             dunce::canonicalize(dir.path()).unwrap().join(SOCKET)
         );
-        // The name of a long one is the same in every build.
+        // Verify that FNV-1a hashing stays deterministic across builds.
         assert_eq!(crate::fnv1a(*b"/data"), 0x2e61_291c_e2d9_239e);
     }
 
-    /// Windows needs a privilege for links.
+    /// Skipped on Windows because creating symlinks requires elevated privileges.
     #[cfg(unix)]
     #[test]
     fn a_short_link_to_a_long_data_directory_finds_its_app() {
@@ -420,7 +410,7 @@ mod tests {
     fn a_launch_waits_for_one_that_is_starting() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::with_data_dir(dir.path());
-        // Locked, not yet listening: the moment between the two in `claim`.
+        // Simulate the brief window where the lock is held before the socket is bound.
         let lock = config.lock().unwrap();
         let socket = dir.path().join(SOCKET);
         let starting = thread::spawn(move || {
@@ -441,8 +431,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::with_data_dir(dir.path());
         let (lock, requests) = first(&config, None);
-        // Quitting: it takes no more requests, and lets go of the data directory later
-        // than a starting launch waits.
+        // Simulate quitting by closing the request channel and releasing the lock after `STARTING` elapses.
         drop(requests);
         let quitting = thread::spawn(move || {
             thread::sleep(STARTING + Duration::from_millis(300));
@@ -465,7 +454,7 @@ mod tests {
                 thread::spawn(move || claim_in(&config, None, &activate("second")).unwrap())
             })
             .collect();
-        // Both have been told it is quitting.
+        // Wait until both waiting launches receive the quitting reply.
         thread::sleep(Duration::from_millis(300));
         drop(lock);
         let claims: Vec<_> = waiting.into_iter().map(|w| w.join().unwrap()).collect();
@@ -497,7 +486,7 @@ mod tests {
     fn a_data_directory_held_by_something_else_is_left_to_the_engine_to_report() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::with_data_dir(dir.path());
-        // As the CLI does: locked, never listening.
+        // Simulate a CLI process holding the lock without listening on a socket.
         let _cli = config.lock().unwrap();
         assert!(matches!(
             claim(&config, &activate("second")).unwrap(),

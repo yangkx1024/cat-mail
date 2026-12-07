@@ -1,13 +1,12 @@
-//! Writing attachments to disk; their names come from `catmail_core::safe_filename`.
-//! Neither command overwrites a file: the paths are the user's, but the bytes are a
-//! stranger's.
+//! Safe attachment file creation using `catmail_core::safe_filename`. Never overwrites
+//! existing files since attachment filenames come from untrusted senders.
 
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Writes `data` to `dir/name`, or `dir/name (1)` etc. if that exists. Never
-/// overwrites. Returns the path written.
+/// Writes `data` to `dir/name`, disambiguating collisions as `dir/name (1)`, etc.
+/// Never overwrites existing files. Returns the written path.
 pub(crate) fn write_new(dir: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
@@ -28,8 +27,8 @@ pub(crate) fn write_new(dir: &Path, name: &str, data: &[u8]) -> io::Result<PathB
     unreachable!("ran out of numbers")
 }
 
-/// Writes `data` to a new file at `path`. Fails with `AlreadyExists` if there is
-/// anything at `path`, a symbolic link included.
+/// Atomically creates a new file at `path` and writes `data`. Fails with `AlreadyExists`
+/// if anything exists at `path`, including symlinks.
 pub(crate) fn write_new_file(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut file = File::options().write(true).create_new(true).open(path)?;
     file.write_all(data)

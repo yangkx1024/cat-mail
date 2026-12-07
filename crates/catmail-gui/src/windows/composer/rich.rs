@@ -1,8 +1,12 @@
-//! The text of the message, formatted: nsh's `RichEditor` over the draft's HTML (a plain
-//! draft opens as paragraphs), its images shown from their attachments' files
-//! ([`ImageView`]). A save takes the HTML back, and the plain text sent along with it. A
-//! reply's or forward's quote isn't in it, unless the user answers in it
-//! ([`Rich::answer_in`]).
+//! Rich-text message editor wrapper around nsh's `RichEditor`.
+//!
+//! - Loads draft HTML (or converts plain text into paragraphs) and exports both HTML and
+//!   plain text on save.
+//! - Renders inline draft images from local attachment files via [`ImageView`] without
+//!   fetching remote URLs.
+//! - Strips unsendable pasted images via [`PastedImages`].
+//! - Keeps reply and forward quotes outside the editor unless moved inline via
+//!   [`Rich::answer_in`].
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
@@ -24,9 +28,10 @@ use serde_json::{Value, json};
 
 use crate::shell::lock;
 
-/// How the formatting looks in the editor. Its nodes and marks have no look of their
-/// own (as Tiptap's): bold is bold only as these say. Near what readers show of the
-/// HTML sent; lists keep room on their left for the markers the editor draws there.
+/// Tailwind utility classes applied to editor nodes and marks.
+///
+/// The editor schema has no built-in styling; these classes approximate the sent HTML
+/// appearance and leave left padding on lists for editor markers.
 const NODE_CLASSES: &[(&str, &str)] = &[
     ("heading[level=1]", "text-2xl font-bold"),
     ("heading[level=2]", "text-xl font-bold"),
@@ -62,34 +67,33 @@ pub fn classes() -> RichEditorClasses {
         )
     };
     let mut classes = RichEditorClasses::default();
-    // As far in as the fields' labels, and a line's room under the end.
+    // Match the horizontal padding of header field labels and leave space below the last line.
     classes.content = Some("px-5 pt-2.5 pb-10".into());
     classes.nodes = map(NODE_CLASSES);
     classes.marks = map(MARK_CLASSES);
     classes
 }
 
-/// The editor of a composer's text. Its commands tell the view's handlers of the change
-/// as they run, so it is shared on its own (`&self`), not borrowed from the window's
-/// state while they do.
+/// Rich-text editor controller for a composer window.
+///
+/// Shared behind `Rc` with interior mutability because editor commands synchronously invoke
+/// view change callbacks while running.
 pub struct Rich {
     session: EditorSession,
     schema: Schema,
     commands: Arc<CommandRegistry>,
     /// Shared with the editor's [`ImageView`] and [`PastedImages`].
     images: Arc<Mutex<Images>>,
-    /// The user changed the text. Until then the draft's own is what it says: opening a
-    /// plain draft and closing it again doesn't save it as HTML.
+    /// Whether the user has edited the body; untouched plain drafts stay plain text on close.
     touched: Cell<bool>,
-    /// What [`Self::written`] last wrote, and of which revision of the editor's state:
-    /// saves of the other fields don't write the text out again.
+    /// Cached `(revision, DraftBody)` from [`Self::written`] to skip re-serializing on header edits.
     written: RefCell<Option<(u64, DraftBody)>>,
 }
 
 impl Rich {
-    /// Shows `body`, formatted or not; `images` are the files of the images in its HTML.
+    /// Creates a rich-text editor initialized from `body` and inline attachment `images`.
     pub fn new(body: &DraftBody, images: Images) -> Self {
-        // Without what mail can't show: task lists' checkboxes.
+        // Disable task-list checkboxes because email clients do not render them reliably.
         let kit = starter_kit().configure(json!({ "taskList": false, "taskItem": false }));
         let manager = ExtensionManager::with_core(vec![kit]).expect("the starter kit is valid");
         let schema = manager.schema().clone();
@@ -98,11 +102,10 @@ impl Rich {
             None => text_to_html(&body.text),
         };
         let doc = parse(&schema, &html);
-        // The starter kit's link is only the mark: these link URLs as they are typed or
-        // pasted, a selection a URL is pasted over, and open a link pressed with Mod.
+        // Add the link extension so typed or pasted URLs auto-link and Mod+click opens links.
         let mut plugins = manager.plugins();
         let mut options = LinkOptions::default();
-        // As the link dialog's addresses (`link_href`).
+        // Match the default scheme assumed by the link dialog (`link_href`).
         options.default_protocol = "https".into();
         plugins.extend(link(options));
         let images = Arc::new(Mutex::new(images));
@@ -122,8 +125,7 @@ impl Rich {
         }
     }
 
-    /// Puts `quote` at the end of the text, what of it the editor can hold, for the user
-    /// to answer in. Not undone: the draft has the quote no longer.
+    /// Appends `quote` to the document for inline replies without adding an undo step.
     pub fn answer_in(&self, quote: &Quote) {
         let state = self.session.state();
         let quoted = parse(&self.schema, &quote_to_html(quote));
@@ -151,7 +153,7 @@ impl Rich {
         self.touched.set(true);
     }
 
-    /// What the text says now, formatted; `None` until the user changes it.
+    /// Returns the edited body as plain text and HTML, or `None` if the user has not touched it.
     pub fn written(&self) -> Option<DraftBody> {
         if !self.touched.get() {
             return None;
@@ -170,7 +172,7 @@ impl Rich {
         Some(body)
     }
 
-    /// Runs the editor's command `name`; false if it doesn't apply here.
+    /// Runs editor command `name` with `args` and refocuses; returns `false` if unavailable.
     pub fn run(&self, name: &str, args: Value) -> bool {
         let Ok(command) = self.commands.make(name, &args, &self.schema) else {
             return false;
@@ -180,7 +182,7 @@ impl Rich {
         ran
     }
 
-    /// The selection is in a node, or has a mark, of type `name`.
+    /// Returns `true` if the selection is inside node or mark `name`.
     pub fn is_active(&self, name: &str) -> bool {
         self.session.is_active(Some(name), None)
     }
@@ -193,9 +195,10 @@ impl Rich {
         attrs.get("href").and_then(Value::as_str).map(str::to_owned)
     }
 
-    /// Links the selection to `href`, or the whole link the caret is in; with nothing
-    /// selected elsewhere, writes the address itself, linked. `None` takes the link off.
-    /// False if the editor refuses the address (`javascript:`).
+    /// Applies, updates, or removes a link at the current selection.
+    ///
+    /// Inserts `href` as linked text when the selection is empty outside a link, removes the
+    /// link when `href` is `None`, and returns `false` if the URI scheme is disallowed.
     pub fn set_link(&self, href: Option<&str>) -> bool {
         let state = self.session.state();
         let (from, to, empty) = {
@@ -209,7 +212,7 @@ impl Rich {
         match href {
             None => self.run("unsetLink", Value::Null),
             Some(href) if empty && !in_link => {
-                // What `setLink` would refuse is no link to write either.
+                // Reject disallowed schemes (such as `javascript:`) before inserting link text.
                 if !is_allowed_uri(href, &[]) {
                     return false;
                 }
@@ -229,8 +232,7 @@ impl Rich {
         }
     }
 
-    /// Puts an image of the draft at the selection: its Content-ID, and the file it shows
-    /// from.
+    /// Registers `content_id` -> `path` and inserts a `cid:` image node at the selection.
     pub fn insert_image(&self, content_id: String, path: std::path::PathBuf, name: &str) {
         let src = format!("cid:{content_id}");
         lock(&self.images).insert(content_id, path);
@@ -238,12 +240,11 @@ impl Rich {
     }
 }
 
-/// The editor's images. nsh's own would load any `src` from where it points, outside the
-/// reader's rules: a remote image in a quote answered in, a draft or a paste would tell
-/// its sender, through a tracking pixel, that it was read. This loads only what
-/// [`Images::shown`] has (the draft's images, from their files, and `data:` ones); any
-/// other is an empty box of the size it asks for. What the document has, and what is
-/// sent, is the image's own URL.
+/// Custom image node view that prevents leaking tracking pixels in the composer.
+///
+/// Only renders local draft attachments and `data:` URIs via [`Images::shown`]. Remote
+/// images render as empty sized placeholders while preserving their original `src` URL in
+/// the document.
 struct ImageView(Arc<Mutex<Images>>);
 
 impl NodeView for ImageView {
@@ -266,7 +267,7 @@ impl NodeView for ImageView {
                 .h(move || px(size().1))
                 .into_element();
         };
-        // Its natural size, for the sides it leaves out (as nsh's own).
+        // Measure natural dimensions when either `width` or `height` attribute is missing.
         if width.is_none() || height.is_none() {
             let shown = shown.clone();
             spawn(async move {
@@ -285,9 +286,10 @@ impl NodeView for ImageView {
     }
 }
 
-/// The size an image shows at, in points (nsh's own `image_box`): the `width` and
-/// `height` it asks for; a side it leaves out from the other and the aspect ratio of its
-/// `natural` size; its natural size when it asks for neither. A side not known yet is 0.
+/// Computes display dimensions in points from explicit attributes and `natural` size.
+///
+/// Derives any omitted dimension from the natural aspect ratio, or returns `0.0` before the
+/// image loads.
 fn image_box(width: Option<f32>, height: Option<f32>, natural: Option<(f32, f32)>) -> (f32, f32) {
     let natural = natural.filter(|(w, h)| *w > 0.0 && *h > 0.0);
     let aspect = natural.map(|(w, h)| w / h);
@@ -299,10 +301,10 @@ fn image_box(width: Option<f32>, height: Option<f32>, natural: Option<(f32, f32)
     }
 }
 
-/// Takes the images the draft can't send out of what is pasted into the text
-/// ([`Images::drop_unsendable`]): nsh's paste reads the clipboard's HTML with its own
-/// parser, so a copy from the reader, another message or a file manager could otherwise
-/// put in what the recipient would see broken, or this computer's paths.
+/// Paste plugin that strips unsendable image sources via [`Images::drop_unsendable`].
+///
+/// Prevents clipboard HTML from inserting local file paths, reader-internal URLs, or
+/// missing Content-IDs that recipients cannot load.
 struct PastedImages(Arc<Mutex<Images>>);
 
 impl PluginSpec for PastedImages {
@@ -318,7 +320,7 @@ impl PluginSpec for PastedImages {
         let mut json = slice.to_json();
         lock(&self.0).drop_unsendable(&mut json);
         Slice::from_json(state.schema(), &json).unwrap_or_else(|e| {
-            // Nothing, rather than what the draft can't send.
+            // Drop the slice if re-parsing fails rather than allowing unsendable images.
             tracing::warn!("the pasted content couldn't be read back: {e:?}");
             Slice::empty()
         })
@@ -326,9 +328,7 @@ impl PluginSpec for PastedImages {
 }
 
 fn parse(schema: &Schema, html: &str) -> Node {
-    // As written: indentation and runs of spaces (a quoted table, code) are the author's.
-    // The HTML is the editor's, or `text_to_html`'s: no whitespace between its tags to
-    // keep out.
+    // Preserve indentation and repeated spaces from user content or `text_to_html`.
     let mut options = ParseOptions::default();
     options.preserve_whitespace = Some(Whitespace::Full);
     DomParser::from_schema(schema).parse(html, &options)
@@ -347,7 +347,7 @@ mod tests {
         }
     }
 
-    /// What it writes, as plain text and as HTML.
+    /// Returns the editor's serialized `(text, html)` output.
     fn written(rich: &Rich) -> (String, String) {
         let body = rich.written().unwrap();
         (body.text, body.html.unwrap())
@@ -367,7 +367,7 @@ mod tests {
         srcs
     }
 
-    /// What the editor shows each image from ([`ImageView`]): `None` loads nothing.
+    /// Resolves the local source each image node displays (`None` means placeholder only).
     fn shown(rich: &Rich) -> Vec<Option<String>> {
         assert!(rich.session.node_views().get("image").is_some());
         let images = lock(&rich.images);
@@ -384,7 +384,7 @@ mod tests {
         rich.touch();
         let (text, html) = written(&rich);
         assert_eq!(text, "Thanks\n\n> hi\n");
-        // The user's `>` is theirs.
+        // Keep literal `>` characters escaped instead of turning them into blockquotes.
         assert!(html.contains("<p>&gt; hi</p>"), "{html}");
     }
 
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn remote_images_are_not_loaded_but_sent() {
         let pixel = r#"<img src="https://t.example/open.gif?u=1">"#;
-        // A quote answered in.
+        // Case 1: remote image inside an inline-answered quote.
         let rich = Rich::new(&formatted("<p>Thanks</p>"), Images::default());
         let quote = Quote {
             head: catmail_core::QuoteHead::Forward(vec![(
@@ -434,12 +434,12 @@ mod tests {
         assert_eq!(shown(&rich), [None]);
         rich.touch();
         assert!(written(&rich).1.contains(pixel), "{}", written(&rich).1);
-        // A draft that has one, opened again.
+        // Case 2: existing draft reopened with a remote image.
         let rich = Rich::new(&formatted(&format!("<p>{pixel}</p>")), Images::default());
         assert_eq!(shown(&rich), [None]);
         rich.touch();
         assert!(written(&rich).1.contains(pixel), "{}", written(&rich).1);
-        // Typed as Markdown (the starter kit's input rule).
+        // Case 3: Markdown image syntax typed directly into the editor.
         let rich = Rich::new(&formatted("<p></p>"), Images::default());
         rich.run(
             "insertContentAt",
@@ -447,7 +447,7 @@ mod tests {
         );
         let state = rich.session.state();
         let end = state.selection().from();
-        // The typed text, then the rule's change (two steps, so undo keeps what was typed).
+        // Trigger the input rule on closing `)` so undo reverts only the image conversion.
         let mut typed = Vec::new();
         assert!(
             state
@@ -462,8 +462,7 @@ mod tests {
         assert_eq!(shown(&rich), [None]);
     }
 
-    /// Pastes `html` at the selection as nsh's view does: the clipboard parser, then the
-    /// plugins' `transform_pasted`.
+    /// Simulates pasting `html` through the DOM parser and plugin `transform_pasted` hooks.
     fn paste(rich: &Rich, html: &str) {
         let state = rich.session.state();
         let from = state.selection().resolved_from().clone();
@@ -483,7 +482,7 @@ mod tests {
         images.insert("a@catmail".into(), PathBuf::from("/blobs/a"));
         let rich = Rich::new(&formatted("<p>Thanks</p>"), images);
         let pixel = r#"<img src="https://t.example/open.gif?u=1">"#;
-        // From a web page, another client, catmail's reader, files.
+        // Paste images from a web page, another client, the reader, and local file paths.
         paste(
             &rich,
             &format!(
@@ -506,7 +505,7 @@ mod tests {
         for gone in ["other@x", "catmail-image", "/Users/me"] {
             assert!(!html.contains(gone), "{gone}: {html}");
         }
-        // Without images, as it was.
+        // Pasting HTML without images passes through unchanged.
         paste(&rich, "<p><b>bold</b></p>");
         rich.touch();
         assert!(written(&rich).1.contains("<strong>bold</strong>"));
@@ -519,7 +518,7 @@ mod tests {
         rich.touch();
         let (plain, html) = written(&rich);
         assert_eq!(plain, text);
-        // And again, from the HTML saved.
+        // Round-trip the generated HTML through a new editor instance.
         let again = Rich::new(&formatted(&html), Images::default());
         again.touch();
         assert_eq!(written(&again).0, text);
@@ -527,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_formatting_classes_are_all_known() {
-        // With the design tokens views have (`border`, `muted-foreground`).
+        // Load design tokens (`border`, `muted-foreground`) that views provide at runtime.
         let mut theme = nsh_core::tailwind::Theme::default();
         theme.set_tokens(&nsh_base::Theme::default().into_tokens());
         for (part, classes) in NODE_CLASSES.iter().chain(MARK_CLASSES) {
@@ -538,7 +537,7 @@ mod tests {
                 parsed.unknown()
             );
         }
-        // Every one is a type of the editor's schema.
+        // Verify every key maps to a node or mark type in the editor schema.
         let rich = Rich::new(&DraftBody::default(), Images::default());
         for (part, _) in NODE_CLASSES {
             let name = part.split('[').next().unwrap();
@@ -562,7 +561,7 @@ mod tests {
             rich.touch();
             written(&rich).1
         };
-        // The selection, linked.
+        // Apply a link to the active text selection.
         select(1, 6);
         assert!(rich.set_link(Some("https://a.example/")));
         assert!(
@@ -570,7 +569,7 @@ mod tests {
             "{}",
             html()
         );
-        // The caret in it: the whole link changes.
+        // Update the entire link when the caret sits inside it.
         select(3, 3);
         assert_eq!(rich.link().as_deref(), Some("https://a.example/"));
         assert!(rich.set_link(Some("https://b.example/")));
@@ -579,7 +578,7 @@ mod tests {
             "{}",
             html()
         );
-        // Nothing selected outside a link: the address, linked.
+        // Insert the URL as linked text when the caret is outside any link.
         select(12, 12);
         assert_eq!(rich.link(), None);
         assert!(rich.set_link(Some("mailto:a@example.com")));
@@ -588,11 +587,11 @@ mod tests {
             "{}",
             html()
         );
-        // Refused.
+        // Reject disallowed `javascript:` URLs whether outside or inside a link.
         assert!(!rich.set_link(Some("javascript:alert(1)")));
         select(3, 3);
         assert!(!rich.set_link(Some("javascript:alert(1)")));
-        // Off.
+        // Remove the link mark when `None` is passed.
         select(3, 3);
         assert!(rich.set_link(None));
         assert!(html().starts_with("<p>Hello world<a"), "{}", html());
@@ -644,12 +643,12 @@ mod tests {
         );
         assert_eq!(shown(&rich), [Some("/blobs/a".into())]);
         rich.insert_image("b@catmail".into(), PathBuf::from("/blobs/b"), "b.png");
-        // At the selection: the start.
+        // The inserted image appears before the existing one at the initial cursor position.
         assert_eq!(
             shown(&rich),
             [Some("/blobs/b".into()), Some("/blobs/a".into())]
         );
-        // The view's change touches it.
+        // Simulate the view's change callback marking the editor dirty.
         rich.touch();
         let (text, html) = written(&rich);
         assert_eq!(text, "See \n");

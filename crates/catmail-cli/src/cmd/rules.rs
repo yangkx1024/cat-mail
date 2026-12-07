@@ -1,6 +1,6 @@
-//! `catmail rules`, `block`, `unblock` and `blocked`: the rules sorting each account's
-//! arriving mail, the drafts of them AI agents proposed, and the senders whose mail goes
-//! to Junk in every account (see `docs/architecture/rules.md`).
+//! `catmail rules`, `block`, `unblock`, and `blocked`: manage rules that sort arriving
+//! mail, agent-proposed rule drafts, and blocked senders routed to Junk across all
+//! accounts (see `docs/architecture/rules.md`).
 
 use std::collections::HashMap;
 
@@ -17,131 +17,132 @@ use crate::output::{errln, outln, print_message_table, print_table, printable};
 
 #[derive(Subcommand)]
 pub(crate) enum RulesCommand {
-    /// List the rules, in the order they run, and the drafts waiting for review
+    /// List active rules (in execution order) and rule drafts awaiting review
     List {
-        /// Account id or email address [default: every account]
+        /// Account ID or email address [default: all accounts]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// Add a rule, run after the others on mail arriving in INBOX from now on
+    /// Add a rule (appended to the end) for arriving mail in INBOX
     Add {
         #[command(flatten)]
         rule: RuleArgs,
-        /// Also do it to the mail in INBOX now that it takes (INBOX synced first)
+        /// Also apply it immediately to matching mail in INBOX (syncs INBOX first)
         #[arg(long)]
         apply_to_inbox: bool,
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// Rewrite a rule as the options say, as `add` takes them; it keeps its place
+    /// Replace a rule's criteria and actions using the same options as `add`, keeping its
+    /// position
     Edit {
         id: i64,
         #[command(flatten)]
         rule: RuleArgs,
     },
-    /// Delete a rule, or a draft
+    /// Delete a rule or rule draft
     Rm { id: i64 },
-    /// Put a rule at another place in its account's order
+    /// Move a rule to a different position in its account's execution order
     Mv {
         id: i64,
-        /// Its place, from 1; past the last, last
+        /// 1-based position (values past the end move the rule last)
         #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         to: usize,
     },
-    /// Run a rule again on arriving mail
+    /// Re-enable a disabled rule on arriving mail
     Enable { id: i64 },
-    /// Keep a rule without running it
+    /// Disable a rule without deleting it
     Disable { id: i64 },
-    /// Do what a rule does to the mail in INBOX now that it takes (INBOX synced first)
+    /// Apply a rule immediately to matching mail in INBOX (syncs INBOX first)
     Run { id: i64 },
-    /// The messages in INBOX that these conditions take
+    /// Preview the messages in INBOX that match these conditions
     Preview {
         #[command(flatten)]
         criteria: CriteriaArgs,
-        /// Only what is stored: don't ask the server about bodies not downloaded (a message
-        /// whose body isn't then never counts as lacking --not's words)
+        /// Search only locally stored bodies without querying the server (messages without
+        /// downloaded bodies will never match `--not`)
         #[arg(long)]
         local: bool,
-        /// How many to list
+        /// Maximum number of messages to list
         #[arg(long, default_value_t = 20)]
         limit: u32,
-        /// Account id or email address [default: the only account]
+        /// Account ID or email address [default: the only account]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// The rules AI agents drafted, waiting for review
+    /// List agent-proposed rule drafts awaiting review
     Drafts {
-        /// Account id or email address [default: every account]
+        /// Account ID or email address [default: all accounts]
         #[arg(short, long)]
         account: Option<String>,
     },
-    /// Review a draft and make it a rule: shows it and what it takes, then asks
+    /// Review a rule draft, showing its definition and INBOX matches, and promote it
     Apply {
         id: i64,
-        /// Also do it to the mail in INBOX now that it takes (INBOX synced first)
+        /// Also apply it immediately to matching mail in INBOX (syncs INBOX first)
         #[arg(long)]
         apply_to_inbox: bool,
-        /// Don't ask
+        /// Skip the confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// Delete a draft
+    /// Discard a rule draft
     Discard { id: i64 },
 }
 
 #[derive(Args)]
 pub(crate) struct RuleArgs {
-    /// What the rule is called [default: what it does]
+    /// Rule name [default: derived from criteria and actions]
     #[arg(long)]
     name: Option<String>,
     #[command(flatten)]
     criteria: CriteriaArgs,
-    /// Archive it
+    /// Archive matching messages
     #[arg(long)]
     archive: bool,
-    /// Mark it read
+    /// Mark matching messages read
     #[arg(long)]
     read: bool,
-    /// Flag (star) it
+    /// Flag (star) matching messages
     #[arg(long)]
     flag: bool,
-    /// Move it to this folder (on Gmail, add this label)
+    /// Move matching messages to this folder (on Gmail, add this label)
     #[arg(long)]
     folder: Option<String>,
-    /// Move it to Junk
+    /// Move matching messages to Junk
     #[arg(long)]
     junk: bool,
-    /// Move it to Trash
+    /// Move matching messages to Trash
     #[arg(long)]
     trash: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct CriteriaArgs {
-    /// From one of these addresses, names or domains, comma-separated
+    /// Match senders (addresses, display names, or domains), comma-separated
     #[arg(long)]
     from: Option<String>,
-    /// To or Cc one of these, comma-separated
+    /// Match To or Cc recipients, comma-separated
     #[arg(long)]
     to: Option<String>,
-    /// Subject has these words
+    /// Match words in the Subject header
     #[arg(long)]
     subject: Option<String>,
-    /// Has these words anywhere, the body too (the server is asked about bodies not
-    /// downloaded)
+    /// Match words anywhere in the message, including bodies (queries server for
+    /// undownloaded bodies)
     #[arg(long = "has")]
     has_words: Option<String>,
-    /// Has none of these words
+    /// Exclude messages containing any of these words
     #[arg(long = "not")]
     not_words: Option<String>,
-    /// Has an attachment
+    /// Require at least one attachment
     #[arg(long)]
     has_attachment: bool,
-    /// Larger than this, in MB unless a unit follows: 5, 500K, 2G
+    /// Minimum size (in MB unless suffixed, e.g. 5, 500K, 2G)
     #[arg(long, value_parser = size)]
     larger: Option<u64>,
-    /// Smaller than this, in MB unless a unit follows: 5, 500K, 2G
+    /// Maximum size (in MB unless suffixed, e.g. 5, 500K, 2G)
     #[arg(long, value_parser = size)]
     smaller: Option<u64>,
 }
@@ -163,7 +164,7 @@ pub(crate) async fn rules(client: &MailClient, cmd: RulesCommand, json: bool) ->
             let applied = match apply_to_inbox {
                 true => match client.apply_rule(rule.id).await {
                     Ok(applied) => Some(applied),
-                    // Added all the same.
+                    // Rule was created even though applying it to INBOX failed.
                     Err(e) => {
                         print_rule(client, &rule, "Added", json).await?;
                         return Err(e.into());
@@ -217,7 +218,8 @@ pub(crate) async fn rules(client: &MailClient, cmd: RulesCommand, json: bool) ->
     }
 }
 
-/// `catmail block ADDRESS`: its mail goes to Junk in every account from now on.
+/// Implements `catmail block ADDRESS`: routes mail from this address or domain to Junk
+/// across all accounts.
 pub(crate) async fn block(client: &MailClient, address: String, json: bool) -> Result<()> {
     let added = client.block_address(address.clone()).await?;
     if json {
@@ -309,12 +311,13 @@ impl CriteriaArgs {
     }
 }
 
-/// A size, in megabytes unless a unit follows ([`parse_size`]).
+/// Parses a size argument, defaulting to megabytes unless a unit suffix is given
+/// ([`parse_size`]).
 fn size(arg: &str) -> Result<u64, String> {
     parse_size(arg).ok_or_else(|| format!("not a size: {arg} (e.g. 5, 500K, 2G)"))
 }
 
-/// Rule `id`, active or draft.
+/// Fetches a rule (active or draft) by ID.
 async fn get(client: &MailClient, id: i64) -> Result<Rule> {
     Ok(client.rule(RuleId(id)).await?)
 }
@@ -381,7 +384,7 @@ async fn set_enabled(client: &MailClient, id: i64, enabled: bool, json: bool) ->
     print_rule(client, &rule, done, json).await
 }
 
-/// Does what the rule does to the mail in INBOX it takes, and makes it on the server.
+/// Applies rule `id` to matching mail in INBOX and pushes queued changes to the server.
 async fn run(client: &MailClient, id: RuleId, json: bool) -> Result<()> {
     let account = client.rule(id).await?.account_id;
     let applied = client.apply_rule(id).await?;
@@ -393,8 +396,8 @@ async fn run(client: &MailClient, id: RuleId, json: bool) -> Result<()> {
     replays.finish()
 }
 
-/// Prints the rule, and what applying it to INBOX did if it was, then makes that on the
-/// server: with `--json`, one document.
+/// Prints the rule and (if applied) its INBOX match results, then pushes changes to the
+/// server (`--json` combines both into one document).
 async fn print_applied(
     client: &MailClient,
     rule: &Rule,
@@ -418,10 +421,9 @@ async fn print_applied(
     replays.finish()
 }
 
-/// Makes the changes applying a rule of `account` queued on the server, with what the sync
-/// before it made there: the account is replayed even if the rule queued nothing, for
-/// what that sync left queued (a folder it couldn't open). With what applying it did, as
-/// `--json` prints it.
+/// Replays changes queued by applying a rule on `account` (merging in `replayed_first`
+/// from the pre-rule INBOX sync). Always replays `account` so any ops left pending by
+/// that sync (e.g. an unreachable folder) are included.
 async fn replayed(
     client: &MailClient,
     account: AccountId,
@@ -440,8 +442,8 @@ async fn replayed(
     (done, replays)
 }
 
-/// How many messages in INBOX a rule matched, changed or not (read already, say): not its
-/// ops (read and archived is two).
+/// Formats the count of INBOX messages matched by a rule (independent of the number of
+/// resulting pending ops, e.g. mark-read + archive counts as one matched message).
 fn matched(messages: u32) -> String {
     format!("Matched {messages} message(s) in INBOX.")
 }
@@ -474,8 +476,8 @@ async fn preview(
     Ok(())
 }
 
-/// Shows the draft and what it takes in INBOX, and makes it a rule once the user says
-/// so: as it was shown, not as an agent changed it meanwhile.
+/// Displays a draft rule and its current INBOX matches, then activates it at the shown
+/// revision on confirmation so concurrent agent edits are not silently applied.
 async fn apply(
     client: &MailClient,
     id: i64,
@@ -525,7 +527,7 @@ async fn apply(
         .await?;
     let applied = match applied.transpose() {
         Ok(applied) => applied,
-        // Active all the same, as `add` says.
+        // Draft is active even if applying it to INBOX failed afterwards.
         Err(e) => {
             print_rule(client, &rule, "Applied", json).await?;
             return Err(e.into());
@@ -548,7 +550,7 @@ async fn print_rule(client: &MailClient, rule: &Rule, done: &str, json: bool) ->
     Ok(())
 }
 
-/// What the rule takes, in a line.
+/// Formats a rule's match criteria as a single summary line.
 fn conditions(c: &RuleCriteria) -> String {
     let mut parts = Vec::new();
     for (label, text) in [
@@ -574,7 +576,7 @@ fn conditions(c: &RuleCriteria) -> String {
     parts.join(", ")
 }
 
-/// What the rule does, in a line.
+/// Formats a rule's actions as a single summary line.
 fn doing(a: &RuleActions, folders: &HashMap<FolderId, Folder>) -> String {
     let mut parts = Vec::new();
     if let Some(id) = a.folder {
@@ -661,13 +663,13 @@ mod tests {
         let named = &client.rules(None).await.unwrap()[1].spec.name;
         assert_eq!(named, "from shop.example: to Shopping, mark read");
 
-        // The shop rule's: it moves what it takes to Shopping.
+        // Draft copies the shop rule, moving matching messages to Shopping.
         let spec = client.rules(None).await.unwrap()[1].spec.clone();
         let draft = client
             .draft_rule(account, spec, "agent".into(), None)
             .await
             .unwrap();
-        // With what it did to INBOX, in one JSON document, and made on the server.
+        // Activate and apply to INBOX; verify server state updated.
         run(RulesCommand::Apply {
             id: draft.id.0,
             apply_to_inbox: true,
@@ -680,8 +682,8 @@ mod tests {
         assert_eq!(shopping, 1);
     }
 
-    /// What the sync before applying a rule made on the server counts as replayed in the
-    /// command's wake, whichever folder it was in, though the rule itself took nothing.
+    /// Changes pushed during the pre-rule INBOX sync still count in the replay report
+    /// regardless of folder, even if the rule itself matched nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn what_inbox_synced_first_made_on_the_server_counts_for_running_a_rule() {
         let mut state = ServerState::new("alice", "pw");
@@ -701,7 +703,7 @@ mod tests {
         let news = client.rules(Some(account)).await.unwrap()[1].id.0;
         let news = || RulesCommand::Run { id: news };
 
-        // The shop rule's move of mail arriving as INBOX is synced first.
+        // New message arriving during INBOX sync triggers the shop rule's move op.
         {
             let mut st = fake.state();
             st.faults.refuse_next_changes = 1;
@@ -711,7 +713,7 @@ mod tests {
         let err = run(news()).await.unwrap_err();
         assert!(err.to_string().contains("refused 1 change"), "{err}");
 
-        // A change queued before, in another folder than INBOX.
+        // Pending op queued in Archive (outside INBOX) is also replayed.
         let archive = client
             .find_folder(account, "Archive")
             .await
@@ -730,7 +732,7 @@ mod tests {
         let err = run(news()).await.unwrap_err();
         assert!(err.to_string().contains("refused 1 change"), "{err}");
 
-        // A draft refused then is saved again after, which it is: nothing failed.
+        // A previously refused draft is re-uploaded on retry and succeeds.
         let content = DraftContent {
             subject: "draft".into(),
             body: DraftBody::plain("text"),

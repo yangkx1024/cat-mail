@@ -1,6 +1,5 @@
-//! Starting a message from the mailbox: a new one, a reply, a forward, a draft opened
-//! again. These run in the mailbox's view; the window they open is
-//! `crate::windows::composer`'s.
+//! Actions that launch a composer window (`crate::windows::composer`) from the mailbox for a new
+//! message, reply, forward, or existing draft.
 
 use catmail_frontend::composer::{ComposeFrom, new_message_account};
 use nsh_core::element::desktop::MenuItem;
@@ -15,8 +14,7 @@ use crate::shell::i18n;
 use crate::toast::report;
 use crate::windows::composer;
 
-/// Opens a composer window for `from`, from the mailbox. The draft is made (or read)
-/// first; failures are reported in the mailbox.
+/// Creates or loads the draft for `from` and opens its composer window, reporting errors in the mailbox window.
 pub fn open(w: Window, from: ComposeFrom) {
     w.spawn(async move {
         if !shell::begin_opening(from) {
@@ -30,7 +28,7 @@ pub fn open(w: Window, from: ComposeFrom) {
     });
 }
 
-/// A new message, from the account of the place shown (or else the first).
+/// Starts a new message using the currently selected place's account, or the first account.
 pub fn new_message(w: Window) {
     let place = w.local::<SelectedPlace>().with_untracked(|p| p.0);
     let account = with_accounts(w, |accounts| new_message_account(place, accounts));
@@ -39,15 +37,14 @@ pub fn new_message(w: Window) {
     }
 }
 
-/// A reply to the message open, to its sender or to everyone it went to.
+/// Replies to the currently selected message (to the sender only, or to all recipients when `all` is `true`).
 pub fn reply(w: Window, all: bool) {
     if let Some(message) = untracked(move || listing::selected_id(w)) {
         open(w, ComposeFrom::Reply { message, all });
     }
 }
 
-/// A forward of the message open: quoting it, or with `as_attachment` attaching it
-/// whole.
+/// Forwards the currently selected message inline or as an attachment when `as_attachment` is `true`.
 pub fn forward(w: Window, as_attachment: bool) {
     if let Some(message) = untracked(move || listing::selected_id(w)) {
         open(

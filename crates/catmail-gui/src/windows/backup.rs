@@ -1,7 +1,13 @@
-//! Backing up and restoring from the app: Settings › General, the sign-in page while
-//! there is no account, and the main window when the mail data couldn't be opened. The
-//! file is the engine's (`catmail_core::backup`), what the dialogs say
-//! `catmail_frontend::settings::backup`'s.
+//! Backup and restore workflows for the desktop app.
+//!
+//! Users can start a backup or restore from:
+//!
+//! - Settings › General
+//! - The sign-in page when no account exists
+//! - The main window when the local mail database fails to open
+//!
+//! `catmail_core::backup` handles the archive format and staging, while
+//! `catmail_frontend::settings::backup` provides the dialog copy.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -25,16 +31,16 @@ use crate::shell::tasks::off_thread;
 use crate::shell::{self, Window};
 use crate::toast::{Level, notify, report};
 
-/// A backup or a restore is under way in this window: one at a time.
+/// Tracks whether a backup or restore operation is active in this window.
 #[derive(Default)]
 struct Working(bool);
 
-/// Whether the window can start a backup or a restore: its buttons follow it.
+/// Returns `true` when this window has no active backup or restore operation.
 pub fn idle(w: Window) -> bool {
     !w.local::<Working>().with(|working| working.0)
 }
 
-/// Starts one, unless one is under way.
+/// Marks a backup or restore operation as active, or returns `false` if one is already running.
 fn begin(w: Window) -> bool {
     let working = w.local::<Working>();
     if working.with_untracked(|working| working.0) {
@@ -48,25 +54,21 @@ fn filter() -> FileFilter {
     FileFilter::new(i18n::text_now(&backup::file_type()), [backup::EXTENSION])
 }
 
-/// What a backup is to have in it: of that scope, and the passwords if there is a
-/// passphrase to encrypt them with.
+/// Chosen backup scope and optional passphrase for encrypting account passwords.
 type Chosen = (BackupScope, Option<SecretString>);
 
-/// Where the answer of the dialog a backup starts with goes, once: what was chosen, or
-/// `None` for a dialog closed without.
+/// One-shot sender for the backup options dialog result (`None` if cancelled).
 type Answer = Rc<Cell<Option<oneshot::Sender<Option<Chosen>>>>>;
 
-/// The dialog a backup starts with, while it is open.
+/// Holds the response channel while the backup options dialog is open.
 #[derive(Clone, Default)]
 struct Asking(Option<Answer>);
 
-/// The backup being written or read that the window follows, while it is: what its
-/// dialog is called, and the way to it. Only one that takes a while.
+/// Active long-running backup or restore job tracked by this window's progress dialog.
 #[derive(Clone, Default)]
 struct Following(Option<(i18n::Text, Job)>);
 
-/// Follows `job` in the window if a backup of that scope takes a while, until
-/// [`unfollow`].
+/// Shows the progress dialog for `job` when `scope` requires a long operation, until [`unfollow`].
 fn follow(w: Window, scope: BackupScope, title: i18n::Text, job: &Job) {
     if backup::takes_a_while(scope) {
         w.local::<Following>()
@@ -78,8 +80,7 @@ fn unfollow(w: Window) {
     w.local::<Following>().set(Following(None));
 }
 
-/// The dialog a backup with the mail in it is written and read under: how far it is,
-/// and Cancel, which leaves nothing of it.
+/// Modal progress dialog for long-running backup and restore jobs, with a Cancel button.
 pub fn progress_dialog(w: Window) -> impl IntoElement {
     dynamic(move || match w.local::<Following>().get().0 {
         Some((title, job)) => progress_form(w, title, job).into_element(),
@@ -89,7 +90,7 @@ pub fn progress_dialog(w: Window) -> impl IntoElement {
 
 fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
     let shown = signal(job.progress());
-    // Stopped, until the work says so by ending: the dialog goes with it.
+    // Disable the Cancel button once requested until the job finishes and closes the dialog.
     let stopping = signal(false);
     let following = job.clone();
     spawn(async move {
@@ -104,7 +105,7 @@ fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
         job.cancel();
     });
     let on_escape = stop.clone();
-    // No measure yet while the database is copied.
+    // Show an indeterminate bar while the database is being copied.
     let bar = form::progress(i18n::text_now(&title), move || {
         shown.get().map(Progress::fraction)
     });
@@ -126,11 +127,10 @@ fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
     )
 }
 
-/// Asks whether the backup takes the mail kept here and the passwords along (those
-/// under a passphrase, typed twice), then where to save it, and writes it there: what
-/// no server has, and the settings.
-/// `chosen` runs once a file is picked, before it is written: for what asked to get out
-/// of the way of what the window says next (the settings dialog covers it).
+/// Prompts for backup scope, optional passphrase, and destination path, then writes the backup.
+///
+/// Calls `chosen` after the user picks a destination file so the caller (such as Settings) can
+/// close before the progress dialog appears.
 pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
     if !begin(w) {
         return;
@@ -139,7 +139,7 @@ pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
     w.spawn(async move {
         let written = match options.await {
             Some((scope, passphrase)) => save(w, scope, passphrase, chosen).await,
-            // Given up on at the question: nothing written, and nothing wrong.
+            // The user cancelled the options dialog; nothing was written.
             None => Ok(None),
         };
         w.local::<Working>().set(Working(false));
@@ -151,8 +151,7 @@ pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
     });
 }
 
-/// Opens the dialog a backup starts with ([`options_dialog`]): what it is to have in
-/// it, or `None` if the dialog was closed without.
+/// Opens [`options_dialog`] and resolves to the user's choices, or `None` if cancelled.
 fn options(w: Window) -> impl Future<Output = Option<Chosen>> {
     let (tell, told) = oneshot::channel();
     let asking = Asking(Some(Rc::new(Cell::new(Some(tell)))));
@@ -160,7 +159,7 @@ fn options(w: Window) -> impl Future<Output = Option<Chosen>> {
     async move { told.await.ok().flatten() }
 }
 
-/// The dialog [`back_up`] asks with.
+/// Modal dialog rendered while [`back_up`] prompts for backup options.
 pub fn options_dialog(w: Window) -> impl IntoElement {
     dynamic(move || match w.local::<Asking>().get().0 {
         Some(tell) => options_form(w, tell).into_element(),
@@ -173,7 +172,7 @@ fn options_form(w: Window, tell: Answer) -> impl IntoElement {
     let with_passwords = signal(false);
     let (first, again) = (signal(String::new()), signal(String::new()));
     let wrong = signal(None::<i18n::Text>);
-    // Closes the dialog, with what it was closed on.
+    // Close the dialog and deliver the user's selection (or `None` on cancel).
     let answer = Rc::new(move |chosen: Option<Chosen>| {
         w.local::<Asking>().set(Asking(None));
         if let Some(tell) = tell.take() {
@@ -196,7 +195,7 @@ fn options_form(w: Window, tell: Answer) -> impl IntoElement {
         } else {
             None
         };
-        // Before the dialog goes, and its signals with it.
+        // Read the scope before closing the dialog disposes its signals.
         let scope = backup::scope(with_mail.get_untracked());
         answer(Some((scope, passphrase)));
     });
@@ -219,13 +218,13 @@ fn options_form(w: Window, tell: Answer) -> impl IntoElement {
         move || with_passwords.get(),
         move |with| {
             with_passwords.set(with);
-            // The fields come back empty: what was typed in them goes with them.
+            // Clear passphrase inputs whenever the toggle hides or reveals them.
             first.set(String::new());
             again.set(String::new());
             wrong.set(None);
         },
     );
-    // The passphrase only once the passwords are to go along.
+    // Show passphrase fields only when the user chooses to include passwords.
     let fields = dynamic(move || {
         if !with_passwords.get() {
             return view().into_element();
@@ -262,10 +261,9 @@ fn options_form(w: Window, tell: Answer) -> impl IntoElement {
     )
 }
 
-/// Asks where to save the backup and writes it: of that scope, with the passwords if it
-/// has a passphrase to encrypt them with. One with the mail in it under a dialog that
-/// says how far it is. Where it was written; `None` if no file was picked or it was
-/// stopped, nothing written.
+/// Prompts for a save location and writes the backup file.
+///
+/// Returns the written path, or `None` if the user cancelled the file dialog or the job.
 async fn save(
     w: Window,
     scope: BackupScope,
@@ -273,8 +271,8 @@ async fn save(
     chosen: impl FnOnce(),
 ) -> Result<Option<PathBuf>, String> {
     let dialog = SaveDialog::new().file_name(backup::file_name());
-    // GTK's dialog adds the file type's ending to a name that has it already
-    // (`.catmailbackup.catmailbackup`): the name says the type there.
+    // Omit the filter on Linux because GTK appends the extension twice when the default
+    // file name already ends with `.catmailbackup`.
     #[cfg(not(target_os = "linux"))]
     let dialog = dialog.filter(filter());
     let Some(path) = pick_save_path(dialog).await.map_err(|e| e.to_string())? else {
@@ -283,7 +281,7 @@ async fn save(
     chosen();
     let options = BackupOptions {
         config_dir: shell::config_dir(),
-        // The dialog asked before giving a file that is there.
+        // The OS save dialog already confirmed overwriting an existing file.
         replace: true,
         passphrase,
         scope,
@@ -299,10 +297,9 @@ async fn save(
     }
 }
 
-/// Asks for a backup file and, once the user has seen what is in it and what it
-/// replaces, puts it in place: it is staged, the settings are written back, and the app
-/// starts again to open it. With the engine open, or over mail data it couldn't open.
-/// `chosen` as for [`back_up`]: the question comes next.
+/// Prompts for a backup file, confirms the restore, stages the data, and restarts the app.
+///
+/// Calls `chosen` after the user picks a file so the caller can close before confirmation.
 pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
     if !begin(w) {
         return;
@@ -333,14 +330,11 @@ pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
     });
 }
 
-/// Restores the backup `file` if the user agrees to what it replaces, and starts the app
-/// again; else why it couldn't be, nothing changed.
+/// Inspects `file`, confirms replacement with the user, stages the restore, and restarts the app.
 ///
-/// Asking is the window's. What follows the answer is the app's: once the backup is
-/// staged it takes the place of what the app has whenever the app next starts, so the
-/// restart must come whether the window that asked is still open or not. Left to the
-/// window, closing it meanwhile would leave the app running on mail data about to be
-/// replaced, with whatever is done in it.
+/// Runs the staging and restart in the app root rather than the window task: once staged, the
+/// backup replaces local data on the next launch, so the restart must proceed even if the user
+/// closes this window mid-operation.
 async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
     let encrypted = {
         let file = file.clone();
@@ -348,7 +342,7 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
         read.ok_or_else(quitting)?.map_err(|e| e.to_string())?
     };
     let (key, manifest) = if encrypted {
-        // Given up on: nothing was restored, and nothing is wrong.
+        // The user cancelled the passphrase prompt; abort without error.
         let Some((key, manifest)) = key_of(w, file.clone()).await else {
             return Ok(());
         };
@@ -364,22 +358,20 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
             let accounts = client.list_accounts().await;
             !accounts.map_err(|e| e.to_string())?.is_empty()
         }
-        // What couldn't be opened is still the user's, and gone after this.
+        // No engine is open, so treat the existing unreadable data as about to be replaced.
         None => true,
     };
     if !form::confirmed(backup::restore(&manifest, replaces)).await {
         return Ok(());
     }
-    // Under a dialog that says how far it is, if the mail is in it. Stopped there,
-    // nothing is restored, and nothing is wrong.
+    // Show progress if the backup includes mail; cancelling aborts cleanly with no changes.
     let job = Job::new();
     follow(w, manifest.scope, backup::restoring_title(), &job);
     let (tell, told) = oneshot::channel();
     let (reached, staged) = oneshot::channel();
     shell::in_root(async move {
         let outcome = stage(file, key, job).await;
-        // Nothing left to follow or to stop, whatever came of it: the window takes its
-        // dialog down, if it is still there to.
+        // Signal the window to dismiss its progress dialog whether staging succeeded or failed.
         let _ = reached.send(());
         let settings = match outcome {
             Ok(Some(staged)) => write_settings(staged).await,
@@ -396,8 +388,8 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
         };
         if let Err(e) = settings {
             tracing::error!(error = e, "couldn't write the backup's settings back");
-            // Told in the window that asked, if it is still there: which half is
-            // restored, and why the other isn't. The app starts again either way.
+            // Notify the originating window if it is still open, then restart anyway since
+            // the mail database is already staged.
             if !tell.is_canceled() {
                 form::told(backup::settings_not_restored(&e)).await;
             }
@@ -414,11 +406,9 @@ fn quitting() -> String {
     "the app is quitting".to_owned()
 }
 
-/// Asks for the passphrase of the encrypted backup `file` until one opens it, and gives
-/// what it opened the file with and what the backup then says is in it; `None` if the
-/// user gave up. The dialog stays open while a passphrase is tried (a second or so),
-/// and says when it is wrong. The passphrase is tried here only: the key reads the file
-/// from then on.
+/// Prompts for the passphrase to `file` until it unlocks or the user cancels.
+///
+/// Derives the decryption [`Key`] once here so later restore steps do not re-derive it.
 fn key_of(w: Window, file: PathBuf) -> impl Future<Output = Option<(Key, BackupManifest)>> {
     let request = form::NameRequest {
         title: backup::passphrase_title(),
@@ -444,8 +434,7 @@ fn key_of(w: Window, file: PathBuf) -> impl Future<Output = Option<(Key, BackupM
     form::asked_name(w, request)
 }
 
-/// Stages the backup `file` for the app to start again with: what is staged, or `None`
-/// if it was stopped; else why it couldn't be. Nothing changed in either.
+/// Stages `file` for restore on next launch, returning `None` if the user cancelled.
 async fn stage(file: PathBuf, key: Option<Key>, job: Job) -> Result<Option<StagedRestore>, String> {
     let staged = match engine::open() {
         Some(client) => client.stage_restore(file, key, job).await,
@@ -462,15 +451,13 @@ async fn stage(file: PathBuf, key: Option<Key>, job: Job) -> Result<Option<Stage
     }
 }
 
-/// Puts the settings the backup carried in the config directory, for the app that
-/// starts next.
+/// Writes the settings from `staged` into the config directory for the next launch.
 async fn write_settings(staged: StagedRestore) -> Result<(), String> {
     let Some(dir) = shell::config_dir().filter(|_| staged.has_config()) else {
         return Ok(());
     };
     let written = off_thread(move || {
-        // The file is the backup's from here on: this run no longer writes its own over
-        // it.
+        // Prevent this process from overwriting the restored settings file on exit.
         shell::stop_saving_settings();
         staged.write_config(&dir)
     })
@@ -479,8 +466,7 @@ async fn write_settings(staged: StagedRestore) -> Result<(), String> {
     written.map_err(|e| e.to_string())
 }
 
-/// Says, once in the window the app came up with, that a backup took the place of what
-/// the app had: the restart was for that.
+/// Displays a one-time notice after the app restarts from a restored backup.
 pub fn tell_restored(w: Window, client: &catmail_core::MailClient) {
     static TOLD: AtomicBool = AtomicBool::new(false);
     if client.restored() && !TOLD.swap(true, Ordering::SeqCst) {

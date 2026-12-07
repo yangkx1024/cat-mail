@@ -42,7 +42,8 @@ struct Cli {
     #[arg(long, global = true, env = "CATMAIL_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
-    /// Directory for settings and MCP tokens, the app's too [default: platform config dir]
+    /// Directory for settings and MCP tokens, shared with the desktop app
+    /// [default: platform config dir]
     #[arg(long, global = true, env = "CATMAIL_CONFIG_DIR")]
     config_dir: Option<PathBuf>,
 
@@ -59,101 +60,99 @@ enum Command {
     /// Manage accounts
     #[command(subcommand)]
     Account(account::AccountCommand),
-    /// Manage the other addresses an account sends as
+    /// Manage additional addresses an account sends as
     #[command(subcommand)]
     Identity(identity::IdentityCommand),
     /// Fetch folders and message headers from the server
     Sync {
-        /// Account id or email address [default: every account]
+        /// Account ID or email address [default: all accounts]
         account: Option<String>,
     },
-    /// Keep every account in sync until interrupted, printing what changes: new mail
-    /// arrives as the server announces it (IDLE), other folders are synced every 15
-    /// minutes, and changes to messages reach the server at once
+    /// Keep all accounts in sync until interrupted, printing changes: new mail arrives
+    /// as the server announces it (IDLE), other folders sync every 15 minutes, and local
+    /// message changes are pushed immediately
     Watch,
-    /// Keep every account in sync as `watch` does (sending too), and let AI agents use
-    /// the mail over MCP, until interrupted
+    /// Keep all accounts in sync like `watch` (plus sending) and serve mail to AI
+    /// agents over MCP until interrupted
     Serve(mcp::Serve),
-    /// The tokens AI agents use `catmail serve` with
+    /// Manage bearer tokens for AI agents connecting to `catmail serve`
     #[command(subcommand)]
     Mcp(mcp::McpCommand),
     /// List folders, or the messages in a folder
     Ls(search::Ls),
-    /// Create, rename or delete folders (on Gmail, labels), on the server at once
+    /// Create, rename, or delete folders (labels on Gmail) immediately on the server
     #[command(subcommand)]
     Folder(folder::FolderCommand),
-    /// Show a message, downloading its body first (it stays unread on the server)
+    /// Show a message, downloading its body first (stays unread on the server)
     Read(read::Read),
     /// Save an attachment, downloading it first if needed
     Attachment(read::SaveAttachment),
-    /// Search subjects, addresses and downloaded bodies
+    /// Search subjects, addresses, and downloaded bodies
     Search(search::Search),
-    /// Mark messages read or unread, flagged or not
+    /// Mark messages read or unread, flagged or unflagged
     Mark(ops::Mark),
     /// Move messages to another folder
     #[command(name = "mv")]
     Move(ops::Move),
-    /// Archive messages: move them to their account's Archive folder, or on Gmail take
-    /// them out of INBOX
+    /// Archive messages (move to Archive, or remove from INBOX on Gmail)
     Archive(ops::Archive),
-    /// Move messages to Trash, or delete them for good
+    /// Move messages to Trash, or delete them permanently
     #[command(name = "rm")]
     Remove(ops::Remove),
-    /// Add Gmail labels to messages, or take them off
+    /// Add or remove Gmail labels on messages
     Label(ops::Label),
-    /// Changes to messages not made on the server yet [default: list]
+    /// Manage local message changes not yet synced to the server [default: list]
     Ops {
         #[command(subcommand)]
         command: Option<ops::OpsCommand>,
     },
-    /// Write a new message, kept as a draft unless sent with --send
+    /// Write a new message, saved as a draft unless sent with --send
     Compose(compose::Compose),
-    /// Reply to a message, quoting it; kept as a draft unless sent with --send
+    /// Reply to a message, quoting it; saved as a draft unless sent with --send
     Reply(compose::Reply),
-    /// Forward a message with its attachments; kept as a draft unless sent with --send
+    /// Forward a message with its attachments; saved as a draft unless sent with --send
     Forward(compose::Forward),
-    /// List, show, edit or delete drafts
+    /// List, show, edit, or delete drafts
     #[command(subcommand)]
     Draft(compose::DraftCommand),
-    /// Send a draft now, and save it to the Sent folder
+    /// Send a draft now and save a copy to Sent
     Send {
-        /// Draft id, as shown by `catmail draft list`
+        /// Draft ID, as shown by `catmail draft list`
         draft: i64,
     },
-    /// Messages handed to "send" that aren't sent and saved yet [default: list]
+    /// Manage queued outgoing messages not yet sent and saved [default: list]
     Outbox {
         #[command(subcommand)]
         command: Option<outbox::OutboxCommand>,
     },
-    /// Rules sorting arriving mail, and the drafts of them AI agents proposed
+    /// Manage rules for sorting arriving mail and agent-proposed rule drafts
     /// [default: list]
     Rules {
         #[command(subcommand)]
         command: Option<rules::RulesCommand>,
     },
-    /// Send an address's mail (or `@domain`'s) to Junk, in every account
+    /// Send mail from an address (or `@domain`) to Junk across all accounts
     Block {
-        /// e.g. spam@example.com or @example.com
+        /// Address or domain, e.g. spam@example.com or @example.com
         address: String,
     },
-    /// Stop sending an address's mail to Junk
+    /// Remove an address (or `@domain`) from the blocked list
     Unblock { address: String },
-    /// List the blocked addresses
+    /// List blocked addresses
     Blocked,
-    /// Delete stored bodies and attachments that nothing refers to any more
+    /// Delete unreferenced stored message bodies and attachments
     Gc,
-    /// Save what no server has to a file: accounts, sending addresses, rules, blocked
-    /// senders, drafts, the outbox and the settings. No mail, and no passwords
+    /// Back up accounts, identities, rules, blocked senders, drafts, outbox, and settings
+    /// to a file (excludes mail and passwords by default)
     Backup(backup::Backup),
-    /// Replace what this computer has with a backup; the mail comes back with a sync
+    /// Restore local data from a backup file (mail is fetched on sync unless --full)
     Restore(backup::Restore),
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = run().await;
-    // Errors can carry server-supplied text, so they are escaped too; line breaks stay,
-    // for the hints some errors end with.
+    // Escape server-supplied error text while preserving newlines for trailing hints.
     if let Err(e) = &result {
         errln!("Error: {}", printable_text(&format!("{e:#}")));
         let kind = e
@@ -170,7 +169,7 @@ async fn main() -> ExitCode {
     ExitCode::from(exit::code(&result, output::stdout_closed()))
 }
 
-/// The app holding the data directory may have no window to show it is there.
+/// Adds context when opening the store fails, noting background app residency.
 pub(crate) fn open_failed(e: catmail_core::Error) -> anyhow::Error {
     let context = match e {
         catmail_core::Error::AlreadyRunning(_) => {
@@ -186,7 +185,7 @@ async fn run() -> Result<()> {
     catmail_core::logging::init(&format!("catmail=info,{}", catmail_mcp::LOG_FILTER));
 
     let cli = Cli::parse();
-    // The app's too: its settings go into a backup with the mail store's.
+    // Shared with the desktop app so settings can be included in backups.
     let config_dir = cli.config_dir.clone().or_else(Config::platform_config_dir);
     let tokens = || -> Result<Tokens> {
         let dir = config_dir.clone();
@@ -194,12 +193,11 @@ async fn run() -> Result<()> {
             dir.context("no config directory; use --config-dir")?,
         ))
     };
-    // Tokens are a file of their own: managing them works while `serve` runs.
+    // Tokens live in a separate file, so token management works while `serve` runs.
     if let Command::Mcp(command) = cli.command {
         return mcp::mcp(&tokens()?, command, cli.json);
     }
-    // Reads a file and changes nothing: not the data directory either, which a log
-    // would make.
+    // `--check` only reads the backup file, so skip creating a data directory or log.
     if let Command::Restore(args) = &cli.command
         && args.only_checks()
     {
@@ -212,16 +210,16 @@ async fn run() -> Result<()> {
     catmail_core::logging::write_file(&config, "cli");
     let open =
         move || MailClient::builder(config.clone()).runtime(tokio::runtime::Handle::current());
-    // Replaces what an engine would open, so without one.
+    // Restore replaces the data directory before an engine opens it.
     if let Command::Restore(args) = cli.command {
         return backup::restore(open, args, config_dir, cli.json).await;
     }
     let builder = open();
-    // While a long-running one holds the data directory, `catmail gc` can't run: it
-    // collects garbage itself.
+    // Resident commands hold the store lock (preventing `catmail gc`), so they run GC
+    // themselves.
     let builder = match &cli.command {
         Command::Serve(_) => builder.resident(),
-        // Sends nothing behind the user's back: `send` and `outbox flush` do.
+        // `watch` only syncs; sending happens explicitly via `send` and `outbox flush`.
         Command::Watch => builder.resident().send_in_background(false),
         _ => builder,
     };
@@ -270,7 +268,7 @@ async fn run() -> Result<()> {
     }
 }
 
-/// Ctrl-C, or (on Unix) SIGTERM, as a service manager stops a service.
+/// Resolves on Ctrl-C or (on Unix) SIGTERM.
 pub(crate) async fn interrupted() {
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
@@ -308,7 +306,7 @@ mod tests {
     fn a_taken_store_names_the_app_that_may_have_no_window() {
         let e = open_failed(catmail_core::Error::AlreadyRunning("/data".into()));
         assert!(format!("{e:#}").contains("keeps running after its window is closed"));
-        // Still the engine's error underneath, for `--json` and the exit code.
+        // Preserve the underlying core error for `--json` and exit code mapping.
         assert!(e.downcast_ref::<catmail_core::Error>().is_some());
         let e = open_failed(catmail_core::Error::NoDataDir);
         assert!(!format!("{e:#}").contains("window"));

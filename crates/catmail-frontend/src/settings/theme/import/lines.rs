@@ -1,4 +1,5 @@
-//! The line-based formats: kitty, Ghostty, foot, Xresources, base16 and base24.
+//! Line-based terminal scheme parsers: kitty, Ghostty, foot, Xresources, base16, and
+//! base24.
 
 use super::*;
 
@@ -6,7 +7,7 @@ pub(super) fn kitty(contents: &str, stem: &str) -> Result<TerminalPalette> {
     let mut slots = Slots::default();
     let mut name = None;
     for line in contents.lines().map(str::trim) {
-        // Themes from kitty-themes carry `## name: Kanagawa`.
+        // Themes from kitty-themes include `## name: Kanagawa`.
         if let Some(header) = line.strip_prefix("##")
             && let Some(value) = header.trim().strip_prefix("name:")
         {
@@ -68,8 +69,8 @@ pub(super) fn ghostty(contents: &str, stem: &str) -> Result<TerminalPalette> {
 
 pub(super) fn foot(contents: &str, stem: &str) -> Result<TerminalPalette> {
     let mut slots = Slots::default();
-    // foot 1.20 split `[colors]` into `[colors-dark]` and `[colors-light]`; the dark
-    // one is the default, as `[colors]` was before.
+    // foot 1.20 split `[colors]` into `[colors-dark]` and `[colors-light]`; default to
+    // dark, matching earlier `[colors]`.
     let mut in_colors = false;
     for line in contents.lines().map(str::trim) {
         if line.starts_with('#') || line.starts_with(';') || line.is_empty() {
@@ -104,8 +105,8 @@ pub(super) fn foot(contents: &str, stem: &str) -> Result<TerminalPalette> {
     slots.finish(stem.to_owned())
 }
 
-/// What an X resource name sets: `*.color4`, `*color4`, `URxvt*background`,
-/// `XTerm.vt100.foreground`, `*.cursorColor`.
+/// Extracts the target slot from an X resource key (e.g. `*.color4`, `URxvt*background`,
+/// `XTerm.vt100.foreground`, `*.cursorColor`).
 pub(super) fn xresource_name(key: &str) -> Option<XSlot> {
     let last = key.rsplit(['*', '.']).next().unwrap_or(key).trim();
     match last {
@@ -134,7 +135,7 @@ pub(super) fn xresources(contents: &str, stem: &str) -> Result<TerminalPalette> 
             }
             continue;
         }
-        // `!` starts a comment; other `#` lines are preprocessor directives.
+        // `!` starts a comment; `#` lines other than `#define` are preprocessor directives.
         if line.starts_with('!') || line.starts_with('#') {
             continue;
         }
@@ -163,8 +164,8 @@ pub(super) fn is_base16_key(key: &str) -> bool {
         && u8::from_str_radix(&key[4..], 16).is_ok_and(|n| n <= 0x17)
 }
 
-/// base16 and base24 schemes, flat or with the colors under `palette:` (tinted-theming's
-/// newer layout). Hand-parsed: the files are a flat list of `key: "value"`.
+/// Parses base16 and base24 YAML schemes, supporting both flat keys and nested
+/// `palette:` maps (tinted-theming format).
 pub(super) fn base16(contents: &str, stem: &str) -> Result<TerminalPalette> {
     let mut colors = HashMap::new();
     let mut name = None;
@@ -177,7 +178,7 @@ pub(super) fn base16(contents: &str, stem: &str) -> Result<TerminalPalette> {
             continue;
         };
         let key = key.trim().trim_matches('"').to_ascii_lowercase();
-        // Trailing comments: `base00: "1f1f28" # Background`.
+        // Strip trailing inline comments such as `base00: "1f1f28" # Background`.
         let value = value.split(" #").next().unwrap_or(value).trim();
         let value = value.trim_matches(['"', '\'']);
         match key.as_str() {
@@ -192,7 +193,7 @@ pub(super) fn base16(contents: &str, stem: &str) -> Result<TerminalPalette> {
     }
     let get = |slot: &str| colors.get(slot).copied();
     let base24 = colors.keys().any(|k| k.starts_with('1'));
-    // base16-shell's mapping; base24 has its own bright hues in 12–17.
+    // Use base16-shell mapping; base24 defines separate bright colors in slots 12–17.
     let bright = |base16: &str, base24_slot: &str| {
         if base24 {
             get(base24_slot).or(get(base16))

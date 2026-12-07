@@ -1,9 +1,9 @@
-//! Sending through a real SMTP submission server: Dovecot's, started by
-//! `testenv/dovecot/run.sh` (see [`testenv`](crate::testenv)), relaying to a mailpit sink whose HTTP API
-//! shows what arrived. Saving to Sent goes to the same Dovecot over IMAP.
+//! Tests sending via a real SMTP submission server (Dovecot started by
+//! `testenv/dovecot/run.sh`; see [`testenv`](crate::testenv)) relaying to a mailpit sink
+//! inspected over HTTP, and saving sent copies to Dovecot over IMAP.
 //!
-//! Messages are found again by Message-ID, or by a subject with the run's tag in Sent, so
-//! the tests can be rerun against the same servers.
+//! Tests identify messages by `Message-ID` or run-tagged subjects so the suite can rerun
+//! against the same server instance.
 
 use crate::testenv::{TestEnv, add_account, open_client, run_tag, sent_copies};
 use catmail_core::{

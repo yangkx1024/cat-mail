@@ -1,13 +1,14 @@
-//! A stream sealed with a passphrase, in the age format (<https://age-encryption.org/v1>):
-//! what a backup that carries passwords is wrapped in. `age -d` opens one too.
+//! Passphrase-encrypted `age` v1 stream (<https://age-encryption.org/v1>) used for
+//! backups that include stored passwords; `age -d` can also decrypt these files.
 //!
-//! A text header names the one recipient, `scrypt`: the passphrase stretched by scrypt
-//! wraps a random file key, and a MAC under that key covers the header. The payload
-//! follows, in chunks of 64 KiB each sealed with ChaCha20-Poly1305 under a key derived
-//! from the file key; the nonce counts the chunks and marks the last, so that one
-//! changed, dropped, moved or cut off is found out as it is read.
-//!
-//! Only this recipient is read or written: a file encrypted for a key isn't a backup.
+//! Format summary:
+//! - A text header with a single `scrypt` recipient stanza wraps a random 16-byte file key,
+//!   authenticated by a header MAC under that key.
+//! - The payload streams in 64 KiB plaintext chunks sealed with ChaCha20-Poly1305 under a
+//!   HKDF-derived payload key. Chunk nonces encode the chunk counter and final-chunk flag
+//!   to detect tampering, reordering, or truncation on read.
+//! - Only `scrypt` passphrase stanzas are supported; key-encrypted `age` files are
+//!   rejected.
 
 use std::io::{self, BufRead, Read, Write};
 
@@ -21,7 +22,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::{Error, Result};
 
-/// What every file of the format begins with, whichever its version.
+/// Magic prefix shared by all `age` format versions.
 pub(super) const MAGIC: &[u8] = b"age-encryption.org/";
 
 const VERSION: &str = "age-encryption.org/v1";
@@ -29,20 +30,19 @@ const RECIPIENT: &str = "-> scrypt ";
 const FOOTER: &str = "---";
 const SCRYPT_LABEL: &[u8] = b"age-encryption.org/v1/scrypt";
 
-/// scrypt's N is 2 to this power, with r = 8 and p = 1: 256 MB and about a second, as
-/// the age tool writes. A guess at the passphrase costs as much.
+/// `scrypt` work factor `log2(N)` with `r = 8, p = 1` (~256 MiB and ~1s, matching `age`).
 const WORK_FACTOR: u8 = 18;
-/// The file names its own work factor, and the memory doubles with each step: 1 GB here.
-/// More is refused rather than tried.
+/// Upper bound on accepted `scrypt` work factors when decrypting (1 GiB at 20) to bound
+/// memory allocation from untrusted files.
 const MAX_WORK_FACTOR: u8 = 20;
 
 const FILE_KEY: usize = 16;
 const SALT: usize = 16;
 const KEY: usize = 32;
 const TAG: usize = 16;
-/// Of plaintext; a sealed chunk has the tag after it.
+/// Plaintext chunk size; sealed chunks append `TAG` bytes.
 const CHUNK: usize = 64 << 10;
-/// A header's line is far shorter. More without a line's end isn't a header.
+/// Maximum line length accepted in the text header.
 const LINE: u64 = 256;
 
 type Secret<const N: usize> = Zeroizing<[u8; N]>;
@@ -51,7 +51,7 @@ fn failed(what: &'static str) -> io::Error {
     io::Error::other(what)
 }
 
-/// The key that wraps the file key: the passphrase, stretched.
+/// Derives the key-wrapping key by stretching `passphrase` with `scrypt`.
 fn wrapping_key(passphrase: &SecretString, salt: &[u8], work_factor: u8) -> Option<Secret<KEY>> {
     let params = scrypt::Params::new(work_factor, 8, 1).ok()?;
     let salt = [SCRYPT_LABEL, salt].concat();
@@ -66,7 +66,7 @@ fn wrapping_key(passphrase: &SecretString, salt: &[u8], work_factor: u8) -> Opti
     Some(key)
 }
 
-/// A key for one purpose (`info`) out of the file key.
+/// Derives a subkey for `info` from `file_key` and `salt` via HKDF-SHA256.
 fn derived(file_key: &[u8], salt: &[u8], info: &[u8]) -> Secret<KEY> {
     let mut key = Secret::<KEY>::default();
     hkdf::Salt::new(hkdf::HKDF_SHA256, salt)
@@ -86,7 +86,7 @@ fn sealing(key: &[u8; KEY]) -> LessSafeKey {
     LessSafeKey::new(key.expect("a key of the length ChaCha20-Poly1305 takes"))
 }
 
-/// The nonce of the payload's chunk `counter`: the count, and whether it is the last.
+/// Builds the 12-byte STREAM nonce from chunk `counter` and the `last`-chunk flag.
 fn chunk_nonce(counter: u64, last: bool) -> Nonce {
     let mut nonce = [0; 12];
     nonce[3..11].copy_from_slice(&counter.to_be_bytes());
@@ -94,21 +94,22 @@ fn chunk_nonce(counter: u64, last: bool) -> Nonce {
     Nonce::assume_unique_for_key(nonce)
 }
 
-/// Seals what is written to it with a passphrase. [`finish`](Self::finish) writes the
-/// last chunk: without it the file is cut short, and read as such.
+/// Encrypts a byte stream under a passphrase; callers must invoke [`finish`](Self::finish)
+/// to emit the authenticated final chunk, otherwise readers report truncation.
 pub(super) struct Writer<W: Write> {
     out: W,
     key: LessSafeKey,
     counter: u64,
-    /// What isn't sealed yet. A full chunk waits for more to come: the last one is
-    /// sealed as the last.
+    /// Buffered plaintext; full chunks wait for more bytes so only the last chunk sets
+    /// the final-chunk flag.
     pending: Zeroizing<Vec<u8>>,
-    /// A chunk couldn't be written: the stream ends there.
+    /// Latched on write error so drop-time writes (such as gzip trailers) cannot append
+    /// unsealed or out-of-sequence bytes.
     failed: bool,
 }
 
 impl<W: Write> Writer<W> {
-    /// Writes the header to `out`. Takes about a second, to stretch the passphrase.
+    /// Writes the `age` header to `out` (~1s for `scrypt` key stretching).
     pub fn new(out: W, passphrase: &SecretString) -> io::Result<Self> {
         Self::with_work_factor(out, passphrase, WORK_FACTOR)
     }
@@ -133,7 +134,7 @@ impl<W: Write> Writer<W> {
         let wrapping = wrapping_key(passphrase, &salt, work_factor)
             .ok_or_else(|| failed("the passphrase couldn't be made a key"))?;
         let mut wrapped = file_key.to_vec();
-        // One file key per wrapping key (the salt is random), so the nonce is fixed.
+        // Each wrapping key is unique per random salt, so an all-zero nonce is safe.
         sealing(&wrapping)
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key([0; 12]),
@@ -162,8 +163,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn seal(&mut self, last: bool) -> io::Result<()> {
-        // What a failed write left pending is sealed already: nothing more goes after
-        // it (gzip writes its end when dropped, after the failure too).
+        // Reject further writes after any failure (gzip may write trailers on drop).
         if self.failed {
             return Err(failed("the backup couldn't be written"));
         }
@@ -179,7 +179,7 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Seals the end of the stream, and gives back what it was written to.
+    /// Seals and flushes the final chunk, returning the underlying writer.
     pub fn finish(mut self) -> io::Result<W> {
         self.seal(true)?;
         Ok(self.out)
@@ -205,25 +205,23 @@ impl<W: Write> Write for Writer<W> {
     }
 }
 
-/// The key an encrypted file's payload is under, taken out of its header with the
-/// passphrase ([`unlock`]): what reads the file from then on, without the passphrase
-/// and the second stretching it takes.
+/// Decrypted file key extracted from an `age` header via [`unlock`], allowing subsequent
+/// reads without repeating the `scrypt` derivation.
 #[derive(Clone)]
 pub(super) struct FileKey(Secret<FILE_KEY>);
 
-/// Opens the header `input` begins with, which takes about a second. Fails with
-/// [`Error::WrongPassphrase`], or with [`Error::Backup`] for a file that isn't one a
-/// passphrase opens.
+/// Parses the `age` header from `input` and unwraps its [`FileKey`] using `passphrase`
+/// (~1s). Fails with [`Error::WrongPassphrase`] or [`Error::Backup`].
 pub(super) fn unlock(mut input: impl BufRead, passphrase: &SecretString) -> Result<FileKey> {
     Header::read(&mut input)?.file_key(passphrase)
 }
 
-/// A file's header as read, nothing of it believed yet.
+/// Parsed `age` header prior to MAC verification.
 struct Header {
     salt: [u8; SALT],
     work_factor: u8,
     wrapped: [u8; FILE_KEY + TAG],
-    /// What the MAC covers: the header up to the footer's dashes, not what follows.
+    /// Header bytes covered by the MAC (up through the `---` footer prefix).
     covered: Vec<u8>,
     mac: [u8; 32],
 }
@@ -248,7 +246,7 @@ impl Header {
         };
         let (salt, work_factor) = arguments.split_once(' ').ok_or_else(header_damaged)?;
         let salt = decoded::<SALT>(salt)?;
-        // As the format writes it: no sign, no leading zero.
+        // Enforce canonical decimal encoding (no sign or leading zero).
         let canonical = work_factor.bytes().all(|b| b.is_ascii_digit())
             && !work_factor.starts_with('0')
             && work_factor.len() <= 2;
@@ -280,7 +278,7 @@ impl Header {
         })
     }
 
-    /// Unwraps the file key with the passphrase, stretched.
+    /// Unwraps and authenticates the file key using `passphrase`.
     fn file_key(&self, passphrase: &SecretString) -> Result<FileKey> {
         let wrapping =
             wrapping_key(passphrase, &self.salt, self.work_factor).ok_or_else(header_damaged)?;
@@ -301,13 +299,13 @@ impl Header {
         Ok(key)
     }
 
-    /// Whether the header was written with `key`: its MAC is under it.
+    /// Returns `true` if `key` authenticates the header MAC.
     fn is_under(&self, key: &FileKey) -> bool {
         hmac::verify(&header_mac_key(&*key.0), &self.covered, &self.mac).is_ok()
     }
 }
 
-/// The header's next line, without its end; `header` takes it as it was read.
+/// Reads the next header line (without trailing `\n`) and appends raw bytes to `header`.
 fn line(input: &mut impl BufRead, header: &mut Vec<u8>) -> Result<String> {
     let start = header.len();
     let read = input.by_ref().take(LINE).read_until(b'\n', header);
@@ -321,23 +319,22 @@ fn line(input: &mut impl BufRead, header: &mut Vec<u8>) -> Result<String> {
     }
 }
 
-/// Reads what a [`Writer`] sealed. Fails with `InvalidData` or `UnexpectedEof` where the
-/// file was changed or cut short; nothing of a chunk is given out before the whole of it
-/// is known to be what was written.
+/// Decrypts an `age` stream written by [`Writer`], verifying each chunk's tag before
+/// exposing any plaintext bytes and failing with `InvalidData` or `UnexpectedEof` on
+/// tampering or truncation.
 pub(super) struct Reader<R: BufRead> {
     input: R,
     key: LessSafeKey,
     counter: u64,
-    /// The chunk being read out, and how far it has been.
+    /// Current decrypted chunk and read offset within it.
     chunk: Zeroizing<Vec<u8>>,
     read: usize,
     ended: bool,
 }
 
 impl<R: BufRead> Reader<R> {
-    /// Reads the header from `input`, which is to be the one `key` came out of
-    /// ([`unlock`]): another file, or that one written again since, fails with
-    /// [`Error::Backup`].
+    /// Reads and verifies the header against `key` (from [`unlock`]), failing with
+    /// [`Error::Backup`] if `input` was encrypted with a different file key.
     pub fn new(mut input: R, key: &FileKey) -> Result<Self> {
         if !Header::read(&mut input)?.is_under(key) {
             return Err(Error::Backup(
@@ -362,13 +359,13 @@ fn header_damaged() -> Error {
     Error::Backup("the backup is damaged: its encryption header isn't one catmail wrote".into())
 }
 
-/// A value of the header: base64 without padding, of exactly `N` bytes.
+/// Decodes unpadded base64 into a fixed-size `[u8; N]` array.
 fn decoded<const N: usize>(text: &str) -> Result<[u8; N]> {
     let bytes = BASE64.decode(text).map_err(|_| header_damaged())?;
     bytes.try_into().map_err(|_| header_damaged())
 }
 
-/// Whether nothing is left to read of `input`.
+/// Returns `true` when `input` is at EOF, retrying `Interrupted` reads.
 fn at_end(input: &mut impl BufRead) -> io::Result<bool> {
     loop {
         match input.fill_buf() {
@@ -380,7 +377,7 @@ fn at_end(input: &mut impl BufRead) -> io::Result<bool> {
 }
 
 impl<R: BufRead> Reader<R> {
-    /// Opens the next chunk.
+    /// Reads and authenticates the next encrypted chunk.
     fn next_chunk(&mut self) -> io::Result<()> {
         let sealed = CHUNK + TAG;
         self.chunk.clear();
@@ -388,9 +385,9 @@ impl<R: BufRead> Reader<R> {
             .by_ref()
             .take(sealed as u64)
             .read_to_end(&mut self.chunk)?;
-        // A short chunk is the last. So is a full one with nothing after it.
+        // Either a short chunk or EOF immediately after a full chunk marks the final chunk.
         let last = self.chunk.len() < sealed || at_end(&mut self.input)?;
-        // Nothing where a chunk should be; an empty one only ends an empty stream.
+        // Reject truncated chunks; only chunk 0 may contain empty plaintext (empty stream).
         if self.chunk.len() < TAG || (self.chunk.len() == TAG && self.counter > 0) {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -438,14 +435,14 @@ mod tests {
 
     use super::*;
 
-    /// Quick to stretch: the tests' passphrases guard nothing.
+    /// Minimal work factor for fast test key derivation.
     const QUICK: u8 = 4;
 
     fn passphrase() -> SecretString {
         "correct horse".into()
     }
 
-    /// Takes the header, then nothing.
+    /// Writer accepting up to `self.0` bytes before failing.
     struct Full(usize);
 
     impl Write for Full {
@@ -465,10 +462,10 @@ mod tests {
     #[test]
     fn a_stream_that_could_not_be_written_takes_nothing_more() {
         let mut writer = Writer::with_work_factor(Full(1024), &passphrase(), QUICK).unwrap();
-        // The second chunk's first byte has the first one written.
+        // Exceeding `CHUNK` flushes chunk 0 and hits the capacity limit.
         let data = vec![7; CHUNK + 1];
         writer.write_all(&data).unwrap_err();
-        // What comes after (gzip's end, as it is dropped) fails as well, and no more.
+        // Subsequent writes (such as gzip drop trailers) must keep failing without output.
         writer.write_all(&data).unwrap_err();
         writer.write_all(b"the end").unwrap_err();
         assert!(writer.finish().is_err());
@@ -476,7 +473,7 @@ mod tests {
 
     fn sealed(contents: &[u8]) -> Vec<u8> {
         let mut writer = Writer::with_work_factor(Vec::new(), &passphrase(), QUICK).unwrap();
-        // In pieces that don't line up with the chunks.
+        // Write in sizes unaligned with `CHUNK`.
         for piece in contents.chunks(50_000) {
             writer.write_all(piece).unwrap();
         }
@@ -517,8 +514,8 @@ mod tests {
         assert!(matches!(wrong, Err(Error::WrongPassphrase)));
     }
 
-    /// The key is one file's: the passphrase isn't stretched again to read it, and
-    /// another file sealed with the same passphrase isn't read with it.
+    /// Verifies that a key derived from one file opens only that file and rejects others
+    /// sealed with the same passphrase.
     #[test]
     fn a_key_opens_the_file_it_came_out_of_and_no_other() {
         let file = sealed(b"the passwords");
@@ -576,8 +573,7 @@ mod tests {
         more.extend(&file[start..start + sealed_chunk]);
         fails(&more, "a chunk after the last");
 
-        // An empty last chunk after others: what cutting the stream at a chunk's end and
-        // closing it again would take.
+        // Appending an empty final chunk after existing chunks must fail.
         let other = sealed(&[]);
         let mut closed = file[..start + 2 * sealed_chunk].to_vec();
         closed.extend(&other[payload(&other)..]);
@@ -600,17 +596,15 @@ mod tests {
         let header = text(&file);
         assert!(header.contains(RECIPIENT));
 
-        // The work factor is the file's to name, the memory this computer's to give.
+        // Refuse untrusted work factors above `MAX_WORK_FACTOR`.
         let greedy = header.replace(&format!(" {QUICK}\n"), " 30\n");
         assert!(with(greedy).contains("work factor 30"));
-        // Covered by the MAC, though the key unwraps: a recipient's line changed in a
-        // way that still parses can't be (the salt and the work factor make the key), so
-        // the MAC itself.
+        // Verify that the MAC covers the header even with a valid unwrapped key.
         let (kept, mac) = header.rsplit_once(' ').unwrap();
         let flipped = if mac.starts_with('A') { "B" } else { "A" };
         let forged = format!("{kept} {flipped}{}", &mac[1..]);
         assert!(with(forged).contains("encryption header"));
-        // For a key: the age tool's, not a backup.
+        // Reject key-based `age` files (only `scrypt` passphrases are supported).
         let keyed = header.replace("-> scrypt ", "-> X25519 ");
         assert!(with(keyed).contains("for a key"));
         let later = header.replace("/v1\n", "/v2\n");
@@ -627,9 +621,8 @@ mod tests {
         }
     }
 
-    /// A file the age tool wrote (`age -p`, v1.3.2) with the passphrase
-    /// `correct horse battery staple`: what this module reads is the format, not only
-    /// what it writes itself.
+    /// Decrypts a reference fixture generated by `age -p` (v1.3.2) with passphrase
+    /// `correct horse battery staple` to verify interoperability.
     #[test]
     fn a_file_the_age_tool_sealed_opens() {
         let file = include_bytes!("age-v1-scrypt.age");

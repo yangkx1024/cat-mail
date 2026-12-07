@@ -1,9 +1,8 @@
-//! Remote images of a message's HTML, fetched over HTTP(S) when the user asks to see them.
+//! Fetches remote HTML images over HTTP(S) when the user chooses to load them.
 //!
-//! Loading one tells the sender the message was read, and from where; that is why the
-//! reader asks first. What it sends beyond that is kept to the URL itself: no cookies, no
-//! `Referer` (not even on redirects), and nothing but `GET`. TLS is the same rustls
-//! configuration as the mail servers'.
+//! Loading remote images reveals to the sender that and where a message was read, so readers
+//! prompt first. Sends only `GET` requests with no cookies and no `Referer` (even across
+//! redirects), using the same `rustls` configuration as mail connections.
 
 use std::time::Duration;
 
@@ -15,17 +14,16 @@ use reqwest::{Client, Url};
 
 use crate::TlsConfig;
 
-/// Larger answers are given up on: a message's image is rarely more than a few MiB, and
-/// nothing stops a server from sending without end.
+/// Maximum remote image size; rejects unbounded streams and oversized assets.
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
-/// Per image, from the request to the last byte.
+/// Per-image total request timeout.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Only `http` and `https` are fetched: not `file:`, not relative URLs.
+    /// Only `http` and `https` URLs are allowed (rejects `file:` and relative URLs).
     #[error("not a web address: {0}")]
     NotWeb(String),
 
@@ -57,9 +55,8 @@ impl Error {
     }
 }
 
-/// The HTTP client every request of ours starts from: the mail servers' TLS, our user
-/// agent, and `timeout` from the request to the last byte. Each use adds its own
-/// redirect policy.
+/// Returns a base `reqwest::ClientBuilder` configured with the shared TLS config, user agent,
+/// and `timeout`. Callers configure their own redirect policy.
 pub(crate) fn client_builder(tls: &TlsConfig, timeout: Duration) -> reqwest::ClientBuilder {
     Client::builder()
         .use_preconfigured_tls(tls.client_config())
@@ -68,8 +65,8 @@ pub(crate) fn client_builder(tls: &TlsConfig, timeout: Duration) -> reqwest::Cli
         .connect_timeout(CONNECT_TIMEOUT.min(timeout))
 }
 
-/// Reads the rest of `response` onto `body`: `false`, having read no further, once it
-/// would grow past `max` bytes. Nothing stops a server from sending without end.
+/// Reads `response` into `body` up to `max` bytes; returns `false` without reading further if
+/// exceeded.
 pub(crate) async fn read_capped(
     response: &mut reqwest::Response,
     body: &mut Vec<u8>,
@@ -84,23 +81,22 @@ pub(crate) async fn read_capped(
     Ok(true)
 }
 
-/// `url` if it is an `http` or `https` URL: not `file:`, not relative.
+/// Parses `url` if its scheme is `http` or `https` (rejecting `file:` and relative URLs).
 pub(crate) fn web_url(url: &str) -> Option<Url> {
     Url::parse(url)
         .ok()
         .filter(|u| matches!(u.scheme(), "http" | "https"))
 }
 
-/// An image as the server sent it, not decoded.
+/// Raw remote image bytes with their detected or declared MIME type.
 #[derive(Debug, Clone)]
 pub struct RemoteImage {
-    /// Its type, from its first bytes when they are a well-known raster format, else the
-    /// server's `Content-Type`.
+    /// Sniffed raster MIME type when recognized, otherwise the server's `Content-Type`.
     pub mime_type: String,
     pub bytes: Vec<u8>,
 }
 
-/// Fetches remote images. Cheap to clone; clones share the connections.
+/// HTTP client for fetching remote images. Cheap to clone; clones share connection pools.
 #[derive(Clone)]
 pub struct ImageFetcher {
     client: Client,
@@ -124,7 +120,7 @@ impl ImageFetcher {
         })
     }
 
-    /// The image at `url`, an `http` or `https` URL; redirects to anything else fail.
+    /// Fetches the image at an `http` or `https` `url`; rejects non-web redirects.
     pub async fn fetch(&self, url: &str) -> Result<RemoteImage, Error> {
         let parsed = web_url(url).ok_or_else(|| Error::NotWeb(url.to_owned()))?;
         let mut response = self
@@ -149,8 +145,7 @@ impl ImageFetcher {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split(';').next())
             .map(|v| v.trim().to_ascii_lowercase())
-            // SVG never shows (renderers' SVG decoders read local files): a failure, so it
-            // is neither kept nor shown.
+            // Never accept SVG (renderers' SVG decoders can access local files).
             .filter(|v| v.strip_prefix("image/").is_some_and(|s| !s.is_empty()))
             .filter(|v| v != "image/svg+xml");
         let capacity = response.content_length().unwrap_or(0) as usize;
@@ -229,7 +224,7 @@ mod tests {
         let fetch = async |path: &str| fetcher.fetch(&server.url(path)).await;
         assert!(matches!(fetch("/page").await, Err(Error::NotAnImage)));
         assert!(matches!(fetch("/gone").await, Err(Error::Status(404))));
-        // Not followed: the redirect stays an answer that isn't an image.
+        // Disallowed redirect target fails instead of loading a local file.
         assert!(matches!(
             fetch("/local").await,
             Err(Error::Status(302) | Error::Request(_))
@@ -247,7 +242,7 @@ mod tests {
         let server = FakeHttp::start(|path| match path {
             "/declared" => send("200 OK", &["Content-Type: image/png"], &[0; 64]),
             "/slow" => Reply::Held(response("200 OK", &["Content-Type: image/png"], PNG)),
-            // Chunked, so only counting tells.
+            // Chunked transfer encoding has no Content-Length, so byte counting enforces the cap.
             _ => Reply::Send(
                 format!(
                     "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n\

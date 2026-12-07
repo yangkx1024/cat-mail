@@ -1,4 +1,4 @@
-//! `catmail gc`: deleting stored files that nothing refers to.
+//! `catmail gc`: delete unreferenced stored bodies and attachments.
 
 use anyhow::Result;
 use catmail_core::{MailClient, display};

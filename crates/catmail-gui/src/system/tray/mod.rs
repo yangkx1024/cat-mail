@@ -1,9 +1,10 @@
-//! The tray icon, nsh's (`set_tray`), set from the app's root, so that it is there with or
-//! without a window: a template nsh paints in the panel's color, with the number of unread
-//! messages in the INBOXes beside it on macOS (and on the Dock icon), on it elsewhere; a
-//! click brings the main window back (on macOS it opens the menu); its menu writes a
-//! message, syncs or quits. What it looks like is `catmail_frontend::system::tray`'s; here
-//! the count is counted and the tray set. See docs/architecture/background.md.
+//! System tray icon managed from the app root (`set_tray`) so it persists without open
+//! windows.
+//!
+//! Displays the unread inbox count (as a title beside the icon and Dock badge on macOS, or
+//! badged onto the icon elsewhere) using `catmail_frontend::system::tray`. Clicking opens
+//! the main window (or the menu on macOS) with actions to compose, sync, or quit. See
+//! `docs/architecture/background.md`.
 
 use std::cell::RefCell;
 
@@ -20,14 +21,14 @@ use crate::shell::i18n;
 use crate::{engine, shell};
 
 thread_local! {
-    /// The engine thread's: one count at a time.
+    /// Coalesces concurrent unread-count queries on the engine thread.
     static COUNTING: RefCell<Coalesce> = RefCell::default();
 }
 
-/// Shows the tray icon for the open engine's mail. In the app's root, once the engine is
-/// open: it stays until the app quits.
+/// Registers the tray icon in the app root once the engine opens and refreshes its unread
+/// count until shutdown.
 pub fn start() {
-    // Nothing shows before the first count. Setting the same count again does nothing.
+    // Wait for the initial count before showing the tray; duplicate counts are no-ops.
     let unread = signal(None);
     effect(move || {
         if let Some(unread) = unread.get() {
@@ -47,7 +48,7 @@ pub fn start() {
                 Err(RecvError::Lagged(_)) => None,
                 Err(RecvError::Closed) => break,
             };
-            // The unread counts are the sidebar's.
+            // Reuse sidebar refresh rules because the tray displays the same unread count.
             if Refresh::after(event.as_ref(), None, &[]).sidebar {
                 count(unread);
             }
@@ -55,7 +56,7 @@ pub fn start() {
     });
 }
 
-/// Counts the unread messages again into `unread`.
+/// Recomputes the unread inbox count into `unread`, coalescing overlapping refreshes.
 fn count(unread: Signal<Option<u32>>) {
     let Some(client) = engine::open() else {
         return;
@@ -74,7 +75,7 @@ fn count(unread: Signal<Option<u32>>) {
     });
 }
 
-/// Sets the tray for `unread` messages.
+/// Updates the tray icon, tooltip, menu, and macOS Dock badge for `unread` messages.
 fn show(unread: u32) {
     let look = PANEL.look(shell::APP_NAME, unread);
     let menu = MENU.iter().map(|entry| match *entry {
@@ -94,7 +95,7 @@ fn show(unread: u32) {
         icon = icon.on_click(|_| shell::chose(Command::Open));
     }
     set_tray(icon);
-    // The Dock icon's too, as Mail's. Not elsewhere: the count is on the tray's icon.
+    // Mirror the badge onto the macOS Dock icon; other platforms show it on the tray icon.
     if PANEL == Panel::MenuBar {
         set_badge(unread);
     }

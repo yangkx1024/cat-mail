@@ -1,4 +1,4 @@
-//! BODYSTRUCTURE in library-neutral terms.
+//! Converts `imap-proto` `BODYSTRUCTURE` values into library-neutral [`MimeNode`] trees.
 
 use imap_proto::{
     BodyContentCommon, BodyContentSinglePart, BodyParams, BodyStructure, ContentEncoding,

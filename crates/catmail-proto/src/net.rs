@@ -1,5 +1,5 @@
-//! What IMAP and SMTP connections share below the protocol: opening the TCP connection,
-//! TLS (from the start or after STARTTLS), and timeouts on every read and write.
+//! Shared transport helpers for IMAP and SMTP: TCP connection setup, TLS and `STARTTLS`
+//! upgrades, and I/O timeouts.
 
 use std::io;
 use std::time::Duration;
@@ -10,21 +10,21 @@ use tokio::net::TcpStream;
 
 use crate::TlsConfig;
 
-/// A byte stream a connection can run over: TCP, TLS, or an in-memory pipe.
+/// Async read/write stream trait for TCP, TLS, and in-memory test pipes.
 pub(crate) trait Stream:
     tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 {
 }
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
 
-/// Failures below the protocol; each protocol's error type converts from it.
+/// Transport-level error mapped into protocol error types.
 #[derive(Debug)]
 pub(crate) enum NetError {
     Io(io::Error),
     Timeout,
     InvalidServerName(String),
-    /// TLS from the first byte was asked for, and the server on `port` answered in
-    /// plaintext: it wants STARTTLS (as on 587 and 143), or isn't a mail server.
+    /// Implicit TLS failed because the server on `port` answered in plaintext (typical on
+    /// `STARTTLS` ports 587/143 or non-mail servers).
     NotTls {
         port: u16,
     },
@@ -36,9 +36,8 @@ impl From<io::Error> for NetError {
     }
 }
 
-/// An open connection to `server`, already in TLS for [`Security::Tls`]; a STARTTLS
-/// connection is upgraded later with [`start_tls`] and the returned name. TCP keepalive
-/// is on.
+/// Opens a TCP connection to `server` with TCP keepalive enabled, upgrading immediately to TLS
+/// for [`Security::Tls`] or leaving plaintext for [`start_tls`].
 pub(crate) async fn connect(
     server: &ServerConfig,
     tls: &TlsConfig,
@@ -69,10 +68,9 @@ pub(crate) async fn connect(
     Ok((stream, name))
 }
 
-/// Whether the TLS handshake failed on the server's first bytes not being a TLS record:
-/// a plaintext greeting (`220 …`, `* OK …`). Said as such, it tells what to change in the
-/// settings; rustls' own words ("received corrupt message of type InvalidContentType")
-/// don't.
+/// Returns `true` if a TLS handshake failed because the server sent plaintext (such as `220 …`
+/// or `* OK …`), enabling actionable settings advice instead of `rustls`'s `InvalidContentType`
+/// error.
 fn answered_in_plaintext(e: &io::Error) -> bool {
     e.get_ref()
         .and_then(|e| e.downcast_ref::<rustls::Error>())
@@ -86,8 +84,8 @@ fn answered_in_plaintext(e: &io::Error) -> bool {
 
 fn configure(tcp: &TcpStream) -> io::Result<()> {
     tcp.set_nodelay(true)?;
-    // A NAT box that forgets a quiet connection drops it without a word. Probes find
-    // that out in a few minutes, rather than at the next command: an IDLE lasts 10.
+    // Enable TCP keepalive so idle connections dropped by NATs fail within minutes instead of
+    // hanging a 10-minute IDLE.
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_secs(60))
         .with_interval(Duration::from_secs(15));
@@ -117,7 +115,7 @@ pub(crate) async fn with_timeout<T>(
 mod tests {
     use super::*;
 
-    /// A server that greets in plaintext, as on the STARTTLS ports.
+    /// Test server that sends a plaintext greeting on accept, like a `STARTTLS` port.
     async fn plaintext_server(greeting: &'static [u8]) -> u16 {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -125,7 +123,7 @@ mod tests {
         tokio::spawn(async move {
             let (mut tcp, _) = listener.accept().await.unwrap();
             tcp.write_all(greeting).await.unwrap();
-            // Until the client gives up on the handshake.
+            // Hold the socket open until the client aborts the handshake.
             let mut buf = [0; 1024];
             while tcp.read(&mut buf).await.is_ok_and(|n| n > 0) {}
         });

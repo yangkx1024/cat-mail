@@ -1,19 +1,15 @@
-//! Style sheets and `style` attributes from a message, rewritten so that they can't fetch
-//! anything or end the `<style>` element they are put back in.
+//! Sanitizes message stylesheets and inline `style` attributes to block remote fetches
+//! and prevent escaping the `<style>` element.
 //!
-//! Rules are written again from cssparser's tokens, never copied as text, so escapes are
-//! already decoded when they are judged (`\75rl(` is `url(`). What isn't understood is
-//! dropped: at-rules other than `@media` and `@supports`, declarations whose value
-//! fetches (`url()`, `image-set()`, …) or is script (`expression()`), selectors with
-//! `:has()` (matched again on every change, costly for a page built to be costly),
-//! nested rules. The output has no `<` (written `\3c `), so neither `</style>` nor an
-//! HTML comment can appear in it, however the HTML around it is parsed again: the sheet
-//! can't change the document's structure.
-//! A `style` attribute is rewritten as a rule's declarations; ammonia escapes it as an
-//! attribute value.
+//! CSS is re-serialized from `cssparser` tokens rather than copied as raw text, so CSS
+//! escapes are decoded before filtering (`\75rl(` becomes `url(`). Unsupported or risky
+//! constructs are dropped: at-rules other than `@media` and `@supports`, declarations
+//! that fetch (`url()`, `image-set()`, …) or run script (`expression()`), `:has()`
+//! selectors, and nested rules. All `<` characters are escaped as `\3c ` so `</style>`
+//! or HTML comments cannot break out of `<style>`. Inline `style` attributes are
+//! sanitized as declaration lists and escaped by ammonia as attribute values.
 //!
-//! The same rewriting moves a message's colors for a dark page ([`dark`]),
-//! given a palette: colors in the values of properties that take them.
+//! When given a [`DarkPalette`], the same pass recolors color properties for dark mode.
 
 use cssparser::{
     Delimiter, ParseError, Parser, ToCss as _, Token, TokenSerializationType, serialize_identifier,
@@ -21,15 +17,14 @@ use cssparser::{
 
 use crate::dark::{self, Color, DarkPalette, Role};
 
-/// The most of a message's style sheets that is kept, in bytes of output: email sheets
-/// are a few kilobytes, a sheet much larger is built to be slow.
+/// Maximum retained stylesheet output in bytes to prevent pathological CSS bloat.
 pub(super) const MAX_LEN: usize = 64 * 1024;
 const MAX_RULES: usize = 2_000;
-/// How deep `@media` and `@supports` may nest.
+/// Maximum nesting depth for `@media` and `@supports` blocks.
 const MAX_DEPTH: usize = 3;
 
-/// Functions refused anywhere: those that fetch something or show other content of the
-/// page as an image, and IE's `expression()`, script that no engine runs any more.
+/// CSS functions always dropped because they fetch external resources, sample other page
+/// elements, or execute legacy IE script (`expression()`).
 const REFUSED: &[&str] = &[
     "url",
     "src",
@@ -44,21 +39,23 @@ const REFUSED: &[&str] = &[
     "expression",
 ];
 
-/// A message's style sheets as kept, and what they say about showing it on a dark page.
+/// Sanitized message stylesheets and dark-mode metadata.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Stylesheet {
     pub(super) css: String,
-    /// It has styles of its own for a dark appearance: `prefers-color-scheme: dark`, or
-    /// `color-scheme` naming `dark`.
+    /// True if the stylesheet declares dark-mode styles via `prefers-color-scheme: dark`
+    /// or `color-scheme: dark`.
     pub(super) adapts_to_dark: bool,
-    /// When recolored: it sets colors with custom properties (`var()`), which can't be.
+    /// True when recoloring is enabled and a color property uses a CSS variable
+    /// (`var()`), which cannot be recolored statically.
     pub(super) colors_from_variables: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Style {
     pub(super) css: String,
-    /// When recolored: it sets colors with custom properties (`var()`), which can't be.
+    /// True when recoloring is enabled and a color property in this `style` attribute
+    /// uses a CSS variable (`var()`), which cannot be recolored statically.
     pub(super) colors_from_variables: bool,
 }
 
@@ -68,23 +65,22 @@ pub(super) struct Element {
     pub(super) css: String,
 }
 
-/// A message's style sheets, kept as one: each one parsed on its own (a rule left open
-/// ends with its sheet), the rules of one for some media only inside an `@media` block.
-/// With a palette, their colors are moved for a dark page.
+/// Combines and sanitizes message `<style>` elements into one stylesheet, wrapping
+/// `media`-attributed elements in `@media` blocks and optionally recoloring for dark
+/// mode.
 pub(super) fn sanitize(elements: &[Element], recolor: Option<DarkPalette>) -> Stylesheet {
     Sheet::new(MAX_LEN, recolor, None).all(elements)
 }
 
-/// [`sanitize`], each rule made to apply only within the element of class `scope`, as the
-/// message's sheet once the message is put inside another document: `html`, `body` and
-/// `:root` at the start of a selector are that element, and any other selector matches
-/// only inside it. `scope` must be an identifier.
+/// Like [`sanitize`], but scopes every selector to `.scope` for embedding a message
+/// inside another document. Maps leading `html`, `body`, and `:root` to `.scope` and
+/// prefixes other selectors with `.scope `. `scope` must be a valid CSS identifier.
 pub(super) fn sanitize_scoped(elements: &[Element], scope: &str) -> Stylesheet {
     Sheet::new(MAX_LEN, None, Some(scope)).all(elements)
 }
 
-/// A token that is never written back: a URL, a [refused](REFUSED) function, or an at-rule
-/// (`@import` has no place in a declaration).
+/// Returns `true` for tokens that must never appear in output: URLs, [`REFUSED`]
+/// functions, and at-keywords inside declarations.
 fn is_refused(token: &Token<'_>) -> bool {
     match token {
         Token::Function(name) => REFUSED.iter().any(|f| name.eq_ignore_ascii_case(f)),
@@ -93,9 +89,8 @@ fn is_refused(token: &Token<'_>) -> bool {
     }
 }
 
-/// A `style` attribute written again from its declarations, as those of a rule: what
-/// fetches is dropped, the rest kept. With a palette, its colors are moved for a dark
-/// page.
+/// Sanitizes an inline `style` attribute as a declaration list, dropping disallowed
+/// properties and optionally recoloring for dark mode.
 pub(super) fn sanitize_style(style: &str, recolor: Option<DarkPalette>) -> Style {
     let mut declarations = Declarations::new(recolor, false);
     declarations.parse(&mut Parser::new(style));
@@ -107,19 +102,17 @@ pub(super) fn sanitize_style(style: &str, recolor: Option<DarkPalette>) -> Style
 
 struct Sheet<'s> {
     out: String,
-    /// Bytes `out` may still take.
+    /// Remaining output byte budget.
     budget: usize,
     rules: usize,
     dark: bool,
     variables: bool,
     recolor: Option<DarkPalette>,
-    /// Inside the message's own dark styles (`prefers-color-scheme: dark`), written for a
-    /// dark page: lines aren't inverted. Backgrounds and text move as anywhere, which
-    /// leaves those written for a dark page as they are (backgrounds only get darker and
-    /// text only lighter) and fixes those that aren't, such as a white card whose text
-    /// is set outside these styles and so moved.
+    /// True inside `@media (prefers-color-scheme: dark)` blocks. Lines stay uninverted
+    /// while backgrounds and text still recolor, preserving true dark styles while
+    /// fixing light cards whose text color was recolored outside the block.
     own_dark: bool,
-    /// The class of the element the rules are scoped to ([`sanitize_scoped`]).
+    /// Class name scoping all selectors in [`sanitize_scoped`].
     scope: Option<&'s str>,
 }
 
@@ -155,8 +148,8 @@ impl<'s> Sheet<'s> {
         self.out.len() >= self.budget || self.rules >= MAX_RULES
     }
 
-    /// A `<style>` element's rules, under its `media` attribute if it has one. One whose
-    /// attribute isn't a media query list applies nowhere, as in a browser.
+    /// Emits one `<style>` element's rules, wrapped in `@media` if `element.media` is
+    /// non-empty. Invalid media queries cause the element to be ignored.
     fn element(&mut self, element: &Element) {
         let mut rules = Parser::new(&element.css);
         let Some(media) = element.media.as_deref().filter(|m| !m.trim().is_empty()) else {
@@ -166,7 +159,7 @@ impl<'s> Sheet<'s> {
         let mut query = Parser::new(media);
         let mut prelude = Css::default();
         while let Ok(token) = query.next_including_whitespace().cloned() {
-            // A `;` would end the at-rule it is put back in.
+            // Reject `;` so a media attribute cannot terminate the `@media` rule.
             if token == Token::Semicolon
                 || copy(&mut query, &token, &mut prelude, Context::Prelude).is_err()
             {
@@ -183,7 +176,7 @@ impl<'s> Sheet<'s> {
             };
             match token {
                 Token::AtKeyword(name) => self.at_rule(parser, &name, depth),
-                // Left from hiding sheets from old browsers.
+                // Strip HTML comment delimiters left over from legacy stylesheet hiding.
                 Token::CDO | Token::CDC => {}
                 token => self.style_rule(parser, &token),
             }
@@ -198,7 +191,7 @@ impl<'s> Sheet<'s> {
         };
         let mut kept = selector.copy(parser, first).is_ok();
         loop {
-            // Ended without a block: not a rule.
+            // EOF before `{` means this is not a valid style rule.
             let Ok(token) = parser.next_including_whitespace().cloned() else {
                 return;
             };
@@ -233,10 +226,11 @@ impl<'s> Sheet<'s> {
                 return;
             };
             match token {
-                // `@import`, `@charset`, `@namespace`: never kept.
+                // Semicolon-terminated at-rules (`@import`, `@charset`, `@namespace`) are
+                // always dropped.
                 Token::Semicolon => return,
                 Token::CurlyBracketBlock => break,
-                // A block not entered is skipped whole by the next call.
+                // Unentered `{}` blocks are skipped automatically by the next parser step.
                 token if kept => {
                     kept = copy(parser, &token, &mut prelude, Context::Prelude).is_ok()
                 }
@@ -253,7 +247,7 @@ impl<'s> Sheet<'s> {
         });
     }
 
-    /// `@name prelude { … }`, `@media` or `@supports`, with the rules in `block`.
+    /// Emits an `@media` or `@supports` block containing its sanitized inner rules.
     fn conditional(&mut self, name: &str, prelude: &str, depth: usize, block: &mut Parser<'_>) {
         let query = prelude.to_ascii_lowercase();
         let dark_query =
@@ -275,28 +269,26 @@ impl<'s> Sheet<'s> {
     }
 }
 
-/// A rule's selector list as it is written back, scoped if the sheet is.
+/// Re-serializes a selector list, optionally scoping each selector to a container class.
 struct Selector<'s> {
     css: Css,
     scope: Option<&'s str>,
-    /// Where in the current selector of the list the next token is.
+    /// Position within the current selector.
     lead: Lead,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Lead {
-    /// At its start, before anything but whitespace.
+    /// At the start of a selector, before any non-whitespace token.
     Start,
-    /// Right after `html` or `:root`, written as the scope, which a `body` below it (a
-    /// descendant, `html body`, or a child, `html > body`) is too; with the whitespace and
-    /// `>` between them held back.
+    /// Immediately after `html` or `:root` (rewritten as the scope), holding pending
+    /// whitespace or `>` in case `body` follows.
     AfterRoot {
         space: bool,
         child: bool,
     },
-    /// In the compound selector the scope was written in place of (`body.a:hover`), or
-    /// in the whitespace after it: a sibling combinator here would reach outside the
-    /// scope's element, so the rule is refused.
+    /// Inside the compound selector that replaced `html`/`body` (or whitespace after
+    /// it); sibling combinators (`~`, `+`) here would escape the scope and are rejected.
     AfterScope {
         space: bool,
     },
@@ -308,13 +300,13 @@ fn is_sibling(token: &Token<'_>) -> bool {
 }
 
 impl Selector<'_> {
-    /// Writes a token of the selector list, as [`copy`] does.
+    /// Copies one token of the selector list, applying scoping if configured.
     fn copy<'i>(&mut self, parser: &mut Parser<'i>, token: &Token<'i>) -> Result<(), ()> {
         if self.scope.is_none() {
             return copy(parser, token, &mut self.css, Context::Selector);
         }
-        // Commas inside a function (`:is(a, b)`) are copied with it: this one is between
-        // two selectors of the list.
+        // Commas inside function arguments (like `:is(a, b)`) are handled inside `copy`;
+        // top-level commas start a new selector.
         if *token == Token::Comma {
             self.lead = Lead::Start;
             return self.css.push(token);
@@ -333,7 +325,8 @@ impl Selector<'_> {
                 self.lead = Lead::AfterScope { space: false };
                 self.push_scope()
             }
-            // Nothing a message's own page matches; of the scope's siblings once scoped.
+            // Reject leading sibling combinators that would target elements outside the
+            // scope.
             Lead::Start | Lead::AfterRoot { .. } | Lead::AfterScope { .. } if is_sibling(token) => {
                 Err(())
             }
@@ -393,7 +386,7 @@ impl Selector<'_> {
     }
 }
 
-/// Whether the tokens after a `:` are `root`, which are then taken.
+/// Consumes `root` after `:` if present, returning `true` for `:root`.
 fn is_root(parser: &mut Parser<'_>) -> bool {
     parser
         .try_parse(|p| match p.next_including_whitespace() {
@@ -406,7 +399,7 @@ fn is_root(parser: &mut Parser<'_>) -> bool {
 struct Declarations {
     out: String,
     dark: bool,
-    /// A value whose colors are moved uses a custom property.
+    /// True if any recolored property value used `var()`.
     variables: bool,
     recolor: Option<DarkPalette>,
     /// See [`Sheet::own_dark`].
@@ -426,7 +419,7 @@ impl Declarations {
 
     fn parse(&mut self, parser: &mut Parser<'_>) {
         while !parser.is_exhausted() {
-            // A declaration that isn't kept is skipped to the next `;`.
+            // Skip invalid or dropped declarations up to the next `;`.
             let _ = parser.parse_until_after(Delimiter::Semicolon, |p| {
                 let name = p.expect_ident()?.clone();
                 p.expect_colon()?;
@@ -439,9 +432,9 @@ impl Declarations {
                 self.variables |= value.variables;
                 let mut value = value.text.trim();
                 if value.is_empty() {
-                    // A custom property may be empty, and that differs from unset: a
-                    // `var()` of it takes no fallback. Written ` ` for engines that
-                    // still want a token.
+                    // Empty custom properties differ from unset properties because `var()`
+                    // still resolves them instead of falling back; emit a space so
+                    // engines keep a token.
                     if !name.starts_with("--") {
                         return Err(ParseError::custom(()));
                     }
@@ -469,18 +462,17 @@ enum Context {
     Value,
 }
 
-/// CSS written back token by token. What separated two tokens may be gone (a comment),
-/// and written next to each other they could read as one: `u/**/rl(` as `url(`, `1px/**/2px`
-/// as one dimension. `/**/` keeps them apart where the grammar needs it.
+/// Token-by-token CSS serializer that inserts `/**/` between adjacent tokens that would
+/// otherwise merge (such as `u` and `rl(` or `1px` and `2px`).
 #[derive(Default)]
 struct Css {
     text: String,
     last: TokenSerializationType,
-    /// Moves the colors written, as used in the value of the property being written.
+    /// Active dark-mode palette and property role for recoloring values.
     recolor: Option<(DarkPalette, Role)>,
     /// See [`Sheet::own_dark`].
     own_dark: bool,
-    /// It recolors, and wrote a `var()`.
+    /// True if recoloring saw a `var()` call.
     variables: bool,
 }
 
@@ -499,8 +491,8 @@ impl Css {
     }
 }
 
-/// Writes `token` (and the block it opens) to `out`, or refuses it: anything that
-/// fetches, a nested rule, or what can't be written back faithfully.
+/// Copies `token` (and any nested block) to `out`, rejecting disallowed functions, nested
+/// rules, and malformed tokens.
 fn copy<'i>(
     parser: &mut Parser<'i>,
     token: &Token<'i>,
@@ -538,8 +530,7 @@ fn copy<'i>(
     out.push(&close)
 }
 
-/// Writes the rest of `parser` to `out` as [`copy`] does, the colors moved if `out`
-/// recolors.
+/// Copies remaining tokens in `parser` to `out`, recoloring color values when configured.
 fn copy_rest(parser: &mut Parser<'_>, out: &mut Css, context: Context) -> Result<(), ()> {
     loop {
         if let Some((palette, role)) = out.recolor
@@ -556,9 +547,8 @@ fn copy_rest(parser: &mut Parser<'_>, out: &mut Css, context: Context) -> Result
     }
 }
 
-/// A color as CSS writes it: a hex color, a name, or a color function (`rgb()`, `hsl()`,
-/// `oklch()`, …) with its arguments. Read as its tokens are written back, escapes decoded
-/// (`bl\61 ck` is `black`), as a browser reads it.
+/// Parses one CSS color token or function (hex, name, `rgb()`, `hsl()`, `oklch()`, etc.),
+/// decoding escapes before passing to `dark::parse`.
 fn parse_color(parser: &mut Parser<'_>) -> Result<Color, ParseError<()>> {
     let token = parser.next_including_whitespace()?.clone();
     let mut decoded = Css::default();
@@ -678,7 +668,7 @@ mod tests {
                 "{outside}"
             );
         }
-        // Siblings inside it are the message's own.
+        // Sibling combinators inside the scoped container belong to the message itself.
         assert_eq!(
             scoped("body .a ~ .b{color:red}body > .a + .b{color:red}h1 + p{color:red}"),
             ".q .a ~ .b{color:red;}.q > .a + .b{color:red;}.q h1 + p{color:red;}"
@@ -695,17 +685,18 @@ mod tests {
             scoped("p, .a > b, html{x:1} * {y:2}"),
             ".q p,.q .a > b,.q{x:1;}.q *{y:2;}"
         );
-        // `body` as the root's child is the scope as well.
+        // `html > body` also collapses to the scope.
         assert_eq!(
             scoped("html > body p{x:1}html>body{y:2}html > p{z:3}"),
             ".q p{x:1;}.q{y:2;}.q > p{z:3;}"
         );
-        // Commas within a function separate nothing; `body` past the start is any body.
+        // Commas inside functions do not split selectors; `body` inside descendants stays
+        // `body`.
         assert_eq!(
             scoped(":is(p, li) a{x:1}div body{y:2}"),
             ".q :is(p, li) a{x:1;}.q div body{y:2;}"
         );
-        // `html.dark` is the scope with that class, which it doesn't have.
+        // `html.dark` maps to the scope with `.dark`, which the container lacks.
         assert_eq!(
             scoped("@media (max-width:600px){html.dark p{x:1}}"),
             "@media (max-width:600px){.q.dark p{x:1;}}"
@@ -732,7 +723,7 @@ mod tests {
 
     #[test]
     fn keeps_tokens_apart_that_a_comment_separated() {
-        // Joined, `u` and `rl(` would be `url(`: a fetch the filter never saw.
+        // Without `/**/`, `u` and `rl(` would merge into `url(`, bypassing the filter.
         assert_eq!(
             css(r#".a{background:u/**/rl("https://t.example/p.gif")}"#),
             r#".a{background:u/**/rl("https://t.example/p.gif");}"#
@@ -769,7 +760,8 @@ mod tests {
              @media (prefers-color-scheme: dark){.b{color:#eee;}}"
         );
         assert!(sheets.adapts_to_dark);
-        // A rule left open ends with its sheet: it doesn't take in the next one.
+        // An unclosed rule ends at its `<style>` element boundary without bleeding into
+        // the next element.
         let sheets = sanitize(
             &[
                 element("print", "p{display:none"),
@@ -781,7 +773,7 @@ mod tests {
             None,
         );
         assert_eq!(sheets.css, "@media print{p{display:none;}}.a{color:red;}");
-        // Not a media query list: the sheet applies nowhere.
+        // Malformed media queries drop the entire stylesheet.
         for media in ["print;", "print{}.x", "@import x", "url(x)"] {
             assert_eq!(
                 sanitize(&[element(media, "p{display:none}")], None).css,
@@ -793,7 +785,7 @@ mod tests {
 
     #[test]
     fn stops_at_the_size_limit() {
-        // Long rules reach the size limit; short ones, the number of rules.
+        // Long rules hit the byte budget; short rules hit the rule-count limit.
         let rule = format!(".a{{content:\"{}\";}}", "x".repeat(100));
         let kept = css(&rule.repeat(2 * MAX_LEN / rule.len()));
         assert!(
@@ -833,22 +825,22 @@ mod tests {
 
     #[test]
     fn moves_only_what_a_messages_own_dark_styles_get_wrong() {
-        // Written for a dark page, their light text and dark backgrounds come out the same.
+        // Dark-mode rules keep their light text and dark backgrounds unchanged.
         assert_eq!(
             recolored(
                 ".a{color:#000}@media (prefers-color-scheme: dark){.a{color:#eee;background:#111}}"
             ),
             ".a{color:#e0e0e0;}@media (prefers-color-scheme: dark){.a{color:#eeeeee;background:#111111;}}"
         );
-        // A light background there is made dark: the text on it may be set outside them,
-        // and moved. Their lines aren't inverted.
+        // Light backgrounds inside dark rules darken because their text may come from
+        // outside rules and get recolored; lines stay uninverted.
         assert_eq!(
             recolored(
                 "@media (prefers-color-scheme: dark){.card{background:white;border:1px solid #444}}"
             ),
             "@media (prefers-color-scheme: dark){.card{background:#202020;border:1px solid #444;}}"
         );
-        // Nested either way.
+        // Nested conditional blocks work in either order.
         assert_eq!(
             recolored(
                 "@media screen{@media (prefers-color-scheme: dark){.a{border-color:#444}}}\
@@ -857,14 +849,14 @@ mod tests {
             "@media screen{@media (prefers-color-scheme: dark){.a{border-color:#444;}}}\
              @media (prefers-color-scheme: dark){@media (max-width:600px){.b{outline-color:#444;}}}"
         );
-        // Colors from variables there can't be moved, nor the rest around them.
+        // Custom properties inside dark rules still flag `colors_from_variables`.
         assert!(
             recolored_sheet(
                 ":root{--bg:white}@media (prefers-color-scheme: dark){.a{background:var(--bg)}}"
             )
             .colors_from_variables
         );
-        // Light styles are moved like any.
+        // Light-mode rules are recolored normally.
         assert_eq!(
             recolored("@media (prefers-color-scheme: light){.a{border-color:#000}}"),
             "@media (prefers-color-scheme: light){.a{border-color:#e0e0e0;}}"
@@ -873,7 +865,8 @@ mod tests {
 
     #[test]
     fn moves_colors_for_a_dark_page() {
-        // White goes to the page and black text to the reader's text, in any notation.
+        // White maps to the page background and black text maps to the reader foreground
+        // across all notations.
         assert_eq!(
             recolored(".a{background:#fff;color:black;padding:4px}"),
             ".a{background:#202020;color:#e0e0e0;padding:4px;}"
@@ -897,7 +890,8 @@ mod tests {
             recolored(".a{color:rgba(0,0,0,.5)}.b{color:rgb(0 0 0 / 25%)}"),
             ".a{color:#e0e0e080;}.b{color:#e0e0e040;}"
         );
-        // Inside a value, a gradient, a conditional block; what is around stays.
+        // Recoloring applies inside gradients and conditional blocks while leaving
+        // surrounding tokens intact.
         assert_eq!(
             recolored(
                 "@media (max-width:600px){.a{border:1px solid #000!important;\
@@ -944,7 +938,8 @@ mod tests {
         ] {
             assert!(recolored_sheet(uses).colors_from_variables, "{uses}");
         }
-        // Not for a color, or not used: nothing to tell.
+        // Custom properties not used for colors or never referenced do not flag
+        // `colors_from_variables`.
         for plain in [".a{width:var(--w);--c:#fff}", ".a{color:#000}"] {
             assert!(!recolored_sheet(plain).colors_from_variables, "{plain}");
         }
@@ -953,13 +948,15 @@ mod tests {
             "not recolored"
         );
         assert!(sanitize_style("color:var(--fg)", Some(PALETTE)).colors_from_variables);
-        // A custom property's own value isn't moved: where it is used decides.
+        // Custom property declarations are not recolored directly; values recolor at use
+        // sites.
         assert_eq!(recolored(".a{--c:#000}"), ".a{--c:#000;}");
     }
 
     #[test]
     fn keeps_empty_custom_properties() {
-        // Empty, `--gap` keeps `var()` from its fallback; dropped, it would apply it.
+        // Dropping an empty `--gap` declaration would trigger the `var()` fallback
+        // instead.
         let kept = ".a{--gap: ;padding:var(--gap,1000px);}";
         for source in [".a{--gap:;padding:var(--gap,1000px)}", kept] {
             assert_eq!(css(source), kept, "{source}");

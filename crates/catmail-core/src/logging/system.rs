@@ -1,17 +1,16 @@
-//! What the computer the engine runs on is, for the log: enough to tell one user's report
-//! from another's (the system and its version, the desktop session, the locale), nothing
-//! that names the user or the machine. Read from files where the system has them, so that
-//! starting up runs no other program, except on Windows.
+//! Non-identifying host environment details for startup logs (OS version, kernel,
+//! desktop session, and locale). Reads OS release files directly without spawning
+//! subprocesses, except `cmd /c ver` on Windows.
 
-/// The system and its version, as its maker names it: "NixOS 26.05 (Zen)", "macOS 26.1
-/// (25B78)", "Microsoft Windows [Version 10.0.26100.4652]".
-// Windows returns first.
+/// Returns the OS name and version (such as `"NixOS 26.05 (Zen)"`, `"macOS 26.1 (25B78)"`,
+/// or `"Microsoft Windows [Version 10.0.26100.4652]"`).
+// Windows returns early inside the `#[cfg(windows)]` block.
 #[cfg_attr(windows, allow(unreachable_code))]
 pub(crate) fn os() -> Option<String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        // A console program: without this a GUI app flashes a console window.
+        // Suppress console window flash when invoked from a GUI subsystem process.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let output = std::process::Command::new("cmd")
             .args(["/c", "ver"])
@@ -30,22 +29,20 @@ pub(crate) fn os() -> Option<String> {
             None => format!("macOS {version}"),
         });
     }
-    // The usual place, and where systemd says to look when it's missing.
+    // Check `/etc/os-release` first, then systemd's fallback `/usr/lib/os-release`.
     let release = std::fs::read_to_string("/etc/os-release")
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .ok()?;
     os_release_name(&release)
 }
 
-/// The kernel's release, where it differs from the system's version (Linux; `None`
-/// elsewhere, which has no such file).
+/// Returns the Linux kernel release string, or `None` on other operating systems.
 pub(crate) fn kernel() -> Option<String> {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
     Some(release.trim().to_owned())
 }
 
-/// The graphical session (Wayland or X11) and the desktop: where the GUI's windows,
-/// tray and notifications differ most.
+/// Returns the active graphical session type and desktop environment on Linux/FreeBSD.
 pub(crate) fn session() -> Option<String> {
     if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
         return None;
@@ -61,14 +58,14 @@ pub(crate) fn session() -> Option<String> {
     }
 }
 
-/// The locale messages are shown in, which decides the fonts and how dates read.
+/// Returns the active message locale from `LC_ALL`, `LC_MESSAGES`, or `LANG`.
 pub(crate) fn locale() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
 }
 
-/// `PRETTY_NAME` from an os-release file, or else `NAME` and `VERSION_ID`.
+/// Extracts `PRETTY_NAME` (or `NAME` + `VERSION_ID`) from an `os-release` file.
 fn os_release_name(release: &str) -> Option<String> {
     let field = |key: &str| {
         release.lines().find_map(|line| {
@@ -83,7 +80,7 @@ fn os_release_name(release: &str) -> Option<String> {
     })
 }
 
-/// The `<string>` after `<key>{key}</key>` in a property list.
+/// Extracts the `<string>` value following `<key>{key}</key>` in a macOS plist.
 fn plist_string(plist: &str, key: &str) -> Option<String> {
     let after = plist.split_once(&format!("<key>{key}</key>"))?.1;
     let value = after.trim_start().strip_prefix("<string>")?;

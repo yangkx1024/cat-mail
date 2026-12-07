@@ -1,6 +1,5 @@
-//! Sending as identities: the addresses of an account, each with an SMTP server and
-//! login of its own (the one made with the account, and others), against the fake
-//! servers.
+//! Tests sending through per-identity SMTP servers and credentials (both the default
+//! account identity and extra aliases) against the fake servers.
 
 mod common;
 

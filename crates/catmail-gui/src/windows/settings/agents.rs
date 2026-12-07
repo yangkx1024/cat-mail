@@ -1,9 +1,12 @@
-//! Settings › Agents: the MCP server AI agents connect to (on this machine's loopback
-//! address; from other devices through a tunnel such as `tailscale serve`), the tokens
-//! they present, each with what it may do and with which accounts, and the commands that
-//! add it to Claude Code and Codex. The server
-//! is `shell`'s, what this says `catmail_frontend::settings::mcp`'s, the commands `catmail_mcp`'s
-//! (`catmail mcp token add` prints them too).
+//! Settings › Agents section for configuring the local MCP server and bearer tokens.
+//!
+//! - Enables or disables the loopback MCP server managed by `shell` and updates its port.
+//! - Lists, creates, and revokes bearer tokens scoped by permission tier and account.
+//! - Displays copyable Claude Code and Codex setup commands using the newest token or a
+//!   placeholder.
+//!
+//! Copy and command formatting come from `catmail_frontend::settings::mcp` and
+//! `catmail_mcp` (shared with `catmail mcp token add`).
 
 use std::time::Duration;
 
@@ -30,7 +33,7 @@ use crate::toast::report;
 
 use super::{help, part, prefs, section_title, toggle};
 
-/// A token just made, its name and what it is: shown this once.
+/// Signal holding the newly created `(name, secret)` pair for one-time display.
 type Made = Signal<Option<(String, String)>>;
 
 pub fn agents(w: Window) -> impl IntoElement {
@@ -70,12 +73,12 @@ fn server(w: Window) -> impl IntoElement {
         .child(port_field(w))
 }
 
-/// Under the switch while it is on: where agents connect, or why they can't.
+/// Displays the server's listening URL or startup error beneath the toggle while enabled.
 fn status_line(status: Signal<Status>) -> impl IntoElement {
     text(move || status.with(|s| i18n::text(&s.line())))
         .text_xs()
         .selectable_text()
-        // Lined up with the switch's label.
+        // Align horizontally with the toggle switch's label text.
         .pl(px(46.0))
         .text_color(move || {
             if status.with(|s| matches!(s, Status::Failed(_))) {
@@ -86,8 +89,7 @@ fn status_line(status: Signal<Status>) -> impl IntoElement {
         })
 }
 
-/// The port, taken once typed (Return, or leaving the field): each keystroke would
-/// move the server.
+/// Renders the MCP server port input, committing changes on Enter or blur to avoid restarting per keystroke.
 fn port_field(w: Window) -> impl IntoElement {
     let typed = signal(prefs(w, |s| s.mcp.port).to_string());
     let error = signal(None::<i18n::Text>);
@@ -98,7 +100,7 @@ fn port_field(w: Window) -> impl IntoElement {
         }
         Err(why) => error.set(Some(why)),
     };
-    // The label before the field, on one line: a port is short.
+    // Place the label beside the short numeric field on a single row.
     view()
         .gap(px(6.0))
         .child(
@@ -133,9 +135,8 @@ fn port_field(w: Window) -> impl IntoElement {
 
 fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
     let list = signal(Vec::<Token>::new());
-    // Read when the section shows (`catmail mcp token` changes them too), and again
-    // each time one is added or removed here. The reading is the section's: it stops
-    // when the section goes, with the list it fills.
+    // Reload tokens on mount (the CLI may modify them externally) and after add/remove
+    // actions; the effect cancels automatically when the section unmounts.
     let reads = signal(0_u32);
     {
         let tokens = tokens.clone();
@@ -152,10 +153,9 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
         });
     }
     let name = signal(String::new());
-    // What the next token may do: reading only, with every account, unless chosen
-    // otherwise (one account at most, here).
+    // Permissions for the new token; defaults to read-only across all accounts.
     let access = signal(Access::default());
-    // The menus that choose it: their choices write it, so they go with it.
+    // Scope for popup menus that update `access`.
     let scope = Scope::current();
     let submission = signal(Submission::new("error.add_token"));
     let busy = move || submission.with(Submission::busy);
@@ -218,7 +218,7 @@ fn tokens_list(w: Window, tokens: Tokens, made: Made) -> impl IntoElement {
                     add,
                 )),
         )
-        // On a row of their own, halves wide enough for the longest choice on one line.
+        // Place tier and account pickers on their own row so long option labels fit on one line.
         .child(
             view()
                 .flex_row()
@@ -259,7 +259,7 @@ fn choose_tier(scope: Scope, access: Signal<Access>) {
     scope.open_menu(items);
 }
 
-/// Every account, or one of them; more than one is `catmail mcp token add`'s.
+/// Opens a picker for all accounts or a single account (multi-account subsets use the CLI).
 fn choose_account(w: Window, scope: Scope, access: Signal<Access>) {
     let current = access.with_untracked(|a| a.accounts.clone());
     let emails: Vec<String> = with_accounts(w, |list| {
@@ -290,8 +290,8 @@ fn token_row(
     let remove = move || {
         let (name, tokens) = (name.clone(), tokens.clone());
         confirm_then(w, mcp::remove_token(&name), move || {
-            // Done even if the section goes meanwhile (the file's lock can keep it
-            // waiting); only what it shows goes with it.
+            // Spawn on the window so removal completes even if the user closes this tab
+            // while waiting on the token file lock.
             w.spawn(async move {
                 let gone = name.clone();
                 if let Some(Err(e)) = off_thread(move || tokens.remove(&gone)).await {
@@ -301,7 +301,7 @@ fn token_row(
                 if reads.try_get().is_none() {
                     return;
                 }
-                // Shown just now, it can't be used anymore.
+                // Clear the one-time secret banner if the user just revoked that token.
                 if made.with_untracked(|m| m.as_ref().is_some_and(|(n, _)| *n == name)) {
                     made.set(None);
                 }
@@ -340,7 +340,7 @@ fn token_row(
         .into_element()
 }
 
-/// The token just made: shown this once, to copy into the agent's settings.
+/// Displays a newly created bearer secret once so the user can copy it.
 fn made_token(made: Made) -> impl IntoElement {
     let secret = move || made.with(|m| m.as_ref().map(|(_, s)| s.clone()).unwrap_or_default());
     view()
@@ -368,11 +368,10 @@ fn made_token(made: Made) -> impl IntoElement {
         .child(help(i18n::key("settings.agents.bearer_help")))
 }
 
-/// Copies what `text_` gives, and shows it did: a check, for a moment. No check when the
-/// system clipboard refused it (Linux can't tell, and gets the check).
+/// Renders a copy button that briefly shows a check icon on success (Linux always reports success).
 fn copy_button(text_: impl Fn() -> String + 'static) -> impl IntoElement {
     let copied = signal(false);
-    // Each press restarts the moment: only the last press's timer ends it.
+    // Track press count so only the latest timer clears the copied indicator.
     let presses = signal(0_u32);
     icon_button(
         move || {
@@ -413,10 +412,9 @@ fn copy_button(text_: impl Fn() -> String + 'static) -> impl IntoElement {
 
 const COPIED_SHOWN: Duration = Duration::from_millis(1500);
 
-/// The commands that add the server to Claude Code and Codex: with the token just made,
-/// ready to paste, or with a placeholder for one.
+/// Renders copyable agent setup commands using the newly created token or a placeholder.
 fn connecting(w: Window, made: Made) -> impl IntoElement {
-    // Built again only when what they show changes, not with every other setting.
+    // Rebuild setup examples only when the port or created secret changes.
     let port = computed(move || prefs(w, |s| s.mcp.port));
     let secret = computed(move || made.with(|m| m.as_ref().map(|(_, secret)| secret.clone())));
     dynamic(move || {

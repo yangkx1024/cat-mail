@@ -1,4 +1,4 @@
-//! Backing up and restoring a data directory, against the fake IMAP and SMTP servers.
+//! Tests backing up and restoring a data directory against the fake IMAP and SMTP servers.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,9 +35,9 @@ fn to_bob(subject: &str) -> DraftContent {
     }
 }
 
-/// What a user made that no server has: a rule into Shopping, a blocked sender, a
-/// sending address with a login of its own, a draft with a file, and a message waiting
-/// to be sent.
+/// Populates local-only user data that no server stores: a rule filing into Shopping, a
+/// blocked sender, an identity with its own login, a draft with an attachment, and a
+/// queued outbox message.
 async fn settled(env: &Env) {
     let c = &env.client;
     c.sync_account(env.account).await.unwrap();
@@ -602,8 +602,7 @@ async fn a_file_that_cannot_be_restored_changes_nothing() {
     pack(&bad, &changed);
     refused(&env, &bad, "database can't be used").await;
 
-    // An empty file where the database is: opened, it would be a new database with
-    // nothing in it, and pass for a backup of nothing.
+    // Empty database file must fail rather than opening as a fresh schema-0 database.
     let mut changed = whole.clone();
     let database = changed.iter_mut().find(|(n, _)| n == "catmail.db");
     database.unwrap().1 = Vec::new();
@@ -627,7 +626,7 @@ async fn a_file_that_cannot_be_restored_changes_nothing() {
         pack(&bad, &changed);
         refused(&env, &bad, why).await;
     }
-    // What a later catmail added is skipped.
+    // Extra manifest fields and files added by a newer catmail version are ignored.
     manifest["something_new"] = true.into();
     let mut changed = whole.clone();
     changed[0].1 = serde_json::to_vec(&manifest).unwrap();
@@ -695,9 +694,8 @@ async fn a_backup_restores_over_a_database_that_cannot_be_opened() {
         .unwrap();
     let c = client_builder(dir.path(), secrets.clone()).open().unwrap();
     assert_eq!(c.rules(None).await.unwrap().len(), 1);
-    // The keyring entries couldn't be told apart, so all of them stayed. Nor could
-    // what they were stored for: the backup's rows don't use them, and the login is
-    // asked for again.
+    // Pre-existing keyring entries could not be distinguished from unrelated secrets, so
+    // they stay intact; the restored database does not reference them and prompts for login.
     assert_eq!(secrets.values().len(), 2);
     let account = c.list_accounts().await.unwrap().remove(0);
     let err = c.sync_account(account.id).await.unwrap_err();
@@ -732,9 +730,8 @@ async fn a_backup_sends_no_login_kept_here_to_a_server_it_was_not_stored_for() {
     };
     let (alice, news) = (key(&env, "accounts"), key(&env, "identities"));
 
-    // The backup, made to send the account's password to another IMAP server: it names
-    // the keyring entry and the server both, and the account's address is all the user
-    // is shown.
+    // Modify the backup to point the account at a different IMAP host, testing that
+    // secrets stay bound to their original server host and are not leaked.
     let changed = env.dir.path().join("changed.catmailbackup");
     with_database_changed(
         &file,
@@ -899,7 +896,7 @@ async fn a_passphrase_is_never_empty_and_says_nothing_of_passwords_that_are_not_
     assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
     assert!(!file.exists());
 
-    // Encrypted all the same, with no password to take: it doesn't say it has any.
+    // Encrypted backups without stored passwords do not claim to contain passwords.
     let keys: String = env.query(
         "SELECT group_concat(secret_key, '\n') FROM
          (SELECT secret_key FROM accounts UNION
@@ -952,8 +949,7 @@ async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
         "the account's and the sending address's"
     );
 
-    // No key, the key of another file (this one, written again since the passphrase
-    // was asked for), or a file cut short, changes nothing here.
+    // No key, a key from a rewritten file, or a truncated archive must leave existing data intact.
     let before = (listing(env.dir.path()), env.secrets.values().len());
     let err = env.client.stage_restore(&file, None, Job::new()).await;
     assert!(matches!(err, Err(Error::PassphraseNeeded)), "{err:?}");
@@ -1066,7 +1062,7 @@ async fn passwords_are_only_taken_from_a_file_sealed_with_a_passphrase() {
     settled(&env).await;
     let (file, _) = back_up(&env, None).await;
     let key: String = env.query("SELECT secret_key FROM accounts");
-    // As no catmail writes it: the passwords in a file anyone could have changed.
+    // Forged unencrypted archive attempting to inject passwords via `secrets.json`.
     let mut with = entries(&file);
     let secrets = format!(r#"{{"{key}":"someone else's"}}"#);
     with.insert(1, ("secrets.json".to_owned(), secrets.into_bytes()));
@@ -1081,9 +1077,8 @@ async fn passwords_are_only_taken_from_a_file_sealed_with_a_passphrase() {
     assert!(secrets.values().is_empty());
 }
 
-/// With the age tool itself, where the test environment has it (`CATMAIL_TEST_AGE`, as
-/// `testenv/dovecot/run.sh` prints): an encrypted backup is a file of its format, not
-/// only one catmail reads back.
+/// Verifies encrypted backup compatibility with the `age` CLI when `CATMAIL_TEST_AGE`
+/// is set (as printed by `testenv/dovecot/run.sh`).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_age_tool_opens_what_catmail_seals_and_seals_what_catmail_opens() {
     let Some(age) = std::env::var_os("CATMAIL_TEST_AGE").map(PathBuf::from) else {

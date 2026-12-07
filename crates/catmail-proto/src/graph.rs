@@ -1,7 +1,6 @@
-//! Microsoft Graph, read only for the addresses a Microsoft account can send as
-//! (docs/architecture/oauth.md): v1.0 `/me` for a work or school account, beta
-//! `/me/profile/emails` for a personal one. Each wants an access token for Graph
-//! (`User.Read`), not the one IMAP and SMTP take.
+//! Read-only Microsoft Graph client for listing a Microsoft account's sender addresses
+//! (`docs/architecture/oauth.md`): `v1.0/me` for work/school accounts and `beta/me/profile/emails`
+//! for personal accounts. Requires a Graph token (`User.Read`), separate from IMAP/SMTP tokens.
 
 use std::time::Duration;
 
@@ -16,7 +15,7 @@ use crate::TlsConfig;
 use crate::http::{client_builder, read_capped, web_url};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// A profile is a few KiB; nothing stops a server from sending without end.
+/// Maximum Graph JSON response size; real profiles are a few KiB.
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -37,19 +36,19 @@ pub enum Error {
     Setup(#[source] reqwest::Error),
 }
 
-/// The work or school account's mail addresses, as `/me` has them.
+/// Sender addresses returned by Graph `v1.0/me` for a work or school account.
 #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Me {
-    /// Its address.
+    /// Primary mail address.
     pub mail: Option<String>,
-    /// Exchange's addresses for it, as written there: `SMTP:` before the primary,
-    /// `smtp:` before the others, and other kinds (`X500:`, `SIP:`) besides.
+    /// Exchange proxy addresses (`SMTP:` for primary, `smtp:` for aliases, plus `X500:`, `SIP:`,
+    /// etc.).
     #[serde(default)]
     pub proxy_addresses: Vec<String>,
 }
 
-/// Reads Graph at `base` (`https://graph.microsoft.com`, or a fake one in tests).
+/// Client for Microsoft Graph at `base` (`https://graph.microsoft.com` or a test server).
 pub struct Graph {
     http: reqwest::Client,
     base: Url,
@@ -59,21 +58,22 @@ impl Graph {
     pub fn new(tls: &TlsConfig, base: &str) -> Result<Self, Error> {
         let base = web_url(base).ok_or_else(|| Error::Endpoint(base.to_owned()))?;
         let http = client_builder(tls, TIMEOUT)
-            // The token goes where it is asked to.
+            // Disable redirects so the bearer token is never forwarded elsewhere.
             .redirect(Policy::none())
             .build()
             .map_err(Error::Setup)?;
         Ok(Self { http, base })
     }
 
-    /// The account's address and Exchange's addresses for it. A personal account's
-    /// `/me` has neither.
+    /// Fetches primary and proxy addresses for work or school accounts (personal accounts return
+    /// empty fields here).
     pub async fn me(&self, token: &SecretString) -> Result<Me, Error> {
         self.get("v1.0/me?$select=mail,proxyAddresses", token).await
     }
 
-    /// A personal account's addresses, every alias, none marked the primary. Graph's
-    /// beta, which may change: the only place a personal account's aliases are.
+    /// Fetches all email aliases for a personal Microsoft account (none marked primary).
+    ///
+    /// Uses the Graph `beta` endpoint because no v1.0 endpoint exposes personal aliases.
     pub async fn profile_emails(&self, token: &SecretString) -> Result<Vec<String>, Error> {
         #[derive(Deserialize)]
         struct Answer {

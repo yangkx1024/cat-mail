@@ -1,9 +1,8 @@
-//! Colors as terminals describe them: 8-bit sRGB, and a palette of background,
-//! foreground and the 16 ANSI colors.
+//! Terminal color types: 8-bit sRGB colors and 16-color ANSI palettes.
 
 use std::fmt;
 
-/// An 8-bit sRGB color, as terminal color schemes write them.
+/// 8-bit sRGB color used in terminal color schemes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rgb {
     pub r: u8,
@@ -19,20 +18,21 @@ impl Rgb {
         Self { r, g, b }
     }
 
-    /// From `0.0..=1.0` components, as iTerm2 stores them.
+    /// Converts floating-point `0.0..=1.0` components (as used by iTerm2) to 8-bit sRGB.
     pub fn from_unit(r: f64, g: f64, b: f64) -> Self {
         let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         Self::new(channel(r), channel(g), channel(b))
     }
 
-    /// `#rgb`, `#rrggbb`, `rrggbb`, `0xrrggbb`, or X11's `rgb:r/g/b` with one to four
-    /// hex digits per channel. A trailing alpha (`#rrggbbaa`) is ignored: terminals
-    /// draw the scheme opaque.
+    /// Parses `#rgb`, `#rrggbb`, `rrggbb`, `0xrrggbb`, or X11 `rgb:r/g/b` (1–4 hex digits
+    /// per channel). Ignores trailing alpha (`#rrggbbaa`) because terminal schemes render
+    /// opaque.
     pub fn parse(s: &str) -> Option<Self> {
         Self::parse_with_alpha(s).map(|(rgb, _)| rgb)
     }
 
-    /// As [`parse`](Self::parse), with the trailing alpha if there is one.
+    /// Parses a color string like [`parse`](Self::parse), also returning any trailing
+    /// alpha byte.
     pub(super) fn parse_with_alpha(s: &str) -> Option<(Self, Option<u8>)> {
         let s = s.trim();
         if let Some(x11) = s.strip_prefix("rgb:") {
@@ -60,12 +60,12 @@ impl Rgb {
         }
     }
 
-    /// Lower-case `#rrggbb`.
+    /// Formats the color as lowercase `#rrggbb`.
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
 
-    /// WCAG 2 relative luminance.
+    /// Computes WCAG 2 relative luminance.
     pub fn luminance(self) -> f64 {
         let linear = |c: u8| {
             let v = f64::from(c) / 255.0;
@@ -78,14 +78,14 @@ impl Rgb {
         0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
     }
 
-    /// WCAG 2 contrast ratio, 1 to 21.
+    /// Computes the WCAG 2 contrast ratio (`1.0` to `21.0`).
     pub fn contrast(self, other: Rgb) -> f64 {
         let (a, b) = (self.luminance(), other.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// `t` of the way from `self` to `other`, mixed in (gamma-encoded) sRGB like CSS's
-    /// `color-mix(in srgb, …)`.
+    /// Linearly interpolates `t` of the way from `self` to `other` in gamma-encoded sRGB,
+    /// matching CSS `color-mix(in srgb, …)`.
     pub fn mix(self, other: Rgb, t: f64) -> Rgb {
         let channel = |a: u8, b: u8| {
             let (a, b) = (f64::from(a), f64::from(b));
@@ -105,7 +105,7 @@ impl fmt::Display for Rgb {
     }
 }
 
-/// One channel of X11's `rgb:` syntax: 1–4 hex digits scaled to 8 bits.
+/// Parses one 1–4 hex digit channel from X11 `rgb:` syntax and scales it to 8 bits.
 fn x11_channel(s: &str) -> Option<u8> {
     if s.is_empty() || s.len() > 4 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -115,22 +115,23 @@ fn x11_channel(s: &str) -> Option<u8> {
     Some(((value * 255 + max / 2) / max) as u8)
 }
 
-/// What every terminal color scheme provides; the rest of a UI theme is derived from it
-/// (see `derive`).
+/// Base colors provided by a terminal scheme, from which `derive` computes full UI theme
+/// keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalPalette {
     pub name: String,
     pub background: Rgb,
     pub foreground: Rgb,
-    /// Black, red, green, yellow, blue, magenta, cyan, white, then their bright forms.
+    /// Normal colors (black, red, green, yellow, blue, magenta, cyan, white) followed by
+    /// bright variants.
     pub ansi: [Rgb; 16],
     pub cursor: Option<Rgb>,
     pub selection_background: Option<Rgb>,
 }
 
 impl TerminalPalette {
-    /// Light text on a dark background. Decided by the two colors rather than a fixed
-    /// threshold, so a dim light scheme still counts as light.
+    /// Returns `true` when foreground luminance exceeds background luminance (avoiding a
+    /// fixed threshold so dim light schemes still count as light).
     pub fn is_dark(&self) -> bool {
         self.background.luminance() < self.foreground.luminance()
     }

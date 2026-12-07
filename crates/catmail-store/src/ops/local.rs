@@ -1,4 +1,4 @@
-//! Local changes to messages, and the ops that queue them.
+//! Local message changes and the pending operations that queue them.
 
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -14,25 +14,25 @@ use crate::messages::MOVING;
 use crate::touched::Touched;
 use crate::{Error, Result};
 
-/// The flags a user may change. `\Deleted` goes with deletion and `\Draft` with drafts.
+/// User-editable flags. `\Deleted` belongs to deletion and `\Draft` belongs to drafts.
 const USER_FLAGS: Flags =
     Flags::from_bits(Flags::SEEN.bits() | Flags::FLAGGED.bits() | Flags::ANSWERED.bits());
 
-/// A message as a local change sees it.
+/// Local message metadata needed when queueing an operation.
 struct Local {
     id: MessageId,
     account: AccountId,
     folder: FolderId,
     flags: Flags,
-    /// Where the server has it: (folder, UIDVALIDITY, UID).
+    /// Server location as `(folder, uidvalidity, uid)` if known.
     server: Option<(FolderId, u32, u32)>,
-    /// The pending move that put it here, if it has no UID yet.
+    /// Pending move operation ID if this message currently has no UID.
     moving: Option<PendingOpId>,
 }
 
 impl PendingOps<'_> {
-    /// Sets `add` and clears `remove` (`\Seen`, `\Flagged`, `\Answered`) on the
-    /// messages, and queues what actually changed.
+    /// Applies `add` and `remove` flags (`\Seen`, `\Flagged`, `\Answered`) to `messages` and
+    /// queues operations for the bits that actually changed.
     pub fn set_flags(
         &self,
         messages: &[MessageId],
@@ -57,14 +57,14 @@ impl PendingOps<'_> {
             if add.is_empty() && remove.is_empty() {
                 continue;
             }
-            // Starred shows it before or after.
+            // `Starred` lists the message if it was flagged before or after the change.
             let flagged = (m.flags | add).contains(Flags::FLAGGED);
             self.touch_shown(id, flagged, &mut touched)?;
             self.conn
                 .prepare_cached("UPDATE messages SET flags = ?2 WHERE id = ?1")?
                 .execute(params![id.0, m.flags.apply(add, remove).bits()])?;
-            // A message moved here locally is still where its move says, and the flag
-            // change goes there; it is replayed before the move.
+            // A locally moved message still lives at its source UID on the server; queue the flag
+            // change there so it replays before the move.
             touched
                 .ops
                 .insert(self.queue(&m, OpKind::Flags { add, remove }, now)?);
@@ -73,10 +73,9 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Moves the messages, looked at in `shown_in` (see [`MovePlan::of`]), to `to`, a
-    /// folder of their account. On a standard account they show there at once, without
-    /// a UID until the move is made on the server; on Gmail a move between labels
-    /// changes their labels.
+    /// Moves `messages` from `shown_in` (see [`MovePlan::of`]) to `to` within their account.
+    /// Standard accounts move the local row immediately without a UID until replay; Gmail
+    /// moves between labels update labels instead.
     pub fn move_messages(
         &self,
         messages: &[MessageId],
@@ -103,10 +102,9 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Archives the messages ([`MovePlan::archive`]): moves them to their account's
-    /// Archive folder, those not in an Archive folder already, or on Gmail takes
-    /// `\Inbox` off. Fails, changing nothing, if a standard account has no Archive
-    /// folder.
+    /// Archives `messages` ([`MovePlan::archive`]): moves standard messages not yet in
+    /// `Archive` to `Archive`, or removes `\Inbox` on Gmail. Fails without modifying anything
+    /// if a standard account lacks an `Archive` folder.
     pub fn archive_messages(&self, messages: &[MessageId], now: i64) -> Result<Touched> {
         let mut touched = Touched::new();
         let mut folders = HashMap::new();
@@ -123,9 +121,9 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Adds the Gmail labels `add` to the messages and takes `remove` off, queueing what
-    /// actually changed. Starred is no label: it is `\Flagged`. INBOX added to a message in
-    /// Trash or Spam moves it to INBOX ([`MovePlan::labelling`]).
+    /// Adds `add` labels and removes `remove` labels on Gmail `messages`, queueing only
+    /// actual changes. Rejects `Starred` (use `\Flagged` instead); adding `INBOX` to a message
+    /// in `Trash` or `Spam` moves it to `INBOX` ([`MovePlan::labelling`]).
     pub fn label_messages(
         &self,
         messages: &[MessageId],
@@ -160,8 +158,8 @@ impl PendingOps<'_> {
                     }
                 }
             }
-            // Given `\Inbox` in Trash or Spam, Gmail takes it out to INBOX: move it there,
-            // and change its other labels after the move, as it is then.
+            // Adding `\Inbox` in `Trash` or `Spam` removes the message from that folder on Gmail;
+            // move it first, then apply remaining label changes at the destination.
             if let Some(plan) = add
                 .iter()
                 .find_map(|&label| MovePlan::labelling(account_folders, m.folder, label))
@@ -183,8 +181,8 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Moves the message, then changes its labels, as `plan` says: changed after the move,
-    /// they are made after it (see `pending`), and undone with it if it is refused.
+    /// Executes a [`MovePlan`]: moves the message if `plan.to` is set, then applies label
+    /// changes (which depend on the move and roll back with it if refused).
     fn carry_out(&self, m: &Local, plan: MovePlan, now: i64, touched: &mut Touched) -> Result<()> {
         let moved;
         let m = match plan.to {
@@ -202,18 +200,17 @@ impl PendingOps<'_> {
         if let Some(label) = plan.add {
             changed |= self.label_one(m, label, true, now, touched)?;
         }
-        // A move noted them already.
+        // `move_one` already marked shown folders.
         if changed && plan.to.is_none() {
             self.touch_shown(m.id, false, touched)?;
         }
         Ok(())
     }
 
-    /// Adds `label` to the message or takes it off, and queues that if it changed; returns
-    /// whether it did. The caller notes the other labels that list the message
-    /// ([`touch_shown`](Self::touch_shown)), once for all its changes. The op goes where
-    /// the server has the message; while a move of it is pending, it waits for the move
-    /// (`after_op`) and follows it (see `pending`).
+    /// Adds or removes `label` on `m` and queues the operation if the label changed,
+    /// returning whether it changed. Callers invoke [`touch_shown`](Self::touch_shown) once
+    /// across all changes. Operations queued while a move is pending wait via `after_op` and
+    /// follow the move.
     fn label_one(
         &self,
         m: &Local,
@@ -234,9 +231,9 @@ impl PendingOps<'_> {
         Ok(true)
     }
 
-    /// Moves each message to its account's Trash, or deletes it for good, as `mode` and
-    /// its [`DeleteOutcome`] say. Refused, all of it, if `mode` leaves a message nowhere
-    /// to go but for good.
+    /// Moves `messages` to `Trash` or deletes them permanently according to `mode` and
+    /// [`DeleteOutcome`]. Fails atomically if `mode` forbids permanent deletion when a message
+    /// cannot move to `Trash`.
     pub fn delete_messages(
         &self,
         messages: &[MessageId],
@@ -252,7 +249,7 @@ impl PendingOps<'_> {
                 let folders = self.folders_of(&mut folders, m.account)?;
                 match DeleteOutcome::of(folders, m.folder) {
                     DeleteOutcome::ToTrash(trash) => {
-                        // On Gmail it loses INBOX there too.
+                        // On Gmail, moving to `Trash` also removes `\Inbox`.
                         let plan = MovePlan::of(folders, m.folder, None, trash).map_err(|_| {
                             Error::Invalid("the Trash folder can't hold messages".into())
                         })?;
@@ -277,9 +274,8 @@ impl PendingOps<'_> {
                 }
             }
             let op = match m.moving {
-                // Never made it to the target: delete it where the server still has it.
-                // What waited for the move was meant for where it was going, and goes: on
-                // Gmail, `+\Inbox` in Trash would take it out of Trash before the delete.
+                // Move never reached the server: delete at the source UID and drop any label ops
+                // waiting on that move (for example, `+\Inbox` in `Trash` would pull it out first).
                 Some(op) => {
                     self.conn
                         .prepare_cached(
@@ -303,11 +299,10 @@ impl PendingOps<'_> {
         Ok(touched)
     }
 
-    /// Deletes for good the message the server has at `uid` in `folder`, under
-    /// `uidvalidity`, whether or not a sync has stored it: a draft's copy that a newer
-    /// one replaces, say. Its row goes too, if it is of that generation. Left alone if
-    /// the user moved or deleted it already. Returns the folder if an op was queued,
-    /// even if no row changed: announcing it gets the op replayed.
+    /// Permanently deletes `(folder, uidvalidity, uid)` on the server, whether or not a
+    /// local row exists (for example, when replacing a draft copy). Deletes the local row too
+    /// if it belongs to that generation, and skips messages already moved or deleted locally.
+    /// Marks `folder` as touched if an op was queued so replay runs.
     pub(crate) fn delete_on_server(
         &self,
         account: AccountId,
@@ -349,8 +344,7 @@ impl PendingOps<'_> {
         Ok(Touched::from([(account, folder)]))
     }
 
-    /// The account's folders, which the rules about special folders apply to, listed
-    /// once per account.
+    /// Caches and returns an account's folders for special-folder rule checks.
     fn folders_of<'a>(
         &self,
         cache: &'a mut HashMap<AccountId, Vec<Folder>>,
@@ -362,8 +356,8 @@ impl PendingOps<'_> {
         })
     }
 
-    /// Moves the message to `to`, recording in `touched` the folders that lost and got
-    /// it: on Gmail, a label shows it no more, or again, as it leaves or enters All Mail.
+    /// Moves `m` locally to `to` and marks source and destination folders as touched (on
+    /// Gmail, moving out of or into `All Mail` hides or shows its labels).
     fn move_one(&self, m: &Local, to: FolderId, now: i64, touched: &mut Touched) -> Result<()> {
         if m.folder == to {
             return Ok(());
@@ -371,12 +365,12 @@ impl PendingOps<'_> {
         touched
             .folders
             .extend([(m.account, m.folder), (m.account, to)]);
-        // Its labels and Starred show it no more, or again, as it leaves or enters All
-        // Mail; they are the same either side of the move.
+        // Labels and `Starred` show or hide the message across `All Mail` boundaries even
+        // though they are unchanged.
         self.touch_shown(m.id, false, touched)?;
         let op = match m.moving {
-            // Still on its way: send it to the new place instead. Back to where the server
-            // has it, the op stays, and is resolved locally at replay; it may be in flight.
+            // Redirect in-flight moves to the new target; moving back to the source folder stays
+            // queued and resolves locally during replay.
             Some(op) => {
                 self.conn
                     .prepare_cached("UPDATE pending_ops SET target_folder_id = ?2 WHERE id = ?1")?
@@ -386,7 +380,7 @@ impl PendingOps<'_> {
             None => self.queue(m, OpKind::Move { to }, now)?,
         };
         touched.ops.insert(op);
-        // MODSEQ is per mailbox.
+        // `MODSEQ` is scoped per mailbox.
         self.conn
             .prepare_cached(
                 "UPDATE messages SET folder_id = ?2, uid = NULL, modseq = NULL WHERE id = ?1",
@@ -395,17 +389,17 @@ impl PendingOps<'_> {
         Ok(())
     }
 
-    /// Queues `kind` for the message, where the server has it.
+    /// Queues `kind` for `m` at its current server location.
     fn queue(&self, m: &Local, kind: OpKind, now: i64) -> Result<PendingOpId> {
-        // Every row has a UID or a pending move; the repository keeps it so.
+        // Every local message row has either a UID or a pending move; the repository enforces this.
         let server = m.server.ok_or_else(|| {
             Error::Conflict(format!(
                 "message {} is not on the server any more; sync and try again",
                 m.id
             ))
         })?;
-        // A label change made while the message is moving waits for the move; a flag
-        // change is made before it, where the message still is.
+        // Label changes made during a pending move wait on `after_op`; flag changes run first at
+        // the source folder.
         let after = match kind {
             OpKind::Label { .. } => m.moving,
             _ => None,
@@ -413,8 +407,8 @@ impl PendingOps<'_> {
         self.insert(m.account, server, kind, Some(m.id), after, now)
     }
 
-    /// Queues `kind` for the message the server has at `(folder, UIDVALIDITY, UID)`,
-    /// shown locally as `message` if there is such a row, after the move `after`.
+    /// Inserts a `pending_ops` row for server message `(folder, uidvalidity, uid)`,
+    /// optionally linked to `message` and waiting after move `after`.
     fn insert(
         &self,
         account: AccountId,
@@ -515,7 +509,7 @@ mod tests {
         let delete = |uid| f.write(|db| db.ops().delete_on_server(account, inbox, 7, uid, 2));
 
         assert!(delete(2).is_empty(), "moved by the user meanwhile");
-        // A row of that generation goes with it; a UID never synced is queued all the same.
+        // Rows in this generation are deleted too; unsynced UIDs still queue a server delete.
         assert_eq!(delete(3).without_ops(), Touched::from([(account, inbox)]));
         assert_eq!(f.row(f.message(inbox, 1)).map(|r| r.1), Some(Some(1)));
         assert_eq!(delete(9), Touched::from([(account, inbox)]));
@@ -557,7 +551,7 @@ mod tests {
             .into_iter()
             .map(|op| op.kind.op_kind())
             .collect();
-        // m1 was read already.
+        // `m1` was already `\Seen`.
         let flagged = |add| OpKind::Flags {
             add,
             remove: Flags::empty(),
@@ -569,7 +563,7 @@ mod tests {
                 flagged(Flags::SEEN | Flags::FLAGGED)
             ]
         );
-        // Nothing left to change: nothing queued.
+        // No flags changed, so no op is queued.
         f.write(|db| db.ops().set_flags(&[m1], Flags::SEEN, Flags::empty(), 0));
         assert_eq!(f.pending(f.inbox).len(), 2);
         assert!(matches!(
@@ -588,7 +582,7 @@ mod tests {
         let f = setup();
         let m2 = f.message(f.inbox, 2);
         f.write(|db| db.ops().set_flags(&[m2], Flags::SEEN, Flags::empty(), 0));
-        // The server still says unread, and someone flagged it.
+        // Server still reports unread and adds `\Flagged`.
         let server = FlagState {
             uid: 2,
             flags: Flags::FLAGGED,
@@ -615,7 +609,7 @@ mod tests {
         let f = setup();
         let (m1, m2) = (f.message(f.inbox, 1), f.message(f.inbox, 2));
         f.write(|db| db.ops().set_flags(&[m2], Flags::SEEN, Flags::empty(), 0));
-        // An interrupted sync fetches the same batch again; someone flagged both.
+        // An interrupted sync re-fetches the same batch while the server adds `\Flagged`.
         let again: Vec<_> = [1, 2]
             .map(|uid| NewMessage {
                 state: FlagState {
@@ -647,7 +641,7 @@ mod tests {
         assert_eq!(f.row(m2), Some((f.archive, None, Flags::empty())));
         assert_eq!((f.counts(f.inbox), f.counts(f.archive)), ((2, 1), (1, 1)));
 
-        // Downloads still find it where the server has it.
+        // Downloads still fetch from the source folder until the move replays.
         let location = f
             .store
             .read(|db| db.messages().location(m2))
@@ -657,7 +651,7 @@ mod tests {
             (location.folder, location.remote_name.as_str(), location.uid),
             (f.archive, "INBOX", 2)
         );
-        // Sync neither brings it back to INBOX nor counts it in Archive.
+        // Sync neither restores the message in `INBOX` nor counts it in `Archive`.
         let again = NewMessage {
             state: FlagState {
                 uid: 2,
@@ -696,7 +690,7 @@ mod tests {
         );
         f.write(|db| db.ops().delete_messages(&[m2], DeleteMode::ToTrash, 0));
         assert_eq!(f.row(m2), Some((f.trash, None, Flags::empty())));
-        // In Trash (even before it got there on the server): for good.
+        // Deleting a message already moved to `Trash` locally removes it permanently.
         f.write(|db| db.ops().delete_messages(&[m2], DeleteMode::ToTrash, 0));
         assert_eq!(f.row(m2), None);
         f.write(|db| db.ops().delete_messages(&[m3], DeleteMode::Permanent, 0));
@@ -709,7 +703,7 @@ mod tests {
         assert_eq!(kinds, [(2, OpKind::Delete), (3, OpKind::Delete)]);
         assert_eq!(f.counts(f.trash), (0, 0));
 
-        // Without a Trash folder, only when that was asked.
+        // Without a `Trash` folder, `ToTrash` fails.
         f.write(|db| {
             db.conn.execute("UPDATE folders SET role = NULL", [])?;
             Ok(())
@@ -735,13 +729,13 @@ mod tests {
             .write(|db| db.ops().move_messages(&[m2], None, f.archive, 0))
             .ops;
         assert_eq!(&flagged | &moved, queued(&f));
-        // Still on its way: sent elsewhere (back, then to Trash) by the same op.
+        // While the move is in flight, redirecting it to `INBOX` and then `Trash` reuses the same op.
         let redirected = f.write(|db| db.ops().move_messages(&[m2], None, f.inbox, 0));
         assert_eq!(redirected.ops, moved);
         let trashed = f.write(|db| db.ops().delete_messages(&[m2], DeleteMode::OnlyToTrash, 0));
         assert_eq!(trashed.ops, moved);
 
-        // INBOX rebuilt on the server: the move's row goes, its op stays, as a conflict.
+        // Rebuilding `INBOX` deletes the moved row, while its op remains as a conflict.
         f.write(|db| db.reset_uidvalidity(f.inbox, 2));
         assert_eq!(f.row(m2), None);
         let conflict = f
@@ -760,7 +754,7 @@ mod tests {
         let m1_before = f.row(m1);
         f.write(|db| db.ops().delete_messages(&[m2], DeleteMode::OnlyToTrash, 0));
         assert_eq!(f.row(m2), Some((f.trash, None, Flags::empty())));
-        // One of them in Trash already: none of them goes.
+        // Failing on one message in `Trash` aborts the whole `OnlyToTrash` batch.
         assert!(matches!(
             f.store.write(|db| db
                 .ops()
@@ -786,7 +780,7 @@ mod tests {
     fn deleting_decides_for_each_message() {
         let f = setup();
         let m2 = f.message(f.inbox, 2);
-        // Another account, with no Trash folder.
+        // Add a second account that has no `Trash` folder.
         let other = test_util::account(&f.store, "b@example.com");
         let other_inbox = f.write(|db| {
             db.reconcile_folders(other, &[folder("INBOX", Some(FolderRole::Inbox))])?;
@@ -803,8 +797,8 @@ mod tests {
             Ok(inbox)
         });
         let lone = f.message(other_inbox, 1);
-        // One change: to Trash, and for good where there is none. Refused as a whole
-        // unless for good is asked.
+        // Mixed batch: moves to `Trash` where available and deletes permanently otherwise.
+        // Fails unless `DeleteMode::ByOutcome` is selected.
         assert!(matches!(
             f.store.write(|db| db
                 .ops()
@@ -832,7 +826,7 @@ mod tests {
         let (m1, m2) = (f.message(f.inbox, 1), f.message(f.inbox, 2));
         f.write(|db| db.ops().archive_messages(&[m1], 0));
         assert_eq!(f.row(m1), Some((f.archive, None, Flags::SEEN)));
-        // Already there: nothing to do, no op.
+        // Already in `Archive`: nothing changes and no op is queued.
         let touched = f.write(|db| db.ops().archive_messages(&[m1], 0));
         assert!(touched.is_empty());
         assert_eq!(f.pending(f.inbox).len(), 1);
@@ -887,19 +881,19 @@ mod tests {
                 .move_messages(&[m1], Some(f["INBOX"]), f["Work"], 0)
         });
         assert_eq!(touched.folders, g.set(&["INBOX", "Work", "All Mail"]));
-        // Important lists it too, with its labels.
+        // `Important` also lists the message alongside its labels.
         let all = g.set(&["INBOX", "Work", "Important", "All Mail"]);
         assert_eq!(touched.lists().collect::<BTreeSet<_>>(), all);
-        // It stays where it is on the server.
+        // The server row stays in `All Mail` until replay.
         assert_eq!(
             g.state(m1),
             ("All Mail", Some(1), vec!["Important", "Work"])
         );
         assert_eq!((g.count("INBOX"), g.count("Work")), ((0, 0), (1, 1)));
 
-        // Archived: out of INBOX, which it isn't in any more.
+        // Archiving removes `\Inbox`, which is no longer present.
         assert!(g.write(|db| db.ops().archive_messages(&[m1], 0)).is_empty());
-        // Starred is \Flagged, and a location is no label.
+        // `Starred` uses `\Flagged`, and locations are not labels.
         let refused = [
             g.store
                 .write(|db| db.ops().move_messages(&[m1], None, f["Starred"], 0)),
@@ -918,7 +912,7 @@ mod tests {
                 .label_messages(&[m1], &[f["INBOX"]], &[f["Important"]], 0)?;
             db.ops().delete_messages(&[m1], DeleteMode::ToTrash, 0)
         });
-        // Flags, then labels (each label's in order), then moves; INBOX had two changes.
+        // Order: flags, then last change per label, then moves (`INBOX` changed twice).
         assert_eq!(
             g.pending("All Mail"),
             [
@@ -929,7 +923,7 @@ mod tests {
                         remove: Flags::empty()
                     }
                 ),
-                // INBOX taken off, then added again: only the last is made.
+                // `INBOX` was removed and re-added, so only the final add replays.
                 (1, g.label("Important", false)),
                 (1, g.label("Work", true)),
                 (1, g.label("INBOX", true)),
@@ -942,13 +936,13 @@ mod tests {
     fn a_label_change_shows_in_every_label_listing_the_message() {
         let g = gmail();
         let (m1, f) = (g.message(1), &g.f);
-        // The message is listed in INBOX and Important, with its labels: they change.
+        // Both `INBOX` and `Important` list the message and must refresh.
         let touched = g.write(|db| db.ops().label_messages(&[m1], &[f["Work"]], &[], 0));
-        // Only the label added is changed: the others list the message.
+        // Only `Work` was modified directly; `INBOX` and `Important` are in `shown`.
         assert_eq!(touched.folders, g.set(&["Work", "All Mail"]));
         let all = g.set(&["INBOX", "Work", "Important", "All Mail"]);
         assert_eq!(touched.lists().collect::<BTreeSet<_>>(), all);
-        // So does undoing it.
+        // Undoing the failed op also marks those shown lists.
         let ops = g.replay_ops("All Mail");
         let touched = g.write(|db| db.ops().failed(f["All Mail"], &ops, "NO"));
         let lists: BTreeSet<_> = touched.lists().collect();
@@ -961,7 +955,7 @@ mod tests {
         let (m1, m2) = (g.message(1), g.message(2));
         g.write(|db| db.ops().archive_messages(&[m1, m2], 0));
         assert_eq!(g.state(m1), ("All Mail", Some(1), vec!["Important"]));
-        // In Trash: nothing to archive.
+        // Messages in `Trash` have nothing to archive.
         assert_eq!(g.state(m2), ("Trash", Some(2), vec![]));
         assert_eq!(g.pending("All Mail"), [(1, g.label("INBOX", false))]);
         assert!(g.pending("Trash").is_empty());
@@ -977,7 +971,7 @@ mod tests {
                 .move_messages(&[m2], Some(f["Trash"]), f["INBOX"], 0)?;
             db.ops().delete_messages(&[m2], DeleteMode::Permanent, 0)
         });
-        // Not `+\Inbox` in Trash first: Gmail would take the message out of Trash.
+        // Do not run `+\Inbox` in `Trash` first, because Gmail would move the message out of `Trash`.
         assert_eq!(g.pending("Trash"), [(2, OpKind::Delete)]);
         assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 1);
     }
@@ -991,8 +985,8 @@ mod tests {
                 .label_messages(&[m2], &[f["Work"], f["INBOX"]], &[], 0)
         });
         assert_eq!(g.state(m2), ("All Mail", None, vec!["INBOX", "Work"]));
-        // Not `+\Inbox` in Trash, which Gmail would take as a move of its own: both
-        // labels wait for the move.
+        // Do not run `+\Inbox` in `Trash` (Gmail treats it as a move); queue both labels to
+        // wait after moving to `All Mail`.
         assert_eq!(
             g.pending("Trash"),
             [(2, OpKind::Move { to: f["All Mail"] })]
@@ -1019,9 +1013,8 @@ mod tests {
         let f = &g.f;
         let m1 = g.message(1);
         g.write(|db| db.ops().label_messages(&[m1], &[f["Work"]], &[], 0));
-        // At once, and queued after the move, where Gmail has made them already: then a
-        // move back while this one is under way knows INBOX is to be added again, and a
-        // refusal undoes them with it.
+        // Also queue `-\Inbox` after the move where Gmail already stripped it, so a later
+        // move back while in flight restores `\Inbox` and a refusal restores it with the move.
         let made = g.replay_ops("All Mail");
         g.write(|db| db.ops().applied(&made));
         g.write(|db| db.ops().move_messages(&[m1], None, f["Trash"], 0));
@@ -1045,7 +1038,7 @@ mod tests {
         });
         assert_eq!(g.pending("Trash"), [(11, g.label("INBOX", false))]);
 
-        // Spam takes Important off too.
+        // Moving to `Spam` also removes `Important`.
         g.write(|db| db.ops().move_messages(&[m1], None, f["Spam"], 0));
         assert_eq!(g.state(m1).2, ["Work"]);
         assert_eq!(g.count("Work"), (0, 0));
@@ -1056,7 +1049,7 @@ mod tests {
         let g = gmail();
         let m1 = g.message(1);
         g.write(|db| db.ops().archive_messages(&[m1], 0));
-        // The sync's flag refresh still sees \Inbox: the removal isn't replayed yet.
+        // Sync still sees `\Inbox` because the archive op has not replayed yet.
         let server = FlagState {
             uid: 1,
             labels: Some(

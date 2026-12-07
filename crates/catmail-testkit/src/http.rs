@@ -1,5 +1,6 @@
-//! A web server for tests: each request answered as the test says, or held. Remote
-//! images use it, and the fake OAuth token endpoint.
+//! In-process HTTP/1.1 test server that answers or holds requests as configured.
+//!
+//! Used by remote-image tests and the fake OAuth token endpoint.
 
 use std::sync::{Arc, Mutex};
 
@@ -12,12 +13,14 @@ use crate::tls::lock;
 pub enum Reply {
     /// Sends this response, then closes the connection.
     Send(Vec<u8>),
-    /// Sends this response once [`FakeHttp::release`] has been called; until then the
-    /// request hangs, and a client that gives up is counted ([`FakeHttp::abandoned`]).
+    /// Holds the response until [`FakeHttp::release`] is called.
+    ///
+    /// While held, the request hangs; if the client closes the connection first,
+    /// [`FakeHttp::abandoned`] increments.
     Held(Vec<u8>),
 }
 
-/// An HTTP/1.1 response with these headers and body, closing the connection.
+/// Builds an HTTP/1.1 response with `status`, `headers`, and `body`, and `Connection: close`.
 pub fn response(status: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
     for header in headers {
@@ -30,13 +33,13 @@ pub fn response(status: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A request as it arrived.
+/// An incoming HTTP request parsed from the socket.
 pub struct Request {
-    /// The request line and the headers, up to the blank line.
+    /// Raw request line and headers up to the blank line.
     pub head: String,
-    /// The request target: `/path?query`.
+    /// Request target, such as `/path?query`.
     pub path: String,
-    /// As long as `Content-Length` says; empty without it.
+    /// Request body read up to `Content-Length` bytes, or empty if omitted.
     pub body: Vec<u8>,
 }
 
@@ -46,8 +49,9 @@ struct State {
     abandoned: usize,
 }
 
-/// Answers every request on 127.0.0.1 with the [`Reply`] its closure gives, keeping the
-/// requests' heads. Runs on the tokio runtime it is started on.
+/// An HTTP/1.1 server on `127.0.0.1` that answers requests using a test-supplied closure.
+///
+/// Records every request head and runs on the Tokio runtime that starts it.
 pub struct FakeHttp {
     base: String,
     state: Arc<Mutex<State>>,
@@ -55,12 +59,12 @@ pub struct FakeHttp {
 }
 
 impl FakeHttp {
-    /// Answers by the request's path.
+    /// Starts a server that dispatches each request based on its path.
     pub async fn start(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Self {
         Self::serve(move |request| answer(&request.path)).await
     }
 
-    /// Answers by the whole request.
+    /// Starts a server that dispatches each request based on the full [`Request`].
     pub async fn serve(answer: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = Self {
@@ -109,7 +113,7 @@ impl FakeHttp {
         format!("{}{path}", self.base)
     }
 
-    /// The heads of the requests received, in order.
+    /// Returns the raw heads of all received requests, in arrival order.
     pub fn heads(&self) -> Vec<String> {
         lock(&self.state).heads.clone()
     }
@@ -118,19 +122,21 @@ impl FakeHttp {
         lock(&self.state).heads.len()
     }
 
-    /// Held requests whose client closed the connection before they were answered.
+    /// Returns the number of held requests whose clients closed the connection before release.
     pub fn abandoned(&self) -> usize {
         lock(&self.state).abandoned
     }
 
-    /// Answers the requests held, and those to come.
+    /// Releases all currently held responses and lets subsequent requests answer immediately.
     pub fn release(&self) {
         self.released.send_replace(true);
     }
 }
 
-/// The next request on `socket`, once it has all arrived: the head byte by byte, so
-/// nothing after it is read, then the body.
+/// Reads one HTTP request from `socket`.
+///
+/// Reads the head byte by byte so no body bytes are consumed early, then reads
+/// `Content-Length` bytes.
 async fn read_request(socket: &mut TcpStream) -> Option<Request> {
     let mut head = Vec::new();
     let mut byte = [0; 1];

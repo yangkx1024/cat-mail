@@ -1,7 +1,5 @@
-//! Making a backup: a snapshot of the database, the blobs it refers to and the config
-//! directory's files, into one file; with a passphrase the passwords too, and all of it
-//! sealed. The snapshot is of what no server has, or of everything: the mail kept here
-//! goes along then, and the file is as large as the data directory.
+//! Backup archive writer: snapshots the database, referenced blobs, config files, and
+//! optional encrypted passwords into a single archive file.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -22,12 +20,11 @@ use crate::engine::storage::Storage;
 use crate::task::now;
 use crate::{Error, Result};
 
-/// Writes a backup to the new file `dest`: of what no server has, or with the mail kept
-/// here as `options` say. Blocks. Stopped (`job`) it fails with [`Error::Cancelled`],
-/// and no file is left.
+/// Writes a backup to `dest` according to `options` (blocking).
 ///
-/// The snapshot is made in the data directory, not beside `dest`, which may be a folder a
-/// sync service watches: SQLite shouldn't write there.
+/// Cancellation via `job` fails with [`Error::Cancelled`] and leaves no output file. The
+/// database snapshot is staged inside the data directory rather than beside `dest` so
+/// cloud-sync folders do not watch temporary SQLite files.
 pub(crate) fn back_up(
     storage: &Storage,
     dest: &Path,
@@ -44,7 +41,7 @@ fn write(
     job: &Job,
 ) -> Result<BackupManifest> {
     job.check()?;
-    // One anyone knows is none: the passwords would be in a file anyone opens.
+    // Reject empty passphrases so passwords are never stored weakly.
     let empty = |passphrase: &SecretString| passphrase.expose_secret().is_empty();
     if options.passphrase.as_ref().is_some_and(empty) {
         return Err(Error::InvalidInput(
@@ -63,8 +60,7 @@ fn write(
     let work = tempfile::tempdir_in(&work)?;
     let snapshot = work.path().join(DATABASE);
 
-    // No blob goes while the snapshot's are copied: a collection after the snapshot was
-    // made knows nothing of what it refers to.
+    // Pin blob GC while snapshotting and reading blobs so referenced blobs cannot be deleted.
     storage.pinned(|| {
         let stop = {
             let job = job.clone();
@@ -81,19 +77,19 @@ fn write(
             })?;
         job.check()?;
         let passphrase = options.passphrase.as_ref();
-        // Only into a file that is sealed.
+        // Export passwords only when encrypting the backup.
         let passwords = match passphrase {
             Some(_) => Some(passwords(storage, password_keys)?),
             None => None,
         };
         let mut blobs: Vec<(BlobHash, PathBuf, u64)> = Vec::new();
         for hash in referenced {
-            // Of a large mailbox there are many, on a disk that may be slow to say.
+            // Check cancellation during metadata scans on large mailboxes.
             job.check()?;
             let path = storage.blob_path(&hash);
             match fs::metadata(&path) {
                 Ok(file) => blobs.push((hash, path, file.len())),
-                // Lost before now; restoring can't bring it back either.
+                // Skip blobs already missing on disk; restore cannot recover them either.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     tracing::warn!(blob = %hash, "a file the backup should hold is missing");
                 }
@@ -109,7 +105,7 @@ fn write(
             commit: crate::commit().map(str::to_owned),
             schema: catmail_store::SCHEMA_VERSION,
             scope: options.scope,
-            // Whether any is in it, not whether they were asked for.
+            // Record whether any password was actually exported, not just requested.
             passwords: passwords.as_ref().is_some_and(|(_, any)| *any),
             accounts: accounts
                 .iter()
@@ -122,15 +118,15 @@ fn write(
         };
 
         let database = fs::metadata(&snapshot)?.len();
-        // What is read from here on, which is nearly all of the time it takes.
+        // Track byte progress across the database and blobs, which dominate write time.
         job.begin(database + blobs.iter().map(|(.., len)| len).sum::<u64>());
         write_file(dest, options.replace, work.path(), job, |out| {
             let out = match passphrase {
                 Some(passphrase) => Sink::Sealed(Box::new(age::Writer::new(out, passphrase)?)),
                 None => Sink::Plain(out),
             };
-            // The mail is mostly what doesn't get smaller (pictures, files), and there is
-            // a lot of it: the time goes into trying.
+            // Mail blobs are mostly already-compressed attachments/images, so favor speed
+            // over compression ratio on full backups.
             let level = match options.scope {
                 BackupScope::Settings => Compression::default(),
                 BackupScope::Full => Compression::fast(),
@@ -169,9 +165,8 @@ fn write(
     })
 }
 
-/// The passwords in the keyring entries `keys`, as `secrets.json`: a map from an entry's
-/// name to what it holds. An entry that isn't there is left out: its account says so
-/// already, and after a restore as well. With it, whether there is any.
+/// Serializes passwords for `keys` into `secrets.json`, returning the JSON bytes and
+/// whether any password was present in the keyring. Missing entries are skipped.
 fn passwords(storage: &Storage, keys: Vec<String>) -> Result<(Zeroizing<Vec<u8>>, bool)> {
     let mut kept: Vec<(String, SecretString)> = Vec::new();
     for key in keys {
@@ -188,7 +183,7 @@ fn passwords(storage: &Storage, keys: Vec<String>) -> Result<(Zeroizing<Vec<u8>>
     Ok((Zeroizing::new(json), !kept.is_empty()))
 }
 
-/// Where the compressed file goes: as it is, or through the passphrase's seal.
+/// Output sink writing either raw gzip bytes or an `age`-encrypted stream.
 enum Sink<W: Write> {
     Plain(W),
     Sealed(Box<age::Writer<W>>),
@@ -219,7 +214,7 @@ impl<W: Write> Write for Sink<W> {
     }
 }
 
-/// Entries all alike: the user's own, made when the backup was.
+/// Helper for appending uniform `0600` regular tar entries stamped with `mtime`.
 struct Entries {
     mtime: u64,
 }
@@ -250,8 +245,7 @@ impl Entries {
     }
 }
 
-/// The config directory's files a backup carries, by their names in it. One that isn't
-/// there isn't carried: a setting never changed, no theme imported.
+/// Reads existing config files and imported themes from `dir` (omitting missing files).
 fn config_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
     let mut carry = |name: String| -> Result<()> {
@@ -260,7 +254,7 @@ fn config_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
             .fold(dir.to_path_buf(), |path, part| path.join(part));
         match fs::read(&path) {
             Ok(contents) => files.push((name, contents)),
-            // Not a file either: a directory of that name.
+            // Ignore missing entries or directories matching a config filename.
             Err(e) if e.kind() == io::ErrorKind::NotFound || path.is_dir() => {}
             Err(e) => return Err(e.into()),
         }
@@ -284,7 +278,7 @@ fn config_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
             names.push(name);
         }
     }
-    // As the directory lists them differs from one file system to the next.
+    // Sort names for deterministic archive order across filesystems.
     names.sort();
     for name in names {
         carry(name)?;
@@ -292,19 +286,15 @@ fn config_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-/// Writes the file with `write`, whole or not at all: to a temporary file beside it,
-/// synced and renamed into place, readable by the user alone. Without `replace` never
-/// over a file that is there.
+/// Atomically writes `dest` via a sibling temporary file, fsyncs it, and renames it into
+/// place (refusing to overwrite unless `replace` is true).
 ///
-/// `job` is asked once more when all of it is written and synced, which takes a while of
-/// a large one: stopped by then, the file doesn't take its name.
+/// Calls `job.settle()` after syncing and before persisting so late cancellations abort
+/// without touching `dest`.
 ///
-/// Where the app may not make a file beside it, a file the user picked is written in
-/// place: in a Flatpak the save dialog hands out that one file, in a directory the app
-/// can't otherwise write to. The backup is made whole in `spare` first and copied over
-/// it then, so that one failing or stopped leaves the file that is there as it was; only
-/// the copy failing doesn't. Only then: any other failure to make the temporary file (a
-/// full disk) fails the backup.
+/// If creating a sibling file fails with `PermissionDenied` while `replace` is true (such
+/// as a Flatpak portal save dialog returning a single writable file), writes to a temp
+/// file in `spare` first and copies it over `dest` after `job.settle()`.
 fn write_file(
     dest: &Path,
     replace: bool,
@@ -322,15 +312,14 @@ fn write_file(
             tracing::info!(error = %e, "no file can be made beside the backup; writing it in place");
             let mut whole = tempfile::tempfile_in(spare)?;
             finish(&mut whole, write)?;
-            // The last chance: the copy empties the file that is there, and one that
-            // fails must be told of, stopped meanwhile or not.
+            // Last cancellation checkpoint before truncating `dest`.
             job.settle()?;
             return Ok(copy_over(&mut whole, dest)?);
         }
         Err(e) => return Err(e.into()),
     };
     finish(tmp.as_file_mut(), write)?;
-    // The last chance: the file takes its name next.
+    // Last cancellation checkpoint before renaming `tmp` to `dest`.
     job.settle()?;
     if replace {
         tmp.persist(dest).map_err(|e| e.error)?;
@@ -341,14 +330,14 @@ fn write_file(
                 _ => e.error.into(),
             })?;
     }
-    // The file is there; only a power cut right now could still take the name away.
+    // Flush directory metadata so the rename persists across crashes.
     if let Err(e) = sync_dir(dir) {
         tracing::warn!(error = %e, "couldn't sync the backup's directory");
     }
     Ok(())
 }
 
-/// Puts all of `whole` in the file `dest`, in place of what it holds.
+/// Copies `whole` over `dest`, deleting `dest` if the copy fails partway.
 fn copy_over(whole: &mut File, dest: &Path) -> io::Result<()> {
     whole.seek(SeekFrom::Start(0))?;
     let mut file = File::options()
@@ -358,8 +347,7 @@ fn copy_over(whole: &mut File, dest: &Path) -> io::Result<()> {
         .open(dest)?;
     let copied = io::copy(whole, &mut file).and_then(|_| file.sync_all());
     if copied.is_err() {
-        // Emptied before the first byte went in: half a backup is none, and would be
-        // taken for one.
+        // Remove truncated output so a failed copy does not leave a corrupt archive.
         drop(file);
         if let Err(e) = fs::remove_file(dest) {
             tracing::warn!(error = %e, "couldn't delete the backup that wasn't finished");
@@ -391,8 +379,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("mail.catmailbackup");
         fs::write(&dest, "an older one").unwrap();
-        // As the one file a save dialog hands out in a Flatpak: the directory takes no
-        // other.
+        // Simulate a Flatpak portal directory that permits overwriting `dest` but denies
+        // creating sibling files.
         let spare = tempfile::tempdir().unwrap();
         let in_place = |job: &Job| {
             fs::set_permissions(dir.path(), Permissions::from_mode(0o500)).unwrap();
@@ -401,7 +389,7 @@ mod tests {
             fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
             written
         };
-        // Stopped, the one that is there stays as it was.
+        // Cancelling leaves the existing destination file intact.
         let stopped = Job::new();
         stopped.cancel();
         assert!(in_place(&stopped).is_err());
@@ -413,13 +401,13 @@ mod tests {
         assert_eq!(left.len(), 1, "nothing beside it");
         assert_eq!(fs::read_dir(spare.path()).unwrap().count(), 0);
 
-        // Not without the user having picked it.
+        // Do not fall back to writing in place when `replace` is false.
         let other = dir.path().join("other.catmailbackup");
         fs::set_permissions(dir.path(), Permissions::from_mode(0o500)).unwrap();
         let write = |out: &mut BufWriter<&mut File>| out.write_all(b"the backup");
         let written = write_file(&other, false, spare.path(), &Job::new(), write);
         fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
-        // Whoever may write anywhere (root) makes the file the usual way.
+        // Root ignores directory mode bits and writes normally.
         if let Err(e) = written {
             assert!(matches!(e, Error::Io(_)), "{e:?}");
             assert!(!other.exists());
@@ -432,7 +420,7 @@ mod tests {
         let dest = dir.path().join("mail.catmailbackup");
         fs::write(&dest, "an older one").unwrap();
         let job = Job::new();
-        // As late as it can be told from in here: all of it is written.
+        // Cancel right at the end of writing before `settle`.
         let written = write_file(&dest, true, dir.path(), &job, |out| {
             out.write_all(b"the backup")?;
             job.cancel();

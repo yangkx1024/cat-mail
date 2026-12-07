@@ -1,14 +1,14 @@
-//! Writing and removing the app's own files: the settings, the themes, the autostart
-//! entries, the single instance's socket.
+//! Atomic file writes and safe file removal for settings, themes, autostart entries,
+//! and the single-instance socket.
 
 use std::path::Path;
 
-/// Writes through a temporary file next to `path`, so a crash mid-write leaves the old
-/// file. Creates the folder if needed.
+/// Writes `contents` to `path` via a sibling temporary file so crashes never leave a
+/// partial file. Creates missing parent directories.
 ///
-/// The contents reach the disk before the rename: otherwise a power cut can leave the
-/// rename done and the file empty. On Unix the folder is synced after it too, so the
-/// rename itself lasts (Windows has no handle on a folder to sync).
+/// Syncs file data before renaming so a power loss cannot leave an empty file. On Unix,
+/// also syncs the parent directory so the rename persists (Windows does not support
+/// syncing directory handles).
 pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let dir = path
@@ -25,7 +25,7 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<
     Ok(())
 }
 
-/// Removes the file at `path`: one that isn't there is removed already.
+/// Removes the file at `path`, succeeding if it does not exist.
 pub(crate) fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -44,7 +44,7 @@ mod tests {
         write_atomically(&path, b"old").unwrap();
         write_atomically(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        // Nothing of the temporary files is left beside it.
+        // Verify no temporary files remain next to the target.
         assert_eq!(
             std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
             1
@@ -59,7 +59,7 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         remove_if_present(&path).unwrap();
         assert!(!path.exists());
-        // A folder isn't a file: that fails.
+        // Removing a directory as a file still fails.
         assert!(remove_if_present(dir.path()).is_err());
     }
 }

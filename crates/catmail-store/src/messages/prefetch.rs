@@ -1,5 +1,5 @@
-//! What the background prefetch of bodies keeps (`catmail_core::body::prefetch`): which
-//! messages to fetch next, the ones that failed, and how much of the daily budget is used.
+//! Background body prefetch state (`catmail_core::body::prefetch`): candidate selection,
+//! failure backoffs, and daily byte budgets.
 
 use std::time::Duration;
 
@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use crate::Result;
 use crate::columns::to_json;
 
-/// How long a message whose body failed to fetch waits before it is tried again, after
-/// its first failure; four times as long after each more, up to [`MAX_RETRY_AFTER`].
+/// Initial retry delay after a message body prefetch fails; quadruples on each subsequent
+/// failure up to [`MAX_RETRY_AFTER`].
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -20,8 +20,8 @@ pub struct Usage {
     pub paused_until: Option<i64>,
 }
 
-/// Of [`Prefetch::next`], in Trash and Junk or (`:discarded` 0) outside them. Reads
-/// `messages_prefetch` newest first, which needs no sort.
+/// Query selecting prefetch candidates in or outside `Trash`/`Junk` (`:discarded`), reading
+/// `messages_prefetch` newest first without sorting.
 const NEXT: &str = "SELECT m.id, m.folder_id FROM messages m JOIN folders f ON f.id = m.folder_id
     WHERE m.account_id = :account AND m.body_state = 'headers'
       AND m.uid IS NOT NULL
@@ -42,15 +42,13 @@ impl<'c> Prefetch<'c> {
         Self { conn }
     }
 
-    /// Up to `limit` messages of the account whose body to fetch next, newest first, with
-    /// their folders: those not downloaded, where the server has them (a message moved
-    /// locally has no UID until the move is made), not in the folders in `skip`, and not
-    /// waiting to be tried again after a failure (as of `now`, unix seconds).
+    /// Returns up to `limit` un-downloaded messages (with server UIDs) in `account` to prefetch
+    /// next, newest first, skipping `skip` folders and messages still in failure backoff as of
+    /// `now` (Unix seconds).
     ///
-    /// Those in Trash and Junk only once there are no others: they are the least looked
-    /// for, but a search asks the server about every folder with bodies missing, and once
-    /// these are here it needn't. Never both in one call, as a batch is fetched a folder
-    /// at a time, which could put them first.
+    /// Prioritizes non-discarded folders before `Trash` and `Junk`, because downloading `Trash`
+    /// and `Junk` eventually lets server search skip them too. Never mixes both sets in one
+    /// call so `Trash`/`Junk` messages cannot sort ahead of other folders in a per-folder batch.
     pub fn next(
         &self,
         account: AccountId,
@@ -79,9 +77,8 @@ impl<'c> Prefetch<'c> {
         Ok(Vec::new())
     }
 
-    /// Records that the message's body failed to fetch at `now`, so that [`next`]
-    /// leaves it out for a while, longer with each failure. Nothing if the message is
-    /// gone.
+    /// Records a body fetch failure for `id` at `now` with exponential backoff so [`next`]
+    /// skips it until retry time. Does nothing if the message was deleted.
     ///
     /// [`next`]: Self::next
     pub fn failed(&self, id: MessageId, now: i64) -> Result<()> {
@@ -108,8 +105,8 @@ impl<'c> Prefetch<'c> {
         Ok(())
     }
 
-    /// What was fetched for the account on `day` (UTC, days since the epoch), and until
-    /// when it is paused (see [`pause`](Self::pause)), if it ever was.
+    /// Returns bytes fetched for `account` on `day` (UTC days since epoch) and any active
+    /// download-limit pause timestamp ([`pause`](Self::pause)).
     pub fn usage(&self, account: AccountId, day: i64) -> Result<Usage> {
         Ok(self
             .conn
@@ -128,9 +125,9 @@ impl<'c> Prefetch<'c> {
             .unwrap_or_default())
     }
 
-    /// Pauses the prefetch of the account until `until` (unix seconds): the server said it
-    /// went over its download limit. Call after [`add_used`](Self::add_used) for the day,
-    /// which makes the row; nothing if the account is gone.
+    /// Pauses prefetch for `account` until `until` (Unix seconds) after hitting a server
+    /// download limit. Call after [`add_used`](Self::add_used) creates the row; no-op if the
+    /// account was deleted.
     pub fn pause(&self, account: AccountId, until: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE prefetch_usage SET paused_until = ?2 WHERE account_id = ?1",
@@ -139,8 +136,8 @@ impl<'c> Prefetch<'c> {
         Ok(())
     }
 
-    /// Adds `bytes` to what was fetched for the account on `day`, forgetting earlier days.
-    /// Nothing if the account is gone.
+    /// Adds `bytes` to `account`'s usage on `day`, resetting counters from earlier days. No-op
+    /// if the account was deleted.
     pub fn add_used(&self, account: AccountId, day: i64, bytes: u64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO prefetch_usage (account_id, day, bytes)
@@ -163,8 +160,7 @@ mod tests {
     use crate::messages::{NewBody, NewMessage};
     use crate::test_util::{self, TestStore};
 
-    /// An account with INBOX, Archive, Trash and Junk, each with two messages (UIDs 1 and
-    /// 2, dated by folder and UID); and the folders' ids.
+    /// Fixture with `INBOX`, `Archive`, `Trash`, and `Junk`, each containing UIDs 1 and 2.
     fn setup() -> (TestStore, AccountId, [FolderId; 4]) {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
@@ -226,7 +222,7 @@ mod tests {
     #[test]
     fn next_is_newest_first_with_trash_once_the_rest_is_done_and_leaves_out_downloaded() {
         let (store, account, [inbox, archive, trash, junk]) = setup();
-        // Not Trash's and Junk's, though the newest and there is room for them.
+        // Skip `Trash` and `Junk` while other folders still have un-downloaded messages.
         assert_eq!(
             next(&store, account, &[], 0, 10),
             [
@@ -236,7 +232,7 @@ mod tests {
                 id(&store, inbox, 1),
             ]
         );
-        // Once the others are done (or left out).
+        // Fall back to `Trash` and `Junk` once other folders are skipped or complete.
         assert_eq!(
             next(&store, account, &[inbox, archive], 0, 3),
             [
@@ -304,7 +300,7 @@ mod tests {
         assert!(!next(&store, account, &[], 5 * hour - 1, 10).contains(&failing));
         assert!(next(&store, account, &[], 5 * hour, 10).contains(&failing));
 
-        // Opened meanwhile: forgotten.
+        // Opening the message clears its failure backoff.
         store
             .write(|db| {
                 db.messages()
@@ -344,7 +340,7 @@ mod tests {
             .unwrap();
         assert_eq!((used(7), used(8)), (0, 10));
 
-        // Removed while fetching: nothing to count it on.
+        // Ignore usage updates if the account was deleted while fetching.
         store
             .write(|db| db.prefetch().add_used(AccountId(account.0 + 1), 8, 10))
             .unwrap();

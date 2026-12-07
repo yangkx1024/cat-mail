@@ -1,17 +1,16 @@
-//! Changes to messages (flags, moves, deletions): made locally at once, queued, and
-//! replayed on the server folder by folder.
+//! Queues local message changes (flags, moves, deletions) and replays them on the
+//! server folder-by-folder.
 //!
-//! Replay opens a folder with SELECT and runs its ops only if the UIDVALIDITY is still
-//! the one they were recorded under; otherwise they become conflicts, as a sync that
-//! sees the new generation would make them. A refusal (NO) fails the ops concerned and
-//! undoes them locally; a lost connection leaves them pending. Every op is safe to run
-//! twice (a UID that is gone is skipped by the server), so an answer lost to a dropped
-//! connection needs no care beyond running it again.
+//! Replay opens each folder with `SELECT` and executes its ops only if `UIDVALIDITY`
+//! matches; otherwise they become conflicts just as a sync seeing a new generation
+//! produces. Server refusals (`NO`) mark those ops failed and revert them locally, while
+//! dropped connections leave them pending. Every op is idempotent (servers ignore missing
+//! UIDs), so lost responses can simply be retried.
 //!
-//! Replay of an account is serialized with its sync by the sync permit. A sync replays
-//! everything first, so that it sees the server with the changes made, moves into
-//! folders it syncs included. Changed drafts are uploaded right before (`draft_sync`),
-//! so the copies they replace are deleted in the same replay.
+//! Replay shares the per-account sync permit with sync. Sync runs replay first so folder
+//! syncs observe the updated server state, including moves into synced folders. Modified
+//! drafts upload right before replay (`draft_sync`) so deleting replaced draft copies
+//! runs in the same pass.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -87,12 +86,12 @@ pub(crate) async fn delete_messages(
     .await
 }
 
-/// Makes a local change, all of it or nothing, and announces it. Returns the accounts
-/// it touched and the ops it queued. Refused if it changes messages in a folder being
-/// deleted, or adds or takes off that label: the deletion would take the change along (a
-/// message moved out of it, say), or the label would come back. One that only shows the
-/// messages (a label they carry) is no matter. Checked in the transaction, after which a
-/// deletion's own check sees the change (see `folders::delete`).
+/// Applies a local change atomically and emits events for affected accounts.
+///
+/// Rejects mutations to messages in folders undergoing deletion, as well as adding or
+/// removing a deleting label (otherwise folder deletion would destroy moved messages or
+/// undo label removal). Viewing a message through another label is unaffected. Checked
+/// inside the write transaction so `folders::delete` sees every committed mutation.
 pub(crate) async fn change(
     engine: &Arc<Engine>,
     f: impl FnOnce(&catmail_store::Db<'_>) -> catmail_store::Result<Touched> + Send + 'static,
@@ -101,7 +100,7 @@ pub(crate) async fn change(
     Ok(report)
 }
 
-/// [`change`], passing on what else `f` tells.
+/// Variant of [`change`] that also returns an extra value produced by `f`.
 pub(crate) async fn change_with<T: Send + 'static>(
     engine: &Arc<Engine>,
     f: impl FnOnce(&catmail_store::Db<'_>) -> catmail_store::Result<(Touched, T)> + Send + 'static,
@@ -146,8 +145,8 @@ pub(crate) async fn dismiss_settled(
     engine: Arc<Engine>,
     account: Option<AccountId>,
 ) -> Result<Vec<PendingOp>> {
-    // Asked after missed events too, while a sync may be writing: only take the write
-    // connection when there is something to forget.
+    // Called after missed events while sync may be writing; check read-only first so we
+    // only acquire a write transaction when settled ops exist.
     if !engine.read(move |db| db.ops().has_settled(account)).await? {
         return Ok(Vec::new());
     }
@@ -161,9 +160,9 @@ pub(crate) async fn dismiss_settled(
     Ok(dismissed)
 }
 
-/// Replays the account's queued changes now, without syncing, on a pooled connection,
-/// uploading changed drafts first. Waits for a running sync of the account, which does
-/// the same. A failure on the way is in the report, with what was done before it.
+/// Replays queued local changes and modified drafts for `account` on a pooled
+/// connection without running a sync. Waits for any active sync to finish. Captures
+/// partial progress in the returned report if an error occurs mid-way.
 pub(crate) async fn replay_account(
     engine: Arc<Engine>,
     account: AccountId,
@@ -178,11 +177,10 @@ pub(crate) async fn replay_account(
             .await?;
         let mut report = ReplayReport::default();
         if needed {
-            // Safe to run again on a new connection if a reused one turns out dead: what
-            // went through is no longer pending, and uploads left unsettled settle first.
-            // Every try adds to the same totals, the refusals of one that failed included:
-            // they are committed, and the next try doesn't see them. In a mutex, as the
-            // closure can't borrow them (see `with_session`), taken out for each try.
+            // Safe to retry on a new connection if the pooled session is dead: completed
+            // ops are removed and interrupted draft uploads settle first. Accumulate
+            // totals across retries in a mutex because `with_session` requires an owned
+            // closure.
             let done = Arc::new(Mutex::new(Replayed::default()));
             let replayed = with_session(&engine, account, {
                 let (engine, done) = (engine.clone(), done.clone());
@@ -217,7 +215,7 @@ pub(crate) struct Replayed {
 }
 
 impl Replayed {
-    /// What it made of the account's queue, every folder's together.
+    /// Aggregates draft uploads and per-folder replay counts across the account.
     pub(crate) fn counts(&self) -> ReplayCounts {
         let mut counts = ReplayCounts {
             drafts_uploaded: self.drafts.saved.len() as u32,
@@ -231,9 +229,9 @@ impl Replayed {
     }
 }
 
-/// Uploads the account's changed drafts (those `uploads` takes), then replays all its
-/// queued ops, deleting the copies those drafts replace among them, adding what it did
-/// to `done` (what was done before a failure too). Call with the account's sync permit.
+/// Uploads drafts matching `uploads`, then replays all queued ops for `account` (including
+/// deletions of replaced draft copies), adding results into `done`. Caller must hold the
+/// sync permit.
 pub(crate) async fn replay_queued(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -248,10 +246,9 @@ pub(crate) async fn replay_queued(
     replay(engine, session, account, &pending, &mut done.folders).await
 }
 
-/// Replays the ops of `folders` on `session`, one folder after the other, adding what
-/// happened in each to `reports` (`pending` is not filled in), what happened before a
-/// failure too. Call with the account's sync permit. A folder the server won't open is
-/// skipped; the sync finds out what became of it.
+/// Replays pending ops across `folders` on `session` one folder at a time, recording
+/// per-folder outcomes in `reports` (leaving `pending` unset). Skips folders the server
+/// refuses to open so the next sync reconciles them. Caller must hold the sync permit.
 async fn replay(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -263,9 +260,8 @@ async fn replay(
     let mut result = Ok(());
     let mut seen = HashSet::new();
     let mut next = folders.to_vec();
-    // A move made sends ops on to where the message went: those made while it was in
-    // flight, the label changes waiting for it, and an op whose COPY is settled (a moved
-    // message moved back, or deleted). One more pass for folders with ops not seen there.
+    // Moves can forward in-flight ops, waiting label edits, or chained moves/deletes to
+    // the destination folder. Loop until no folder has unseen pending ops left.
     'passes: while !next.is_empty() {
         for folder in next {
             let report = reports.entry(folder.id).or_default();
@@ -295,7 +291,7 @@ async fn replay(
             }
         };
     }
-    // Whatever was committed before a failure too.
+    // Emit events for any batches that committed before a fatal error.
     if !folders.is_empty() {
         events::replayed(engine, account, &touched);
         let sum = |count: fn(&ReplayReport) -> u32| reports.values().map(count).sum::<u32>();
@@ -305,10 +301,9 @@ async fn replay(
     result
 }
 
-/// Runs the folder's pending ops on `session`, adding them to `seen` as (folder, op),
-/// recording the folders whose messages changed in `touched`, and adding to `report` how
-/// many were made or refused, those settled before a failure too: a batch refused before
-/// a later one loses the connection is undone already.
+/// Replays one folder's pending ops on `session`, tracking seen `(folder, op)` pairs,
+/// touched folders, and applied/refused counts in `report` (including partial batches
+/// settled before a fatal error).
 async fn replay_folder(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -325,8 +320,8 @@ async fn replay_folder(
     }
     let status = session.select(&folder.remote_name).await?;
     if ops.iter().any(|op| op.uidvalidity != status.uidvalidity) {
-        // The UIDs they name are gone with their generation. The sync of a location would
-        // find out too, but a label's mailbox (Gmail's Drafts) is never synced.
+        // Expire stale-generation ops here too, because label mailboxes like Gmail Drafts
+        // are never synced directly.
         let uidvalidity = status.uidvalidity;
         touched.merge(
             engine
@@ -342,8 +337,8 @@ async fn replay_folder(
         touched,
         report,
     };
-    // An earlier COPY may have made a copy, whatever the op was turned into since (moved
-    // on, back, or deleted): settle that first, so no copy is left behind.
+    // Resolve any prior interrupted COPY checkpoints first so no duplicate copies remain,
+    // regardless of how the user modified the op afterward.
     let checkpointed: Vec<(ReplayOp, CopyCheckpoint)> = ops
         .iter()
         .filter_map(|op| Some((op.clone(), op.copy.clone()?)))
@@ -352,7 +347,7 @@ async fn replay_folder(
         ops
     } else {
         if !settle_copies(&mut done, session, folder, checkpointed).await? {
-            // Rebuilt on the server meanwhile: the rest waits for the sync.
+            // Folder UIDVALIDITY changed mid-replay; defer remaining ops to the next sync.
             return Ok(());
         }
         let ops = engine.read(move |db| db.ops().pending(id)).await?;
@@ -384,7 +379,7 @@ async fn replay_folder(
                 ref remote_name,
             } => {
                 if to == id {
-                    // Moved back before it left: settled locally.
+                    // Moved back to its source folder before replay; settle locally.
                     Ok(Outcome::Moved(to, None))
                 } else if session.can_move() {
                     session
@@ -393,7 +388,7 @@ async fn replay_folder(
                         .map(|copied| Outcome::Moved(to, copied.map(moved)))
                 } else {
                     if !copy_move(&mut done, session, folder, batch, to, remote_name).await? {
-                        // Rebuilt on the server meanwhile: the rest waits for the sync.
+                        // Folder UIDVALIDITY changed mid-replay; defer remaining ops to sync.
                         return Ok(());
                     }
                     continue;
@@ -405,15 +400,15 @@ async fn replay_folder(
     Ok(())
 }
 
-/// What became of a batch of ops on the server.
+/// Outcome of replaying a batch of ops on the server.
 enum Outcome {
     Done,
-    /// Moved to the folder, at the new UIDs if the server said.
+    /// Moved to `FolderId`, with optional `COPYUID` mapping if the server returned one.
     Moved(FolderId, Option<Moved>),
     Refused(String),
 }
 
-/// Records what became of ops of one folder.
+/// Tracks replay progress and persists op outcomes for a single folder.
 struct Settle<'a> {
     engine: &'a Arc<Engine>,
     folder: FolderId,
@@ -423,8 +418,8 @@ struct Settle<'a> {
 }
 
 impl Settle<'_> {
-    /// Records the outcome, or, for a lost connection, the attempt; that error is then
-    /// returned.
+    /// Persists `outcome`, or records the failed attempt and propagates fatal connection
+    /// errors.
     async fn outcome(
         &mut self,
         ops: &[ReplayOp],
@@ -432,7 +427,7 @@ impl Settle<'_> {
     ) -> Result<()> {
         let outcome = match outcome {
             Ok(outcome) => outcome,
-            // Refused; the connection is fine.
+            // Server refused the command, but the connection remains valid.
             Err(e) if !e.is_fatal() => Outcome::Refused(e.to_string()),
             Err(e) => {
                 if let Err(record) = self.attempted(ops, &e).await {
@@ -444,8 +439,8 @@ impl Settle<'_> {
         self.settle(ops, outcome).await
     }
 
-    /// Records an attempt whose outcome isn't known: the ops stay pending, for the next
-    /// replay to find out what became of them.
+    /// Marks `ops` as attempted with `error` so they stay pending for the next replay to
+    /// inspect server state.
     async fn attempted(&self, ops: &[ReplayOp], error: &ImapError) -> Result<()> {
         let (ops, error) = (settled(ops), error.to_string());
         self.engine
@@ -484,7 +479,7 @@ impl Settle<'_> {
     }
 }
 
-/// The ops a batch settles: each with the label changes it supersedes, oldest first.
+/// Returns the ops settled by a batch, including any superseded label ops, oldest first.
 fn settled(ops: &[ReplayOp]) -> Vec<ReplayOp> {
     ops.iter().flat_map(ReplayOp::settled).cloned().collect()
 }
@@ -496,11 +491,12 @@ fn moved(copied: CopyUid) -> Moved {
     }
 }
 
-/// A move on a server without MOVE: COPY, then delete the original. A COPY repeated after
-/// its answer was lost would make a second copy, so the target's UIDNEXT is committed
-/// before each COPY (see [`CopyCheckpoint`]); [`settle_copies`] looks for the copy from
-/// it before anything else is done with the op. Returns false if `folder` was rebuilt on
-/// the server meanwhile.
+/// Moves messages on servers without `MOVE` by running `COPY` followed by `uid_delete`.
+///
+/// Saves a durable [`CopyCheckpoint`] (`UIDVALIDITY` and `UIDNEXT` of the target) before
+/// `COPY` so a lost connection cannot silently create a second copy on retry; instead,
+/// [`settle_copies`] checks the target from that boundary first. Returns `false` if
+/// `folder` changed `UIDVALIDITY` mid-operation.
 async fn copy_move(
     done: &mut Settle<'_>,
     session: &mut Session,
@@ -532,17 +528,16 @@ async fn copy_move(
         .write_durable(move |db| db.ops().before_copy(&checkpointed, &checkpoint))
         .await?;
     let uids: Vec<u32> = ops.iter().map(|op| op.uid).collect();
-    // A refused COPY copied nothing (RFC 3501), so failing the ops leaves no copy behind.
+    // A refused COPY copies nothing (RFC 3501), so failing these ops leaves no duplicate.
     let copied = match session.uid_copy(&uids, target).await {
         Ok(copied) => copied,
-        // Sent in parts (a server's limit on messages in one command), and only some of
-        // them copied: which, the next try finds from the checkpoint, as after a lost
-        // answer.
+        // Server chunked the batch and failed mid-way: record an attempt so the next
+        // replay resolves partial copies from the checkpoint.
         Err(e @ ImapError::Truncated(_)) => return done.attempted(ops, &e).await.map(|()| true),
         Err(e) => return done.outcome(ops, Err(e)).await.map(|()| true),
     };
-    // Which message is the copy, for when the answer to the delete is lost: the original
-    // is gone then, and nothing else tells the copy apart.
+    // Persist destination UIDs before deleting originals so a dropped delete response
+    // still identifies each exact copy.
     if let Some(copied) = copied
         .as_ref()
         .filter(|c| c.uidvalidity == copy_uidvalidity)
@@ -558,22 +553,21 @@ async fn copy_move(
     }
     let outcome = match session.uid_delete(&uids).await {
         Ok(()) => Ok(Outcome::Moved(to, copied.map(moved))),
-        // Copied, but the original stays: the op fails and the message shows in both.
+        // Copy succeeded, delete refused: mark failed so the message shows in both folders.
         Err(e) if !e.is_fatal() => Ok(Outcome::Refused(format!(
             "copied, but the original couldn't be deleted: {e}"
         ))),
-        // The copy is there; the next try finds it from the checkpoint.
+        // Copy exists on server; the next replay will resolve it from the checkpoint.
         Err(e) => Err(e),
     };
     done.outcome(ops, outcome).await.map(|()| true)
 }
 
-/// The UIDVALIDITY and UIDNEXT of `target` when STATUS leaves them out (NetEase): from
-/// opening it, past its highest UID if it doesn't say its UIDNEXT either. A copy is looked
-/// for from there, so it is taken right before the COPY: from an older point, such as the
-/// last sync, a message that arrived since (the same message, copied there by another
-/// client) would be taken for the copy. Leaves `folder` selected again; `None` if it was
-/// rebuilt on the server meanwhile.
+/// Fetches `(uidvalidity, uidnext)` for `target` when `STATUS` omits them (such as on
+/// NetEase), falling back to `EXAMINE` and `last_uid + 1`. Sampled right before `COPY`
+/// because an older boundary (such as last sync) could misidentify a message copied by
+/// another client as our copy. Re-selects `folder` afterward and returns `None` if its
+/// `UIDVALIDITY` changed.
 async fn copy_boundary(
     session: &mut Session,
     target: &str,
@@ -597,7 +591,7 @@ async fn copy_boundary(
     {
         return found.map(Some);
     }
-    // Refused or not, the ops that follow need `folder` selected.
+    // Re-select `folder` even after a non-fatal refusal so later ops run in the right mailbox.
     let reopened = session.select(&folder.remote_name).await?;
     if !reopened.same_generation(Some(uidvalidity)) {
         return Ok(None);
@@ -605,13 +599,14 @@ async fn copy_boundary(
     found.map(Some)
 }
 
-/// Finds out what earlier COPYs (see [`copy_move`]) did for these ops, whatever they
-/// were changed into since. A copy found means the message is in its target now: the
-/// original is deleted, and the op follows the message there, as for a move in flight
-/// (a move back or a delete then undoes the copy). No copy: the op goes on as it is now.
-/// If that can't be told, the op fails, leaving the original where it is: never a lost
-/// message, never a second copy made on its own. Returns false if the folder was rebuilt
-/// on the server meanwhile.
+/// Resolves ops that carry a prior `COPY` checkpoint ([`copy_move`]), regardless of how
+/// they were modified since.
+///
+/// If the copy exists in the target folder, deletes the original and follows the copy
+/// (reversing or deleting it if the user moved back or deleted since). If no copy exists,
+/// clears the checkpoint so the current op runs normally. If ownership is ambiguous, fails
+/// the op safely without deleting the original or duplicating the copy. Returns `false`
+/// if `folder` changed `UIDVALIDITY` mid-way.
 async fn settle_copies(
     done: &mut Settle<'_>,
     session: &mut Session,
@@ -637,7 +632,7 @@ async fn settle_copies(
                 target folder can't be told apart from other messages there: check that folder";
     done.settle(&found.lost, Outcome::Refused(lost.into()))
         .await?;
-    // Copied, or deleted after the copy was made: what is left is deleting it.
+    // Delete originals for messages confirmed copied (or whose original is gone).
     let settled: Vec<ReplayOp> = found
         .copied
         .iter()
@@ -658,61 +653,60 @@ async fn settle_copies(
     Ok(true)
 }
 
-/// Copies found in one target.
+/// Copies located in one destination folder.
 struct Copied {
     into: FolderId,
-    /// Where each op's message is there.
+    /// Mapping from original UIDs to copied UIDs in `into`.
     moved: Moved,
     ops: Vec<ReplayOp>,
 }
 
-/// Where earlier COPYs left the messages of ops with a checkpoint.
+/// Classification of checkpointed ops after inspecting target folders.
 #[derive(Default)]
 struct Copies {
     copied: Vec<Copied>,
-    /// Not in the target: no copy was made (or it was removed since).
+    /// No copy found in the target (either never copied or already removed).
     absent: Vec<ReplayOp>,
-    /// By the target of the copy: the original is gone, and so is the copy (or the op is
-    /// still the move that made it, which the next sync of the target catches up with).
+    /// Original disappeared and either the copy disappeared too or the op is still a
+    /// simple move (the next target-folder sync reconciles it). Grouped by target folder.
     gone: BTreeMap<FolderId, Vec<ReplayOp>>,
-    /// The original is gone, and the op was changed since (moved back or on, deleted),
-    /// but which message is the copy isn't known: it may be in the target still.
+    /// Original disappeared after the op changed (moved back/elsewhere or deleted), and
+    /// no `COPYUID` identifies which message in the target is the copy.
     lost: Vec<ReplayOp>,
-    /// The target was rebuilt or deleted since: no telling.
+    /// Target folder was deleted or changed `UIDVALIDITY` since the checkpoint.
     unknown: Vec<ReplayOp>,
 }
 
-/// The originals of ops with one checkpoint.
+/// Checkpointed ops grouped for one target folder.
 #[derive(Default)]
 struct Target {
-    /// Whose COPY was answered with the copy's UID: that UID, and whether the original is
-    /// still there.
+    /// Ops with a recorded `COPYUID`: `(op, copy_uid, original_still_present)`.
     recorded: Vec<(ReplayOp, u32, bool)>,
-    /// Still there, the answer to their COPY (if one was sent) lost: with their sizes.
+    /// Ops whose original is still present without `COPYUID`, paired with its size.
     present: Vec<(ReplayOp, u32)>,
 }
 
-/// A target that [`find_copies`] searched, before the originals left to compare are
-/// downloaded.
+/// Intermediate search state for one target folder before downloading present originals
+/// for byte comparison.
 struct Searched {
     checkpoint: CopyCheckpoint,
-    /// Originals whose copy is to be told by its bytes, with their sizes.
+    /// Present originals to match by raw bytes, paired with their sizes.
     present: Vec<(ReplayOp, u32)>,
-    /// Messages that arrived in the target and might be such a copy: UID, size, bytes.
+    /// Arrived messages in the target matching a wanted size: `(uid, size, raw_bytes)`.
     candidates: Vec<(u32, u32, Vec<u8>)>,
-    /// Ops whose copies were found already, by COPYUID.
+    /// Ops already matched by `COPYUID`.
     found: Vec<ReplayOp>,
-    /// Where each found op's message is: original UID to the copy's.
+    /// Map from original UID to matched destination UID.
     uids: HashMap<u32, u32>,
 }
 
-/// Looks for each message's copy among the target's messages from the checkpoint on.
-/// One the COPY's answer named (COPYUID) is that one, if it is still there. Otherwise a
-/// copy has the original's raw bytes; sizes are compared first, so only messages that
-/// might be one are downloaded, and each copy is claimed once. An original that is gone
-/// without such an answer can't be matched safely: nothing else tells its copy apart
-/// from another message (with the same Message-ID, say). Leaves `folder` selected again;
-/// `None` if it was rebuilt on the server meanwhile.
+/// Searches target folders from each [`CopyCheckpoint`] onward to match copies of
+/// interrupted `COPY` moves.
+///
+/// Uses `COPYUID` directly when recorded; otherwise compares message sizes first and
+/// downloads candidate raw bytes to match each original 1:1. If an original disappeared
+/// without `COPYUID`, we refuse to guess by headers such as `Message-ID`. Re-selects
+/// `folder` before returning, or returns `None` if `folder`'s `UIDVALIDITY` changed.
 async fn find_copies(
     session: &mut Session,
     folder: &ReplayFolder,
@@ -772,7 +766,7 @@ async fn find_copies(
                 uids.insert(op.uid, copy);
                 found.push(op);
             } else if present {
-                // Removed since: as if it had never been made.
+                // Copy was removed since; treat as if COPY never ran.
                 copies.absent.push(op);
             } else {
                 copies.gone.entry(checkpoint.folder).or_default().push(op);
@@ -812,7 +806,7 @@ async fn find_copies(
     } in searched
     {
         for (op, size) in present {
-            // Nothing of its size arrived: no copy, and no need to download it.
+            // No candidate matches this size, so skip downloading the original.
             if !candidates.iter().any(|(_, s, _)| *s == size) {
                 copies.absent.push(op);
                 continue;
@@ -843,9 +837,9 @@ async fn find_copies(
     Ok(Some(copies))
 }
 
-/// Files an op whose original is gone, when its copy can't be looked for. If the op is
-/// still the move that made the copy, the next sync of the target finds it there; if it
-/// was changed since, the copy may be left behind.
+/// Classifies an op whose original is gone when its copy cannot be inspected. Simple
+/// moves resolve on the next target-folder sync, whereas ops edited afterward become
+/// `lost` so the user knows an orphan copy may remain.
 fn gone_unseen(copies: &mut Copies, checkpoint: &CopyCheckpoint, op: ReplayOp) {
     match op.kind {
         ReplayKind::Move { to, .. } if to == checkpoint.folder => {
@@ -855,8 +849,7 @@ fn gone_unseen(copies: &mut Copies, checkpoint: &CopyCheckpoint, op: ReplayOp) {
     }
 }
 
-/// Runs of consecutive ops that one command can make: the same change, at most `size`
-/// long.
+/// Splits `ops` into batches sharing the same `ReplayKind`, each capped at `size`.
 fn batches(ops: &[ReplayOp], size: usize) -> impl Iterator<Item = &[ReplayOp]> {
     ops.chunk_by(|a, b| a.kind == b.kind)
         .flat_map(move |run| run.chunks(size))

@@ -1,5 +1,5 @@
-//! Copies of the database for a backup, and what a restored one needs before it takes the
-//! live one's place. See `docs/architecture/backup.md`.
+//! Database backup snapshots and validation for restored backups. See
+//! `docs/architecture/backup.md`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -12,13 +12,13 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params_from_iter};
 use super::to_latest;
 use crate::{BUSY_TIMEOUT, Db, Error, Result, Store, private};
 
-/// The tables a settings backup carries: what no server has. A test sorts every table
-/// of the schema into these or [`CACHE`].
+/// Tables included in a settings backup (state not stored on any server). A test verifies
+/// that every table in the schema belongs to either `KEPT` or [`CACHE`].
 const KEPT: &[&str] = &[
     "accounts",
     "identities",
-    // For what the rest refers to by id (a rule's target, a draft's copy on the server);
-    // without their cursors, see `forget_what_was_synced`.
+    // Kept so references by ID (rules, draft copies) stay valid; cursors are cleared by
+    // `FORGET_WHAT_WAS_SYNCED`.
     "folders",
     "rules",
     "blocked_senders",
@@ -28,8 +28,8 @@ const KEPT: &[&str] = &[
     "outbox",
 ];
 
-/// What a sync brings back, and what only means something beside it: the changes waiting
-/// to reach the server changed the mail kept here, which is not in the copy.
+/// Cached server state and dependent queues excluded from settings backups (pending ops
+/// apply to cached messages that are not in the backup).
 #[cfg(test)]
 const CACHE: &[&str] = &[
     "messages",
@@ -42,10 +42,9 @@ const CACHE: &[&str] = &[
     "messages_fts",
 ];
 
-/// Columns of [`KEPT`] tables that point into [`CACHE`] ones, emptied in the copy (a test
-/// checks none is missing), and the folders' cursors: a cursor promises that the mail
-/// below it is kept, and none is, so with it that mail would never be fetched again.
-/// The counts are the triggers' to keep, of mail that isn't there.
+/// Clears [`KEPT`] columns that reference [`CACHE`] tables (verified by a test) and resets
+/// folder sync cursors and counts. Keeping cursors without messages would prevent future
+/// syncs from fetching older mail.
 const FORGET_WHAT_WAS_SYNCED: &str = "
     UPDATE drafts SET reply_to_message_id = NULL;
     UPDATE folders SET uidvalidity = NULL, uidnext = NULL, highest_modseq = NULL,
@@ -58,36 +57,35 @@ const READ_ONLY: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
 
 impl Store {
-    /// A connection of a snapshot's own to read the database with: neither the one
-    /// writer nor one of the readers waits for a copy that takes a while.
+    /// Opens a dedicated read-only connection so long snapshot copies do not block the main
+    /// writer or pooled readers.
     fn own_reader(&self) -> Result<Connection> {
         let reader = Connection::open_with_flags(&self.inner.path, READ_ONLY)?;
         reader.busy_timeout(BUSY_TIMEOUT)?;
         Ok(reader)
     }
 
-    /// Writes a database holding what no server has, as it is at one moment, to the new
-    /// file `dest`, and runs `f` on it before it is closed. One file, without a WAL.
-    /// On a connection of its own: writes and other reads go on meanwhile.
+    /// Writes a settings-only backup (without cached mail or WAL files) at a single point in
+    /// time to `dest`, then runs `f` on it before closing. Uses a dedicated connection so
+    /// concurrent writes and reads proceed normally.
     ///
-    /// The ids are the ones here, and the next ones too (a restored database hands out
-    /// none that this one used).
+    /// Preserves `sqlite_sequence` so a restored database never reuses IDs already issued.
     pub fn snapshot_settings<T>(
         &self,
         dest: &Path,
         f: impl FnOnce(&Db<'_>) -> Result<T>,
     ) -> Result<T> {
         let mut source = self.own_reader()?;
-        // One snapshot for every table.
+        // Hold one consistent snapshot across all tables.
         let source = source.transaction_with_behavior(TransactionBehavior::Deferred)?;
 
         private::new_file(dest)?;
         let mut copy = Connection::open(dest)?;
-        // As `Store::open`: before anything is written.
+        // Match `Store::open` by enabling incremental auto_vacuum before writing data.
         copy.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         to_latest(&mut copy)?;
-        // Rows arrive table by table, and some point at mail that isn't copied; checked
-        // once all are in.
+        // Copy tables in arbitrary order (some reference omitted mail tables), then verify
+        // foreign keys once all rows are in place.
         copy.pragma_update(None, "foreign_keys", false)?;
         let tx = copy.transaction()?;
         for table in KEPT {
@@ -103,13 +101,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Writes the whole database, the mail kept here included, as it is at one moment, to
-    /// the new file `dest`, and runs `f` on it. One file, without a WAL and without the
-    /// room deleted rows left. On a connection of its own: writes and other reads go on
-    /// meanwhile, though the WAL can't be folded in before it ends.
+    /// Writes a full vacuumed backup (including cached mail, without WAL files or free space)
+    /// to `dest`, then runs `f` on it. Uses a dedicated connection so concurrent writes and
+    /// reads proceed normally, though WAL checkpointing waits until the snapshot finishes.
     ///
-    /// `stop` is asked now and then while the copy is made (seconds, of a large
-    /// database); once it says so, the copy is given up and this fails.
+    /// Polls `stop` periodically during the copy and aborts with an error if it returns `true`.
     pub fn snapshot_full<T>(
         &self,
         dest: &Path,
@@ -117,11 +113,11 @@ impl Store {
         f: impl FnOnce(&Db<'_>) -> Result<T>,
     ) -> Result<T> {
         let mut source = self.own_reader()?;
-        // Bound, never written into the statement; SQLite takes the name as text.
+        // Bind `dest` as a parameter rather than formatting it into SQL.
         let to = dest.to_str().ok_or_else(|| {
             Error::Invalid(format!("{} is no name for a database", dest.display()))
         })?;
-        // Made here, for the user alone; SQLite fills a file that is there and empty.
+        // Create the file with user-only permissions before `VACUUM INTO` populates it.
         private::new_file(dest)?;
         source.progress_handler(1000, Some(stop))?;
         source.execute("VACUUM INTO ?1", [to])?;
@@ -133,17 +129,15 @@ impl Store {
         Ok(out)
     }
 
-    /// Checks a database that came from elsewhere (a backup) before it is used: that the
-    /// file is sound and no row points at one that isn't there. Lets it shrink as rows
-    /// are deleted, if it was made unable to (see [`Store::open`]).
+    /// Validates a restored database before use: checks SQLite integrity and foreign keys,
+    /// and runs `VACUUM` if incremental `auto_vacuum` is missing (see [`Store::open`]).
     ///
-    /// `stop` is asked now and then meanwhile (a large database takes a while to read
-    /// through); once it says so, the check is given up and this fails.
+    /// Polls `stop` periodically during the check and aborts with an error if it returns `true`.
     pub fn check(&self, stop: impl Fn() -> bool + Send + 'static) -> Result<()> {
         let mut conn = self.conn();
         conn.progress_handler(1000, Some(stop))?;
         let checked = Self::checked(&conn);
-        // The connection is the store's, for whatever it does next.
+        // Clear the progress handler so it does not affect later queries on this connection.
         conn.progress_handler(0, None::<fn() -> bool>)?;
         checked
     }
@@ -155,20 +149,19 @@ impl Store {
         }
         check_foreign_keys(conn)?;
         let auto_vacuum: u32 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
-        // 2 is INCREMENTAL. It was asked for on opening; only a VACUUM puts it in place.
+        // `auto_vacuum = 2` is `INCREMENTAL`; only a full `VACUUM` converts an existing file.
         if auto_vacuum != 2 {
             conn.execute_batch("VACUUM")?;
         }
         Ok(())
     }
 
-    /// Closes the database, leaving all of it in its one file: for a file about to be
-    /// moved, whose WAL would stay behind. Fails if a clone of the store is still held.
+    /// Closes the database and checkpoints the WAL into the main file so it can be moved
+    /// safely. Fails if any clone of the `Store` is still active.
     pub fn close(self) -> Result<()> {
         let inner = Arc::into_inner(self.inner)
             .ok_or_else(|| Error::Conflict("the database is still in use".into()))?;
-        // The readers first: the last connection to close folds the WAL in, which a
-        // read-only one can't.
+        // Drop readers first because only the writer can checkpoint the WAL on close.
         drop(inner.readers);
         let writer = inner
             .writer
@@ -179,43 +172,43 @@ impl Store {
     }
 }
 
-/// A login a keyring entry's secret is presented to: `(protocol, auth, username, host,
-/// port, security)`.
+/// Endpoint and credential tuple using a keyring secret: `(protocol, auth, username,
+/// host, port, security)`.
 type Login = (String, String, String, String, i64, String);
 
-/// A keyring entry the rows name: whose it is (`account` or `identity`, and the address),
-/// and every login that presents its secret.
+/// Keyring entry metadata: owner (`account` or `identity`), email address, and all
+/// logins that use its secret.
 struct SecretUse {
     kind: String,
     email: String,
     logins: BTreeSet<Login>,
 }
 
-/// What [`Db::rekey_secrets`] did to the keyring entries a database names.
+/// Summary of keyring remapping performed by [`Db::rekey_secrets`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rekeyed {
-    /// Entries renamed to one that doesn't exist, for the login to be asked for again.
+    /// Entries rebound to fresh unused keyring keys so the user will be prompted to sign in again.
     pub unbound: usize,
-    /// Of those, the ones this computer names but uses otherwise, which nothing catmail
-    /// does brings about.
+    /// Subset of `unbound` entries whose key name exists in the local database with a
+    /// different set of logins (which cannot happen during normal catmail operation).
     pub changed: usize,
-    /// Entries renamed to the one their password came into with the backup.
+    /// Entries rebound to new keys whose passwords were imported from the backup.
     pub brought: usize,
 }
 
-/// The keyring entries a database names, and where the secret of each is sent
+/// Map of keyring entry names referenced by a database to the logins that use them
 /// ([`Db::secret_uses`]).
 #[derive(Default)]
 pub struct SecretUses(HashMap<String, SecretUse>);
 
 impl SecretUses {
-    /// The entries' names.
+    /// Iterates over all keyring entry names.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
 
-    /// Whose password the entry `key` holds, as `(kind, address)`: `None` for an entry
-    /// no row names, and for one that holds a provider's sign-in.
+    /// Returns `(kind, email)` if `key` holds a password for every login using it, or `None`
+    /// if `key` is unused or stores an OAuth token.
     pub fn password_of(&self, key: &str) -> Option<(&str, &str)> {
         let used = self.0.get(key)?;
         let password = AccountAuth::Password.as_str();
@@ -225,9 +218,9 @@ impl SecretUses {
 }
 
 impl Db<'_> {
-    /// Every keyring entry a row names, with the logins its secret is presented to: an
-    /// account's to its IMAP server, and to the SMTP server of each sending address that
-    /// logs in as the account; a sending address's own to its SMTP server.
+    /// Returns all keyring keys named in the database and the logins each secret is sent to:
+    /// an account's key goes to its IMAP server and to SMTP for identities sharing its login,
+    /// while an identity's own key goes to its SMTP server.
     pub fn secret_uses(&self) -> Result<SecretUses> {
         let mut stmt = self.conn.prepare(
             "SELECT secret_key, 'account', email, 'imap', auth, username, imap_host,
@@ -264,18 +257,16 @@ impl Db<'_> {
         Ok(uses)
     }
 
-    /// Names the keyring entries of a database that came from elsewhere (a backup) for
-    /// this computer. It keeps a keyring entry's name
-    /// only where `local`, the database of this computer, names the same entry and sends
-    /// its secret to every login this one would; the other rows are given a new name
-    /// (`new_key` of the kind and the address), which no entry has yet. A file that isn't
-    /// what this computer wrote can then send no secret kept here to a server it wasn't
-    /// stored for: the login is asked for again instead. Without `local` (it couldn't be
-    /// read) every row is renamed.
+    /// Remaps keyring keys in a restored backup database for this machine.
     ///
-    /// An entry whose password came with the backup is neither: `brought` maps its name
-    /// to the entry the password was put in, new as well, which its rows are given.
+    /// Keeps a keyring key only when `local` (this machine's database) uses the exact same
+    /// key for every login in this backup; otherwise assigns a fresh unused key via
+    /// `new_key(kind, email)` so a foreign backup cannot send local secrets to unexpected
+    /// servers, prompting the user to sign in again. If `local` is `None` (unreadable),
+    /// rebinds every key not in `brought`.
     ///
+    /// For entries whose passwords were imported with the backup, `brought` maps the backup's
+    /// original key to the newly created keyring key holding that password.
     pub fn rekey_secrets(
         &self,
         local: Option<&SecretUses>,
@@ -307,9 +298,8 @@ impl Db<'_> {
         Ok(rekeyed)
     }
 
-    /// The keyring entries that hold a password: those of the accounts that log in with
-    /// one, and of the sending addresses with a login of their own. Not a provider's
-    /// sign-in.
+    /// Returns sorted keyring keys holding passwords (for password-authenticated accounts
+    /// and identities with their own login, excluding OAuth tokens).
     pub fn password_keys(&self) -> Result<Vec<String>> {
         let uses = self.secret_uses()?;
         let keys = uses.keys().filter(|key| uses.password_of(key).is_some());
@@ -318,8 +308,7 @@ impl Db<'_> {
         Ok(keys)
     }
 
-    /// Every keyring entry a row names: the accounts', and those of the sending addresses
-    /// with a login of their own.
+    /// Returns every keyring key named by any account or identity row.
     pub fn secret_keys(&self) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT secret_key FROM accounts
@@ -329,8 +318,8 @@ impl Db<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many of each thing a backup carries there are, for its manifest. The files are
-    /// the caller's to count.
+    /// Counts rows in each backed-up table for the backup manifest; blob counts are left to
+    /// the caller.
     pub fn backup_counts(&self) -> Result<BackupCounts> {
         let count = |table: &str| -> Result<u64> {
             let sql = format!("SELECT count(*) FROM {table}");
@@ -349,7 +338,7 @@ impl Db<'_> {
     }
 }
 
-/// The table's columns that hold values: not the generated ones.
+/// Returns the non-generated column names of `table` in column order.
 fn columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
     let rows = stmt.query_map([table], |r| r.get(0))?;
@@ -412,12 +401,12 @@ mod tests {
             .unwrap()
     }
 
-    /// An FTS table's own tables go with it.
+    /// Matches `CACHE` tables and SQLite's FTS shadow tables.
     fn is_cache(table: &str) -> bool {
         CACHE.contains(&table) || table.starts_with("messages_fts_")
     }
 
-    /// A snapshot of `store`, opened as a store of its own.
+    /// Creates a settings snapshot of `store` and opens it as a `TestStore`.
     fn snapshot(store: &Store) -> TestStore {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catmail.db");
@@ -434,8 +423,8 @@ mod tests {
 
     #[test]
     fn every_table_is_carried_or_left_out_on_purpose() {
-        // A migration's new table belongs in KEPT (a backup without it loses what the
-        // user made) or in CACHE (a sync brings it back).
+        // Every table added by a migration belongs in `KEPT` (user data) or `CACHE` (re-synced
+        // server state).
         let store = test_util::store();
         for table in tables(&store.conn()) {
             let kept = KEPT.contains(&table.as_str());
@@ -520,7 +509,7 @@ mod tests {
         assert_eq!(count(&copy, "drafts"), 1);
         assert_eq!(count(&copy, "blocked_senders"), 1);
         assert_eq!(count(&copy, "messages"), 0);
-        // The ids are the same, so what refers to a folder still finds it.
+        // Preserving folder IDs keeps rule and draft references valid.
         let ids = |store: &Store| store.read(|db| db.folders().list(account)).unwrap();
         let kept: Vec<_> = ids(&copy).iter().map(|f| (f.id, f.name.clone())).collect();
         let was: Vec<_> = ids(&store).iter().map(|f| (f.id, f.name.clone())).collect();
@@ -610,7 +599,7 @@ mod tests {
             assert_eq!(pragma("auto_vacuum"), 2, "INCREMENTAL");
         }
 
-        // Every table, row for row; the cursors with the mail they are about.
+        // Full snapshots preserve every table and its sync cursors.
         let copy = TestStore::at(dir, &path);
         for table in tables(&store.conn()) {
             assert_eq!(count(&copy, &table), count(&store, &table), "{table}");
@@ -633,7 +622,7 @@ mod tests {
         let store = test_util::store();
         let (account, folders) = test_util::gmail(&store);
         let all = folders["[Gmail]/All Mail"];
-        // Enough rows for the copy to be asked while it is under way.
+        // Insert enough rows so the progress handler fires mid-copy.
         store
             .write(|db| {
                 for uid in 1..=2000 {
@@ -651,15 +640,14 @@ mod tests {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stop = {
             let asked = asked.clone();
-            // Not at once: partway through.
+            // Stop after a few progress ticks rather than immediately.
             move || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
         };
         let stopped = store.snapshot_full(&path, stop, |_| Ok(()));
         assert!(stopped.is_err());
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 3);
 
-        // So does reading through one that came from elsewhere, and the store goes on
-        // as it was: nothing asks any more.
+        // `check` also honors `stop` and clears its handler afterward.
         assert!(store.check(|| true).is_err());
         store.check(|| false).unwrap();
         store
@@ -677,8 +665,8 @@ mod tests {
         assert!(second.0 > first.0, "{second} after {first}");
     }
 
-    /// A store with the account `a@example.com` (`key:a@example.com`) and its sending
-    /// address `news@example.com`, which has a login of its own (`key:news`).
+    /// Creates a store with account `a@example.com` (`key:a@example.com`) and identity
+    /// `news@example.com` (`key:news`).
     fn with_an_identity() -> TestStore {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
@@ -698,7 +686,7 @@ mod tests {
         store
     }
 
-    /// The keyring entries the store's rows name, in order.
+    /// Returns sorted keyring keys referenced by the store.
     fn sorted_keys(store: &Store) -> Vec<String> {
         let mut keys: Vec<_> = store
             .read(|db| db.secret_keys())
@@ -724,8 +712,7 @@ mod tests {
         named.sort();
         assert_eq!(named, ["key:a@example.com", "key:news"]);
 
-        // What a file changed in a copy, and what is then renamed in it: how many, how
-        // many of those this computer names, and the entries the copy names after.
+        // Apply `change` to a snapshot, run `rekey_secrets`, and return `((unbound, changed), keys)`.
         let unbound = |local: Option<&SecretUses>, change: &str| {
             let copy = snapshot(&store);
             copy.conn().execute_batch(change).unwrap();
@@ -742,10 +729,9 @@ mod tests {
             "new:account:a@example.com".to_owned(),
         ];
 
-        // As this computer has it: nothing to rename.
+        // Identical configuration on this machine: keep all keys.
         assert_eq!(unbound(Some(&local), ""), ((0, 0), kept.clone()));
-        // What this computer has less of than the copy is no reason either way: only
-        // where the copy would send a secret counts.
+        // Fewer uses in the backup is safe; only destinations where the backup sends secrets matter.
         assert_eq!(
             unbound(
                 Some(&local),
@@ -754,13 +740,13 @@ mod tests {
             ((0, 0), vec!["key:a@example.com".to_owned()])
         );
 
-        // The account's password would go to another IMAP server, or log in another way.
+        // Changing the account's IMAP server or auth rebinds the account key.
         for change in [
             "UPDATE accounts SET imap_host = 'imap.elsewhere.example'",
             "UPDATE accounts SET imap_port = 143, imap_security = 'plain'",
             "UPDATE accounts SET username = 'someone'",
             "UPDATE accounts SET auth = 'google'",
-            // To the SMTP server of the sending address that logs in as the account.
+            // Changing SMTP host on an identity sharing the account's login also rebinds the account key.
             "UPDATE identities SET smtp_host = 'smtp.elsewhere.example'
              WHERE secret_key IS NULL",
         ] {
@@ -770,7 +756,7 @@ mod tests {
                 "{change}"
             );
         }
-        // A sending address's own.
+        // Changing SMTP host on an identity with its own key only rebinds that identity's key.
         assert_eq!(
             unbound(
                 Some(&local),
@@ -785,7 +771,7 @@ mod tests {
                 ]
             )
         );
-        // One made to log in as its account sends the account's there.
+        // Moving a separate-login identity to the account login binds its SMTP server to the account key.
         assert_eq!(
             unbound(
                 Some(&local),
@@ -795,8 +781,7 @@ mod tests {
             ((1, 1), vec!["new:account:a@example.com".to_owned()])
         );
 
-        // Another computer's database names none of them, and one that can't be read
-        // vouches for none.
+        // Keys unknown on this machine (or when `local` is unreadable) are all rebound.
         let all = vec![
             "new:account:a@example.com".to_owned(),
             "new:identity:news@example.com".to_owned(),
@@ -826,8 +811,7 @@ mod tests {
         );
         assert_eq!(local.password_of("key:nobody"), None);
 
-        // The account's came with the backup, into an entry made for it: its rows name
-        // that one, though this computer keeps the old entry for the very same login.
+        // Imported backup passwords use their new keys even when the local database has the same login.
         let brought = HashMap::from([("key:a@example.com".to_owned(), "made:a".to_owned())]);
         let new_key = |kind: &str, email: &str| format!("new:{kind}:{email}");
         let copy = snapshot(&store);
@@ -839,7 +823,7 @@ mod tests {
         let renamed = copy.write(|db| db.rekey_secrets(Some(&local), &brought, new_key));
         assert_eq!(renamed.unwrap(), rekeyed(0, 1), "none is asked for again");
         assert_eq!(sorted_keys(&copy), ["key:news", "made:a"]);
-        // On a computer that has neither, the other is asked for again.
+        // Without a local database, non-imported keys still require signing in again.
         let copy = snapshot(&store);
         let renamed = copy.write(|db| db.rekey_secrets(None, &brought, new_key));
         assert_eq!(renamed.unwrap(), rekeyed(1, 1));
@@ -848,7 +832,7 @@ mod tests {
             ["made:a", "new:identity:news@example.com"]
         );
 
-        // A provider's sign-in is no password, and none is carried for it.
+        // OAuth tokens are not passwords and are never exported.
         let copy = snapshot(&store);
         copy.conn()
             .execute_batch("UPDATE accounts SET auth = 'google'")
@@ -861,7 +845,7 @@ mod tests {
     #[test]
     fn a_file_says_which_schema_it_has_without_being_opened_as_a_store() {
         let dir = tempfile::tempdir().unwrap();
-        // An empty file is no database yet: opened as a store, it would become a new one.
+        // An empty file is not a database yet; `Store::open` would initialize a new one.
         let empty = dir.path().join("empty.db");
         std::fs::write(&empty, "").unwrap();
         assert_eq!(super::super::schema_version_of(&empty).unwrap(), 0);
@@ -889,7 +873,7 @@ mod tests {
         let store = test_util::store();
         let account = test_util::account(&store, "a@example.com");
         store.check(|| false).unwrap();
-        // As a file put together by hand might be: a folder of no account.
+        // Simulate corruption such as a folder referencing a nonexistent account.
         {
             let conn = store.conn();
             conn.pragma_update(None, "foreign_keys", false).unwrap();
@@ -912,7 +896,7 @@ mod tests {
         test_util::account(&store, "a@example.com");
         let clone = store.clone();
         assert!(clone.close().is_err(), "still held");
-        // The failed close let go of its own handle only.
+        // The failed `close` dropped only its own clone, leaving the original handle open.
         store.close().unwrap();
         let mut files: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()

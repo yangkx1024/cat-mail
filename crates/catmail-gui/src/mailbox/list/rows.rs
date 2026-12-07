@@ -1,5 +1,4 @@
-//! The list's cells: a day's heading, or a row for a message, a draft or an outbox entry,
-//! with its sender's avatar, its marks and its labels.
+//! Virtual list cell rendering for day headings, message rows, draft rows, and outbox rows.
 
 use catmail_core::{Flags, MessageId, MessageSummary};
 use catmail_frontend::format;
@@ -17,8 +16,7 @@ use super::{AnchorRef, Anchored, edit_selected_draft, list_open};
 use crate::mailbox::listing::{Checked, LabelNames, Selected, ShownIn, open, toggle_checked};
 use crate::shell::Window;
 
-/// What every row reads: the window's state, looked up once for the list rather than each
-/// time a row's binding runs again, and the row the pointer is on.
+/// Shared window signals and hover state captured once for all virtual list cells.
 #[derive(Clone, Copy)]
 pub struct Rows {
     w: Window,
@@ -29,13 +27,12 @@ pub struct Rows {
     anchor: Signal<AnchorRef>,
     shown_in: Signal<ShownIn>,
     label_names: Signal<LabelNames>,
-    /// The list's, not a row's: a cell that scrolls to another row doesn't take the
-    /// pointer with it.
+    /// Hover state keyed by [`RowId`] so scrolling recycled cells does not carry hover across rows.
     hovered: Signal<Option<RowId>>,
 }
 
 impl Rows {
-    /// The list's: in its component.
+    /// Captures list signals from `w` when creating the virtual list.
     pub fn new(w: Window) -> Self {
         Self {
             w,
@@ -50,7 +47,7 @@ impl Rows {
         }
     }
 
-    /// The list's line at `index`: a day's heading or a row.
+    /// Returns the [`Line`] (day heading or row) at `index`.
     fn line(self, index: usize) -> Option<Line> {
         self.listing.with(|l| l.line(index))
     }
@@ -59,12 +56,12 @@ impl Rows {
         self.selected.with(|s| s.0)
     }
 
-    /// The row last opened or closed ([`Anchored`]).
+    /// Returns the currently anchored [`RowId`], if any.
     fn anchored(self) -> Option<RowId> {
         self.anchored.with(|a| a.0)
     }
 
-    /// The view in the anchored row that `follow_selection` measures.
+    /// Returns the [`ElementRef`] used by `follow_selection` to measure the anchored row.
     fn anchor(self) -> Option<ElementRef> {
         self.anchor.with_untracked(|r| r.0)
     }
@@ -73,12 +70,12 @@ impl Rows {
         self.hovered.get()
     }
 
-    /// The pointer came onto row `id`.
+    /// Records pointer entry onto row `id`.
     fn enter(self, id: Option<RowId>) {
         self.hovered.set(id);
     }
 
-    /// The pointer left row `id`: unless it is on another already.
+    /// Clears hover if `id` is still the hovered row.
     fn leave(self, id: Option<RowId>) {
         if self.hovered.get_untracked() == id {
             self.hovered.set(None);
@@ -89,8 +86,7 @@ impl Rows {
         self.checked.with(|c| c.0.contains(&id))
     }
 
-    /// The names of the message's user labels a row shows: not the one it is looked at in
-    /// ([`ShownIn`]), which every row has.
+    /// Returns display names for `message`'s user labels, excluding the folder currently viewed ([`ShownIn`]).
     fn label_names(self, message: &MessageSummary) -> Vec<String> {
         let shown_in = self
             .shown_in
@@ -100,8 +96,7 @@ impl Rows {
     }
 }
 
-/// What `f` makes of a row's item, nothing while the row has none.
-/// It shows in the language shown.
+/// Maps an optional row item through `f` into localized text, returning an empty string when absent.
 fn field<T: 'static, R: Into<i18n::Text>>(
     item: Memo<Option<T>>,
     f: impl Fn(&T) -> R + 'static,
@@ -115,8 +110,7 @@ fn field<T: 'static, R: Into<i18n::Text>>(
     }
 }
 
-/// What a cell shows: a day's heading or a row. A cell shows other items as the list
-/// scrolls, so which it is follows its position.
+/// Renders a recycled virtual list cell at `at`, switching dynamically between day headers and row types.
 pub fn item(rows: Rows, at: Position) -> impl IntoElement {
     let item = computed(move || rows.line(at.index()));
     let kind = computed(move || {
@@ -147,15 +141,13 @@ pub fn item(rows: Rows, at: Position) -> impl IntoElement {
     })
 }
 
-/// The margin above and below a row's box, inside its cell (`follow_selection` measures
-/// the cell around it).
+/// Vertical margin (in points) around each row box inside its cell, accounted for by `follow_selection`.
 pub(super) const ROW_MARGIN_Y: f32 = 2.0;
 
-/// A row's box: selected or under the pointer, it has the list's colors behind it; pressed,
-/// it opens.
+/// Builds the interactive row container handling selection/hover backgrounds, anchoring, and click/double-click.
 fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
     let w = rows.w;
-    // Its id only, not the row: the pointer crossing rows doesn't copy their messages.
+    // Extract only the lightweight `RowId` so hover changes do not clone full row summaries.
     let id = computed(move || {
         item.with(|item| match item {
             Some(Line::Row(row)) => Some(row.id()),
@@ -163,7 +155,7 @@ fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
         })
     });
     let id = move || id.get();
-    // Whether `other` is this row.
+    // Returns `true` when `other` matches this cell's current row ID.
     let is = move |other: Option<RowId>| {
         let id = id();
         id.is_some() && other == id
@@ -171,10 +163,9 @@ fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
     let selected = move || is(rows.selected());
     let hovered = move || is(rows.hovered());
     let anchored = move || is(rows.anchored());
-    // Apart from the next row, so a selected row's background and a hovered neighbour's
-    // don't touch (the list puts no gap between rows).
+    // Add vertical margin so adjacent selected and hovered row highlights stay visually separated.
     view()
-        // Where the row opened or closed shows, for keeping it there (`follow_selection`).
+        // Attach the zero-size anchor overlay measured by `follow_selection` when this row is anchored.
         .child(when(anchored, move || {
             let marker = view().absolute().inset_0();
             match rows.anchor() {
@@ -207,7 +198,7 @@ fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
 
 fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     let w = rows.w;
-    // Only a change of the list's shape makes the row again, not each selection.
+    // Memoize `list_open` so changing selection does not rebuild row layouts.
     let list_open = computed(move || list_open(w));
     let message = computed(move || match item.get() {
         Some(Line::Row(Row::Message(m))) => Some(m),
@@ -257,8 +248,7 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         })
         .child(dynamic(move || {
             if list_open.get() {
-                // The subject under the sender, as the reading pane leaves the rows less
-                // room; the avatar as on one line.
+                // Narrow two-line layout when the detail pane is open, keeping the avatar aligned to the first line.
                 view()
                     .flex_row()
                     .items_start()
@@ -289,8 +279,7 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                                     .items_start()
                                     .gap(px(6.0))
                                     .child(
-                                        // Set apart from the sender by color: weight tells
-                                        // unread.
+                                        // Differentiate subject from sender via muted color while keeping bold weight for unread status.
                                         subject()
                                             .number_of_lines(2)
                                             .flex_1()
@@ -302,7 +291,7 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                     )
                     .into_element()
             } else {
-                // The senders as a column, so the subjects line up.
+                // Wide single-line layout with fixed-width sender column so subjects align vertically.
                 view()
                     .flex_row()
                     .items_center()
@@ -318,15 +307,14 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                             .text_color(move || theme().foreground),
                     )
                     .child(
-                        // Only as wide as it is: the commands shown while hovered
-                        // follow it.
+                        // Shrink subject to its text width so hover action buttons appear immediately after it.
                         subject()
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
                             .font_weight(weight())
                             .text_color(move || theme().foreground),
                     )
-                    // The commands, within reach of the pointer: the message isn't open.
+                    // Show inline action buttons on hover when the detail pane is closed.
                     .child(when(hovered, move || {
                         commands::buttons(
                             w,
@@ -349,13 +337,13 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         }))
 }
 
-/// The names of all the message's user labels, as the reading pane shows them.
+/// Returns all user label display names for `message` (used by the reading pane).
 pub fn user_label_names(w: Window, message: &MessageSummary) -> Vec<String> {
     w.local::<LabelNames>()
         .with(|l| list::label_names(&l.0, message, None))
 }
 
-/// What follows the subject: the labels, the paper clip, the flag.
+/// Renders trailing row badges: user label pills, attachment clip, and flag icon.
 fn marks(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
     let labels = computed(move || {
         message.with(|m| m.as_ref().map(|m| rows.label_names(m)).unwrap_or_default())
@@ -404,8 +392,7 @@ pub fn avatar_color(seed: &str) -> AdaptiveColor {
     crate::shell::theme::avatar(seed)
 }
 
-/// The sender's initial on their hue, or a check while the message is checked; pressing
-/// it checks or unchecks the message, not opening it as well.
+/// Builds the clickable avatar badge that displays the sender initial or a checkmark and toggles selection without opening the row.
 fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
     let w = rows.w;
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
@@ -464,7 +451,7 @@ fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
 
 fn draft_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     let w = rows.w;
-    // Only a change of the list's shape makes the row again, not each selection.
+    // Memoize `list_open` so changing selection does not rebuild row layouts.
     let list_open = computed(move || list_open(w));
     let draft = computed(move || match item.get() {
         Some(Line::Row(Row::Draft(d))) => Some(d),

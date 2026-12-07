@@ -1,12 +1,15 @@
-//! The Settings dialog: appearance (light or dark, the theme for each, importing a terminal
-//! color scheme), accounts and the addresses they send as, reading (with the cache of
-//! remote images), the rules that sort arriving mail and the blocked senders, agents (the
-//! MCP server, its tokens), and what this build is. The
-//! settings are `shell`'s, shared by every window; the themes and their import are
-//! `catmail_frontend::settings::theme`'s, the wording of Accounts `catmail_frontend::settings::accounts`'.
+//! Modal Settings dialog and shared preferences subscription.
 //!
-//! General: opening at login (the system's, `catmail_frontend::system::autostart`), running in the
-//! background, new mail notifications, and backing up and restoring (`windows::backup`).
+//! Shared settings live in `shell` across all windows. Sections cover:
+//!
+//! - General: language, open at login (`catmail_frontend::system::autostart`), background
+//!   residency, notifications, and backup/restore (`crate::windows::backup`).
+//! - `appearance`: light/dark mode, built-in themes, and terminal palette import.
+//! - `accounts`: connected accounts, sending identities, and default sender selection.
+//! - `reading`: mark-read behavior and remote image cache management.
+//! - `rules`: agent-proposed rule drafts, active sorting rules, and blocked senders.
+//! - `agents`: local MCP server toggle, port, bearer tokens, and client setup commands.
+//! - `about`: version, build commit, links, and copyright notice.
 
 mod about;
 mod accounts;
@@ -34,14 +37,13 @@ use crate::windows::backup;
 
 use accounts::accounts_section;
 
-/// The settings, as this view last heard of them.
+/// Latest [`Settings`] snapshot observed by this window.
 #[derive(Clone, Default, PartialEq)]
 pub struct Prefs(pub Settings);
 
-/// Follows the settings in this window, for what shows them (the app's root sets the
-/// appearance). For every window's root.
+/// Subscribes this window to settings updates from `shell`; call once at each window root.
 pub fn follow(w: Window) {
-    // Read and followed at once: a change from another window meanwhile isn't missed.
+    // Read the current snapshot and subscribe atomically so cross-window edits are not missed.
     let (now, mut changes) = shell::follow_settings();
     w.local::<Prefs>().set(Prefs(now));
     spawn(async move {
@@ -55,7 +57,7 @@ fn prefs<R>(w: Window, f: impl FnOnce(&Settings) -> R) -> R {
     w.local::<Prefs>().with(|p| f(&p.0))
 }
 
-/// In the mailbox, Ctrl+, opens the dialog.
+/// Binds the Settings shortcut (`Cmd+,` / `Ctrl+,`) on the mailbox window.
 pub fn bind_keys(w: Window) {
     on_key("mod+,", move |_| open(w));
 }
@@ -63,7 +65,7 @@ pub fn bind_keys(w: Window) {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct SettingsOpen(bool);
 
-/// The section shown, while the dialog is open.
+/// Currently active Settings tab while the dialog is open.
 #[derive(Clone, Copy, PartialEq)]
 struct Shown(Section);
 
@@ -74,8 +76,7 @@ impl Default for Shown {
 }
 
 pub fn open(w: Window) {
-    // `CATMAIL_GUI_SETTINGS=appearance` (or `accounts`, `reading`, `rules`, `agents`,
-    // `about`) shows that section first, for looking at it without a mouse (screenshots).
+    // Allow `CATMAIL_GUI_SETTINGS` to select the initial tab for automated screenshots.
     let first = match std::env::var("CATMAIL_GUI_SETTINGS").as_deref() {
         Ok("appearance") => Section::Appearance,
         Ok("accounts") => Section::Accounts,
@@ -93,7 +94,7 @@ pub fn close(w: Window) {
     w.local::<SettingsOpen>().set(SettingsOpen(false));
 }
 
-/// Opens the dialog at the rules, where the drafts AI agents proposed wait.
+/// Opens Settings directly to the Rules tab, where pending agent rule drafts appear.
 pub fn open_rules(w: Window) {
     open(w);
     w.local::<Shown>().set(Shown(Section::Rules));
@@ -136,7 +137,7 @@ pub fn dialog(w: Window) -> impl IntoElement {
 fn settings_dialog(w: Window) -> impl IntoElement {
     let shown = w.local::<Shown>();
     let section = computed(move || shown.get().0);
-    // The sections' menu down the left, 160 px wide.
+    // Render the 160 px left navigation sidebar for switching sections.
     let nav = view()
         .w(px(160.0))
         .flex_shrink_0()
@@ -151,9 +152,8 @@ fn settings_dialog(w: Window) -> impl IntoElement {
                 .on_press(move || shown.set(Shown(which)))
                 .into_element()
         }));
-    // Made again only when another section is chosen: what a section reads as it is
-    // built (the settings, say) doesn't remake it, which would drop what it holds (a
-    // token just made, a name being typed).
+    // Rebuild the section subtree only when switching tabs so reactive reads do not reset
+    // local form state (such as a generated token or partially typed name).
     let content = dynamic(move || {
         let which = section.get();
         untracked(|| match which {
@@ -177,8 +177,8 @@ fn settings_dialog(w: Window) -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .child(form::title(i18n::key("settings.title")).flex_1())
-                    // Taller than the title: it overhangs the row, so the title sits
-                    // as far below the dialog's top as the content ends above its bottom.
+                    // Let the close button overhang vertically so the title aligns symmetrically
+                    // with the dialog padding.
                     .child(
                         icon_button(
                             || Icon::XMark,
@@ -192,8 +192,8 @@ fn settings_dialog(w: Window) -> impl IntoElement {
             )
             .child(
                 view().flex_row().h(px(512.0)).child(nav).child(
-                    // Out to the dialog's right edge, so the scroll bar runs along it; the
-                    // content keeps the dialog's padding, clear of the bar that overlays it.
+                    // Extend the scroll container to the dialog's right edge while keeping
+                    // content inset from the scrollbar.
                     scroll()
                         .flex_1()
                         .mr(px(-form::PADDING))
@@ -215,8 +215,7 @@ fn help(text_: impl Label) -> Text {
         .text_color(move || theme().muted_foreground)
 }
 
-/// A part of a section, with its heading: set apart by the space above it, more than
-/// what is inside a part has between its rows.
+/// Renders a titled subsection with extra top spacing to separate it from preceding rows.
 fn part(heading: impl Label) -> View {
     view().gap(px(12.0)).pt(px(8.0)).child(
         text(heading.into_label())
@@ -226,8 +225,7 @@ fn part(heading: impl Label) -> View {
     )
 }
 
-/// A [`toggle`] with nothing beside it, in a row that says what it turns on: `name` is
-/// for screen readers.
+/// Renders a standalone switch with an accessible `name` label when the row provides its own text.
 fn bare_toggle(
     name: impl Label,
     checked: impl Fn() -> bool + Copy + 'static,
@@ -237,8 +235,7 @@ fn bare_toggle(
     switch_(checked, change).accessibility_label(move || Some(SharedString::from(name())))
 }
 
-/// Language, opening at login, keeping running once its windows are closed, and telling
-/// about new mail.
+/// Renders the General section: language, autostart, background residency, notifications, and backups.
 fn general(w: Window) -> impl IntoElement {
     let at_login = autostart::available(shell::config_dir().as_deref());
     view()
@@ -278,7 +275,7 @@ fn general(w: Window) -> impl IntoElement {
         .child(backup_row(w))
 }
 
-/// Saving what no server has to a file, and putting such a file back.
+/// Renders backup and restore buttons for local mail data and settings.
 fn backup_row(w: Window) -> impl IntoElement {
     view()
         .gap(px(12.0))
@@ -304,7 +301,7 @@ fn backup_row(w: Window) -> impl IntoElement {
                     i18n::key("settings.general.back_up"),
                     true,
                     move || backup::idle(w),
-                    // The dialog covers what the window says once a file is picked.
+                    // Close Settings once a file is chosen so the progress dialog is not obscured.
                     move || backup::back_up(w, move || close(w)),
                 ))
                 .child(labelled_button(
@@ -329,10 +326,10 @@ fn choose_language(w: Window) {
     w.open_menu(items);
 }
 
-/// The system's login item, read again as the section opens: System Settings may have
-/// changed it since. The switch takes no presses while the system answers: its answer
-/// can't be foretold (it may need approval), and two presses could finish in either
-/// order.
+/// Renders the "Open at login" toggle, querying current OS autostart state on open.
+///
+/// Disables the switch during OS calls because approval prompts and out-of-order responses
+/// make rapid toggles unreliable.
 fn open_at_login(w: Window) -> impl IntoElement {
     let config = shell::config_dir();
     let on = signal(false);

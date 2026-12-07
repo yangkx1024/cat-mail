@@ -1,4 +1,5 @@
-//! Signing in against a fake token endpoint: the browser's side played by hand.
+//! Tests OAuth sign-in and token refresh against a fake token endpoint, driving the
+//! loopback redirect flow directly.
 
 use catmail_proto::TlsConfig;
 use catmail_proto::oauth::{Authorization, Error, Loopback, Registration, TokenClient};
@@ -31,8 +32,7 @@ async fn signs_in_through_the_browser() {
     let back = endpoint.approve(sign_in.url());
 
     let browser = async {
-        // A connection opened ahead of need that never sends anything mustn't hold up
-        // the rest.
+        // A speculative preconnect socket that sends nothing must not block valid requests.
         let port = reqwest::Url::parse(redirect).unwrap().port().unwrap();
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let favicon = browse(&format!("{redirect}favicon.ico")).await;
@@ -82,7 +82,7 @@ async fn the_browser_comes_back_without_a_code() {
 
 #[tokio::test]
 async fn pasted_back_with_a_client_secret_and_refreshed() {
-    // Google's way: a secret with every request, and a refresh token that stays.
+    // Google sends a client secret on every request and keeps the refresh token unchanged.
     let endpoint = FakeTokenEndpoint::start("client", Some("not-so-secret")).await;
     let registration = registration(&endpoint, Some("not-so-secret"));
     let sign_in = Authorization::new(
@@ -118,8 +118,7 @@ async fn pasted_back_with_a_client_secret_and_refreshed() {
 
 #[tokio::test]
 async fn a_replaced_refresh_token_needs_signing_in_again() {
-    // Microsoft's way: each refresh hands out a new refresh token, and the old one is
-    // done with.
+    // Microsoft rotates the refresh token on every refresh and invalidates the old one.
     let endpoint = FakeTokenEndpoint::start("client", None).await;
     endpoint.state().rotate = true;
     let registration = registration(&endpoint, None);
@@ -159,13 +158,13 @@ async fn a_code_only_works_for_the_sign_in_it_was_for() {
     let ours = Authorization::new(&registration, "http://127.0.0.1:9/", "mail", &[]).unwrap();
     let other = Authorization::new(&registration, "http://127.0.0.1:9/", "mail", &[]).unwrap();
     let code = ours.code_from(&endpoint.approve(ours.url())).unwrap();
-    // Another verifier: PKCE turns the code down.
+    // Different code verifier: PKCE rejects the authorization code.
     let err = other.exchange(&client(), &code, None).await.unwrap_err();
     assert!(
         matches!(&err, Error::Refused { error, .. } if error == "invalid_grant"),
         "{err:?}"
     );
-    // A code is good once, and that one is spent.
+    // An authorization code can only be exchanged once.
     let err = ours.exchange(&client(), &code, None).await.unwrap_err();
     assert!(err.needs_sign_in(), "{err:?}");
 }
@@ -189,7 +188,7 @@ async fn token_endpoint_failures() {
             r#"{"error":"temporarily_unavailable"}"#,
             ErrorKind::Network,
         ),
-        // Down, though saying so in OAuth's words.
+        // Transient 503 outage, even when returned as an OAuth `server_error` JSON payload.
         (503, r#"{"error":"server_error"}"#, ErrorKind::Network),
         (500, r#"{"error":"invalid_grant"}"#, ErrorKind::Network),
     ];

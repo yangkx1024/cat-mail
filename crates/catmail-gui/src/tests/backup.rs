@@ -1,5 +1,4 @@
-//! Backing up from the settings, and restoring a backup: where there is no account yet,
-//! and over mail data that can't be opened.
+//! Headless tests for creating backups from Settings and restoring backups from onboarding or startup error screens.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -11,17 +10,17 @@ use nsh_testing::{DialogAnswer, Headless};
 use super::{TestMail, WAIT, open_app_on, open_client};
 use crate::shell;
 
-/// A backup of [`TestMail::start`]'s account in `dir`, carrying a settings file.
+/// Creates a settings-only backup of [`TestMail::start`] in `dir`.
 fn backup_in(dir: &std::path::Path) -> std::path::PathBuf {
     backup_with(dir, None)
 }
 
-/// [`backup_in`], with the account's password in it if it has a passphrase.
+/// Creates a settings-only backup, encrypted with `passphrase` when provided.
 fn backup_with(dir: &std::path::Path, passphrase: Option<&str>) -> std::path::PathBuf {
     backup_of(dir, BackupScope::Settings, passphrase)
 }
 
-/// [`backup_with`], of that scope: with the mail the account has synced, or without.
+/// Creates a backup with the given `scope` and optional `passphrase`.
 fn backup_of(
     dir: &std::path::Path,
     scope: BackupScope,
@@ -42,9 +41,7 @@ fn backup_of(
     file
 }
 
-/// What the dialog the app shows next says, once it shows: one that comes of work off
-/// the app's thread comes after the press is over. With
-/// [`Headless::answer_dialogs_myself`].
+/// Waits for and returns the next native dialog's title and message (requires [`Headless::answer_dialogs_myself`]).
 fn asked(app: &mut Headless) -> String {
     let until = Instant::now() + WAIT;
     loop {
@@ -65,31 +62,30 @@ fn backs_up_from_the_settings() {
     let app = &mut desktop.app;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("mail.catmailbackup");
-    // The dialog asked: a file that is there is the user's to replace.
+    // Pre-create the file so the save dialog simulates confirming an overwrite.
     std::fs::write(&file, "an older one").unwrap();
     app.on_pick_save_path(Some(file.clone())).unwrap();
 
     app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
     app.press("Continue").unwrap();
-    // By its name: the path isn't always where the file is (a Flatpak's portal).
+    // Assert only the filename because sandbox portals (e.g., Flatpak) hide the real path.
     app.wait_for_within("Backed up to “mail.catmailbackup”", WAIT)
         .unwrap();
     let manifest = inspect(&file, None).unwrap();
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
     assert!(!manifest.passwords);
-    // The settings went once the file was picked: they cover what the window says.
+    // Verify Settings closed after choosing a path so the toast is visible.
     assert!(!app.screen().shows("Back up"));
 
-    // A dialog closed without a file changes nothing, and the buttons work again.
-    // The settings stay, too.
+    // Cancelling either save or open file pickers leaves state unchanged and re-enables buttons.
     app.on_pick_save_path(None).unwrap();
     app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
     app.press("Continue").unwrap();
     app.on_pick_paths(Vec::new()).unwrap();
     app.press("Restore").unwrap();
-    // One that is no backup is said to be none, before anything is asked.
+    // Selecting an invalid file shows an error immediately without prompting for confirmation.
     let not = dir.path().join("notes.catmailbackup");
     std::fs::write(&not, "some notes").unwrap();
     app.on_pick_paths(vec![not]).unwrap();
@@ -123,10 +119,10 @@ fn backs_up_with_the_mail_kept_here_when_asked_to() {
     let manifest = inspect(&file, None).unwrap();
     assert_eq!(manifest.scope, BackupScope::Full);
     assert!(manifest.counts.messages > 0);
-    // What followed it went with it.
+    // Verify the backup progress overlay closed once completion finished.
     assert!(!app.screen().shows("Backing up"));
 
-    // Asked anew each time, and without the mail unless told.
+    // Opening Back up again must reset the scope checkbox to settings-only.
     let other = dir.path().join("other.catmailbackup");
     app.on_pick_save_path(Some(other.clone())).unwrap();
     app.press_key("mod+,").unwrap();
@@ -137,14 +133,12 @@ fn backs_up_with_the_mail_kept_here_when_asked_to() {
     assert_eq!(inspect(&other, None).unwrap().scope, BackupScope::Settings);
 }
 
-/// The backup is held partway, for the test to look at what the window shows meanwhile:
-/// a file it reads gives nothing until someone writes to it (a FIFO). Stopped before it
-/// got there, it ends the same way, and the test waits for neither.
+/// Blocks backup progress mid-flight by replacing a blob with an unopened FIFO so the test can verify the progress UI and cancellation.
 #[cfg(unix)]
 #[test]
 fn a_backup_with_the_mail_says_it_is_under_way_and_stops_when_cancelled() {
     let mail = TestMail::start();
-    // A message read here: its file is kept, and goes into the backup.
+    // Fetch one raw message so a blob file exists to include in the full backup.
     let account = pollster::block_on(mail.client.list_accounts()).unwrap()[0].id;
     let inbox = pollster::block_on(mail.client.find_folder(account, "INBOX")).unwrap();
     let listed = mail
@@ -156,8 +150,7 @@ fn a_backup_with_the_mail_says_it_is_under_way_and_stops_when_cancelled() {
     let app = &mut desktop.app;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("held.catmailbackup");
-    // One of the files the backup takes along is a pipe nobody writes to: the backup
-    // waits to read it, for as long as the test likes.
+    // Replace one blob with a FIFO so the backup pauses until the test unblocks it.
     let blobs = mail.dir.path().join("blobs");
     let kept = std::fs::read_dir(&blobs).unwrap().find_map(|entry| {
         let within = entry.unwrap().path();
@@ -178,20 +171,18 @@ fn a_backup_with_the_mail_says_it_is_under_way_and_stops_when_cancelled() {
     app.press("Continue").unwrap();
     app.wait_for_within("Backing up", WAIT).unwrap();
     app.press("Cancel").unwrap();
-    // Let it go on, whether it got as far as the pipe or gets there yet: it finds itself
-    // stopped at the next thing it reads. Open for both, which waits for no other end,
-    // and held until it is over: closed before the backup opened it, the backup would
-    // wait again.
+    // Open the FIFO read-write (non-blocking) and hold it open until the job exits so the
+    // backup unblocks and observes cancellation.
     let pipe = std::fs::File::options().read(true).write(true).open(&blob);
     app.wait_for_gone("Backing up", WAIT).unwrap();
     drop(pipe.unwrap());
     std::fs::remove_file(&blob).unwrap();
 
-    // Nothing was backed up, and nothing went wrong.
+    // Cancellation must neither write the output file nor show a failure toast.
     assert!(!file.exists());
     assert!(!app.screen().shows("Backed up to “held.catmailbackup”"));
     assert!(!app.screen().shows("Couldn't back up"));
-    // The buttons work again.
+    // Confirm Settings remains interactive after cancellation.
     let again = dir.path().join("again.catmailbackup");
     app.on_pick_save_path(Some(again.clone())).unwrap();
     app.press_key("mod+,").unwrap();
@@ -215,7 +206,7 @@ fn restores_a_backup_with_the_mail_in_it_and_starts_again() {
 
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
     app.press("Restore from a backup").unwrap();
-    // The question says the mail needn't come from the servers.
+    // Confirm the prompt notes that downloaded mail is included.
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
     assert!(question.contains("comes with it"), "{question}");
@@ -225,7 +216,7 @@ fn restores_a_backup_with_the_mail_in_it_and_starts_again() {
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
 
-    // The app that starts next has the mail before any sync.
+    // Verify the restored client contains synced INBOX counts without syncing again.
     let client = open_client(mail.dir.path(), |b| b);
     assert!(client.restored());
     let account = pollster::block_on(client.list_accounts()).unwrap()[0].id;
@@ -246,7 +237,7 @@ fn restores_a_backup_where_there_is_no_account_and_starts_again() {
     app.on_pick_paths(vec![file]).unwrap();
     app.answer_dialogs_myself();
 
-    // Asked first, with what the backup has; turned down, nothing changes.
+    // Declining the confirmation prompt leaves no accounts configured.
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
     app.press("Restore from a backup").unwrap();
     let question = asked(app);
@@ -264,15 +255,13 @@ fn restores_a_backup_where_there_is_no_account_and_starts_again() {
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
 
-    // The app that starts next has the backup's settings to read, and opens its
-    // accounts.
+    // Verify settings from the backup were written and the account opens on restart.
     let settings = std::fs::read_to_string(config.join("settings.json")).unwrap();
     assert_eq!(settings, r#"{"from":"the backup"}"#);
     restored_in(mail.dir.path());
 }
 
-/// The app that starts next on `dir` opens the backup's account, and knows it was
-/// restored.
+/// Opens a client on `dir` and verifies it reports `restored() == true` with Alice's account.
 fn restored_in(dir: &std::path::Path) {
     let client = open_client(dir, |b| b);
     assert!(client.restored());
@@ -291,12 +280,12 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
 
     let (_turn, mut desktop, _main) = open_app_on(&data);
     let app = &mut desktop.app;
-    // The window says why there is no mailbox, and what can be done about it.
+    // Verify the startup failure view displays the database error and restore option.
     app.wait_for_within("Couldn't open the mail data", WAIT)
         .unwrap();
     app.wait_for_within("database error: file is not a database", WAIT)
         .unwrap();
-    // A file that is no backup leaves the page as it is, to pick another.
+    // Selecting an invalid file shows an error while keeping the recovery page open.
     let not = dir.path().join("notes.catmailbackup");
     std::fs::write(&not, "some notes").unwrap();
     app.on_pick_paths(vec![not]).unwrap();
@@ -310,7 +299,7 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
     app.on_pick_paths(vec![file]).unwrap();
     app.answer_dialogs_myself();
     app.press("Restore from a backup").unwrap();
-    // What can't be opened is the user's all the same: the question says it goes.
+    // Verify the confirmation warns that restoring replaces existing data.
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
     assert!(question.contains("replaces everything"), "{question}");
@@ -323,7 +312,7 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
     restored_in(&data);
 }
 
-/// The page without a mailbox asks in the window's dialogs, as every page does.
+/// Verifies that the passphrase modal works from the startup error recovery page.
 #[test]
 fn asks_for_the_passphrase_over_mail_data_that_cannot_be_opened() {
     let dir = tempfile::tempdir().unwrap();
@@ -338,7 +327,7 @@ fn asks_for_the_passphrase_over_mail_data_that_cannot_be_opened() {
         .unwrap();
     app.on_pick_paths(vec![file]).unwrap();
     app.answer_dialogs_myself();
-    // Given up on: the button works again.
+    // Cancelling the passphrase prompt re-enables Restore.
     app.press("Restore from a backup").unwrap();
     app.wait_for_within("Passphrase of the backup", WAIT)
         .unwrap();
@@ -369,7 +358,7 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
 
     let mail = TestMail::without_account();
     let (mut desktop, _main) = mail.open_window();
-    // No folder can be made under a file.
+    // Point config dir beneath a regular file so writing settings fails.
     let in_the_way = dir.path().join("in-the-way");
     std::fs::write(&in_the_way, "").unwrap();
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(in_the_way.join("config"));
@@ -382,7 +371,7 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     asked(app);
     app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
         .unwrap();
-    // Not a note that goes away: which half is restored, and why the other isn't.
+    // Show a blocking modal explaining that mail data succeeded while settings failed.
     let told = asked(app);
     assert!(
         told.contains("The backup's settings couldn't be restored"),
@@ -394,8 +383,7 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     );
     assert!(told.contains("couldn't all be written ("), "{told}");
     assert!(!shell::RESTARTED.load(Ordering::SeqCst));
-    // Its one button starts the app again: the accounts are staged whatever the user
-    // does.
+    // Restarting still opens the restored accounts staged in the data directory.
     app.answer_dialog(DialogAnswer::Press("Restart".into()))
         .unwrap();
     desktop.wait_quit();
@@ -412,8 +400,7 @@ fn the_dialog_of_a_restore_is_gone_once_there_is_nothing_left_to_stop() {
 
     let mail = TestMail::without_account();
     let (mut desktop, _main) = mail.open_window();
-    // No folder can be made under a file: the settings aren't written, and the app
-    // says so before it starts again.
+    // Point config dir beneath a regular file to trigger a partial-restore error dialog.
     let in_the_way = dir.path().join("in-the-way");
     std::fs::write(&in_the_way, "").unwrap();
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(in_the_way.join("config"));
@@ -428,7 +415,7 @@ fn the_dialog_of_a_restore_is_gone_once_there_is_nothing_left_to_stop() {
         .unwrap();
     let told = asked(app);
     assert!(told.contains("settings couldn't be restored"), "{told}");
-    // The backup is staged: its Cancel would stop nothing.
+    // Hide the progress overlay once staging completes so Cancel cannot be pressed.
     app.wait_for_gone("Restoring the backup", WAIT).unwrap();
     assert!(!shell::RESTARTED.load(Ordering::SeqCst));
     app.answer_dialog(DialogAnswer::Press("Restart".into()))
@@ -444,8 +431,7 @@ fn a_restore_agreed_to_goes_on_when_its_window_is_closed() {
 
     let mail = TestMail::without_account();
     let (mut desktop, main) = mail.open_window();
-    // The app stays without a window: left to the window that asked, the backup would
-    // be staged and the app go on with mail data about to be replaced.
+    // Keep `keep_running` enabled so the test verifies a confirmed restore still quits and restarts even if the window closes.
     shell::update_settings(|settings| settings.keep_running = true);
     desktop.app.on_pick_paths(vec![file]).unwrap();
     desktop.app.answer_dialogs_myself();
@@ -478,11 +464,11 @@ fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
 
     app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
-    // Before any file is asked for; the passphrase only once the passwords go along.
+    // Passphrase fields appear only when "Include passwords" is toggled on.
     app.wait_for_within("Include passwords", WAIT).unwrap();
     assert!(!app.screen().shows("Passphrase again"));
     app.press("Include passwords").unwrap();
-    // A slip in one of the two is caught here.
+    // Mismatched passphrases must be rejected before writing any file.
     app.type_text("label:Passphrase", "correct horse").unwrap();
     app.type_text("label:Passphrase again", "correct hrose")
         .unwrap();
@@ -503,7 +489,7 @@ fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
     assert!(manifest.passwords);
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
 
-    // Turned off and on again, the fields are empty, and so is what is taken from them.
+    // Toggling "Include passwords" off and back on clears previously entered passphrases.
     let hidden = dir.path().join("hidden.catmailbackup");
     app.on_pick_save_path(Some(hidden.clone())).unwrap();
     app.press_key("mod+,").unwrap();
@@ -520,7 +506,7 @@ fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
     assert!(!hidden.exists());
     app.press("Cancel").unwrap();
 
-    // Given up on at the question: nothing written, and the buttons work again.
+    // Cancelling the backup options dialog writes nothing and keeps Settings working.
     let other = dir.path().join("other.catmailbackup");
     app.on_pick_save_path(Some(other.clone())).unwrap();
     app.press_key("mod+,").unwrap();
@@ -529,7 +515,7 @@ fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
     app.press("Cancel").unwrap();
     assert!(!app.screen().shows("Include passwords"));
     assert!(!other.exists());
-    // Asked anew each time, and without them unless told.
+    // Verify "Include passwords" resets to unchecked on the next backup.
     app.press("Back up").unwrap();
     app.wait_for_within("Include passwords", WAIT).unwrap();
     app.press("Continue").unwrap();
@@ -550,7 +536,7 @@ fn restores_an_encrypted_backup_once_given_its_passphrase() {
     app.on_pick_paths(vec![file]).unwrap();
     app.answer_dialogs_myself();
 
-    // Given up on at the passphrase: nothing is asked, and the page is as it was.
+    // Cancelling the passphrase prompt aborts restore without showing confirmation.
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
     app.press("Restore from a backup").unwrap();
     app.wait_for_within("Passphrase of the backup", WAIT)
@@ -559,7 +545,7 @@ fn restores_an_encrypted_backup_once_given_its_passphrase() {
     assert!(!app.screen().shows("Passphrase of the backup"));
     assert!(app.pending_dialog().is_none());
 
-    // Another than its own is said to be, with the dialog left open to try again.
+    // Entering a wrong passphrase shows an error and keeps the prompt open for retry.
     app.press("Restore from a backup").unwrap();
     app.wait_for_within("Passphrase of the backup", WAIT)
         .unwrap();

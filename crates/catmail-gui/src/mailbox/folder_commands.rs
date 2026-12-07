@@ -1,5 +1,4 @@
-//! The commands on a folder, from its menu in the sidebar: a new folder in it, renaming
-//! and deleting it.
+//! Sidebar context-menu commands for creating, renaming, and deleting folders.
 
 use std::rc::Rc;
 
@@ -15,13 +14,12 @@ use crate::shell::Window;
 use crate::shell::i18n;
 use crate::toast::report;
 
-/// The context menu of a folder (`None`: of the account's heading), with
-/// [`AccountEntry::folder_menu_entries`]. One left with nothing doesn't open.
+/// Opens the context menu for `folder` (or the `account` heading when `None`) using [`AccountEntry::folder_menu_entries`]; does nothing if empty.
 pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
     let items = with_account(w, account, |entry| {
         let mut items = Vec::new();
         for menu_entry in entry.folder_menu_entries(folder) {
-            // Left out where it would come first.
+            // Omit a leading separator if Rename is the first menu item.
             if matches!(menu_entry, FolderMenuEntry::Rename(_)) && !items.is_empty() {
                 items.push(MenuItem::separator());
             }
@@ -45,7 +43,7 @@ fn run(w: Window, account: AccountId, entry: FolderMenuEntry) {
     }
 }
 
-/// The account the folder (a level that holds no messages too) is in.
+/// Finds the [`AccountEntry`] owning `folder` (including non-selectable parent folders) and applies `f`.
 fn with_entry<R>(
     w: Window,
     folder: FolderId,
@@ -109,7 +107,7 @@ fn rename_folder(w: Window, id: FolderId) {
     }
 }
 
-/// F2: renames the folder the sidebar has selected, if the user may.
+/// Renames the currently selected sidebar folder (triggered by `F2`) if renameable and no name dialog is open.
 pub fn rename_selected(w: Window) {
     if asking_name(w) {
         return;
@@ -119,8 +117,7 @@ pub fn rename_selected(w: Window) {
     }
 }
 
-/// Deletes the folder, the folders in it and their messages once the user confirms: it
-/// can't be undone. A Gmail label only comes off its messages.
+/// Prompts for confirmation and deletes `id` (and any subfolders/messages, or removes the label on Gmail).
 fn delete_folder(w: Window, id: FolderId) {
     let Some(deletion) = with_entry(w, id, |entry| entry.folder_deletion(id)) else {
         return;

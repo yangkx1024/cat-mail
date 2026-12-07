@@ -1,4 +1,4 @@
-//! Body and attachment downloads, search and blob GC against the fake IMAP server.
+//! Tests body and attachment downloads, search, and blob GC against the fake IMAP server.
 
 use std::fs::File;
 use std::path::Path;
@@ -15,7 +15,7 @@ use common::{
 };
 
 impl Env {
-    /// Message ids in INBOX, by UID: the fixtures' dates say nothing about it.
+    /// Returns message IDs in INBOX ordered by UID (fixture dates are identical).
     async fn id(&self, uid_order: usize) -> MessageId {
         let id = rusqlite::Connection::open(self.client.config().db_path())
             .unwrap()
@@ -185,7 +185,7 @@ async fn opening_a_message_being_fetched_waits_for_that_fetch() {
         async move { client.download_message(id).await.unwrap() }
     });
     env.fake.wait_until(|st| st.body_fetches() == 1).await;
-    // Opened again meanwhile (from its notification, say): no second fetch.
+    // Another view opens the same message mid-download (e.g. from a notification); no second fetch runs.
     let second = tokio::spawn({
         let client = env.client.clone();
         async move { client.download_message(id).await.unwrap() }
@@ -218,7 +218,7 @@ async fn a_failed_fetch_leaves_the_one_waiting_to_fetch_it_itself() {
         async move { client.download_message(id).await.unwrap() }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
-    // The first is refused; the second then fetches it itself, and gets it.
+    // The first fetch is refused, so the second caller retries and succeeds.
     gate.add_permits(1);
     assert!(first.await.unwrap().is_err());
     env.fake.wait_until(|st| st.body_fetches() == 2).await;
@@ -267,7 +267,7 @@ async fn large_messages_leave_attachments_on_the_server_until_opened() {
             .iter()
             .any(|c| c.contains("BODY.PEEK[2]"))
     );
-    // Other views of the message learn that it is stored, and its exact size.
+    // Other message views receive the cached status and exact size.
     let folder = message.summary.folder_id;
     assert_eq!(
         events.try_recv().unwrap(),
@@ -302,8 +302,8 @@ async fn large_messages_leave_attachments_on_the_server_until_opened() {
 }
 
 impl Env {
-    /// Makes the stored body of `id` look as an older content version would have left
-    /// it: `html` and other text, not indexed, with no inline parts.
+    /// Rewrites `id`'s stored body to mimic an older content version (missing search index
+    /// entries and inline parts).
     fn make_stale(&self, id: MessageId, html: &str) {
         let id = id.0;
         self.sql(&format!(
@@ -557,7 +557,7 @@ async fn unparsable_bodystructure_falls_back_to_the_whole_message() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn malformed_bodystructure_falls_back_to_the_whole_message() {
-    // The line parses, but without the BODYSTRUCTURE asked for: not a message gone.
+    // The response line parses, but omits the requested BODYSTRUCTURE; do not treat as deleted.
     let raw = large_message();
     let env = env(state(&[&raw])).await;
     let id = env.id(0).await;
@@ -653,7 +653,7 @@ async fn a_connection_from_before_a_sleep_is_not_kept() {
     });
     env.fake.wait_until(|st| st.body_fetches() > 0).await;
 
-    // The computer slept and woke meanwhile; the connection happened to outlive it.
+    // Simulate system sleep and wake while the connection stayed open.
     env.client.resume();
     gate.add_permits(1);
     download.await.unwrap().unwrap();
@@ -669,7 +669,7 @@ async fn reconnects_when_an_idle_connection_died() {
     env.client.download_message(env.id(0).await).await.unwrap();
     let connections = env.fake.state().connections;
 
-    // The kept connection dies with the next body fetch; one retry on a new connection.
+    // Pooled connection dies on the next body fetch; retry once on a fresh connection.
     env.fake.state().faults.drop_on_body_fetch = Some(2);
     env.client.download_message(env.id(1).await).await.unwrap();
     assert_eq!(env.fake.state().connections, connections + 1);
@@ -689,7 +689,7 @@ async fn a_folder_open_read_only_is_not_examined_again() {
         "{commands:?}"
     );
 
-    // Opened with SELECT to make a change: reading examines it again.
+    // Opening with SELECT to replay changes forces the next read to re-examine INBOX.
     env.client
         .set_flags(vec![env.id(0).await], Flags::FLAGGED, Flags::empty())
         .await
@@ -706,8 +706,8 @@ async fn a_message_newer_than_the_open_folder_examines_it_again() {
     let env = env(state(&[NEWSLETTER])).await;
     env.client.download_message(env.id(0).await).await.unwrap();
 
-    // Arrives after the kept connection opened INBOX, which the server hasn't told it
-    // of: a UID FETCH there finds nothing. Sync has a connection of its own.
+    // Arrives after the pooled connection already examined INBOX, so its first UID FETCH
+    // misses it (sync uses its own connection); re-examining finds it.
     env.fake.state().inbox().append(NEWSLETTER, &[]);
     env.client.sync_account(env.account).await.unwrap();
     let start = env.log_len();
@@ -727,8 +727,8 @@ async fn nothing_from_a_folder_open_from_before_opens_it_again() {
             .count()
     };
 
-    // The folder as it was open lacks the message, for a reason of the server's: what
-    // it sends once the folder is opened again counts.
+    // If the currently examined folder omits the message, re-examine once and trust the
+    // second response.
     env.fake.state().faults.empty_body_fetches = 1;
     let start = env.log_len();
     let message = env.client.download_message(env.id(1).await).await.unwrap();
@@ -741,7 +741,7 @@ async fn nothing_from_a_folder_open_from_before_opens_it_again() {
             .any(|c| c.contains("SEARCH"))
     );
 
-    // Opened again only once: nothing then means the server left it out.
+    // Re-examine only once; an empty response afterward means the server omitted the body.
     env.fake.state().faults.empty_body_fetches = 2;
     let id = env.id(2).await;
     let start = env.log_len();
@@ -758,7 +758,7 @@ async fn a_part_the_server_leaves_out_is_not_called_gone() {
     let message = env.client.download_message(id).await.unwrap();
     let video = body(&message).attachments[0].id;
 
-    // The server still has the message: an error, and nothing deleted.
+    // Server still has the message; return an error without deleting the local row.
     env.fake.state().faults.nil_sections = true;
     let err = env.client.attachment_content(video).await.unwrap_err();
     assert!(matches!(err, Error::Imap(_)), "{err:?}");
@@ -768,8 +768,8 @@ async fn a_part_the_server_leaves_out_is_not_called_gone() {
     env.client.attachment_content(video).await.unwrap();
 }
 
-/// Two messages, the first downloaded, which leaves a connection idle that is kept alive
-/// every 50 ms; and how many connections the server accepted so far.
+/// Sets up two messages and downloads the first, leaving an idle connection with a 50 ms
+/// keepalive interval, along with the initial connection count.
 async fn kept_alive() -> (Env, usize) {
     let env = env_built(
         state(&[NEWSLETTER, NEWSLETTER]),
@@ -791,10 +791,9 @@ async fn kept_alive() -> (Env, usize) {
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_connections_are_kept_alive() {
     let (env, connections) = kept_alive().await;
-    // Each keepalive takes the connection from the pool by its id, so a third NOOP means
-    // it was put back twice: kept, with no new login. Not shown by a download, which can
-    // find the pool empty while a NOOP is out (the folder staying open across a NOOP is
-    // `imap_session`'s to show).
+    // Each keepalive removes the session from the pool by task ID, so a third NOOP proves
+    // the session was returned twice without logging in again. (Folder selection across
+    // NOOP is tested in `imap_session`.)
     env.fake.wait_until(|st| st.received("NOOP") >= 3).await;
     assert_eq!(env.fake.state().connections, connections);
 }
@@ -802,7 +801,7 @@ async fn idle_connections_are_kept_alive() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_connection_found_dead_is_replaced() {
     let (env, connections) = kept_alive().await;
-    // The server hangs up on the next command, which only the keepalive sends.
+    // Drop the idle socket so the next keepalive detects it and discards it.
     env.fake.state().drop_open_connections();
     env.fake.wait_until(|st| st.open_connections == 0).await;
     let start = env.log_len();
@@ -853,7 +852,7 @@ async fn a_download_over_the_servers_limit_says_so_and_drops_the_connection() {
         "{text}"
     );
 
-    // Not kept for the next download, which would only add to the count.
+    // Do not reuse the connection after an over-limit reply so the next download opens a fresh one.
     env.fake.state().faults.body_fetch_refusal = None;
     env.client.download_message(env.id(1).await).await.unwrap();
     assert_eq!(env.fake.state().connections, connections + 1);
@@ -866,7 +865,7 @@ async fn refuses_uids_from_an_old_uidvalidity_or_expunged_messages() {
     let inbox = env.folder("INBOX").await.id;
     let mut events = env.client.subscribe();
 
-    // Gone, as the server confirms: the local copy goes, as the next sync would drop it.
+    // Server confirms the message is expunged; delete the local row as sync would.
     env.fake.state().inbox().expunge(1);
     let start = env.log_len();
     let err = env.client.download_message(first).await.unwrap_err();
@@ -1034,7 +1033,7 @@ async fn fetches_remote_images_as_they_come_until_dropped() {
         "file:///etc/passwd".to_owned(),
     ];
     let mut stream = env.client.fetch_remote_images(urls.clone()).await.unwrap();
-    // All but the one that hangs come, in whatever order they finish.
+    // Wait for all non-hanging responses in any completion order.
     let mut fetched = Vec::new();
     for _ in 0..3 {
         fetched.push(stream.next().await.unwrap());
@@ -1051,9 +1050,9 @@ async fn fetches_remote_images_as_they_come_until_dropped() {
     assert!(matches!(&fetched[2].1, Err(e) if e.kind() == catmail_core::ErrorKind::Invalid));
     assert!(stream.next_ready().is_none());
 
-    // Dropped, it stops the fetch still going instead of waiting out its timeout. Only
-    // a request the server holds can be seen to be given up on: on a busy machine the
-    // others can all finish before it is even sent.
+    // Dropping the stream cancels the in-flight `/hang` request instead of waiting for its
+    // timeout. Wait until `/hang` actually arrives at the server first, because on a busy
+    // runner the other requests could finish before `/hang` is even sent.
     eventually("the hanging request to arrive", async || {
         server.heads().iter().any(|h| h.starts_with("GET /hang "))
     })
@@ -1091,7 +1090,7 @@ async fn remote_images_shown_once_come_from_the_cache_until_cleared() {
     fetch_all(urls.clone()).await;
     assert_eq!(server.requests(), 2);
 
-    // Kept: it comes from the cache, without a request; what failed isn't kept.
+    // Cached images return without hitting the HTTP server; failed requests are not cached.
     let cached = env.client.cached_remote_images(urls.clone()).await.unwrap();
     assert_eq!(cached.len(), 1);
     assert_eq!(
@@ -1109,7 +1108,7 @@ async fn remote_images_shown_once_come_from_the_cache_until_cleared() {
     let size = env.client.image_cache_size().await.unwrap();
     assert!(size > PNG.len() as u64, "{size}");
 
-    // Cleared, it is fetched again.
+    // Clearing the cache forces a fresh HTTP fetch.
     assert_eq!(env.client.clear_image_cache().await.unwrap(), size);
     assert_eq!(env.client.image_cache_size().await.unwrap(), 0);
     assert!(

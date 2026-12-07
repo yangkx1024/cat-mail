@@ -1,11 +1,10 @@
-//! The send tier's tool: sending a draft once the user confirms it in the agent's
-//! client, asked through MCP elicitation, or at once with a token the user let send
-//! without asking.
+//! Send-tier tool: sending drafts either after user confirmation via MCP elicitation,
+//! or immediately for `SendUnasked` tokens.
 //!
-//! Asking is stateless (MCP's multi round-trip requests): the call answers
-//! `input_required` with the question, and the client calls again with the user's answer
-//! and the `requestState` it was given. That state is only a handle to what was asked,
-//! kept here ([`Asked`]): the client echoes it unchecked, so nothing in it is trusted.
+//! Confirmation uses stateless multi-round-trip requests (`input_required`): the first
+//! call returns an elicitation request with an opaque `requestState` handle, and the
+//! client re-invokes with the user's answer and that handle. Because clients echo
+//! `requestState` unchecked, it serves only as a random lookup key into [`Asked`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -28,21 +27,21 @@ use super::{Failed, Mail, stateless, token_of};
 use crate::output::{OutboxOut, cut};
 use crate::tokens::Tier;
 
-/// How long the user has to answer: a question older than that is asked again.
+/// Expiration window for pending send-confirmation prompts.
 const ANSWER_WITHIN: Duration = Duration::from_secs(15 * 60);
-/// The key of the question among the call's input requests.
+/// Input request key for the send-confirmation elicitation.
 const QUESTION: &str = "send";
-/// How much of the draft's text the question shows.
+/// Maximum characters of the draft body shown in the confirmation prompt.
 const SHOWN_CHARS: usize = 2_000;
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct SendDraftParams {
-    /// Draft id.
+    /// Draft ID.
     pub draft: i64,
 }
 
-/// What a question waiting for its answer asked, by the handle given as `requestState`:
-/// the revision of the draft shown (`R`).
+/// Pending send-confirmation prompts keyed by opaque `requestState` handle, storing the
+/// shown draft revision `R`.
 pub(crate) struct Asked<R = DraftRevision>(Mutex<HashMap<String, Question<R>>>);
 
 impl<R> Default for Asked<R> {
@@ -52,20 +51,20 @@ impl<R> Default for Asked<R> {
 }
 
 struct Question<R> {
-    /// The name of the token whose call asked it.
+    /// Name of the token that initiated the send.
     token: String,
     draft: DraftId,
-    /// The draft as the user was shown it.
+    /// Draft revision displayed to the user when asking for confirmation.
     revision: R,
     asked_at: Instant,
 }
 
 impl<R: Copy> Asked<R> {
-    /// Keeps the question, returning its handle.
+    /// Records a pending confirmation prompt and returns its opaque handle.
     fn ask(&self, token: &str, draft: DraftId, revision: R, now: Instant) -> String {
         let handle = crate::random_handle();
         let mut asked = self.0.lock().expect("asked");
-        // Those no one answered.
+        // Prune expired unanswered prompts.
         asked.retain(|_, q| now.duration_since(q.asked_at) < ANSWER_WITHIN);
         asked.insert(
             handle.clone(),
@@ -79,8 +78,8 @@ impl<R: Copy> Asked<R> {
         handle
     }
 
-    /// The revision of `draft` that `handle` asked `token`'s user about, if it did, not too
-    /// long ago. Once only: the handle is gone after.
+    /// Consumes and returns the shown revision if `handle` matches `token`, `draft`, and
+    /// has not expired.
     fn take(&self, handle: &str, token: &str, draft: DraftId, now: Instant) -> Option<R> {
         let question = self.0.lock().expect("asked").remove(handle)?;
         (question.token == token
@@ -90,18 +89,19 @@ impl<R: Copy> Asked<R> {
     }
 }
 
-/// Whether the call's client can ask its user, statelessly: elicitation in a form, on the
-/// protocol version that has multi round-trip requests.
+/// Returns `true` if the client supports form-based MCP elicitation on a stateless
+/// multi-round-trip protocol version.
 fn can_ask(context: &RequestContext<RoleServer>) -> bool {
     let elicitation = context
         .client_capabilities()
         .and_then(|c| c.elicitation)
-        // `{}` is a form, from before there were other modes.
+        // Empty `{}` elicitation capability indicates form mode from before URL mode was added.
         .is_some_and(|e| e.form.is_some() || e.url.is_none());
     elicitation && stateless(context)
 }
 
-/// The question: the draft as it would go out, with the start of its text.
+/// Formats the confirmation prompt showing sender, recipients, subject, attachments, and
+/// body excerpt.
 fn question(preview: &SendPreview, token: &str) -> String {
     let draft = &preview.draft;
     let content = &draft.content;
@@ -141,13 +141,13 @@ fn question(preview: &SendPreview, token: &str) -> String {
     text
 }
 
-/// The call's answer: the question for the client to put to its user, with the handle
-/// to call again with.
+/// Builds an `input_required` response carrying the confirmation prompt and opaque
+/// `requestState` handle.
 fn asking(message: String, handle: String) -> CallToolResponse {
     let request = ElicitRequest::new(ElicitRequestParams::FormElicitationParams {
         meta: None,
         message,
-        // Nothing to fill in: accepting is the answer.
+        // Empty schema: accepting or declining the prompt is the user's only input.
         requested_schema: ElicitationSchema::new(BTreeMap::new()),
     });
     let requests = BTreeMap::from([(QUESTION.to_owned(), InputRequest::Elicitation(request))]);
@@ -177,7 +177,7 @@ impl Mail {
         InputResponses(answers): InputResponses,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, Failed> {
-        // Fails for a draft outside the token's accounts.
+        // Reject drafts outside the calling token's account scope.
         let id = self.draft(p.draft).await?.id;
         let now = Instant::now();
         let shown = state.and_then(|handle| self.asked.take(&handle, &self.caller, id, now));
@@ -207,7 +207,7 @@ impl Mail {
                      can give this agent a token that sends without asking",
                 ));
             }
-            // Not asked yet, or asked too long ago (or by a host since stopped).
+            // Not yet asked, expired, or handle lost across a host restart.
             None => {
                 let preview = self.client.preview_send(id).await?;
                 let handle = self.asked.ask(&self.caller, id, preview.revision, now);

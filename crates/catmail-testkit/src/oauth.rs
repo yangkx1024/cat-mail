@@ -1,8 +1,8 @@
-//! A fake OAuth token endpoint (RFC 6749 §3.2) for one registered client. It hands out
-//! codes as the authorization page would, then trades them and refresh tokens for
-//! tokens, checking what a real one checks: the client, its secret, the redirect and
-//! the PKCE verifier. What it checks against is written out here, not taken from the
-//! client, so a test checks the client's side too.
+//! Fake OAuth 2.0 token endpoint (RFC 6749 §3.2) for a single registered client.
+//!
+//! Issues authorization codes and exchanges codes or refresh tokens for access tokens.
+//! Validates the client ID, client secret, redirect URI, and PKCE verifier independently
+//! of the client implementation so tests verify the client's requests too.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,41 +17,40 @@ use url::Url;
 use crate::http::{FakeHttp, Reply, Request, response};
 use crate::tls::lock;
 
-/// The ID token's claims: the login name as both providers put it (Google's `email`,
-/// Microsoft's `preferred_username`), and the user's name.
+/// Default ID token claims matching both providers: Google's `email`, Microsoft's
+/// `preferred_username`, and the user's `name`.
 pub const ID_CLAIMS: &str =
     r#"{"email":"alice@example.com","preferred_username":"alice@example.com","name":"Alice"}"#;
 
-/// What the endpoint knows and how it behaves; tests change it through
+/// Configuration and recorded state for [`FakeTokenEndpoint`], accessed via
 /// [`FakeTokenEndpoint::state`].
 pub struct TokenState {
-    /// Hand out a new refresh token on each refresh, and stop taking the old one, as
-    /// Microsoft does. Otherwise a refresh gives none, as Google's does.
+    /// Rotate refresh tokens on each refresh and invalidate the previous one (Microsoft behavior).
+    /// When `false`, refresh responses omit `refresh_token` (Google behavior).
     pub rotate: bool,
-    /// Answer every request with this status and body instead.
+    /// If set, respond to every token request with this HTTP status and JSON body.
     pub fail: Option<(u16, String)>,
-    /// Hand out this access token rather than a new one each time: the one the fake
-    /// mail servers take.
+    /// Fixed access token to issue on every request (typically matched to the fake mail servers).
+    /// When `None`, the endpoint generates sequential tokens (`access-1`, `access-2`, ...).
     pub access_token: Option<String>,
-    /// Hold each answer until [`FakeTokenEndpoint::release`]; the request is recorded
-    /// as it arrives.
+    /// Hold every token response until [`FakeTokenEndpoint::release`] is called.
+    /// Requests are still recorded in [`TokenState::requests`] as they arrive.
     pub held: bool,
-    /// The ID token's claims, as JSON: `ID_CLAIMS` unless a test says otherwise.
+    /// JSON claims embedded in issued ID tokens; defaults to `ID_CLAIMS`.
     pub id_claims: String,
-    /// Each request's form, in order.
+    /// Parsed form parameters of every received token request, in arrival order.
     pub requests: Vec<Vec<(String, String)>>,
     client_id: String,
-    /// Wanted with every request when set (Google's clients); refused when not.
+    /// Required in every request when set (Google); rejected if sent when `None`.
     client_secret: Option<String>,
-    /// Code → (the challenge, the redirect it was asked with).
+    /// Maps each issued authorization code to `(code_challenge, redirect_uri)`.
     codes: HashMap<String, (String, String)>,
     refresh_tokens: HashSet<String>,
     issued: usize,
 }
 
 impl TokenState {
-    /// A token answer: a new access token, and a new refresh token and an ID token
-    /// when asked for.
+    /// Builds a JSON token response with a new access token and optional refresh and ID tokens.
     fn tokens(&mut self, refresh: bool, id_token: bool) -> String {
         self.issued += 1;
         let n = self.issued;
@@ -74,7 +73,7 @@ impl TokenState {
         json
     }
 
-    /// The status and body for a request with `form`.
+    /// Validates `form` and returns `(status_code, json_body)`.
     fn answer(&mut self, form: &[(String, String)]) -> (u16, String) {
         if let Some(fail) = &self.fail {
             return fail.clone();
@@ -114,11 +113,11 @@ impl TokenState {
     }
 }
 
-/// A token endpoint on 127.0.0.1. Runs on the tokio runtime it is started on.
+/// In-process OAuth token endpoint on `127.0.0.1`, running on the Tokio runtime that starts it.
 pub struct FakeTokenEndpoint {
     url: String,
     state: Arc<Mutex<TokenState>>,
-    /// Kept for as long as the endpoint answers.
+    /// Underlying HTTP server; kept alive for the lifetime of the endpoint.
     server: FakeHttp,
 }
 
@@ -165,14 +164,14 @@ impl FakeTokenEndpoint {
         }
     }
 
-    /// The token endpoint's address.
+    /// Returns the token endpoint URL.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// Where the authorization page would send the browser for a sign-in that opened
-    /// `authorize_url`, the user having agreed: its redirect, with a new code for its
-    /// challenge and its state.
+    /// Simulates user consent for `authorize_url` and returns the redirect URL with a fresh code.
+    ///
+    /// Records the PKCE challenge and redirect URI so the token request can verify them.
     pub fn approve(&self, authorize_url: &str) -> String {
         let get = |key: &str| query_value(authorize_url, key);
         assert_eq!(get("code_challenge_method"), "S256");
@@ -185,21 +184,19 @@ impl FakeTokenEndpoint {
         redirect(authorize_url, &[("code", &code)])
     }
 
-    /// The user agrees on the authorization page that `authorize_url` opened, and the
-    /// browser goes back to the redirect ([`approve`](Self::approve)), which answers with
-    /// a page.
+    /// Approves `authorize_url` and sends a GET request to the resulting redirect URL,
+    /// asserting a `200` HTTP response.
     pub async fn approve_in_the_browser(&self, authorize_url: &str) {
         let page = browse(&self.approve(authorize_url)).await;
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     }
 
-    /// Where the authorization page would send the browser for a sign-in that opened
-    /// `authorize_url`, having ended it with `error` (`access_denied`: the user said no).
+    /// Simulates an authorization error redirect for `authorize_url` (for example, `access_denied`).
     pub fn decline(&self, authorize_url: &str, error: &str) -> String {
         redirect(authorize_url, &[("error", error)])
     }
 
-    /// Answers what [`TokenState::held`] held, and from then on at once.
+    /// Releases all responses held by [`TokenState::held`] and answers future requests immediately.
     pub fn release(&self) {
         self.server.release();
     }
@@ -209,8 +206,9 @@ impl FakeTokenEndpoint {
     }
 }
 
-/// What a browser gets for a GET of `url`, an address on 127.0.0.1: where the
-/// authorization page sent it back to ([`FakeTokenEndpoint::approve`]), say.
+/// Sends an HTTP GET request to `url` on `127.0.0.1` and returns the raw HTTP response.
+///
+/// Used to simulate the browser following a redirect returned by [`FakeTokenEndpoint::approve`].
 pub async fn browse(url: &str) -> String {
     let url = Url::parse(url).unwrap();
     let port = url.port().unwrap();
@@ -226,12 +224,12 @@ pub async fn browse(url: &str) -> String {
     answer
 }
 
-/// The value of `key` in a form, as the token endpoint got it.
+/// Returns the value of `key` in a parsed token-request form.
 pub fn form_value<'a>(form: &'a [(String, String)], key: &str) -> Option<&'a str> {
     form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
-/// The value of `key` in the query of `url`, which must have it.
+/// Extracts the value of query parameter `key` from `url`, panicking if missing.
 fn query_value(url: &str, key: &str) -> String {
     Url::parse(url)
         .unwrap()
@@ -241,7 +239,7 @@ fn query_value(url: &str, key: &str) -> String {
         .unwrap_or_else(|| panic!("no {key} in {url}"))
 }
 
-/// The redirect `authorize_url` asked for, with `pairs` and its state.
+/// Builds the redirect URL from `authorize_url`'s `redirect_uri` with `pairs` and `state`.
 fn redirect(authorize_url: &str, pairs: &[(&str, &str)]) -> String {
     let mut back = Url::parse(&query_value(authorize_url, "redirect_uri")).unwrap();
     back.query_pairs_mut()

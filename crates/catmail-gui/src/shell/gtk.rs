@@ -1,15 +1,16 @@
-//! The shell's main thread on GTK 4 (Linux): GLib's loop, which nsh's `run_app` runs, for
-//! the main thread's work, and what GTK has and nsh's GTK backend hasn't: the app id owned
-//! on the session bus, SIGHUP and SIGINT, and a window taking the focus with an activation
-//! token.
+//! GTK 4 (Linux) main-thread platform integration.
+//!
+//! Uses GLib's main loop (driven by nsh's `run_app`) for main-thread futures and implements
+//! Linux-specific features missing from nsh's GTK backend: owning the app ID on the session
+//! D-Bus, handling `SIGHUP`/`SIGINT`, and presenting windows with Wayland activation tokens.
 
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
 
-/// Before nsh's `run_app`: nothing, GTK's application is nsh's.
+/// Performs pre-startup setup; no-op on GTK because nsh creates the `gtk::Application`.
 pub fn launching() {}
 
-/// nsh's `run_app` runs its `gtk::Application`, on this thread: the app id is owned on
-/// the session bus, and the signals quit as Ctrl+Q does. Once, from the app's root.
+/// Claims the session D-Bus app ID and installs Unix signal handlers on the main thread
+/// after nsh's `gtk::Application` starts. Called once from the app root.
 pub fn started() {
     let Some(app) = application() else {
         tracing::warn!("no GTK application: nsh's `run_app` runs none");
@@ -19,22 +20,22 @@ pub fn started() {
     quit_on_signals();
 }
 
-/// Only macOS knows whether the launch was the login's.
+/// Returns `false`; login-launch detection is only supported on macOS.
 pub fn launched_at_login() -> bool {
     false
 }
 
-/// Whether the toolkit takes a press of the notification called `id`: none is its own.
+/// Returns `false`; GTK does not intercept notification activations before the app.
 pub fn notification_pressed(_id: &str) -> bool {
     false
 }
 
-/// Owns the app id on the session bus, where the desktop looks for the app when one of
-/// its notifications is clicked: the portal (in a Flatpak) and GNOME Shell call
-/// `org.freedesktop.Application.ActivateAction` there. nsh's `NON_UNIQUE` app exports
-/// that interface and its actions at its object path all the same; it only leaves the
-/// name alone. Owned while the app runs. The instance of another data directory may have
-/// it already: then clicks on this one's notifications reach that one, which ignores them.
+/// Owns the app ID on the session D-Bus so desktop notification clicks reach this instance.
+///
+/// Flatpak portals and GNOME Shell invoke `org.freedesktop.Application.ActivateAction` on the
+/// well-known bus name. Because nsh registers a `NON_UNIQUE` application, it exports that
+/// interface at its object path without claiming the bus name. If another instance (for a
+/// different data directory) already owns the name, clicks route to that instance instead.
 fn own_app_id(app: &gtk::gio::Application) {
     let (Some(bus), Some(id)) = (app.dbus_connection(), app.application_id()) else {
         return;
@@ -52,23 +53,23 @@ fn application() -> Option<gtk::Application> {
     gtk::gio::Application::default().and_downcast()
 }
 
-/// Runs `future` on the main thread's loop.
+/// Spawns `future` on GLib's main-thread loop.
 pub fn spawn(future: impl Future<Output = ()> + 'static) {
     glib::spawn_future_local(future);
 }
 
-/// Runs `f` on the main thread, from any.
+/// Schedules `f` to run on GLib's main thread from any thread.
 pub fn invoke(f: impl FnOnce() + Send + 'static) {
     glib::MainContext::default().invoke(f);
 }
 
-/// The app runs on with no window: nothing changes, the tray's item was there already.
-/// ⚠️ GTK stays connected to the display meanwhile.
+/// Enters background residency with no open windows; the tray item remains registered.
+/// ⚠️ GTK keeps its display connection open while resident.
 pub fn resident() {}
 
-/// The main window was shown: with the activation token the tray or a later launch gave,
-/// it takes the focus on Wayland (nsh's focusing has no token to give). ⚠️ Found by its
-/// title: nsh hands out no window's widget.
+/// Presents the main window using `activation_token` so it can take focus on Wayland
+/// (nsh's `focus()` lacks startup-ID support).
+/// ⚠️ Looks up the window by title because nsh does not expose the underlying GTK widget.
 pub fn presented(activation_token: Option<&str>) {
     let Some(token) = activation_token else {
         return;
@@ -86,8 +87,9 @@ pub fn presented(activation_token: Option<&str>) {
     }
 }
 
-/// SIGHUP and SIGINT, on GTK's loop. SIGTERM is nsh's: it ends the app as the session
-/// ending does. ⚠️ Without asking the composers.
+/// Installs GLib handlers for `SIGHUP` and `SIGINT` to trigger graceful shutdown.
+/// nsh handles `SIGTERM` directly without asking open composers to save.
+/// ⚠️ `SIGTERM` still bypasses composer save prompts.
 fn quit_on_signals() {
     const SIGNALS: [(i32, &str); 2] = [(1, "SIGHUP"), (2, "SIGINT")];
     for (signal, name) in SIGNALS {
@@ -113,8 +115,8 @@ mod tests {
     const ID: &str = "net.yangkx.catmail.Test";
     const CHILD: &str = "shell::gtk::tests::clicks_reach_the_app_through_its_id";
 
-    /// GLib reads the session bus's address once per process: the test runs again in a
-    /// process of its own, on a bus of its own.
+    /// GLib caches the session bus address per process, so this test spawns a dedicated
+    /// subprocess on a fresh `dbus-run-session` bus.
     #[test]
     fn a_notification_click_finds_the_non_unique_app() {
         let run = Command::new("dbus-run-session")
@@ -147,7 +149,7 @@ mod tests {
 
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
         glib::MainContext::default().block_on(async {
-            // The desktop's side, on a connection of its own.
+            // Simulate the desktop shell from an independent D-Bus connection.
             let desktop = gio::DBusConnection::for_address_future(
                 &address,
                 gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
@@ -178,7 +180,7 @@ mod tests {
                 assert!(tries < 300, "nobody owns {ID}");
                 glib::timeout_future(Duration::from_millis(10)).await;
             }
-            // What the portal and GNOME Shell do with a click on the notification.
+            // Send the same `ActivateAction` call that portals and GNOME Shell emit on click.
             let tag = "new-mail/1/8".to_variant();
             let platform_data = HashMap::<String, glib::Variant>::new();
             desktop

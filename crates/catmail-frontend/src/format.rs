@@ -1,5 +1,5 @@
-//! How message metadata reads in the window: what `catmail_core::display` doesn't say,
-//! the times on the user's clock and the list's day headings.
+//! Formats message metadata, local times, and day headings for the GUI, extending
+//! `catmail_core::display`.
 
 use std::time::Duration;
 
@@ -10,15 +10,16 @@ use catmail_core::Address;
 
 use crate::i18n::Text;
 
-/// What reads the same as in the CLI.
+/// Re-exported formatters shared with the CLI.
 pub use catmail_core::display::{addresses, sender, size};
 
-/// The names alone (addresses where there is no name), in a list: `Bob, Carol`.
+/// Joins display names (falling back to email addresses when a name is missing), such as
+/// `Bob, Carol`.
 pub fn names<'a>(list: impl IntoIterator<Item = &'a Address>) -> Text {
     Text::list(list.into_iter().map(catmail_core::display::name))
 }
 
-/// The subject, or a placeholder for none (or only spaces).
+/// Returns the trimmed subject, or a placeholder when it is missing or blank.
 pub fn subject(subject: Option<&str>) -> Text {
     match subject.map(str::trim) {
         Some(subject) if !subject.is_empty() => subject.into(),
@@ -26,8 +27,8 @@ pub fn subject(subject: Option<&str>) -> Text {
     }
 }
 
-/// The user's clock: the time zone, and 12- or 24-hour time. The CLI keeps the system's
-/// zone and 24-hour time, which scripts can read.
+/// User clock preferences (time zone and 12- or 24-hour format). The CLI always uses the
+/// system zone and 24-hour time for script compatibility.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Clock {
     pub zone: TimeZone,
@@ -36,15 +37,15 @@ pub struct Clock {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hours {
-    /// `14:05`.
+    /// 24-hour format, such as `14:05`.
     TwentyFour,
-    /// `2:05 PM`.
+    /// 12-hour format, such as `2:05 PM`.
     Twelve,
 }
 
-/// The zone a platform names: a tz database name (`Europe/Berlin`), or an offset from
-/// GMT (`GMT+01:00`, as Android names one where the database has none); else the zone
-/// the C library reads.
+/// Resolves a platform time zone name: an IANA tz database name (`Europe/Berlin`) or a
+/// `GMT+HH:MM` offset (as Android reports when absent from the database), falling back to
+/// the system zone.
 pub fn zone(name: &str) -> TimeZone {
     TimeZone::get(name)
         .ok()
@@ -68,15 +69,15 @@ fn offset_zone(name: &str) -> Option<TimeZone> {
     Some(TimeZone::fixed(offset))
 }
 
-/// The time of day, as a list row shows it under its day's heading: `14:05`, or `2:05 PM`
-/// in the language's order. `None` for no time.
+/// Formats the time of day for a list row under its day heading (e.g. `14:05` or `2:05 PM`
+/// in locale order), or `None` if `timestamp` is missing.
 pub fn time(timestamp: Option<i64>, clock: &Clock) -> Option<Text> {
     let t = zoned(timestamp, &clock.zone)?;
     Some(time_of_day(&t, clock.hours))
 }
 
-/// A date and time in full, as the reader's header and the outbox show it:
-/// `2026-10-19 14:05`. `None` for no time.
+/// Formats a full date and time for the reader header and outbox (e.g. `2026-10-19 14:05`),
+/// or `None` if `timestamp` is missing.
 pub fn date(timestamp: Option<i64>, clock: &Clock) -> Option<Text> {
     let t = zoned(timestamp, &clock.zone)?;
     Some(match clock.hours {
@@ -103,9 +104,8 @@ fn time_of_day(t: &ZonedDateTime, hours: Hours) -> Text {
     }
 }
 
-/// The local calendar as of one moment, to put many rows under day headings with one
-/// look at the clock. Another zone, or another day come, is another calendar: the rows
-/// are grouped again.
+/// Snapshot of the local calendar at a single moment for grouping rows under day headings.
+/// Recreate it when the time zone changes or midnight passes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Calendar {
     tz: TimeZone,
@@ -124,14 +124,13 @@ impl Calendar {
         }
     }
 
-    /// The local day `timestamp` falls on.
+    /// Returns the local calendar date for `timestamp`.
     pub fn day(&self, timestamp: Option<i64>) -> Option<Date> {
         zoned(timestamp, &self.tz).map(|t| t.date())
     }
 
-    /// The heading over a day's rows: `Today`, `Yesterday`, the weekday and date this
-    /// year (`Monday, October 12`), with the year before that (`October 12, 2025`). Rows
-    /// without a date go under `No date`.
+    /// Returns the day heading for a group of rows: `Today`, `Yesterday`,
+    /// `Monday, October 12` (current year), `October 12, 2025` (other years), or `No date`.
     pub fn heading(&self, day: Option<Date>) -> Text {
         let Some(day) = day else {
             return Text::key("format.no_date");
@@ -155,8 +154,7 @@ impl Calendar {
     }
 }
 
-/// A month, as a date reads it: `October` in English, `10` where the number goes before
-/// `月`.
+/// Translation keys for months (`October` in English, or `10` before `月` in CJK formats).
 const MONTHS: [&str; 12] = [
     "month.1", "month.2", "month.3", "month.4", "month.5", "month.6", "month.7", "month.8",
     "month.9", "month.10", "month.11", "month.12",
@@ -174,8 +172,8 @@ fn weekday(weekday: Weekday) -> &'static str {
     }
 }
 
-/// How long until the next day starts in `zone`, when the day headings change; `None`
-/// past the last day jiff counts.
+/// Returns the duration until midnight in `zone`, when day headings need refreshing, or
+/// `None` if past jiff's maximum date.
 pub fn until_tomorrow(zone: &TimeZone) -> Option<Duration> {
     until_tomorrow_from(&ZonedDateTime::now().with_time_zone(zone.clone()))
 }
@@ -244,7 +242,7 @@ mod tests {
 
     #[test]
     fn times_are_in_the_users_zone() {
-        // One moment, in Berlin's summer time and in Beijing: another day there.
+        // Same UTC instant maps to 21:30 in Berlin (CEST) and 03:30 the next day in Beijing.
         let moment = Some(at("2026-10-19T19:30:00Z"));
         assert_eq!(time(moment, &clock(2, Hours::TwentyFour)), plain("21:30"));
         assert_eq!(
@@ -283,7 +281,7 @@ mod tests {
                 .arg("weekday", Text::key(weekday))
         };
         assert_eq!(day("2026-10-19T01:30:00+08:00"), Text::key("format.today"));
-        // Still the 18th in UTC+8, though the 19th in UTC: the day is the local one.
+        // 15:59 UTC is 23:59 on the 18th in UTC+8; headings use local calendar days.
         assert_eq!(day("2026-10-18T15:59:00Z"), Text::key("format.yesterday"));
         assert_eq!(day("2026-10-18T16:01:00Z"), Text::key("format.today"));
         assert_eq!(

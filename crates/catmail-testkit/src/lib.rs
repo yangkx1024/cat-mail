@@ -1,16 +1,16 @@
-//! Protocol test environment for catmail.
+//! In-process protocol test servers for catmail.
 //!
-//! [`FakeImap`] is a small in-process IMAP server with mutable mailboxes and fault
-//! injection (dropped connections, duplicate or reordered responses, missing CONDSTORE,
-//! UIDVALIDITY changes, plaintext injection after STARTTLS, refused or unanswered
-//! APPENDs). It implements just enough of IMAP4rev1 for the sync engine, body downloads
-//! (BODYSTRUCTURE and body sections are derived from each message's raw form) and
-//! saving sent messages. [`FakeSmtp`] does the same for submission: it records what it
-//! delivers and can refuse, stall or lose the confirmation of a message. [`FakeHttp`]
-//! serves remote images, answering or holding each request as the test says.
-//! [`FakeTokenEndpoint`] stands in for an OAuth provider: it approves sign-ins and hands
-//! out tokens, checking the client, the redirect and the PKCE verifier. All run on
-//! every CI platform. Real-server tests against Dovecot live in `testenv/`.
+//! [`FakeImap`] is an in-process IMAP server with mutable mailboxes and fault injection.
+//! It can drop connections, duplicate or reorder responses, omit CONDSTORE, change
+//! UIDVALIDITY, inject plaintext after STARTTLS, and refuse or ignore APPEND commands.
+//! It implements enough of IMAP4rev1 for the sync engine, body downloads, and saving
+//! sent messages, deriving BODYSTRUCTURE and body sections from each raw message.
+//! [`FakeSmtp`] simulates SMTP submission: it records delivered messages and can refuse,
+//! stall, or drop the confirmation of a message. [`FakeHttp`] serves remote images and
+//! answers or holds each request as configured. [`FakeTokenEndpoint`] simulates an OAuth
+//! provider: it approves sign-ins and issues tokens while verifying the client, redirect
+//! URI, and PKCE verifier. All servers run on every CI platform; real-server tests
+//! against Dovecot live in `testenv/`.
 
 #![forbid(unsafe_code)]
 

@@ -1,6 +1,5 @@
-//! What the forms and dialogs share: the dialog's look, its buttons, a labelled field, a
-//! fact by its name, a form's submission (`catmail_frontend::login::Submission`), and the
-//! one-field dialog that asks for a name (a folder's, or the one an address sends as).
+//! Shared form primitives, dialogs, submission handling (`catmail_frontend::login::Submission`),
+//! and the single-field name prompt dialog.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,15 +24,15 @@ use crate::shell::theme::SelectableText as _;
 
 pub const PADDING: f32 = 24.0;
 
-/// How many dialogs are open over the window: [`modal`]'s, and the picker's.
+/// Number of dialogs currently open over the window (including [`modal`] and pickers).
 #[derive(Clone, Copy, Default)]
 struct OpenDialogs(u32);
 
-/// Counts the dialog being built as open over the window until it is gone.
+/// Increments the window's open-dialog count until the calling scope is disposed.
 pub fn count_as_open(w: Window) {
     let open = w.local::<OpenDialogs>();
     open.update(|o| o.0 += 1);
-    // Not once the window is gone, with the dialog open: its state went first.
+    // Guard against the window closing while a dialog is still open (its signals drop first).
     cleanup(move || {
         if let Some(OpenDialogs(n)) = open.try_get() {
             open.try_set(OpenDialogs(n - 1));
@@ -41,9 +40,9 @@ pub fn count_as_open(w: Window) {
     });
 }
 
-/// Binds the keys `bind` binds while no dialog is open over the window. The window's
-/// keys come before a dialog's and the focus isn't kept in it: bound all along, the
-/// list's would act on the messages behind a dialog, and Escape wouldn't reach it.
+/// Binds keyboard shortcuts via `bind` only while no modal dialog is open over the window.
+/// Window-level key handlers run before dialog handlers, so keeping them active would leak
+/// message shortcuts behind dialogs and swallow Escape.
 pub fn keys_without_dialog(w: Window, bind: impl Fn() + 'static) {
     effect(move || {
         if w.local::<OpenDialogs>().with(|o| o.0 == 0) {
@@ -52,7 +51,7 @@ pub fn keys_without_dialog(w: Window, bind: impl Fn() + 'static) {
     });
 }
 
-/// The switch every setting that is on or off has.
+/// Standard toggle switch used by boolean settings.
 pub fn switch_(
     checked: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(bool) + 'static,
@@ -64,7 +63,7 @@ pub fn switch_(
         .thumb_class("size-4 rounded-full bg-background checked:translate-x-4")
 }
 
-/// A [`switch_`] with what it turns on beside it.
+/// Renders a [`switch_`] beside its descriptive label.
 pub fn toggle(
     label: impl Label,
     checked: impl Fn() -> bool + Copy + 'static,
@@ -81,9 +80,8 @@ pub fn toggle(
         )
 }
 
-/// A dialog `width` points wide over the window, dimming it; `cancel` is what Escape
-/// does (a press on the dimmed window does nothing: nsh leaves a backdrop the app draws
-/// to the app).
+/// Renders a modal dialog of `width` points over a dimmed backdrop, calling `cancel` on
+/// Escape. Backdrop clicks do not dismiss the dialog.
 pub fn modal(
     w: Window,
     width: f32,
@@ -101,7 +99,7 @@ pub fn modal(
                 .justify_center()
                 .bg(hsla(0.0, 0.0, 0.0, 0.4))
                 .child(
-                    // No taller than the window: what scrolls inside it then does.
+                    // Clamp height to the window so inner scroll containers can scroll.
                     view()
                         .w(px(width))
                         .flex_shrink(1.0)
@@ -123,9 +121,8 @@ pub fn title(text_: impl Label) -> Text {
         .text_color(move || theme().popover_foreground)
 }
 
-/// A dialog's or form's button, round: filled for the one that does what it is for.
-/// Off while `busy`; the filled one shows macOS's spinner in place of its label then, as
-/// wide as before.
+/// Renders a rounded form button. Primary buttons are filled and show a spinner in place
+/// of their label while `busy` is true, preserving the button's width.
 pub fn form_button(
     label: impl Label,
     primary: bool,
@@ -159,7 +156,7 @@ pub fn form_button(
             text(label.into_label())
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
-                // Still there, hidden, while the spinner shows: it keeps the width.
+                // Keep the invisible label in layout to preserve button width while spinning.
                 .opacity(move || if spinning() { 0.0_f32 } else { 1.0 })
                 .text_color(move || {
                     if primary {
@@ -193,8 +190,8 @@ pub fn actions(
     )
 }
 
-/// How far something that takes a while is, from 0 to 1: a bar that fills, empty while
-/// there is no saying (`None`). `label` is what is under way, for a screen reader.
+/// Renders a progress bar from `0.0` to `1.0`, or an empty indeterminate track when
+/// `fraction` returns `None`. `label` describes the operation for screen readers.
 pub fn progress(
     label: String,
     fraction: impl Fn() -> Option<f32> + Copy + 'static,
@@ -206,8 +203,7 @@ pub fn progress(
         .track_style(|s| s.h(px(6.0)).rounded_full().overflow_hidden())
         .indicator_style(|s| s.h_full().rounded_full())
         .track_class("bg-muted")
-        // As wide as the track unless told: nothing of it shows before there is a
-        // measure.
+        // Collapse the indicator width to zero until a concrete fraction is known.
         .indicator_class(move || {
             let class = match fraction() {
                 Some(_) => "bg-primary",
@@ -217,7 +213,7 @@ pub fn progress(
         })
 }
 
-/// A form's buttons, at its end: `other` (going back), then `main`.
+/// Aligns a form's footer buttons (`other` before `main`) at the trailing edge.
 pub fn buttons(other: Option<AnyElement>, main: Option<AnyElement>) -> View {
     view()
         .flex_row()
@@ -238,8 +234,8 @@ pub fn text_input() -> Input {
         .text_color(move || theme().foreground)
 }
 
-/// A choice shown as what is chosen, opening a menu of the others (`popup_menu`) when
-/// pressed. `label` names it for screen readers.
+/// Renders a dropdown-style field displaying `chosen` that invokes `open` when pressed.
+/// `label` names the control for screen readers.
 pub fn menu_field(label: impl Label, chosen: impl Label, open: impl Fn() + 'static) -> View {
     view()
         .flex_row()
@@ -262,8 +258,7 @@ pub fn menu_field(label: impl Label, chosen: impl Label, open: impl Fn() + 'stat
         .child(icon(|| Icon::ChevronDown, 14.0).text_color(move || theme().muted_foreground))
 }
 
-/// A field with its label above it, which names the input for screen readers too, and
-/// what it is for under it, if that needs saying.
+/// Renders a labelled form field with an optional help caption below the input.
 pub fn field(label: impl Label, help: Option<i18n::Text>, input: Input) -> View {
     let label = label.into_label();
     view()
@@ -283,8 +278,7 @@ pub fn field(label: impl Label, help: Option<i18n::Text>, input: Input) -> View 
         }))
 }
 
-/// A fact shown by its name, the name in a column of its own: "To", the addresses (of a
-/// draft, an outbox entry, a forwarded message).
+/// Renders a two-column key-value row with a fixed-width label and selectable value.
 pub fn fact(name: impl Label, value: impl Label) -> View {
     view()
         .flex_row()
@@ -310,12 +304,12 @@ pub fn error(submission: Signal<Submission>) -> impl IntoElement {
     error_text(failure(submission))
 }
 
-/// Why the form's last try failed, in the language shown, while it says.
+/// Returns a reactive error string for `submission` in the active UI language.
 pub fn failure(submission: Signal<Submission>) -> impl Fn() -> Option<String> + Copy + 'static {
     move || submission.with(|s| s.error().map(|e| i18n::text(&e)))
 }
 
-/// Why a form's last try failed, while `message` says.
+/// Renders `message` in the destructive color when present.
 pub fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
     let message = computed(message);
     when(
@@ -329,11 +323,8 @@ pub fn error_text(message: impl Fn() -> Option<String> + 'static) -> impl IntoEl
     )
 }
 
-/// Runs a form's request, unless one is running (or the values are wrong, which the
-/// form then says), and `done` with what it gave. The request is the engine's: leaving
-/// the form doesn't stop it, hence Cancel being off meanwhile. A form that can go anyway
-/// (a section of Settings, closed) is gone when the request ends: nothing is shown, and
-/// `done` doesn't run.
+/// Executes `request` for `submission` unless one is already running or validation failed,
+/// then passes the result to `done`. Skips `done` if the form closes before completion.
 pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
     w: Window,
     submission: Signal<Submission>,
@@ -345,7 +336,7 @@ pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
     };
     w.spawn(async move {
         let result = request.await;
-        // Its signals went with the form.
+        // Return early if the form was disposed while the request was in flight.
         if submission.try_get().is_none() {
             return;
         }
@@ -355,15 +346,14 @@ pub fn submit<T: 'static, E: std::fmt::Display + 'static>(
     });
 }
 
-/// `f` of the value, changing it, for what it gives back.
+/// Mutates `signal` in place via `f` and returns `f`'s output.
 pub fn change<T: Clone + 'static, R>(signal: Signal<T>, f: impl FnOnce(&mut T) -> R) -> R {
     let mut out = None;
     signal.update(|value| out = Some(f(value)));
     out.expect("`update` runs `f`")
 }
 
-/// Asks `confirm` about what can't be undone, at once; the future says whether the user
-/// went on.
+/// Displays a destructive confirmation alert and resolves to `true` if the user confirms.
 pub fn confirmed(confirm: Confirm) -> impl Future<Output = bool> {
     let answer = alert_dialog()
         .title(i18n::text_now(&confirm.title))
@@ -378,8 +368,7 @@ pub fn confirmed(confirm: Confirm) -> impl Future<Output = bool> {
     }
 }
 
-/// Tells `notice`, whose action is the one button; the future ends as it is closed,
-/// with the button or without.
+/// Displays a single-button notice alert and resolves once dismissed.
 pub fn told(notice: Confirm) -> impl Future<Output = ()> {
     let answer = alert_dialog()
         .title(i18n::text_now(&notice.title))
@@ -391,7 +380,7 @@ pub fn told(notice: Confirm) -> impl Future<Output = ()> {
     }
 }
 
-/// Asks first, then does `go`: what can't be undone.
+/// Prompts for confirmation via [`confirmed`] and runs `go` if the user accepts.
 pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
     let answer = confirmed(confirm);
     w.spawn(async move {
@@ -404,41 +393,41 @@ pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
 #[derive(Clone)]
 pub struct NameRequest<T = ()> {
     pub title: i18n::Text,
-    /// What the field starts with, selected, so that what is typed replaces it.
+    /// Initial text placed in the field and selected so typing replaces it.
     pub name: String,
     /// Optional i18n key for the input placeholder.
     pub placeholder_key: Option<&'static str>,
-    /// Translation key for the button that submits the name.
+    /// Translation key for the submit button.
     pub ok_key: &'static str,
     /// Translation key (with `{error}`) for a failed submit.
     pub failure_key: &'static str,
-    /// Whether no name will do: an address goes alone without one, a folder can't.
+    /// Whether an empty input is allowed (valid for display names, not for folders).
     pub may_be_empty: bool,
-    /// Whether what is typed is hidden: the line asked for is a password.
+    /// Whether to mask characters (for password prompts).
     pub masked: bool,
-    /// The change, given the name as typed.
+    /// Async operation executed with the entered text.
     pub request: Rc<dyn Fn(String) -> LocalBoxFuture<'static, catmail_core::Result<T>>>,
 }
 
-/// The name dialog, while it is open.
+/// Active state of the window's single-field prompt dialog.
 #[derive(Clone, Default)]
 struct NameDialog(Option<AskedName>);
 
 #[derive(Clone)]
 struct AskedName {
     request: NameRequest,
-    /// Told when the dialog goes without the change made.
+    /// Invoked when the user cancels or replaces the dialog before submitting.
     given_up: Rc<dyn Fn()>,
 }
 
-/// Asks for a name in the window's dialog, which stays open until `request` has made the
-/// change. One at a time: one open is given up on.
+/// Opens the window's single-field prompt dialog for `request`, replacing any open prompt.
+/// Keeps the dialog open until `request` succeeds or the user cancels.
 pub fn ask_name(w: Window, request: NameRequest) {
     open_name_dialog(w, request, Rc::new(|| {}));
 }
 
-/// [`ask_name`], to wait for: what `request` made of the name once it took one, or
-/// `None` if the dialog was closed without. The dialog is open at once.
+/// Opens the window's single-field prompt dialog and resolves to `Some(value)` on success
+/// or `None` if cancelled or closed.
 pub fn asked_name<T: 'static>(
     w: Window,
     request: NameRequest<T>,
@@ -468,7 +457,7 @@ pub fn asked_name<T: 'static>(
         }),
     };
     open_name_dialog(w, request, Rc::new(move || answer(None)));
-    // Gone with its window: nobody answers, which is no answer.
+    // Return `None` if the sender drops when the window closes.
     async move { told.await.ok().flatten() }
 }
 
@@ -482,12 +471,12 @@ pub fn asking_name(w: Window) -> bool {
     w.local::<NameDialog>().with_untracked(|n| n.0.is_some())
 }
 
-/// Closes the dialog, its change made.
+/// Closes the prompt dialog after its request succeeds.
 fn close_name_dialog(w: Window) {
     w.local::<NameDialog>().set(NameDialog(None));
 }
 
-/// Closes the dialog without the change, and says so to who asked.
+/// Closes the prompt dialog without submitting and invokes its cancel callback.
 fn give_up_name(w: Window) {
     let dialog = w.local::<NameDialog>();
     let Some(asked) = dialog.with_untracked(|n| n.0.clone()) else {
@@ -497,9 +486,8 @@ fn give_up_name(w: Window) {
     (asked.given_up)();
 }
 
-/// The name dialog, while one is asked for: it stays open until the engine has made the
-/// change (on the server, which it does at once), and says why if it couldn't. Once in
-/// a window, over all its pages: whichever of them asks finds it there.
+/// Renders the active single-field prompt dialog over the window, displaying any error
+/// returned by the engine. Mount once at the window root so any page can invoke it.
 pub fn name_dialog(w: Window) -> impl IntoElement {
     dynamic(move || match w.local::<NameDialog>().get().0 {
         Some(asked) => name_form(w, asked.request).into_element(),
@@ -515,7 +503,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let ask = request.request.clone();
     let submit_ = move || {
         let name = value.get_untracked();
-        // A password is taken as typed, spaces and all.
+        // Preserve leading and trailing spaces in passwords.
         let none = if masked {
             name.is_empty()
         } else {
@@ -545,7 +533,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
             .child(title(request.title.clone()))
             .child(
                 text_input()
-                    // The title names it for screen readers, as it does on screen.
+                    // Reuse the dialog title as the accessible input label.
                     .label(i18n::text(&request.title))
                     .default_value(request.name.clone())
                     .placeholder(move || placeholder_key.map(i18n::t).unwrap_or_default())
@@ -577,7 +565,7 @@ mod tests {
         static BOUND: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// Stands in for `on_key`: bound until its owner is cleaned up.
+    /// Simulates an `on_key` binding that remains active until its reactive owner disposes.
     fn bind() {
         BOUND.with(|b| b.set(b.get() + 1));
         cleanup(|| BOUND.with(|b| b.set(b.get() - 1)));

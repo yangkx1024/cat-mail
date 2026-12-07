@@ -15,7 +15,7 @@ mod engine;
 mod error;
 pub mod logging;
 mod oauth;
-/// What renderers of [`MessageBody::html`] need to resolve and block its images.
+/// Helpers and types that renderers of [`MessageBody::html`] use to resolve and block images.
 pub mod html {
     pub use catmail_html::{
         DarkPalette, Image, Served, ServedImage, cid_image_ids, embed_inline_images, escape,
@@ -36,8 +36,8 @@ pub use body::images::RemoteImageStream;
 pub use catmail_proto::TlsConfig;
 #[cfg(feature = "test-support")]
 pub use catmail_proto::oauth::Registration;
-/// Files and directories for the user alone, as the data directory's are: for what
-/// frontends keep elsewhere (MCP tokens in the config directory).
+/// Helpers that create user-only files and directories, used for frontend data stored
+/// outside the data directory (such as MCP tokens in the config directory).
 pub use catmail_store::{create_private_dir, private_file_options};
 pub use catmail_types::*;
 pub use client::backup;
@@ -54,6 +54,6 @@ pub use logging::version::{VERSION, commit};
 pub use oauth::{OAuthGrant, SignIn};
 pub use secrecy::{ExposeSecret, SecretString};
 pub use send::{DraftRevision, SendPreview};
-/// What [`MailClient::subscribe`]'s receiver returns when it falls behind or the engine
-/// is gone.
+/// Error returned by [`MailClient::subscribe`]'s receiver when it lags behind or the
+/// engine shuts down.
 pub use tokio::sync::broadcast::error::RecvError;

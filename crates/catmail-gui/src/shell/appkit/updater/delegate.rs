@@ -1,9 +1,9 @@
-//! Sparkle's updater delegate (`SPUUpdaterDelegate`): the feed `CATMAIL_UPDATE_FEED` names,
-//! and what Sparkle does, in the app's log. Sparkle logs to the system's log only (os_log,
-//! which users would have to export, and which keeps a few days): a check that finds
-//! nothing, a download that fails, an update the user skips are in the app's file then.
-//! What `Autoupdate` does once the app has quit (installing) stays in the system's log.
-//! Sparkle asks it with `respondsToSelector:`, so it needs no protocol of Sparkle's.
+//! Sparkle `SPUUpdaterDelegate` forwarding feed overrides and update events to the app log.
+//!
+//! Sparkle logs only to `os_log` (which expires after a few days and requires manual
+//! export), so this delegate records update checks, downloads, and user choices in
+//! catmail's log file. Post-quit installation logs from `Autoupdate` remain in `os_log`.
+//! Sparkle probes methods via `respondsToSelector:`, so no protocol declaration is needed.
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
@@ -12,7 +12,7 @@ use objc2_foundation::{NSArray, NSDictionary, NSError, NSObject, NSString, ns_st
 
 use super::version;
 
-/// `SUError`'s: no update (`didNotFindUpdate` says why), and installing called off.
+/// `SUError` codes for "no update found" (already logged) and cancelled installation.
 const NO_UPDATE: isize = 1001;
 const INSTALLATION_CANCELED: isize = 4007;
 
@@ -26,8 +26,7 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     impl Delegate {
-        /// The feed to read instead of the bundle's: nil reads `SUFeedURL`. Sparkle asks
-        /// before each check.
+        /// Returns the `CATMAIL_UPDATE_FEED` override URL, or `nil` to read `SUFeedURL`.
         #[unsafe(method_id(feedURLStringForUpdater:))]
         fn feed(&self, _updater: &AnyObject) -> Option<Retained<NSString>> {
             self.ivars().clone()
@@ -35,13 +34,12 @@ define_class!(
 
         #[unsafe(method(updater:didFinishLoadingAppcast:))]
         fn read_feed(&self, _updater: &AnyObject, appcast: &AnyObject) {
-            // SAFETY: SUAppcast's items, never nil.
+            // SAFETY: `SUAppcast.items` is always a valid `NSArray`.
             let items: Retained<NSArray> = unsafe { msg_send![appcast, items] };
             tracing::info!(items = items.count(), "read the update feed");
         }
 
-        /// The update to install: the delta from the version running, if the feed has one
-        /// that Sparkle can apply here, else the full archive.
+        /// Logs the update candidate (a delta package if applicable, otherwise the full archive).
         #[unsafe(method(updater:didFindValidUpdate:))]
         fn found(&self, _updater: &AnyObject, item: &AnyObject) {
             tracing::info!(version = %version(item), delta = is_delta(item), "an update is out");
@@ -56,7 +54,7 @@ define_class!(
 
         #[unsafe(method(updater:userDidMakeChoice:forUpdate:state:))]
         fn chose(&self, _updater: &AnyObject, choice: isize, item: &AnyObject, _state: &AnyObject) {
-            // `SPUUserUpdateChoice`.
+            // Maps `SPUUserUpdateChoice` enum values.
             let choice = match choice {
                 0 => "skip",
                 1 => "install",
@@ -66,14 +64,13 @@ define_class!(
             tracing::info!(%choice, version = %version(item), "the user chose");
         }
 
-        /// Again with the full archive if the delta failed to download or to apply: Sparkle
-        /// falls back to it on its own.
+        /// Logs each download start; Sparkle retries with the full archive if a delta fails.
         #[unsafe(method(updater:willDownloadUpdate:withRequest:))]
         fn downloading(&self, _updater: &AnyObject, item: &AnyObject, _request: &AnyObject) {
             tracing::info!(version = %version(item), delta = is_delta(item), "downloading the update");
         }
 
-        /// The full archive's download (a delta's failing falls back to it, unsaid).
+        /// Logs full-archive download failures (delta failures fall back silently).
         #[unsafe(method(updater:failedToDownloadUpdate:error:))]
         fn download_failed(&self, _updater: &AnyObject, item: &AnyObject, error: &NSError) {
             tracing::warn!(
@@ -90,14 +87,13 @@ define_class!(
             tracing::info!(version = %version(item), "installing the update");
         }
 
-        /// Also says whether the app has a window, for the relaunch to open as it was.
+        /// Records whether a window was open before Sparkle relaunches the app.
         #[unsafe(method(updaterWillRelaunchApplication:))]
         fn relaunching(&self, _updater: &AnyObject) {
             super::relaunch::relaunching(self.mtm());
         }
 
-        /// The cycle ended on an error: also when there was no update (said already), or
-        /// installing was called off.
+        /// Logs update aborts, suppressing `NO_UPDATE` because `found_none` already logged it.
         #[unsafe(method(updater:didAbortWithError:))]
         fn aborted(&self, _updater: &AnyObject, error: &NSError) {
             match error.code() {
@@ -117,7 +113,7 @@ define_class!(
 
         #[unsafe(method(updater:didFinishUpdateCycleForUpdateCheck:error:))]
         fn finished(&self, _updater: &AnyObject, check: isize, error: Option<&NSError>) {
-            // `SPUUpdateCheck`.
+            // Maps `SPUUpdateCheck` enum values.
             let check = match check {
                 0 => "user",
                 1 => "background",
@@ -131,24 +127,24 @@ define_class!(
 );
 
 impl Delegate {
-    /// Reading `feed`, if not `None`, instead of the bundle's.
+    /// Creates a delegate overriding the feed URL with `feed` when `Some`.
     pub fn new(mtm: MainThreadMarker, feed: Option<&str>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(feed.map(NSString::from_str));
-        // SAFETY: NSObject's `init`, on a subclass whose ivars are set.
+        // SAFETY: `NSObject`'s `init` called on an allocated subclass with initialized ivars.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// Whether an `SUAppcastItem` is a delta update.
+/// Reports whether an `SUAppcastItem` is a binary delta update.
 fn is_delta(item: &AnyObject) -> bool {
-    // SAFETY: SUAppcastItem's.
+    // SAFETY: `SUAppcastItem.isDeltaUpdate` returns a `BOOL`.
     unsafe { msg_send![item, isDeltaUpdate] }
 }
 
-/// Why `didNotFindUpdate` found none (`SPUNoUpdateFoundReason`), from its error's info.
+/// Maps Sparkle's `SPUNoUpdateFoundReason` in `error.userInfo` to a log string.
 fn no_update_reason(info: &NSDictionary<NSString, AnyObject>) -> &'static str {
     let reason = info.objectForKey(ns_string!("SUNoUpdateFoundReason"));
-    // SAFETY: an NSNumber, as Sparkle puts it there.
+    // SAFETY: Sparkle stores `SUNoUpdateFoundReason` as an `NSNumber`.
     let reason: Option<i32> = reason.map(|reason| unsafe { msg_send![&*reason, intValue] });
     match reason {
         Some(1) => "on the latest version",
@@ -160,8 +156,7 @@ fn no_update_reason(info: &NSDictionary<NSString, AnyObject>) -> &'static str {
     }
 }
 
-/// The newest `SUAppcastItem` the feed has, which this Mac may not take, from
-/// `didNotFindUpdate`'s error's info.
+/// Returns the newest `SUAppcastItem` in the feed (even if incompatible with this Mac).
 fn latest_in_feed(info: &NSDictionary<NSString, AnyObject>) -> Option<Retained<AnyObject>> {
     info.objectForKey(ns_string!("SULatestAppcastItemFound"))
 }

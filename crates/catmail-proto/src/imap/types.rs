@@ -4,7 +4,7 @@ use catmail_types::{FlagState, FolderRole};
 
 use crate::mime::Headers;
 
-/// Server capabilities, upper-cased (`IMAP4REV1`, `AUTH=PLAIN`, `CONDSTORE`, …).
+/// Upper-cased IMAP server capabilities (such as `IMAP4REV1`, `AUTH=PLAIN`, `CONDSTORE`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities(BTreeSet<String>);
 
@@ -17,10 +17,11 @@ impl Capabilities {
         self.0.is_empty()
     }
 
-    /// The largest message the server takes in APPEND, if it names one for all its
-    /// mailboxes (`APPENDLIMIT=<n>`, RFC 7889). A bare `APPENDLIMIT` names one per mailbox,
-    /// in STATUS, which this leaves out. 0 is no APPEND at all (RFC 7889 §5), unlike
-    /// SMTP's `SIZE 0`.
+    /// Returns the server's global `APPEND` size limit (`APPENDLIMIT=<n>`, RFC 7889), if
+    /// advertised for all mailboxes.
+    ///
+    /// Ignores bare `APPENDLIMIT` (which specifies per-mailbox limits in `STATUS`). A limit of `0`
+    /// forbids `APPEND` altogether (RFC 7889 §5), unlike SMTP's `SIZE 0`.
     pub fn append_limit(&self) -> Option<u64> {
         self.0
             .iter()
@@ -28,9 +29,9 @@ impl Capabilities {
             .and_then(|limit| limit.parse().ok())
     }
 
-    /// The most messages the server takes in one command that changes them, if it says
-    /// (RFC 9738): `MESSAGELIMIT=<n>` for every command, `SAVELIMIT=<n>` only for COPY
-    /// (and APPEND), so that one counts only with `copy`. The lower of the two.
+    /// Returns the smallest per-command message limit advertised by the server (RFC 9738):
+    /// `MESSAGELIMIT=<n>` for all commands, plus `SAVELIMIT=<n>` when `copy` is `true` (`COPY`
+    /// and `APPEND`).
     pub fn message_limit(&self, copy: bool) -> Option<u32> {
         self.0
             .iter()
@@ -54,13 +55,13 @@ impl<S: AsRef<str>> FromIterator<S> for Capabilities {
     }
 }
 
-/// Messages of the selected mailbox whose flags the server reported changed in IDLE or
-/// NOOP polling (see [`Session::idle`](crate::imap::Session::idle)).
+/// Messages in the selected mailbox whose flags changed during `IDLE` or `NOOP` polling (see
+/// [`Session::idle`](crate::imap::Session::idle)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangedFlags {
-    /// These, by UID, ascending; none if nothing changed.
+    /// Changed message UIDs in ascending order (empty if nothing changed).
     Uids(Vec<u32>),
-    /// Some, but it can't tell which.
+    /// Flags changed, but the server or connection could not determine which UIDs.
     Unknown,
 }
 
@@ -72,74 +73,78 @@ impl Default for ChangedFlags {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedMailbox {
-    /// The name exactly as the server sent it; use this in commands.
+    /// Mailbox name exactly as returned by the server; pass this value to IMAP commands.
     pub raw_name: String,
-    /// Decoded for display (modified UTF-7 → UTF-8). Equals `raw_name` if it was not
-    /// valid modified UTF-7.
+    /// Display name decoded from modified UTF-7 to UTF-8 (falls back to `raw_name` if decoding
+    /// fails).
     pub name: String,
     pub delimiter: Option<char>,
-    /// False for `\Noselect` / `\NonExistent` hierarchy nodes.
+    /// `false` for `\Noselect` or `\NonExistent` hierarchy nodes.
     pub selectable: bool,
-    /// False for `\Noinferiors`: no mailbox can be made under it.
+    /// `false` for `\Noinferiors` (no child mailboxes can be created beneath it).
     pub inferiors: bool,
-    /// From a SPECIAL-USE attribute (RFC 6154), if the server sent one.
+    /// `SPECIAL-USE` attribute (RFC 6154), if advertised.
     pub special_use: Option<FolderRole>,
 }
 
-/// State reported by EXAMINE/SELECT.
+/// Mailbox metadata returned by `EXAMINE` or `SELECT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MailboxStatus {
     pub uidvalidity: u32,
     pub uidnext: Option<u32>,
     pub exists: u32,
-    /// `None` without CONDSTORE, or for a mailbox that reports NOMODSEQ.
+    /// `None` when `CONDSTORE` is unavailable or the mailbox reports `NOMODSEQ`.
     pub highest_modseq: Option<u64>,
 }
 
 impl MailboxStatus {
-    /// Whether UIDs recorded under `expected` still name the same messages here. Never
-    /// for a mailbox whose UIDVALIDITY wasn't known. Each caller decides what a new
-    /// generation means; one that only takes UIDs from the mailbox as it is now has
-    /// nothing to compare.
+    /// Returns `true` if UIDs recorded under `expected` still refer to the same messages
+    /// (`expected == Some(self.uidvalidity)`).
+    ///
+    /// Returns `false` when `expected` is `None`. Callers decide how to handle a new generation;
+    /// callers using only current mailbox UIDs need no check.
     pub fn same_generation(&self, expected: Option<u32>) -> bool {
         expected == Some(self.uidvalidity)
     }
 }
 
-/// UIDVALIDITY and UIDNEXT of a mailbox, as STATUS reported them. Either may be missing:
-/// NetEase (Coremail) answers STATUS with an empty list.
+/// `UIDVALIDITY` and `UIDNEXT` returned by `STATUS`.
+///
+/// Either field may be `None` (for example, NetEase Coremail replies with an empty `STATUS` list).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UidStatus {
     pub uidvalidity: Option<u32>,
     pub uidnext: Option<u32>,
 }
 
-/// What a FETCH of messages asks for.
+/// Metadata level requested when fetching messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Items {
     Standard,
-    /// Also Gmail's X-GM-MSGID, X-GM-THRID and X-GM-LABELS (X-GM-EXT-1). Only in a
-    /// location (All Mail, Trash, Spam): in a label's mailbox, X-GM-LABELS leaves out
-    /// that label.
+    /// Include Gmail's `X-GM-MSGID`, `X-GM-THRID`, and `X-GM-LABELS` (`X-GM-EXT-1`).
+    ///
+    /// Only use in a canonical location mailbox (`All Mail`, `Trash`, or `Spam`); label
+    /// mailboxes omit their own label from `X-GM-LABELS`.
     Gmail,
 }
 
-/// A message as needed for list views.
+/// Message summary fetched for list views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchedMessage {
     pub state: FlagState,
-    /// INTERNALDATE as unix seconds.
+    /// Server `INTERNALDATE` as Unix seconds.
     pub internal_date: Option<i64>,
     pub size: Option<u32>,
     pub headers: Headers,
     pub has_attachments: bool,
-    /// X-GM-MSGID and X-GM-THRID, with [`Items::Gmail`].
+    /// Gmail `X-GM-MSGID` and `X-GM-THRID`, populated when using [`Items::Gmail`].
     pub gm_msgid: Option<u64>,
     pub gm_thrid: Option<u64>,
-    /// The server's preview of the text (RFC 8970 PREVIEW), if it had one ready: asked
-    /// for lazily, a server without one at hand sends none. Made into a snippet as one of
-    /// the body is ([`preview_snippet`](crate::mime::preview_snippet)): `Some(None)` if
-    /// nothing is left of it, or the server can't make one, which it won't later either.
+    /// Normalized server preview snippet (RFC 8970 `PREVIEW`) passed through
+    /// [`preview_snippet`](crate::mime::preview_snippet).
+    ///
+    /// `None` if no cached preview was available; `Some(None)` if the server cannot generate one
+    /// or nothing remains after stripping.
     pub preview: Option<Option<String>>,
 }
 

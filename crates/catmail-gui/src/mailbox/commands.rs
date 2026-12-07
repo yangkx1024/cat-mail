@@ -1,8 +1,9 @@
-//! The commands on messages: the same icon buttons over the message open, by the list's
-//! heading for the messages checked and on a row while hovered; what they do, which ones
-//! ask first, and "Move to" and "Labels" (their dialog, and what picking in it does, are
-//! `picker.rs`'). What they apply to, what they change and what they say are
-//! `catmail_frontend::mailbox::commands`'; here they are run (`listing::run_change`).
+//! UI actions and button groups for message commands (archive, delete, move, read, flag, labels).
+//!
+//! Business rules and labels live in `catmail_frontend::mailbox::commands`. This module builds
+//! the shared icon buttons for the reader toolbar, list header, and hovered rows, handles
+//! confirmation prompts, opens folder/label pickers (`picker.rs`), and executes changes via
+//! `listing::run_change`.
 
 use catmail_core::{Flags, FolderId, MessageSummary};
 use catmail_frontend::mailbox::commands::{self, Applies, Deletion, MessageCommand};
@@ -20,8 +21,7 @@ use crate::shell::Window;
 use crate::shell::i18n;
 use crate::toast::{Level, notify};
 
-/// What the commands do to the messages, for their buttons. Tracked: the buttons follow
-/// the accounts' folders.
+/// Computes command availability and toggle states for `messages`, tracking account folder changes.
 pub fn applies(w: Window, messages: &[MessageSummary]) -> Applies {
     w.local::<Accounts>()
         .with(|a| Applies::of(messages, a.list()))
@@ -46,19 +46,17 @@ pub fn run(w: Window, command: MessageCommand, messages: Vec<MessageSummary>) {
     }
 }
 
-/// Each to Trash, or for good from Trash or without one, as the engine will: one change.
-/// A message deleted for good can't be brought back, so that asks first.
+/// Moves messages to Trash, or permanently deletes them (after user confirmation) when already in Trash or when no Trash folder exists.
 fn delete(w: Window, messages: &[MessageSummary]) {
     let Deletion { change, confirm } = with_accounts(w, |a| commands::deletion(messages, a));
-    // Something goes for good: there is something to delete.
+    // Skip confirmation when all targets only move to Trash.
     let Some(confirm) = confirm else {
         return listing::run_change(w, change);
     };
     form::confirm_then(w, confirm, move || listing::run_change(w, change));
 }
 
-/// Asks where to move the messages, all of one account: to the folders moving any of
-/// them to changes.
+/// Opens the folder picker for moving `messages` within their account.
 fn move_to_folder(w: Window, messages: Vec<MessageSummary>) {
     let source = listing::source(w);
     let folders = with_accounts(w, |a| commands::move_targets(&messages, a, source.as_ref()));
@@ -74,7 +72,7 @@ fn move_to_folder(w: Window, messages: Vec<MessageSummary>) {
     );
 }
 
-/// The folders' names as shown now: the picker searches them as typed.
+/// Resolves folder display names to current localized strings for substring filtering.
 fn shown_names(folders: Vec<(FolderId, i18n::Text)>) -> Vec<(FolderId, String)> {
     folders
         .into_iter()
@@ -82,7 +80,7 @@ fn shown_names(folders: Vec<(FolderId, i18n::Text)>) -> Vec<(FolderId, String)> 
         .collect()
 }
 
-/// The message's account, if it has labels to edit: on Gmail.
+/// Returns `true` if `message` belongs to an account that supports user labels (such as Gmail).
 pub fn can_edit_labels(w: Window, message: &MessageSummary) -> bool {
     w.local::<Accounts>().with(|a| {
         a.0.iter()
@@ -91,9 +89,7 @@ pub fn can_edit_labels(w: Window, message: &MessageSummary) -> bool {
     })
 }
 
-/// Opens "Labels" for the selected message, which changes them as they are picked. Its
-/// checks are the message's labels as the list has them, and it closes once the message
-/// is no longer the one selected.
+/// Opens the label picker for the currently selected message; it closes automatically if selection changes.
 pub fn edit_labels(w: Window) {
     let Some(message) = listing::selected_message(w) else {
         return;
@@ -114,8 +110,7 @@ pub fn edit_labels(w: Window) {
     );
 }
 
-/// The server refused changes, which the engine undid: says so, once per change, and
-/// forgets them. One check at a time, and one more if asked meanwhile.
+/// Fetches and toasts server-refused changes that the engine rolled back, then clears them. Coalesces concurrent requests.
 pub fn report_refused_changes(w: Window) {
     if !w
         .local::<RefusedCheck>()
@@ -139,7 +134,7 @@ pub fn report_refused_changes(w: Window) {
 #[derive(Clone, Default)]
 struct RefusedCheck(std::rc::Rc<std::cell::RefCell<catmail_frontend::coalesce::Coalesce>>);
 
-/// A command's icon, for messages that all have `flags`: a toggle shows what it does.
+/// Returns the icon for `command`, reflecting toggle state from `flags`.
 fn command_icon(command: MessageCommand, flags: Flags) -> Icon {
     match command {
         MessageCommand::Archive => Icon::ArchiveBox,
@@ -152,8 +147,7 @@ fn command_icon(command: MessageCommand, flags: Flags) -> Icon {
     }
 }
 
-/// The commands' buttons, in their two groups: where the messages are, and their marks.
-/// `messages` gives those they act on; the buttons follow what the commands do to them.
+/// Builds both command button groups (`PLACE` and `MARKS`) separated by a divider for `messages`.
 pub fn buttons(
     w: Window,
     messages: impl Fn() -> Vec<MessageSummary> + Copy + 'static,
@@ -170,9 +164,7 @@ pub fn buttons(
         .child(group(w, &MessageCommand::MARKS, messages, applies, size))
 }
 
-/// The buttons of one group of `commands`, as [`buttons`] has them: a toolbar puts
-/// buttons of its own between the groups. `applies` is what the commands do to `messages`
-/// ([`applies`]), one for a toolbar's groups.
+/// Builds a row of icon buttons for `commands` using precomputed `applies` state (used directly by toolbars that insert other controls between groups).
 pub fn group(
     w: Window,
     commands: &[MessageCommand],

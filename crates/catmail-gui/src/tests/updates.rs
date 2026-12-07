@@ -1,4 +1,4 @@
-//! The update's button in the sidebar, as the Flatpak portal's monitor would drive it.
+//! Headless test for the sidebar update button across available, installing, failed, and ready states.
 
 use catmail_frontend::system::update::{Failure, Update};
 
@@ -18,7 +18,7 @@ fn the_sidebar_installs_an_update_then_restarts_into_it() {
     update::said(Some(Update::Installing(Some(40))));
     app.wait_for("Updating 40%").unwrap();
 
-    // One that only the software center can install: said, and the button goes.
+    // External-only updates surface an explanation toast and hide the sidebar button.
     update::said(Some(Update::Failed(Failure::Elsewhere)));
     assert_eq!(
         Failure::Elsewhere.message().key_of(),
@@ -34,7 +34,7 @@ fn the_sidebar_installs_an_update_then_restarts_into_it() {
         !screen.shows("Updating") && !screen.shows("Install update")
     });
 
-    // Installed by the software center meanwhile: restarting quits, to start it.
+    // When an update becomes ready, clicking Restart quits the app to relaunch.
     update::said(Some(Update::Ready));
     app.wait_for("Restart to update").unwrap();
     app.press("Restart to update").unwrap();

@@ -1,16 +1,16 @@
-//! Files put to the server over HTTP for a draft, so their content doesn't have to pass
-//! through the model as base64 in a tool's arguments: `prepare_upload` gives a URL,
-//! the agent's own process puts the file's bytes there (`curl -T`), and the draft tools
-//! take the upload's handle in place of the content.
+//! Out-of-band HTTP file uploads for draft attachments.
 //!
-//! The URL is the only credential the upload needs: the model never sees its token
-//! (it is in the client's configuration), so it couldn't send it from a shell. A handle
-//! is random, belongs to the token that prepared it, takes one file within
-//! [`UPLOAD_WITHIN`], and is gone once a call that used it succeeds. Kept in memory: a
-//! restart of the host forgets them, as it does questions asked before sending.
+//! Rather than passing large base64 payloads through model tool arguments,
+//! `prepare_upload` returns an upload URL; the agent's shell uploads raw bytes there
+//! (e.g., `curl -T`), and draft tools accept the handle in place of inline content.
 //!
-//! What a token's uploads hold counts the files being put too, as large as they may
-//! grow: otherwise each of many puts begun together could buffer a whole file.
+//! The unguessable random handle in the URL acts as a single-use capability (the model
+//! does not have access to its configured bearer token). Each handle belongs to the
+//! preparing token, expires after [`UPLOAD_WITHIN`], and is deleted once a draft tool
+//! consumes it. Stored in memory only, so host restarts clear pending uploads.
+//!
+//! Per-token memory accounting reserves capacity for in-flight uploads up to their
+//! maximum allowed size so concurrent uploads cannot exceed the per-token buffer cap.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -18,25 +18,22 @@ use std::time::{Duration, Instant};
 
 use hyper::body::Bytes;
 
-/// What the files given to a draft in one call may add up to, decoded, and how large a
-/// file put to an upload may be. Base64 makes them a third larger in a request
-/// (`http::MAX_REQUEST_BYTES`).
+/// Maximum decoded byte size for all attachments in a single draft call, and for a
+/// single HTTP upload (base64 encoding expands inline payloads against
+/// `http::MAX_REQUEST_BYTES`).
 pub(crate) const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
-/// Where uploads are put, below the MCP endpoint: `/mcp/uploads/<handle>`.
+/// URL path prefix for upload requests: `/mcp/uploads/<handle>`.
 pub(crate) const PATH: &str = "/mcp/uploads/";
-/// How long after it is prepared an upload may be put and used.
+/// Lifetime of a prepared upload handle before it expires.
 pub(crate) const UPLOAD_WITHIN: Duration = Duration::from_secs(15 * 60);
-/// What a token may have prepared and not used at once: every upload is a slot in
-/// memory until it expires.
+/// Maximum number of active (unused, unexpired) upload handles per token.
 const PREPARED_PER_TOKEN: usize = 16;
-/// What the files a token has put and not used, and those being put, may add up to: two
-/// calls' worth, so that one which failed doesn't keep it from preparing the files of
-/// another.
+/// Maximum total bytes held or reserved across a token's pending uploads (two calls'
+/// worth, so one failed call does not block another).
 const HELD_PER_TOKEN: usize = 2 * MAX_FILE_BYTES;
 
-/// Where a request came to, as its client reached it: `<scheme>://<host>`, for the URLs
-/// `prepare_upload` gives out, which the agent's shell then reaches as its client did.
-/// Among the request's extensions (set by `http.rs`), as its token is.
+/// External `<scheme>://<host>` origin at which the client reached the server, stored in
+/// HTTP request extensions by `http.rs` so `prepare_upload` can construct reachable URLs.
 #[derive(Clone)]
 pub(crate) struct BaseUrl(pub String);
 
@@ -44,7 +41,7 @@ pub(crate) struct BaseUrl(pub String);
 pub(crate) struct Uploads(Mutex<HashMap<String, Upload>>);
 
 struct Upload {
-    /// The name of the token that prepared it.
+    /// Name of the token that prepared this upload.
     token: String,
     prepared_at: Instant,
     state: State,
@@ -52,44 +49,42 @@ struct Upload {
 
 enum State {
     Waiting,
-    /// Its file is being put ([`Receiving`]): no one else may put one meanwhile. Holds
-    /// as much as the file may grow to, `reserved`, and outlives the upload's expiry
-    /// until the put ends, so that its slot and room aren't given out again while the
-    /// body is still buffered.
+    /// Upload body is currently streaming in ([`Receiving`]). Reserves `reserved` bytes
+    /// of per-token quota and remains pinned past expiry until streaming ends so slot and
+    /// memory accounting stay accurate.
     Receiving {
         reserved: usize,
     },
     Received(Bytes),
 }
 
-/// Why a token may prepare no more uploads now.
+/// Error returned when a token has reached [`PREPARED_PER_TOKEN`] active uploads.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TooMany;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PutRefused {
-    /// No upload has the handle: made up, expired, used, or from before a restart.
+    /// Unknown, expired, already consumed, or lost in a host restart.
     Unknown,
-    /// Its file was put already, or is being put.
+    /// Upload already has a file or is currently receiving one.
     Taken,
-    /// Larger than [`MAX_FILE_BYTES`].
+    /// Exceeds [`MAX_FILE_BYTES`].
     TooLarge,
-    /// The token's uploads, with those being put, hold too much already: `room` is what
-    /// is left.
+    /// Exceeds the token's remaining buffer quota (`room` bytes available).
     Full { room: usize },
 }
 
-/// Why an upload given to a tool has no file for it.
+/// Error when looking up an upload for a draft tool.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Missing {
-    /// None of the token's uploads has the handle.
+    /// Handle does not exist for this token.
     Unknown,
-    /// Nothing was put to its URL yet.
+    /// Handle exists, but no file has been uploaded to its URL yet.
     NotPut,
 }
 
 impl Uploads {
-    /// A new upload for `token`, returning its handle.
+    /// Reserves a new upload handle for `token`.
     pub fn prepare(&self, token: &str, now: Instant) -> Result<String, TooMany> {
         let mut uploads = self.live(now);
         if uploads.values().filter(|u| u.token == token).count() >= PREPARED_PER_TOKEN {
@@ -107,9 +102,9 @@ impl Uploads {
         Ok(handle)
     }
 
-    /// Starts putting the file of `handle`, `declared` bytes long if the request says:
-    /// no one else can while the [`Receiving`] lasts. It holds room for the file as
-    /// large as it may be, so a declared length holds only that.
+    /// Begins receiving an upload for `handle` with optional `declared` Content-Length.
+    /// Locks the handle into `Receiving` and reserves `declared` bytes (or all remaining
+    /// quota up to [`MAX_FILE_BYTES`] when unknown).
     pub fn begin<'a>(
         &'a self,
         handle: &'a str,
@@ -140,8 +135,8 @@ impl Uploads {
         })
     }
 
-    /// The file put to `token`'s upload `handle`. It stays until [`used`](Self::used):
-    /// a call that fails leaves it for the next.
+    /// Returns the bytes uploaded to `handle` for `token`. Bytes remain available until
+    /// [`used`](Self::used) is called, allowing retries if a draft tool fails.
     pub fn file(&self, handle: &str, token: &str, now: Instant) -> Result<Bytes, Missing> {
         let uploads = self.live(now);
         let upload = uploads
@@ -154,7 +149,7 @@ impl Uploads {
         }
     }
 
-    /// Forgets the uploads a call has used.
+    /// Releases upload handles after a draft tool succeeds.
     pub fn used(&self, handles: &[String]) {
         let mut uploads = self.lock();
         for handle in handles {
@@ -166,9 +161,8 @@ impl Uploads {
         self.0.lock().expect("uploads")
     }
 
-    /// The uploads, without those expired: each use clears them, so what they hold isn't
-    /// kept until the next `prepare_upload`. One being put stays until its
-    /// [`Receiving`] ends.
+    /// Locks the upload map after pruning expired entries (except in-flight [`Receiving`]
+    /// uploads, which stay until their guard drops).
     fn live(&self, now: Instant) -> MutexGuard<'_, HashMap<String, Upload>> {
         let mut uploads = self.lock();
         uploads.retain(|_, u| {
@@ -179,24 +173,25 @@ impl Uploads {
     }
 }
 
-/// A file being put to an upload's URL. Dropped without [`put`](Self::put) (the body
-/// broke off, was too large, took until the upload expired, or the request was cut
-/// off), the upload can be put again until it expires.
+/// Guard for an in-flight upload body. If dropped before [`put`](Self::put) is called
+/// (due to disconnect, size limit, or timeout), the upload returns to `Waiting` and can
+/// be retried until it expires.
 pub(crate) struct Receiving<'a> {
     uploads: &'a Uploads,
     handle: &'a str,
-    /// How large the file may be, and what it holds of the token's room meanwhile: its
-    /// declared length, or what the token's uploads have room for, at most a file's
-    /// most.
+    /// Maximum allowed bytes for this transfer (also the amount reserved from the token's
+    /// buffer quota): either the declared Content-Length or remaining quota up to
+    /// [`MAX_FILE_BYTES`].
     pub limit: usize,
-    /// When the upload expires: the file has to arrive whole before.
+    /// Deadline by which the full body must arrive.
     pub until: Instant,
     put: bool,
 }
 
 impl Receiving<'_> {
-    /// Why a file larger than [`limit`](Self::limit) is refused. Only one without a
-    /// declared length can be: a body is never longer than it says.
+    /// Maps a [`limit`](Self::limit) overflow to [`PutRefused::TooLarge`] or
+    /// [`PutRefused::Full`] depending on whether the cap was [`MAX_FILE_BYTES`] or the
+    /// token's remaining quota.
     pub fn too_large(&self) -> PutRefused {
         if self.limit == MAX_FILE_BYTES {
             PutRefused::TooLarge
@@ -205,10 +200,9 @@ impl Receiving<'_> {
         }
     }
 
-    /// Keeps the file and returns the name of the upload's token. Its room was held since
-    /// [`Uploads::begin`], so the token's uploads can't have come to hold too much; a file
-    /// that came by [`until`](Self::until) is kept even if the upload expired just after,
-    /// and the next use clears it.
+    /// Commits the received file and returns the owning token's name. Quota was reserved
+    /// in [`Uploads::begin`], and a body completed before [`until`](Self::until) is kept
+    /// even if the handle expires immediately afterward (until the next pruning pass).
     pub fn put(mut self, content: Bytes) -> Result<String, PutRefused> {
         let mut uploads = self.uploads.lock();
         let upload = uploads.get_mut(self.handle).ok_or(PutRefused::Unknown)?;
@@ -224,18 +218,18 @@ impl Drop for Receiving<'_> {
         if self.put {
             return;
         }
-        // Not `lock`: this may run while a panic unwinds.
+        // Avoid `lock()` so dropping during panic unwinding cannot panic again.
         if let Ok(mut uploads) = self.uploads.0.lock()
             && let Some(upload) = uploads.get_mut(self.handle)
         {
-            // Expired, the next use clears it.
+            // If already expired, the next `live()` call will prune it.
             upload.state = State::Waiting;
         }
     }
 }
 
-/// What the files `token` has put and not used, and those it is putting, have room for
-/// still.
+/// Remaining buffer quota (in bytes) available to `token` across stored and in-flight
+/// uploads.
 fn room(uploads: &HashMap<String, Upload>, token: &str) -> usize {
     let held: usize = uploads
         .values()
@@ -274,7 +268,7 @@ mod tests {
         );
 
         assert_eq!(uploads.file(&handle, "laptop", start).unwrap(), "receipt");
-        // Still there for another call, until one that used it succeeds.
+        // Remains available for retries until consumed by `used`.
         assert!(uploads.file(&handle, "laptop", start).is_ok());
         assert_eq!(uploads.file(&handle, "phone", start), Err(Missing::Unknown));
         uploads.used(std::slice::from_ref(&handle));
@@ -309,7 +303,7 @@ mod tests {
         let now = Instant::now();
         let [first, second, third, fourth] =
             [(); 4].map(|()| uploads.prepare("laptop", now).unwrap());
-        // Begun together without a length, each holds a whole file's room meanwhile.
+        // Concurrent unsized uploads each reserve a full `MAX_FILE_BYTES` while in flight.
         let a = uploads.begin(&first, None, now).unwrap();
         let b = uploads.begin(&second, None, now).unwrap();
         assert_eq!((a.limit, b.limit), (MAX_FILE_BYTES, MAX_FILE_BYTES));
@@ -317,7 +311,7 @@ mod tests {
             uploads.begin(&third, None, now).err(),
             Some(PutRefused::Full { room: 0 })
         );
-        // One that ends without its file gives it back. A declared length holds only that.
+        // Dropped upload returns its reservation; declared length reserves only that size.
         drop(b);
         let c = uploads.begin(&third, Some(3), now).unwrap();
         assert_eq!(c.limit, 3);
@@ -338,7 +332,7 @@ mod tests {
         c.put(Bytes::from_static(b"abc")).unwrap();
         assert_eq!(uploads.begin(&fourth, None, now).unwrap().limit, room);
 
-        // Another token's are its own.
+        // Separate tokens have independent quotas.
         let other = uploads.prepare("phone", now).unwrap();
         assert_eq!(
             uploads.begin(&other, None, now).unwrap().limit,
@@ -361,7 +355,7 @@ mod tests {
         }
         assert_eq!(uploads.prepare("laptop", start), Err(TooMany));
         let theirs = uploads.prepare("phone", start).unwrap();
-        // Any use clears the expired.
+        // Any operation prunes expired entries.
         let later = start + UPLOAD_WITHIN;
         assert_eq!(uploads.file(&theirs, "phone", later), Err(Missing::Unknown));
         assert!(uploads.0.lock().unwrap().is_empty());
@@ -375,7 +369,7 @@ mod tests {
         let a = uploads.begin(&first, None, start).unwrap();
         let b = uploads.begin(&second, None, start).unwrap();
 
-        // Expired, the two still being put count until their puts end.
+        // Once past expiry, in-flight transfers keep their slots and quota until dropped.
         let later = start + UPLOAD_WITHIN;
         let new = uploads.prepare("laptop", later).unwrap();
         assert_eq!(
@@ -387,7 +381,7 @@ mod tests {
         }
         assert_eq!(uploads.prepare("laptop", later), Err(TooMany));
 
-        // Once the puts end, they are forgotten.
+        // Dropping the transfers frees both slots and quota.
         drop((a, b));
         assert_eq!(uploads.file(&first, "laptop", later), Err(Missing::Unknown));
         assert_eq!(

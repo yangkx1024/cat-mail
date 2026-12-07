@@ -1,9 +1,9 @@
-//! The mailbox's left pane: All Inboxes, each account's places under its address (folders
-//! with a role first, the drafts and outbox after the inbox, then the other folders,
-//! Gmail's labels in a section of their own), and at the bottom what is wrong with the
-//! connection. Its model (the groups, the folds, what a read of the accounts changes) is
-//! `catmail_frontend::mailbox::sidebar`'s; the commands in a folder's menu are
-//! `folder_commands.rs`'.
+//! Left sidebar pane displaying accounts, folders, labels, connection status, and update controls.
+//!
+//! - Group ordering, folding state, and refresh diffs live in `catmail_frontend::mailbox::sidebar`.
+//! - Folder context-menu actions (create, rename, delete) live in `folder_commands.rs`.
+//! - Bottom bar hosts Settings, AI-proposed rule draft badges, connection error remedies, and
+//!   the app update button.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,7 +37,7 @@ use crate::toast::report;
 use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
 
-/// The reads of the sidebar. Not reactive: nothing shows it.
+/// Non-reactive wrapper around [`SidebarModel`] tracking sidebar reload generation state.
 #[derive(Clone, Default)]
 struct Reads(Rc<RefCell<SidebarModel>>);
 
@@ -45,14 +45,12 @@ fn reads(w: Window) -> Rc<RefCell<SidebarModel>> {
     w.local::<Reads>().with_untracked(|r| r.0.clone())
 }
 
-/// Events were missed, a `DraftsChanged` among them maybe. Call it before reading the
-/// sidebar again (`SidebarModel::missed_events`).
+/// Marks that engine events were dropped (possibly `DraftsChanged`) before the next sidebar reload (`SidebarModel::missed_events`).
 pub fn missed_events(w: Window) {
     reads(w).borrow_mut().missed_events();
 }
 
-/// Reads the accounts, their folders, drafts and outbox again (one read at a time; one
-/// asked for meanwhile follows it).
+/// Reloads accounts, folders, drafts, and outbox counts, coalescing overlapping requests.
 pub fn load(w: Window) {
     let reads = reads(w);
     let Some(read) = reads.borrow_mut().start_read() else {
@@ -99,9 +97,7 @@ fn show(w: Window, loaded: Loaded) {
     }
 }
 
-/// Goes to `to` if it is there, once the folders are read: where the main window was
-/// when it closed, or what a notification was about, which opens its message once the
-/// list has it.
+/// Navigates to `to` (restoring the previous window place or opening a notified message) once accounts are loaded.
 pub fn go_to(w: Window, to: Destination) {
     let Some((place, message)) = with_accounts(w, |a| reads(w).borrow_mut().go_to(to, a)) else {
         return;
@@ -112,26 +108,24 @@ pub fn go_to(w: Window, to: Destination) {
     }
 }
 
-/// A new message, from the account shown, once the folders are read.
+/// Opens a new composer from the active account once accounts are loaded.
 pub fn compose(w: Window) {
     if reads(w).borrow_mut().compose() {
         compose::new_message(w);
     }
 }
 
-/// Every pause in typing saves a draft: only the account's draft count can have changed,
-/// so only that is read again.
+/// Updates only `account`'s draft count in place after draft auto-saves.
 pub fn count_drafts(w: Window, account: AccountId) {
     let change = reads(w).borrow_mut().drafts_changed(account);
     w.spawn(async move {
         let counted = client().count_drafts(account).await;
         if !reads(w).borrow().is_latest_count(account, change) {
-            return; // A later count is on its way.
+            return; // Ignore stale result because a newer count request is already in flight.
         }
         match counted {
             Ok(drafts) => update_account(w, account, |entry| entry.drafts = drafts),
-            // No later count would put it right: the sidebar's read counts the drafts
-            // too, and says so if it fails as well.
+            // Fall back to a full sidebar reload on error so counts recover and errors surface.
             Err(e) => {
                 tracing::warn!(%account, error = %e, "couldn't count the drafts");
                 load(w);
@@ -172,13 +166,11 @@ fn update_account(w: Window, account: AccountId, change: impl FnOnce(&mut Accoun
     });
 }
 
-/// Selects `place`, unfolding its account, and syncs the folders it shows that weren't
-/// synced lately: background sync keeps only INBOX current.
+/// Selects `place`, expands its owning account, and triggers an on-demand sync for stale non-INBOX folders.
 pub fn select(w: Window, place: Option<Place>) {
     let selected = w.local::<SelectedPlace>();
     if selected.with_untracked(|p| p.0) == place && place.is_some() {
-        // Back from a search to the place it was made in: nothing follows the selection,
-        // which didn't change.
+        // Re-clicking the already selected place during a search clears the search and restores that place.
         if matches!(listing::source(w), Some(Source::Search(_))) {
             listing::clear_search(w);
             listing::show(w, place.map(Place::source));
@@ -206,8 +198,7 @@ pub fn select(w: Window, place: Option<Place>) {
     }
 }
 
-/// The folders whose messages the selected place lists: one, or for All Inboxes each
-/// account's INBOX; none for the drafts and the outbox. Untracked.
+/// Returns the folder IDs belonging to the currently selected place (empty for Drafts and Outbox; untracked).
 pub fn shown_folders(w: Window) -> Vec<FolderId> {
     let place = w.local::<SelectedPlace>().with_untracked(|p| p.0);
     let Some(place) = place else {
@@ -223,8 +214,7 @@ fn toggle_folder(w: Window, key: &str) {
 }
 
 pub fn sidebar(w: Window) -> impl IntoElement {
-    // `CATMAIL_GUI_UNFOLD` set opens every account, for looking at the places without a
-    // mouse (screenshots).
+    // Expand every account automatically when `CATMAIL_GUI_UNFOLD` is set (for automated screenshots).
     if std::env::var_os("CATMAIL_GUI_UNFOLD").is_some() {
         w.local::<Folds>().update(|f| f.unfold_all = true);
     }
@@ -242,13 +232,13 @@ pub fn sidebar(w: Window) -> impl IntoElement {
         move || note.with(|n| n.as_ref().map(|n| i18n::text(n.text())).unwrap_or_default());
     let remedy = computed(move || note.with(|n| n.as_ref().and_then(ConnectionNote::remedy)));
     form::keys_without_dialog(w, move || on_key("F2", move |_| rename_selected(w)));
-    // As wide as the pane it is in, which the user drags.
+    // Fill the resizable sidebar container width.
     view()
         .flex_1()
         .bg(move || theme().sidebar)
-        // Under the window's buttons, "Compose" just below their row.
+        // Reserve top drag/button clearance on platforms with integrated window controls.
         .child(when(chrome::has_window_buttons, chrome::move_row))
-        // 20 down to the first place, with the 12 above it.
+        // Add 8 px bottom padding below Compose plus 12 px top padding on the scroll view below for a 20 px gap.
         .child(
             view()
                 .px(px(12.0))
@@ -297,8 +287,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                     move || settings::open(w),
                 ))
                 .child(drafts_button(w))
-                // Only while there is a note: an empty one would still show its tooltip,
-                // empty, under the pointer.
+                // Mount the status note only when non-empty so an empty text element never shows a blank tooltip.
                 .child(view().flex_1().child(when(
                     move || note.with(Option::is_some),
                     move || {
@@ -307,12 +296,11 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                             .number_of_lines(1)
                             .text_xs()
                             .text_color(move || theme().muted_foreground)
-                            // All of it, when the line is cut short: every address that
-                            // can't send, say.
+                            // Show the full note in a tooltip when truncated (for example, multiple failing addresses).
                             .tooltip(tooltip(text_of_note))
                     },
                 )))
-                // What the note asks for, when the user can do it from here.
+                // Show the actionable recovery button (re-sign-in or enter password) when available.
                 .child(when(
                     move || remedy.get().is_some(),
                     move || {
@@ -331,9 +319,7 @@ pub fn sidebar(w: Window) -> impl IntoElement {
         )
 }
 
-/// A group: an account's address 8 below the places above (the first has
-/// the section's title over it instead), its places 8 below it. Folding the account
-/// closes them up under the address; what follows moves up with them.
+/// Renders a sidebar group (All Inboxes or an account), adding 8 px vertical spacing around account headings and collapsing its folders smoothly.
 fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
     let headed = group.with_untracked(|g| g.heading.is_some());
     let open = move || group.with(|g| g.heading.as_ref().is_none_or(|h| h.open));
@@ -410,8 +396,7 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
                 .px(px(8.0))
                 .rounded(px(6.0))
                 .hover(|s| s.bg(menu_item_background(|| false, true)))
-                // The whole row folds the account, which has nothing else to do on a
-                // press; its chevron is a folder's, in the same lane.
+                // Clicking anywhere on the account header toggles folding; its chevron aligns with folder chevrons.
                 .on_press(toggle)
                 .on_context_menu(move |_: &ContextMenuEvent| {
                     if let Some(account) = account() {
@@ -456,8 +441,7 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
         ))
 }
 
-/// An item and, while it is open, its subfolders: 4 apart in a list with a line down
-/// its left, which close up under it as it folds.
+/// Renders a sidebar item and its collapsible subfolder tree with 4 px vertical gaps and a left guide border.
 fn menu_entry(w: Window, item: ReadSignal<Item>) -> AnyElement {
     let subfolders = when(
         move || item.with(|i| !i.children.is_empty()),
@@ -494,7 +478,7 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
         move || item.with(|i| i18n::text(&i.label)),
         selected,
     )
-    // A press selects the folder; a double press folds it too, as its chevron does.
+    // Single-click selects the place; double-click also toggles its subfolder disclosure.
     .on_press(move |press: &PressEvent| {
         if let Some(place) = place() {
             select(w, Some(place));
@@ -505,7 +489,7 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
     })
     .on_context_menu(move |_: &ContextMenuEvent| {
         let (account, folder) = item.with(|i| (i.account, i.folder));
-        // Drafts, the outbox and All Inboxes aren't folders to make in or change.
+        // Virtual places (All Inboxes, Drafts, Outbox) have no folder context menu.
         if let (Some(account), Some(folder)) = (account, folder) {
             folder_menu(w, account, Some(folder));
         }
@@ -522,8 +506,7 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
         .text_xs()
         .text_color(move || theme().muted_foreground),
     )
-    // Its own press: the row's selects the folder, this only folds it (nsh gives a press
-    // to the innermost view alone).
+    // Handle disclosure toggle independently from row selection (nsh dispatches press only to the innermost target).
     .child(when(
         move || item.with(|i| i.open.is_some()),
         move || {
@@ -538,7 +521,7 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
     ))
 }
 
-/// What a fold button does to `name`'s level: collapse it if `open`, else expand it.
+/// Returns the accessibility label to expand or collapse `name`.
 fn fold_label(open: bool, name: &str) -> String {
     let key = if open {
         "sidebar.collapse"
@@ -548,8 +531,7 @@ fn fold_label(open: bool, name: &str) -> String {
     i18n::tf(key, &[("name", &name)])
 }
 
-/// Beside the settings' button while drafts of rules AI agents proposed wait for a
-/// review: how many, opening Settings where they are.
+/// Shows a badge beside Settings with the count of unreviewed AI-proposed rule drafts, opening Settings › Rules on click.
 fn drafts_button(w: Window) -> impl IntoElement {
     let waiting = computed(move || {
         w.local::<crate::windows::rules::Rules>()

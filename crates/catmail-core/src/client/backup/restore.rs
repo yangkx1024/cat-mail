@@ -1,8 +1,10 @@
-//! Restoring a backup, in two steps. Staging reads the file into `<data>/restore/` and
-//! checks it there: it can fail at any point with nothing changed, and the engine may be
-//! running meanwhile. Swapping in puts what was staged in the live files' place, a few
-//! renames under the data directory's lock before the database is opened; each looks at
-//! what is there first, so one interrupted is finished by the next.
+//! Two-phase backup restoration:
+//!
+//! 1. **Stage**: Streams and validates the backup into `<data>/restore/` while the engine
+//!    may still be running; any failure leaves live data untouched.
+//! 2. **Swap in**: Under the data directory lock before opening SQLite, atomically moves
+//!    staged files into place, inspecting existing files at each step so an interrupted
+//!    swap resumes cleanly on the next open.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,45 +25,47 @@ use crate::engine::secrets::SecretStore;
 use crate::engine::storage::new_secret_key;
 use crate::{Config, Error, Result};
 
-/// Marks a staged restore as whole, and says what goes with the data it replaces.
+/// Marker file indicating a complete staged restore ready for swap-in.
 const READY: &str = "ready";
-/// The keyring entries made for a staged restore, written before the first of them is:
-/// they go with a restore given up on, as the files it read do.
+/// Manifest of keyring entries created during staging (written before creating any entry)
+/// so an aborted restore can delete them.
 const MADE: &str = "made";
 const STAGED_BLOBS: &str = "blobs";
 
-/// The error an outbox entry held back by a restore shows.
+/// Error message attached to outbox entries withheld during restore.
 const WITHHELD: &str = "restored from a backup: the computer the backup was made on may have \
                         sent this since";
 
-/// What a staged restore leaves for the swap.
+/// Metadata stored in `READY` for the swap-in step.
 #[derive(Serialize, Deserialize, Default)]
 struct Ready {
-    /// Keyring entries the replaced database names and the restored one doesn't.
+    /// Keyring entries referenced by the replaced database but not by the restored one.
     forget: Vec<String>,
 }
 
-/// A backup read and checked, in the data directory's place or about to be. The files
-/// of the config directory it carried are the caller's to put back
-/// ([`write_config`](Self::write_config)): the engine doesn't know that directory.
+/// Validated backup staged for swap-in (or just swapped in).
+///
+/// Config-directory files extracted from the archive are applied by the caller via
+/// [`write_config`](Self::write_config) because the engine does not track the config
+/// directory path.
 #[derive(Debug)]
 pub struct StagedRestore {
     pub restored: Restored,
-    /// By their names in the config directory.
+    /// Config files keyed by relative path within the config directory.
     config: Vec<(String, Vec<u8>)>,
 }
 
 impl StagedRestore {
-    /// Whether the backup carried any of the config directory's files.
+    /// Returns `true` if the backup included any config-directory files.
     pub fn has_config(&self) -> bool {
         !self.config.is_empty()
     }
 
-    /// Puts the config directory's files the backup carried back in `dir`, each replaced
-    /// whole. What the backup didn't carry stays as it is. Blocks.
+    /// Writes carried config files atomically into `dir`, leaving unlisted files untouched
+    /// (blocking).
     ///
-    /// A frontend that keeps writing those files (its settings) stops before this, and
-    /// starts over on them after.
+    /// Frontends that auto-save settings should pause writes around this call and reload
+    /// afterward.
     pub fn write_config(&self, dir: &Path) -> Result<()> {
         for (name, contents) in &self.config {
             let mut parts: Vec<&str> = name.split('/').collect();
@@ -76,10 +80,12 @@ impl StagedRestore {
     }
 }
 
-/// Reads the whole of the backup `file` and checks it as restoring it would, changing
-/// nothing: the copy made for that is deleted again, and no password is put in the
-/// keyring. An encrypted one takes its key, as [`inspect`](super::inspect) does.
-/// Blocks; `job` follows it and stops it, with [`Error::Cancelled`].
+/// Reads and verifies the entire backup `file` in a temporary directory without altering
+/// live data or writing to the keyring (blocking).
+///
+/// Encrypted backups require `key` from [`unlock`](super::unlock) as in
+/// [`inspect`](super::inspect); `job` tracks progress and cancels with
+/// [`Error::Cancelled`].
 pub fn check(file: &Path, key: Option<&Key>, job: &Job) -> Result<Restored> {
     let dir = tempfile::tempdir()?;
     let to = Staging {
@@ -91,22 +97,22 @@ pub fn check(file: &Path, key: Option<&Key>, job: &Job) -> Result<Restored> {
     Ok(stage(file, key, to)?.restored)
 }
 
-/// Where a backup is staged, and what of this computer's goes into that.
+/// Inputs for staging a restore into a target directory.
 pub(crate) struct Staging<'a> {
     pub dir: &'a Path,
-    /// The keyring entries the database to be replaced names and where it sends their
-    /// secrets, if it could be read.
+    /// Keyring entries used by the live database being replaced, if readable.
     pub local: Option<SecretUses>,
-    /// The keyring, for the passwords the backup brings and those made for a restore
-    /// staged here before. `None` to only check the file.
+    /// Keyring store for imported passwords and cleanup of aborted stagings (`None` for
+    /// read-only verification).
     pub secrets: Option<&'a dyn SecretStore>,
-    /// Whoever asked for it follows the reading of the file with it, and stops it.
+    /// Progress and cancellation handle for the restore.
     pub job: &'a Job,
 }
 
-/// Stages the backup `file` (with the key of an encrypted one) in `to.dir`,
-/// replacing what was staged there before. Blocks. On failure nothing is left there, nor
-/// in the keyring; stopped (`to.job`) it fails with [`Error::Cancelled`].
+/// Stages `file` into `to.dir`, replacing any prior staging (blocking).
+///
+/// Cleans up partial files and imported keyring entries on failure; cancellation via
+/// `to.job` returns [`Error::Cancelled`].
 pub(crate) fn stage(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore> {
     let (dir, secrets, job) = (to.dir, to.secrets, to.job);
     job.check()?;
@@ -121,16 +127,15 @@ pub(crate) fn stage(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<S
     staged
 }
 
-/// Deletes a staged restore that won't be swapped in: its files, and the keyring entries
-/// made for the passwords it brought. Not the entries of one whose swap began and didn't
-/// end: its database is the live one by then, and its rows name them.
+/// Removes an abandoned staged restore and any keyring entries it created, unless swap-in
+/// already moved the staged database into the live path.
 fn discard(dir: &Path, secrets: Option<&dyn SecretStore>) -> io::Result<()> {
     let installed = dir.join(READY).is_file() && !dir.join(DATABASE).is_file();
     if let Some(secrets) = secrets
         && !installed
         && let Ok(made) = fs::read(dir.join(MADE))
     {
-        // Written whole before any of them was made.
+        // `MADE` is persisted atomically before writing any imported secrets.
         let made: Vec<String> = serde_json::from_slice(&made).unwrap_or_default();
         for key in made {
             if let Err(e) = secrets.delete(&key) {
@@ -141,10 +146,10 @@ fn discard(dir: &Path, secrets: Option<&dyn SecretStore>) -> io::Result<()> {
     remove_staging(dir)
 }
 
-/// Deletes a staging directory whose keyring entries are settled: deleted, or the live
-/// rows'. The list of them goes first, on its own: a directory half deleted, the marker
-/// gone and the list still there, would be taken for a restore given up on, and the
-/// entries deleted by it.
+/// Removes the staging directory once its keyring entries are settled.
+///
+/// Deletes `MADE` and syncs the directory first so a crash mid-deletion cannot leave
+/// `MADE` without `READY` and trick the next run into deleting live passwords.
 fn remove_staging(dir: &Path) -> io::Result<()> {
     if dir.join(MADE).is_file() {
         remove_file(&dir.join(MADE))?;
@@ -153,8 +158,8 @@ fn remove_staging(dir: &Path) -> io::Result<()> {
     remove_dir(dir)
 }
 
-/// The passwords an encrypted backup carries, by the names its rows have for their
-/// keyring entries.
+/// Passwords extracted from an encrypted backup, keyed by the archive's `secret_key`
+/// names.
 type Passwords = HashMap<String, SecretString>;
 
 fn passwords(json: Zeroizing<Vec<u8>>) -> Result<Passwords> {
@@ -166,11 +171,11 @@ fn passwords(json: Zeroizing<Vec<u8>>) -> Result<Passwords> {
         .collect())
 }
 
-/// Puts the passwords the backup carries for its rows in the keyring, each in a new
-/// entry: none that a row of this computer names, whose password it may no longer be.
-/// Returns the entries' new names by the ones the backup's rows have, for the rows to
-/// take ([`Db::rekey_secrets`](catmail_store::Db::rekey_secrets)). Secret first, row
-/// second, as for a new account. Without a keyring (a check) none is made.
+/// Writes imported backup passwords under fresh keyring keys and returns a map from old
+/// database keys to new keys for [`Db::rekey_secrets`](catmail_store::Db::rekey_secrets).
+///
+/// Writes `MADE` before creating keyring entries (secret-first, matching account creation);
+/// skipped when `secrets` is `None` (verification mode).
 fn bring(
     passwords: &Passwords,
     store: &Store,
@@ -189,8 +194,7 @@ fn bring(
         })
         .collect();
     if let Some(secrets) = secrets.filter(|_| !brought.is_empty()) {
-        // Their names first, on disk: whatever happens next, a restore that isn't
-        // swapped in leaves none of them behind.
+        // Persist `MADE` first so an aborted restore always knows which keys to clean up.
         let made: Vec<&String> = brought.values().collect();
         let made = serde_json::to_vec(&made).map_err(io::Error::other)?;
         write_whole(dir, MADE, &made)?;
@@ -201,7 +205,7 @@ fn bring(
     Ok(brought)
 }
 
-/// Writes the small file `name` in `dir`, whole or not at all, and to the disk.
+/// Atomically writes and fsyncs `contents` to `dir/name`.
 fn write_whole(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
     let mut file = NamedTempFile::new_in(dir)?;
     file.write_all(contents)?;
@@ -235,18 +239,18 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
             continue;
         }
         if !entry.header().entry_type().is_file() {
-            continue; // a directory, a link: nothing a backup has
+            continue; // Skip directories and symlinks.
         }
         match Entry::named(&entry.path_bytes()) {
             Some(Entry::Manifest) | None => {}
-            // Only out of a file sealed with the passphrase: whoever wrote them knew it.
-            // In any other they aren't catmail's doing, and are left alone.
+            // Accept `secrets.json` only from passphrase-encrypted backups so tampered
+            // plaintext archives cannot inject passwords.
             Some(Entry::Secrets) if encrypted => {
                 carried = passwords(Zeroizing::new(small(&mut entry)?))?;
             }
             Some(Entry::Secrets) => {}
             Some(Entry::Database) => {
-                // Never over one already read: `create_new`.
+                // Reject duplicate database entries with `create_new`.
                 let mut options = private_file_options();
                 options.create_new(true).write(true);
                 let mut file = options.open(&database).map_err(|e| match e.kind() {
@@ -265,8 +269,7 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
                 config.push((name, contents));
             }
             Some(Entry::Blob(hash)) => {
-                // A copy that is only checked is deleted again: nothing waits for the
-                // disk on its account.
+                // Skip directory/file fsync when running read-only `check`.
                 let stored = if kept {
                     blobs.put(&mut entry)
                 } else {
@@ -281,9 +284,8 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
             }
         }
     }
-    // To the end of the compressed stream, which is where its checksum is: the entries
-    // end before it. Then to the end of the file: a sealed one says there that nothing
-    // was cut off.
+    // Drain the gzip stream (verifying its CRC/length trailer) and the outer `age`
+    // stream (verifying the final authenticated chunk).
     let mut rest = archive.into_inner();
     io::copy(&mut rest, &mut io::sink()).map_err(damaged)?;
     io::copy(&mut rest.into_inner(), &mut io::sink()).map_err(damaged)?;
@@ -294,9 +296,8 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
         ));
     }
 
-    // Before it is opened, which makes a database of a file that is none yet (an empty
-    // one) and migrates it: it is the one the backup says it holds, or the backup isn't
-    // what catmail wrote.
+    // Verify the database schema version before opening `Store` (which initializes empty
+    // files and runs migrations).
     let schema = schema_version_of(&database).map_err(unusable)?;
     if schema == 0 || schema != manifest.schema {
         return Err(Error::Backup(format!(
@@ -304,22 +305,18 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
             manifest.schema
         )));
     }
-    // Migrates it to this catmail's schema. A staged file under the caller's lock on the
-    // data directory, not the live database.
+    // Open the staged database (migrating it if older) under the caller's lock.
     let store = Store::open(&database).map_err(unusable)?;
     let stop = {
         let job = job.clone();
         move || job.is_cancelled()
     };
     store.check(stop).map_err(unusable)?;
-    // Before anything of it reaches the keyring.
+    // Abort before writing imported secrets to the keyring if cancelled.
     job.check()?;
     let withheld = store.write(|db| db.outbox().withhold(WITHHELD))?;
-    // A keyring entry is kept only for the logins this computer stored it for: the
-    // file names the entries and the servers both, and isn't to be believed on where a
-    // secret kept here goes.
-    // Except where the backup brought the password: that one goes where the backup
-    // says, in an entry of its own.
+    // Bind local keyring entries only when they match the same account/server; passwords
+    // carried by an encrypted backup get fresh entries via `bring`.
     let brought = bring(&carried, &store, dir, secrets)?;
     drop(carried);
     let rekeyed = store.write(|db| db.rekey_secrets(local.as_ref(), &brought, new_secret_key))?;
@@ -336,7 +333,7 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
         );
     }
     let (new_keys, referenced) = store.read(|db| Ok((db.secret_keys()?, db.blob_references()?)))?;
-    // The WAL into the file: only the file moves.
+    // Checkpoint WAL into the single database file before moving it.
     store.close()?;
     let missing = referenced
         .iter()
@@ -346,8 +343,8 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
         tracing::warn!(missing, "the backup lacks files its rows refer to");
     }
 
-    // Only what the database being replaced names: other data directories share the
-    // keyring, and their entries aren't this one's to delete on a file's word.
+    // Only forget keys previously referenced by this data directory; other data directories
+    // may share the same keyring.
     let local = local.unwrap_or_default();
     let mut forget: Vec<String> = local
         .keys()
@@ -356,11 +353,11 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
         .collect();
     forget.sort();
     let ready = serde_json::to_vec(&Ready { forget }).map_err(io::Error::other)?;
-    // The marker says the files are all there, their names too.
+    // Sync staged blob directories before writing the `READY` marker.
     if kept {
         blobs.sync_dirs()?;
     }
-    // The last chance: with the marker it is staged.
+    // Last cancellation check before committing `READY`.
     job.check()?;
     write_whole(dir, READY, &ready)?;
     Ok(StagedRestore {
@@ -374,8 +371,8 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
     })
 }
 
-/// Copies an entry out, telling a file that can't be read (damaged) from a disk that
-/// can't be written.
+/// Copies an archive entry into `to`, distinguishing archive corruption (`damaged`) from
+/// destination disk write errors.
 fn copy(from: &mut impl Read, to: &mut impl Write) -> Result<()> {
     let mut buf = vec![0; 64 << 10];
     loop {
@@ -389,8 +386,7 @@ fn copy(from: &mut impl Read, to: &mut impl Write) -> Result<()> {
     }
 }
 
-/// A failure of something that both read the file and wrote to disk: the file's, by what
-/// the decoders say of bad input.
+/// Classifies `BlobStore::put` I/O errors as archive corruption vs. local disk failure.
 fn reading(e: io::Error) -> Error {
     use io::ErrorKind as K;
     match e.kind() {
@@ -399,8 +395,7 @@ fn reading(e: io::Error) -> Error {
     }
 }
 
-/// The database in the backup can't be used: from a later catmail than its manifest
-/// says, or not sound.
+/// Formats an unusable staged database error as [`Error::Backup`].
 fn unusable(e: catmail_store::Error) -> Error {
     Error::Backup(format!("the backup's database can't be used: {e}"))
 }
@@ -419,13 +414,12 @@ fn remove_file(file: &Path) -> io::Result<()> {
     }
 }
 
-/// Puts a staged restore in the live files' place, if one is ready: the database, the
-/// blobs. Returns whether it did. For under the data directory's lock, before the
-/// database is opened. A restore staged and given up on (no marker) is deleted, with the
-/// passwords it brought.
+/// Swaps a ready staged restore into the live database and blob locations under the data
+/// directory lock before opening SQLite, returning `true` if a restore occurred.
 ///
-/// Each step looks at what is there, so that after a crash the next call goes on where
-/// this one stopped; nothing is written down of how far it got.
+/// Discards any incomplete staging (missing `READY`) along with its imported passwords.
+/// Each step inspects filesystem state so an interrupted swap resumes cleanly on the next
+/// open.
 pub(crate) fn swap_in(config: &Config, secrets: &dyn SecretStore) -> Result<bool> {
     let dir = config.restore_dir();
     let data = config.data_dir();
@@ -437,13 +431,13 @@ pub(crate) fn swap_in(config: &Config, secrets: &dyn SecretStore) -> Result<bool
         }
         Err(e) => return Err(e.into()),
     };
-    // Written whole or not at all; one that can't be read only costs keyring entries
-    // nothing names.
+    // `READY` is written atomically; fall back to defaults if somehow unreadable.
     let ready: Ready = serde_json::from_slice(&ready).unwrap_or_default();
 
     let staged = dir.join(DATABASE);
     if staged.is_file() {
-        // The old database's WAL beside the new one would be taken for its own.
+        // Delete any leftover WAL/SHM files so SQLite does not replay old frames onto the
+        // restored database.
         let live = config.db_path();
         for suffix in ["-wal", "-shm", ""] {
             let mut file = live.as_os_str().to_owned();
@@ -533,7 +527,7 @@ mod tests {
             fs::read_to_string(self.path(name)).ok()
         }
 
-        /// The restored files are the live ones, and nothing of the swap is left.
+        /// Asserts that restored files are live and temporary swap directories are gone.
         fn assert_swapped(&self) {
             assert_eq!(self.read("catmail.db").as_deref(), Some("new"));
             assert_eq!(self.read("catmail.db-wal"), None, "the old one's");
@@ -554,14 +548,14 @@ mod tests {
         let dir = staged();
         assert!(swap_in(&dir.config, &dir.secrets).unwrap());
         dir.assert_swapped();
-        // Nothing staged any more: the next opening finds nothing to do.
+        // Second call finds nothing staged and returns `false`.
         assert!(!swap_in(&dir.config, &dir.secrets).unwrap());
         dir.assert_swapped();
     }
 
     #[test]
     fn a_swap_interrupted_at_any_step_is_finished_by_the_next() {
-        // After each thing `swap_in` does, as a crash right then leaves the directory.
+        // Simulate a crash immediately after each swap step.
         type Step = (&'static str, fn(&Dir));
         let steps: [Step; 8] = [
             ("the WAL deleted", |d| {
@@ -652,14 +646,14 @@ mod tests {
         for key in made {
             dir.secrets.set(key, &"from the backup".into()).unwrap();
         }
-        // Swapped in, they are the restored accounts'.
+        // Swapped in, the imported passwords remain for the restored accounts.
         assert!(swap_in(&dir.config, &dir.secrets).unwrap());
         dir.assert_swapped();
         for key in made {
             assert!(dir.secrets.get(key).unwrap().is_some(), "{key}");
         }
 
-        // Given up on, they are no one's.
+        // Discarded, the imported passwords are deleted.
         let dir = staged();
         write(
             &dir.path("restore/made"),
@@ -676,8 +670,8 @@ mod tests {
         assert!(dir.secrets.get("account:kept").unwrap().is_some());
     }
 
-    /// What is left of a swap whose last step, deleting the staging directory, was cut
-    /// short doesn't cost the restored accounts their passwords.
+    /// Verifies that an interrupted cleanup of the staging directory preserves passwords
+    /// imported by the completed swap.
     #[cfg(unix)]
     #[test]
     fn a_swap_cut_short_while_tidying_up_keeps_the_passwords_it_brought() {
@@ -688,8 +682,7 @@ mod tests {
         dir.secrets
             .set("account:brought", &"from the backup".into())
             .unwrap();
-        // Something in the directory that can't be deleted: the tidying stops there
-        // (unless whoever runs the test may delete anything).
+        // Make a subdirectory unremovable so cleanup halts partway (unless run as root).
         let stuck = dir.path("restore/stuck");
         write(&stuck.join("file"), "");
         let locked = fs::Permissions::from_mode(0o500);
@@ -698,7 +691,7 @@ mod tests {
         fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).ok();
         assert!(!dir.path("restore/made").exists(), "{swapped:?}");
 
-        // The worst it could have left: the marker gone as well.
+        // Even if `ready` was also removed, the next open must keep `account:brought`.
         fs::remove_file(dir.path("restore/ready")).ok();
         swap_in(&dir.config, &dir.secrets).unwrap();
         assert!(!dir.path("restore").exists());
@@ -716,10 +709,10 @@ mod tests {
         dir.secrets
             .set("account:brought", &"from the backup".into())
             .unwrap();
-        // The database went in, the files didn't: the live rows name the entry now.
+        // Database already swapped in, blobs not yet: live rows now reference `brought`.
         fs::rename(dir.path("restore/catmail.db"), dir.path("catmail.db")).unwrap();
 
-        // Another backup is staged over it, and can't be read.
+        // Staging an invalid backup over it must not delete `account:brought`.
         let not = dir.path("not.catmailbackup");
         write(&not, "no backup");
         let to = Staging {
@@ -732,8 +725,8 @@ mod tests {
         assert!(dir.secrets.get("account:brought").unwrap().is_some());
     }
 
-    /// As [`a_swap_cut_short_while_tidying_up_keeps_the_passwords_it_brought`], for the
-    /// staging directory of a half-swapped restore that another one replaces.
+    /// Same check as `a_swap_cut_short_while_tidying_up_keeps_the_passwords_it_brought`,
+    /// when a half-swapped restore is replaced and cleanup fails partway.
     #[cfg(unix)]
     #[test]
     fn replacing_a_half_swapped_restore_cut_short_keeps_the_passwords_its_rows_name() {
@@ -752,7 +745,7 @@ mod tests {
         fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).ok();
         assert!(!dir.path("restore/made").exists(), "{discarded:?}");
 
-        // The worst it could have left: the marker gone, and the next opening.
+        // Even if `ready` was also removed, the next open must keep `account:brought`.
         fs::remove_file(dir.path("restore/ready")).ok();
         assert!(!swap_in(&dir.config, &dir.secrets).unwrap());
         assert!(dir.secrets.get("account:brought").unwrap().is_some());

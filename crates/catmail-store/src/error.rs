@@ -20,18 +20,18 @@ pub enum Error {
     #[error("rule {0} not found")]
     RuleNotFound(catmail_types::RuleId),
 
-    /// The request makes no sense as given, e.g. moving a message to another account's
-    /// folder. The text says why.
+    /// The request is invalid as given, for example moving a message to another account's
+    /// folder. The message explains why.
     #[error("{0}")]
     Invalid(String),
 
-    /// The row is in a state that doesn't allow the change, e.g. editing a draft that is
-    /// being sent. The text says why.
+    /// The row is in a state that forbids the change, for example editing a draft while
+    /// it is being sent. The message explains why.
     #[error("{0}")]
     Conflict(String),
 
-    /// The token keeps as many drafts of rules in the account as it may
-    /// ([`MAX_RULE_DRAFTS`]); discarding one, or the user's review, makes room.
+    /// The token already holds the maximum number of rule drafts allowed in the account
+    /// ([`MAX_RULE_DRAFTS`]). Room opens up when a draft is discarded or reviewed.
     ///
     /// [`MAX_RULE_DRAFTS`]: catmail_types::MAX_RULE_DRAFTS
     #[error(

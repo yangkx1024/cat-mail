@@ -1,14 +1,17 @@
-//! The system says the computer woke: the engine starts over on new connections and syncs
-//! and sends what is due at once (`MailClient::resume`), rather than once it notices the
-//! sleep itself, up to half a minute later. Linux: logind's `PrepareForSleep(false)` on the
-//! system bus; macOS: `NSWorkspaceDidWakeNotification`; Windows: the power manager's
-//! `PBT_APMRESUMEAUTOMATIC`. Followed from the engine's opening until the app ends. See
-//! docs/architecture/background.md.
+//! System sleep/wake listener that notifies the engine immediately upon resume
+//! (`MailClient::resume`) to reconnect and sync without waiting up to 30 seconds for timer
+//! drift detection.
+//!
+//! - Linux: logind `PrepareForSleep(false)` on the system D-Bus.
+//! - macOS: `NSWorkspaceDidWakeNotification`.
+//! - Windows: `PBT_APMRESUMEAUTOMATIC` via power notifications.
+//!
+//! Runs from engine startup until shutdown. See `docs/architecture/background.md`.
 
 use crate::engine;
 
 fn woke() {
-    // Not while the app quits.
+    // Skip resuming if the engine is already shutting down.
     if let Some(client) = engine::open() {
         client.resume();
     }
@@ -23,12 +26,12 @@ mod platform {
     use nsh_platform_linux::gtk4::{gio, glib};
 
     thread_local! {
-        /// logind's signal, followed for as long as the app runs.
+        /// Retained D-Bus subscription keeping the logind signal active for the process.
         static SUBSCRIPTION: RefCell<Option<gio::SignalSubscription>> =
             const { RefCell::new(None) };
     }
 
-    /// On the main thread.
+    /// Subscribes to logind wake signals on the main thread.
     pub fn follow() {
         gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, |bus| {
             let bus = match bus {
@@ -52,14 +55,15 @@ mod platform {
         });
     }
 
-    /// `PrepareForSleep` is sent with `true` before the sleep and `false` after it.
+    /// Returns `true` only on wake (`PrepareForSleep` emits `true` before sleep and `false`
+    /// after).
     pub(super) fn woke_from(parameters: &glib::Variant) -> bool {
         parameters.get::<(bool,)>() == Some((false,))
     }
 }
 
 #[cfg(target_os = "macos")]
-// AppKit is Objective-C: observing it is `unsafe`.
+// AppKit notification registration requires `unsafe`.
 #[allow(unsafe_code)]
 mod platform {
     use std::cell::RefCell;
@@ -72,18 +76,17 @@ mod platform {
     use objc2_foundation::{NSNotification, NSObjectProtocol};
 
     thread_local! {
-        /// The observer, kept for as long as the app runs.
+        /// Retained observer token kept alive for the lifetime of the app.
         static OBSERVER: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
             const { RefCell::new(None) };
     }
 
-    /// On the main thread.
+    /// Subscribes to `NSWorkspace` wake notifications on the main thread.
     pub fn follow() {
         let block = RcBlock::new(|_: NonNull<NSNotification>| super::woke());
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
-        // SAFETY: the name is AppKit's constant, there is no object to match, and the block
-        // may run on any thread: it only takes the engine's handle, which is `Sync`. No
-        // queue: the workspace posts on the main thread.
+        // SAFETY: Standard AppKit constant with no object filter; the block only touches the
+        // `Sync` engine handle, and `queue: None` delivers on the main posting thread.
         let observer = unsafe {
             center.addObserverForName_object_queue_usingBlock(
                 Some(NSWorkspaceDidWakeNotification),
@@ -97,7 +100,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-// Win32: subscribing to the power manager is `unsafe`.
+// Win32 power-notification registration requires `unsafe`.
 #[allow(unsafe_code)]
 mod platform {
     use std::ffi::c_void;
@@ -108,16 +111,16 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC};
 
-    /// On the main thread, once. The subscription is kept for as long as the app runs.
+    /// Registers a power-resume callback once on the main thread for the process lifetime.
     pub fn follow() {
-        // Leaked: the power manager may read it for as long as the subscription is.
+        // Leak subscription parameters so Windows can read them for the life of the process.
         let parameters = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
             Callback: Some(power_changed),
             Context: std::ptr::null_mut(),
         }));
         let mut subscription = std::ptr::null_mut();
-        // SAFETY: the parameters live as long as the process, and the callback only takes
-        // the engine's handle, which is `Sync`, on whichever thread it runs.
+        // SAFETY: `parameters` lives forever and `power_changed` only reads the `Sync`
+        // engine handle from whichever thread Windows invokes it on.
         let result = unsafe {
             PowerRegisterSuspendResumeNotification(
                 DEVICE_NOTIFY_CALLBACK,
@@ -130,8 +133,8 @@ mod platform {
         }
     }
 
-    /// Every resume sends `PBT_APMRESUMEAUTOMATIC`, a user's waking `PBT_APMRESUMESUSPEND`
-    /// after it too: only the first is a wake.
+    /// Handles `PBT_APMRESUMEAUTOMATIC` only; user-initiated wakes also emit
+    /// `PBT_APMRESUMESUSPEND` afterward, so handling both would double-trigger.
     unsafe extern "system" fn power_changed(
         _context: *const c_void,
         kind: u32,

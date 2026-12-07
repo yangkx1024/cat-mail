@@ -1,4 +1,4 @@
-//! The settings, and running on without a window.
+//! Headless tests for Settings (appearance, language, accounts, About) and background residency.
 
 use catmail_frontend::i18n::{Language, Locale};
 use catmail_frontend::settings::Appearance;
@@ -30,7 +30,7 @@ fn runs_on_without_a_window_until_told_not_to() {
     let (mut desktop, main) = mail.open();
     desktop.close(&main);
     desktop.wait_closed(&main);
-    // Running on: the tray, say, opens the window again.
+    // App keeps running after closing the window so `show_at` can reopen it.
     shell::show_at(None);
     let main = desktop.window(shell::APP_NAME);
     let app = &mut desktop.app;
@@ -45,7 +45,7 @@ fn runs_on_without_a_window_until_told_not_to() {
     desktop.wait_quit();
 }
 
-/// The tray's menu runs in the app's root, window or not.
+/// Verifies that triggering Compose from the tray reopens the main window and opens a composer.
 #[test]
 fn the_trays_new_message_brings_the_main_window_back_with_a_composer() {
     let mail = TestMail::start();
@@ -78,7 +78,7 @@ fn renames_an_address_from_the_settings() {
         .unwrap();
 }
 
-/// About says which build runs and whose it is, and opens the website and the repository.
+/// Verifies version, copyright, and external links on the About settings tab.
 #[test]
 fn about_shows_the_version_and_opens_the_website_and_the_repository() {
     let mail = TestMail::start();

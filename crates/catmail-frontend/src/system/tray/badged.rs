@@ -1,35 +1,33 @@
-//! The tray icon where the count is part of it (Linux, Windows): the menu bar's template
-//! with a badge in its top right corner, the count cut out of the badge. One color, as
-//! nsh paints a tray's SVG in the panel's text color; the badge stands apart from the
-//! envelope by a gap cut around it. The digits are paths of their own, not text: nsh
-//! draws the SVG with the system's fonts, and a font that isn't installed would leave the
-//! badge blank.
+//! Badged tray SVG generator for Linux and Windows.
+//!
+//! - Composites an unread badge in the top-right corner of the template SVG using a gap mask so
+//!   the badge separates cleanly from the envelope.
+//! - Renders the badge in a single monochrome mask because nsh tints tray SVGs in the panel's text color.
+//! - Encodes digits as vector paths rather than `<text>` elements so missing system fonts never leave a blank badge.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-/// The canvas, as the menu bar's template's.
+/// Square viewBox size matching the template SVG.
 const SIDE: u32 = 512;
-/// The badge's height, over half the icon's: its digits are read at a panel's 16 to 24
-/// pixels.
+/// Badge pill height, exceeding half the icon so digits remain legible at 16–24 px panel sizes.
 const HEIGHT: u32 = 272;
-/// What is cut around the badge, so that it doesn't run into the envelope.
+/// Knockout margin around the badge separating it from the underlying envelope.
 const GAP: u32 = 32;
-/// The icon beside a badge: smaller, in the bottom left corner, so that the badge leaves
-/// more of it.
+/// Scale factor shrinking the envelope into the bottom-left corner when a badge is shown.
 const ICON_SCALE: f64 = 0.84;
-/// A glyph's box in its own units, 10 high; the stroke is drawn inside it.
+/// Nominal height of each digit path in glyph coordinates.
 const GLYPH_HEIGHT: u32 = 10;
-/// Glyph units to the canvas's: digits 160 high.
+/// Multiplier scaling glyph coordinates into canvas units (160 px digit height).
 const SCALE: u32 = 16;
-/// Above and below the digits.
+/// Vertical padding above and below digits inside the badge.
 const MARGIN: u32 = (HEIGHT - GLYPH_HEIGHT * SCALE) / 2;
-/// Between two glyphs, in the canvas's units.
+/// Horizontal gap between adjacent glyphs in canvas units.
 const SPACING: u32 = 20;
-/// The stroke, in glyph units.
+/// Stroke width in glyph units.
 const STROKE: &str = "1.9";
 
-/// A glyph: its width in its units, and its outline, stroked.
+/// Advance width in glyph units paired with an SVG path data string.
 type Glyph = (u32, &'static str);
 
 const DIGITS: [Glyph; 10] = [
@@ -77,16 +75,14 @@ fn glyphs(text: &str) -> Vec<Glyph> {
         .collect()
 }
 
-/// The width of `glyphs` set side by side, and of the badge around them: a circle for one
-/// digit, as far from the ends as from the top and bottom for more.
+/// Computes total glyph content width and badge pill width (circular for one digit, pill-shaped for more).
 fn widths(glyphs: &[Glyph]) -> (u32, u32) {
     let content = glyphs.iter().map(|(width, _)| width * SCALE).sum::<u32>()
         + (glyphs.len() as u32).saturating_sub(1) * SPACING;
     (content, (content + 2 * MARGIN).max(HEIGHT))
 }
 
-/// `icon` (a 512 × 512 template) with the badge for `unread` on it, as one SVG; the icon
-/// keeps its own canvas as a nested `<svg>`. The icon alone without unread mail.
+/// Returns `icon` with an unread badge overlaid for `unread > 0`, or returns `icon` unchanged when zero.
 pub fn svg(icon: &'static str, unread: u32) -> Cow<'static, str> {
     let Some(text) = super::badge(unread) else {
         return Cow::Borrowed(icon);

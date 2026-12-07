@@ -1,7 +1,9 @@
-//! Rules: listing them and previewing what they take, with any token; drafting them with
-//! one of the organize tier. A draft does nothing until the user applies it in catmail:
-//! a rule acts on every message to come, so one written by an agent misled by a message
-//! must not take effect unseen (see `docs/architecture/rules.md`).
+//! Rule tools: listing and previewing rules (any tier) and drafting rule changes
+//! (organize tier).
+//!
+//! Drafted rules remain inactive until the user reviews and applies them in catmail, so
+//! an agent misled by untrusted message content cannot silently install inbox rules (see
+//! `docs/architecture/rules.md`).
 
 use catmail_core::{AccountId, FolderId, Rule, RuleActions, RuleCriteria, RuleId, RuleSpec};
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -12,82 +14,84 @@ use serde::Deserialize;
 use super::{Failed, Mail, not_found};
 use crate::output::{Discarded, Drafted, MessageOut, RuleOut, RulePreviewOut, Rules};
 
-/// Messages a preview lists at most.
+/// Maximum messages returned by a rule preview.
 const MAX_PREVIEW: u32 = 50;
 const DEFAULT_PREVIEW: u32 = 20;
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ListRulesParams {
-    /// Account id, from `list_accounts`; left out, every account.
+    /// Account ID from `list_accounts`; omit to list rules across all accounts.
     pub account: Option<i64>,
 }
 
-/// What a rule takes: every condition given must hold. Words match as `search` matches
-/// them: whole words, any case, in any order.
+/// Conditions a message must satisfy (all specified criteria must match). Word fields
+/// match like `search`: whole words, case-insensitive, in any order.
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub(crate) struct CriteriaIn {
-    /// Sent by one of these addresses, names or domains, comma-separated.
+    /// Sender addresses, display names, or domains, comma-separated.
     pub from: String,
-    /// Sent to (To or Cc) one of these, comma-separated.
+    /// Recipient (`To` or `Cc`) addresses, display names, or domains, comma-separated.
     pub to: String,
-    /// Words the subject has.
+    /// Words that must appear in the subject.
     pub subject: String,
-    /// Words the message has anywhere, its body too.
+    /// Words that must appear anywhere in the message, including the body.
     pub has_words: String,
-    /// Words it must not have: one of them anywhere and it isn't taken.
+    /// Exclusion words: any match anywhere disqualifies the message.
     pub not_words: String,
     pub has_attachment: bool,
-    /// In bytes.
+    /// Minimum message size in bytes.
     pub larger_than: Option<u64>,
-    /// In bytes.
+    /// Maximum message size in bytes.
     pub smaller_than: Option<u64>,
 }
 
-/// What a rule does to a message it takes. At most one of `archive` (or `folder`, except
-/// on Gmail where both go together), `junk` and `trash`.
+/// Actions to apply when a rule matches a message. Specify at most one of `archive` (or
+/// `folder`, except on Gmail where both may be combined), `junk`, or `trash`.
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub(crate) struct ActionsIn {
-    /// Archive it: to the Archive folder, or on Gmail out of the inbox.
+    /// Archive the message (move to Archive, or remove from Inbox on Gmail).
     pub archive: bool,
     pub mark_read: bool,
     pub star: bool,
-    /// Move it to this folder (on Gmail: put this label on it), from `list_folders`.
+    /// Move to this folder ID from `list_folders` (on Gmail: apply this label).
     pub folder: Option<i64>,
-    /// Move it to Junk (Spam).
+    /// Move to Junk (Spam).
     pub junk: bool,
-    /// Move it to Trash.
+    /// Move to Trash.
     pub trash: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct PreviewRuleParams {
-    /// The account whose inbox to look in; left out with `rule`, the rule's.
+    /// Account whose inbox to preview; optional when `rule` is given (defaults to the
+    /// rule's account).
     pub account: Option<i64>,
-    /// The conditions to try; or give `rule`.
+    /// Criteria to test; provide either `criteria` or `rule`.
     pub criteria: Option<CriteriaIn>,
-    /// A rule or draft whose conditions to try.
+    /// ID of an existing rule or draft whose criteria to test.
     pub rule: Option<i64>,
-    /// Messages to list, newest first: 20 if left out, at most 50.
+    /// Maximum matching messages to return, newest first (default: 20, max: 50).
     pub limit: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct DraftRuleParams {
-    /// Account id, from `list_accounts`.
+    /// Account ID from `list_accounts`.
     pub account: i64,
-    /// A short name the user sees, e.g. "Receipts to Shopping".
+    /// Short display name for the user (e.g. `"Receipts to Shopping"`).
     pub name: String,
     pub criteria: CriteriaIn,
     pub actions: ActionsIn,
-    /// An active rule (from `list_rules`) the draft would change, if not a new one.
+    /// Active rule ID (from `list_rules`) that this draft would replace, if updating an
+    /// existing rule.
     pub replaces: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct UpdateRuleDraftParams {
-    /// A draft this token wrote.
+    /// ID of a rule draft created by this token.
     pub rule: i64,
     pub name: String,
     pub criteria: CriteriaIn,
@@ -96,7 +100,7 @@ pub(crate) struct UpdateRuleDraftParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct DiscardRuleDraftParams {
-    /// A draft this token wrote.
+    /// ID of a rule draft created by this token.
     pub rule: i64,
 }
 
@@ -128,8 +132,8 @@ impl ActionsIn {
     }
 }
 
-/// The rule as asked. The engine checks it, its folder (one of the account's) too, and
-/// what drafts the token may write and change.
+/// Builds a [`RuleSpec`]; the engine validates criteria, actions, target folder
+/// ownership, and token draft ownership.
 fn spec(name: String, criteria: CriteriaIn, actions: ActionsIn) -> RuleSpec {
     RuleSpec {
         name,
@@ -139,7 +143,7 @@ fn spec(name: String, criteria: CriteriaIn, actions: ActionsIn) -> RuleSpec {
 }
 
 impl Mail {
-    /// Rule `id`, active or draft, if it is of one of the call's accounts.
+    /// Returns rule or draft `id` if it belongs to an account in `self.scope`.
     async fn rule(&self, id: i64) -> Result<Rule, Failed> {
         match self.client.rule(RuleId(id)).await {
             Ok(rule) if self.scope.allows(rule.account_id) => Ok(rule),
@@ -202,7 +206,7 @@ impl Mail {
             }
             (None, Some(id)) => {
                 let rule = self.rule(id).await?;
-                // An account given too is one of the call's, and the rule's.
+                // When `account` is also passed with `rule`, verify both are in scope and match.
                 if let Some(account) = p.account {
                     let account = self.accounts(Some(account)).await?[0].id;
                     if account != rule.account_id {
@@ -233,8 +237,8 @@ impl Mail {
     }
 }
 
-/// What a draft's answer tells the agent, to pass on to the user: where they review it.
-/// The app's Settings › Rules comes with its window for rules; till then, the CLI.
+/// Note returned with rule drafts telling the user where to review and apply them
+/// (Settings › Rules in the app, or `catmail rules apply <id>` in the CLI).
 const WAITS: &str = "A draft: it does nothing until the user reviews and applies it \
                      in catmail, with `catmail rules apply <id>`.";
 
@@ -258,7 +262,7 @@ impl Mail {
         Parameters(p): Parameters<DraftRuleParams>,
     ) -> Result<Json<Drafted>, Failed> {
         let account = self.accounts(Some(p.account)).await?[0].id;
-        // The engine finds `replaces` only among the account's active rules.
+        // Engine restricts `replaces` to active rules on this account.
         let spec = spec(p.name, p.criteria, p.actions);
         let replaces = p.replaces.map(RuleId);
         let rule = self
@@ -285,7 +289,7 @@ impl Mail {
         &self,
         Parameters(p): Parameters<UpdateRuleDraftParams>,
     ) -> Result<Json<Drafted>, Failed> {
-        // The engine finds only the drafts this token wrote.
+        // Engine restricts updates to drafts proposed by this token.
         let draft = self.rule(p.rule).await?;
         let spec = spec(p.name, p.criteria, p.actions);
         let rule = self

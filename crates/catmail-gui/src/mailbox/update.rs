@@ -1,6 +1,5 @@
-//! The update's button, at the end of the sidebar's bottom row: there while there is an
-//! update ([`crate::system::update`]) the app can do something with (`Update::button`): to
-//! install it, then to restart into it. Installing failed: a toast says why.
+//! Sidebar bottom-row button for installing and restarting into app updates (`crate::system::update`),
+//! with failure toast notifications.
 
 use catmail_frontend::system::update::{Button, Update};
 use futures_util::StreamExt as _;
@@ -25,7 +24,7 @@ pub fn update_button(w: Window) -> impl IntoElement {
         }
     });
     let button = computed(move || shown.with(|u| u.as_ref().and_then(Update::button)));
-    // Only when they change, not with each percent: the spinner would start again.
+    // Track boolean states separately so progress-percentage updates do not restart the spinner.
     let installing = computed(move || matches!(button.get(), Some(Button::Installing(_))));
     let restart = computed(move || button.get() == Some(Button::Restart));
     when(

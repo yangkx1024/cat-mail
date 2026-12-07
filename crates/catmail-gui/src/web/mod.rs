@@ -1,10 +1,8 @@
-//! The web view a message's HTML is shown in, and the images its page asks for: the
-//! reading pane shows the message open in one, a composer the message its quote is of.
-//! The pages are `catmail_frontend::html::BodyPages`'s (what may load, the reader's
-//! image URLs); here they are shown, and their images served as they come.
+//! Embedded web view and image-serving pipeline for HTML message bodies.
 //!
-//! Each window (the main window, each composer) has its own web view and pages: the
-//! window's own state (`shell::local`).
+//! Used by both the reading pane (open message) and composer windows (quoted message).
+//! Page generation and image pacing live in `catmail_frontend::html::BodyPages`; this
+//! module renders the web view and fulfills image requests per window (`shell::local`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -33,55 +31,52 @@ mod sideways;
 
 pub use sideways::Sideways;
 
-/// The web view's height before the page says its own.
+/// Minimum height of a web view before the page reports its rendered content height.
 pub use catmail_frontend::html::MIN_HEIGHT;
 
-/// The bytes of images on their way to the page at once (`BodyPages::new`; why, in
-/// `catmail_frontend::html`'s pacer): WebKitGTK reads them 8 KiB at a time.
+/// Maximum in-flight image bytes paced to WebKitGTK, which reads responses in 8 KiB chunks
+/// (see `catmail_frontend::html`'s pacer).
 #[cfg(target_os = "linux")]
 const IMAGES_IN_FLIGHT: Option<usize> = Some(1 << 20);
 
-/// `WKURLSchemeHandler` takes each image whole: no limit.
+/// `WKURLSchemeHandler` consumes each image whole, so no byte pacing is needed.
 #[cfg(not(target_os = "linux"))]
 const IMAGES_IN_FLIGHT: Option<usize> = None;
 
-/// How long images may be held back with none coming before the rest go anyway.
+/// Timeout before releasing stalled held-back images.
 const UNSTICK_AFTER: Duration = Duration::from_secs(3);
 
-/// Whether the web view runs scripts. Only ours run there either way ([`html::BRIDGE`]
-/// and the handlers it sets): the page's CSP lets none of the message's run, and the
-/// sanitizer has taken them out. WebKit runs ours with the page's off; WebView2 runs only
-/// their first pass then (`IsScriptEnabled`) and none of their handlers, so the page would
-/// never say how tall it is, nor stop a link from loading in the view.
+/// Enables JavaScript execution in the web view.
+///
+/// Only catmail's injected scripts ([`html::BRIDGE`] and its event handlers) ever run; the
+/// sanitizer strips message scripts and CSP blocks inline scripts. WebKit runs injected
+/// scripts even with page JS disabled, whereas WebView2 (`IsScriptEnabled = false`) only
+/// runs the initial pass and skips callbacks for height measurement and link interception.
 const SCRIPTS: bool = cfg!(windows);
 
-/// Chromium's own argument WebView2 is started with: its tracking of what covers the
-/// window takes it for covered in some virtual machines and remote sessions, and stops
-/// painting the page (shown once DevTools open).
+/// Disables Chromium native window occlusion tracking in WebView2, which can misclassify
+/// windows as occluded in some VMs and remote desktop sessions and stop painting pages.
 #[cfg(windows)]
 const NOT_OCCLUDED: &str = "--disable-features=CalculateNativeWinOcclusion";
 
-/// Gives WebView2 [`NOT_OCCLUDED`] through the environment it reads its arguments from as
-/// it starts, unless the user gives it arguments of their own: added to theirs, it could
-/// take the place of a `--disable-features` of theirs. Called first, before any thread:
-/// changing the environment is only sound then.
+/// Sets `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to [`NOT_OCCLUDED`] unless the user already
+/// configured custom arguments (appending could clobber a user `--disable-features` flag).
+/// Must be called on startup before spawning any threads.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub fn set_up_webview2() {
     const VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
     if std::env::var_os(VAR).is_none() {
-        // SAFETY: `main` calls it first, before any other thread reads or writes the
-        // environment.
+        // SAFETY: Called first in `main` before any worker threads access the environment.
         unsafe { std::env::set_var(VAR, NOT_OCCLUDED) };
     }
 }
 
-/// The view's pages and their images. Not reactive.
+/// Non-reactive per-window container for active HTML pages and image pacing state.
 struct Body {
-    /// The pages made, the images of the message shown, and the requests of the page
-    /// shown.
+    /// Page sequence numbers, cached inline/remote images, and pending image requests.
     pages: BodyPages<WebResourceRequest>,
-    /// Watching images held back ([`watch_images`]).
+    /// True while [`watch_images`] has an active stall-recovery loop running.
     watching: bool,
 }
 
@@ -101,22 +96,21 @@ fn body(w: Window) -> Rc<RefCell<Body>> {
     w.local::<Shared>().with_untracked(|b| b.0.clone())
 }
 
-/// The view's pages: to make the next, or ask what the one shown has.
+/// Gives `f` mutable access to the window's [`BodyPages`] state.
 pub fn with_pages<T>(w: Window, f: impl FnOnce(&mut BodyPages<WebResourceRequest>) -> T) -> T {
     f(&mut body(w).borrow_mut().pages)
 }
 
-/// Whether what page `number` says is the page shown's: what other pages say, late, is
-/// ignored.
+/// Reports whether `number` matches the currently displayed page, ignoring stale callbacks.
 fn is_shown(w: Window, number: u64) -> bool {
     with_pages(w, |p| p.is_shown(number))
 }
 
-/// The web view of the pages `page` gives, one after another. It says how tall the page
-/// is (`height`, in points) and when it has painted at the web view's height
-/// (`painted`), and how it is scrolled sideways to `sideways`, whose bar scrolls it; the
-/// links clicked in it open in the system's browser. Its element ref is `sideways`'s: one
-/// set on it after would take the bar's place.
+/// Renders the web view for reactive `page` HTML, reporting content `height`, initial
+/// `painted` height, and horizontal scroll state via `sideways`.
+///
+/// Opens clicked links in the system browser and attaches `sideways.web` as the element ref
+/// (do not overwrite `.element_ref(...)` afterward).
 pub fn web_view(
     w: Window,
     page: impl Fn() -> Rc<str> + 'static,
@@ -124,22 +118,20 @@ pub fn web_view(
     painted: impl Fn(f32) + 'static,
     sideways: Sideways,
 ) -> WebView {
-    // The handler is called on the platform's main thread, outside the view: it hands
-    // each request to the view, which answers it from the images of the message shown.
+    // Forward custom-scheme requests from the platform UI thread into the view's async loop.
     let (requests, mut requested) = futures_channel::mpsc::unbounded();
     spawn(async move {
         while let Some(request) = requested.next().await {
             serve_image(w, request);
         }
     });
-    // Whatever leads the view away from its page (WebKit's own menus and drops, which
-    // the page's script doesn't stop) loads the page again: the same page, told apart
-    // from the one loaded by a newline after it, as the same HTML wouldn't load again.
+    // Reload the current HTML if WebKit context menus or drops navigate away from the page.
+    // Toggle a trailing newline so the web view sees a distinct HTML string and reloads it.
     let stays = Rc::new(RefCell::new(StaysOnPage::default()));
     let again = signal(false);
     let page = move || {
         let (page, again) = (page(), again.get());
-        // The one copy the web view needs, room for the newline included.
+        // Allocate exact capacity for the single copy passed to the web view.
         let mut html = String::with_capacity(page.len() + usize::from(again));
         html.push_str(&page);
         if again {
@@ -159,23 +151,21 @@ pub fn web_view(
     let web = web_view_html(page, None)
         .on_load_start(navigated.clone())
         .on_load(navigated);
-    // The page says which images came only where they go a few at a time.
+    // Inject image-load observers only when pacing bytes in flight.
     let web = if IMAGES_IN_FLIGHT.is_some() {
         web.injected_java_script_before_content(html::WATCH_IMAGES.to_owned())
     } else {
         web
     };
     web.element_ref(&sideways.web)
-        // Someone else's HTML: whatever website data it leaves goes with the web view,
-        // and none of it is written to the data directory.
+        // Isolate untrusted message HTML in incognito mode so no site data hits disk.
         .incognito(true)
         .java_script_enabled(SCRIPTS)
-        // No web page, however the view is led there: links open in the system's
-        // browser.
+        // Block in-view navigation; links open externally via `FromPage::Open`.
         .allow_navigation::<&str>([])
         .scrollable(false)
         .injected_java_script(html::BRIDGE.to_owned())
-        // Dropped unanswered if the view has gone, which fails it.
+        // Requests dropped after the view closes fail cleanly on drop.
         .url_scheme(html::IMAGE_SCHEME, move |request| {
             let _ = requests.unbounded_send(request);
         })
@@ -197,13 +187,13 @@ pub fn web_view(
         })
 }
 
-/// An inline part of the message shown has loaded: in its page from now on.
+/// Registers an inline CID image for the active page and fulfills any waiting requests.
 pub fn add_inline(w: Window, content_id: String, image: Image) {
     let answers = with_pages(w, |p| p.add_inline(content_id, image));
     answer(w, answers);
 }
 
-/// Remote images of the message shown came (fetched, or from the cache).
+/// Registers newly arrived remote images (cached or fetched) for the active page.
 fn add_remote(w: Window, images: Vec<(String, RemoteImage)>) {
     if images.is_empty() {
         return;
@@ -212,11 +202,10 @@ fn add_remote(w: Window, images: Vec<(String, RemoteImage)>) {
     answer(w, answers);
 }
 
-/// What came of remote images: each one, or why it couldn't be had
-/// (`RemoteImages::came`).
+/// Per-URL fetch results passed to `RemoteImages::came`.
 pub type Fetched = Vec<(String, Result<RemoteImage, String>)>;
 
-/// Those of `urls` the engine has cached: they show without asking.
+/// Loads any `urls` already present in the engine's remote-image cache.
 pub async fn cached_remote_images(urls: Vec<String>) -> Fetched {
     if urls.is_empty() {
         return Vec::new();
@@ -233,9 +222,8 @@ pub async fn cached_remote_images(urls: Vec<String>) -> Fetched {
     }
 }
 
-/// Fetches `urls`, the remote images the user asked for, handing them to `add` as they
-/// come (those that finished together together). False as soon as `add` says they are no
-/// longer wanted (false), true once all came or failed ([`fetch_ended`]).
+/// Fetches remote image `urls` requested by the user, streaming ready batches to `add`.
+/// Returns `false` if `add` cancels early, or `true` once all URLs finish ([`fetch_ended`]).
 async fn fetch_remote_images(urls: Vec<String>, mut add: impl FnMut(Fetched) -> bool) -> bool {
     let mut stream = match client().fetch_remote_images(urls.clone()).await {
         Ok(stream) => stream,
@@ -263,8 +251,7 @@ async fn fetch_remote_images(urls: Vec<String>, mut add: impl FnMut(Fetched) -> 
     true
 }
 
-/// The fetch the user asked for is over (`RemoteImages::ended`): says why, if none could
-/// be had.
+/// Reports a toast error if the user-requested image fetch failed completely.
 fn fetch_ended(w: Window, result: Result<(), String>) {
     if let Err(error) = result {
         notify(
@@ -275,22 +262,20 @@ fn fetch_ended(w: Window, result: Result<(), String>) {
     }
 }
 
-/// Where a view keeps the [`RemoteImages`] of the page it shows: the reading pane's of
-/// the message open, a composer's of its quote.
+/// Adapter giving shared remote-image helpers access to a view's [`RemoteImages`] state
+/// (reader pane for the open message, or composer for its quote).
 pub trait RemoteImagesAt: Copy + 'static {
-    /// The window the page is in.
+    /// Returns the owning window.
     fn window(self) -> Window;
-    /// Whether the page they are for is still shown.
+    /// Reports whether the target page is still displayed.
     fn wanted(self) -> bool;
-    /// Runs `f` on them; none if it couldn't.
+    /// Mutates the view's [`RemoteImages`] state, returning `None` if no longer active.
     fn update<T>(self, f: impl FnOnce(&mut RemoteImages) -> T) -> Option<T>;
 }
 
-/// Fetches the page's blocked remote images, because the user asked, showing each as it
-/// comes: the task, which the window runs until it closes or the view cancels it; none if
-/// there is nothing to fetch. If none could be had, it says why and leaves them blocked, to
-/// try again. Not the pressed button's ([`remote_images_button`]): it goes as the last of
-/// the images comes, while the task still has them to show.
+/// Starts fetching blocked remote images on the window scope so the task outlives the
+/// triggering [`remote_images_button`], which disappears when loading completes.
+/// Returns `None` if no URLs need fetching.
 pub fn show_remote_images(at: impl RemoteImagesAt) -> Option<Spawned<()>> {
     let urls = at.update(RemoteImages::start).flatten()?;
     Some(at.window().spawn(async move {
@@ -302,7 +287,8 @@ pub fn show_remote_images(at: impl RemoteImagesAt) -> Option<Spawned<()>> {
     }))
 }
 
-/// Shows remote images that came (fetched, or from the cache); false once the page isn't.
+/// Feeds arriving cached or fetched remote images into `at`; returns `false` if the page
+/// changed and no longer wants them.
 pub fn add_remote_images(at: impl RemoteImagesAt, fetched: Fetched) -> bool {
     if !at.wanted() {
         return false;
@@ -317,8 +303,8 @@ pub fn add_remote_images(at: impl RemoteImagesAt, fetched: Fetched) -> bool {
     true
 }
 
-/// "Show remote images", while some are `offered` (`RemoteImages::offered`): dimmed while
-/// they come.
+/// Renders the "Show remote images" toolbar button when `offered` is `Some`; disabled while
+/// loading (`Some(true)`).
 pub fn remote_images_button(
     offered: impl Fn() -> Option<bool> + Copy + 'static,
     size: Size,
@@ -338,21 +324,21 @@ pub fn remote_images_button(
     )
 }
 
-/// The page asks for one of its images (`html::IMAGE_SCHEME`): answered once it is here
-/// and the page has taken those before it (`BodyPages::request`).
+/// Queues a `catmail-image:` request and responds immediately if data is ready and pacing
+/// allows (`BodyPages::request`).
 fn serve_image(w: Window, request: WebResourceRequest) {
     let url = request.url().to_owned();
     let answers = with_pages(w, |p| p.request(&url, request));
     answer(w, answers);
 }
 
-/// The page says one of its images has come (or failed): the next go.
+/// Marks `url` as finished in the page and dispatches the next paced image requests.
 fn image_loaded(w: Window, url: &str) {
     let answers = with_pages(w, |p| p.loaded(url));
     answer(w, answers);
 }
 
-/// Gives the page the images it asked for, and watches those held back.
+/// Sends ready image responses to the web view and starts stall monitoring if any wait.
 fn answer(w: Window, answers: Vec<(WebResourceRequest, Image)>) {
     for (request, image) in answers {
         let resource = WebResource::new(image.mime_type().clone(), image.bytes().clone());
@@ -361,8 +347,8 @@ fn answer(w: Window, answers: Vec<(WebResourceRequest, Image)>) {
     watch_images(w);
 }
 
-/// While images are held back, checks every [`UNSTICK_AFTER`] that one has come since: a
-/// page that never says so would get no more (`BodyPages::unstick`). One watch at a time.
+/// Polls every [`UNSTICK_AFTER`] while images are paced back and flushes stalled entries if
+/// the page fails to report image loads (`BodyPages::unstick`). Runs at most one loop.
 fn watch_images(w: Window) {
     {
         let body = body(w);
@@ -393,8 +379,8 @@ fn watch_images(w: Window) {
     });
 }
 
-/// The page's background, which shows in the web view until the page paints (WebKit's
-/// own is white): the theme's, of the page's appearance (`dark`).
+/// Theme background shown behind the web view before the page paints (WebKit defaults to
+/// white).
 pub fn background(dark: bool) -> AdaptiveColor {
     let background = theme().background;
     let color = if dark {
@@ -408,7 +394,8 @@ pub fn background(dark: bool) -> AdaptiveColor {
     }
 }
 
-/// What a page is shown in: a dark one moves the message's colors toward the theme's.
+/// Builds the page color configuration, adding dark-mode palette recoloring when `dark` is
+/// true.
 pub fn appearance(dark: bool) -> Appearance {
     Appearance {
         light: colors(false),

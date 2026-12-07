@@ -1,15 +1,13 @@
-//! Updates of the app, from catmail's own servers, as an [`Update`] the app shows:
-//! - the Flatpak's (`linux.rs`), from its repository: the Flatpak portal's update monitor
-//!   (`org.freedesktop.portal.Flatpak`, flatpak 1.5) checks the repository on its own
-//!   schedule, installs the new version when asked, and the portal starts it once the app
-//!   has quit;
-//! - the Windows app's (`windows.rs`), from its signed feed (`feed.rs`): Velopack downloads
-//!   the new version when asked, and its `Update.exe` installs and starts it once the app
-//!   has quit.
+//! Application self-update model and platform backends ([`Update`]).
 //!
-//! On macOS Sparkle updates the app (catmail-gui's AppKit shell); outside the Flatpak and
-//! a Velopack installation there's nothing here to update. See
-//! docs/architecture/background.md.
+//! - Linux (Flatpak): uses `org.freedesktop.portal.Flatpak` (`linux.rs`) to monitor, install,
+//!   and relaunch updates from the Flatpak repository.
+//! - Windows (Velopack): fetches signed feeds (`feed.rs`), downloads packages (`windows.rs`),
+//!   and lets `Update.exe` apply updates on restart.
+//! - macOS: handled natively by Sparkle in `catmail-gui`'s AppKit shell.
+//!
+//! Non-Flatpak Linux builds and unpacked Windows builds perform no self-updates; see
+//! `docs/architecture/background.md`.
 
 use std::fmt;
 
@@ -27,7 +25,7 @@ mod platform;
 #[allow(unsafe_code, reason = "Tool Help and the processes' queries")]
 mod running;
 
-// The Windows app's feed. Built everywhere for its tests, which need no Windows.
+// Windows signed feed client; compiled everywhere so unit tests run on all platforms.
 #[cfg(any(windows, test))]
 #[cfg_attr(
     not(windows),
@@ -57,8 +55,7 @@ mod platform {
     }
 }
 
-// What the portal's monitor says, made into an `Update`. Only the Flatpak's portal uses
-// it; it's built everywhere for its tests, which need no portal.
+// Converts Flatpak portal monitor state into `Update`; compiled everywhere so unit tests run on all platforms.
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "freebsd")),
     allow(
@@ -72,25 +69,21 @@ pub use self::platform::{Updates, restart, watch};
 #[cfg(windows)]
 pub use self::platform::{can_restart, install_downloaded, launching};
 
-/// A newer version of the app than the one running.
+/// Status of an available or in-progress application update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Update {
-    /// Out (in the Flatpak's repository, the Windows app's feed), not installed.
+    /// A newer version exists in the Flatpak repository or Windows update feed.
     Available,
-    /// Being made ready (installed, or downloaded on Windows): how far, in percent, once
-    /// that's known.
+    /// The update is installing (Flatpak) or downloading (Windows), with optional completion percentage.
     Installing(Option<u8>),
-    /// Ready: the app runs it once started again. The Flatpak's is installed (by the app,
-    /// or by the software center in the background); the Windows app's downloaded, for
-    /// `Update.exe` to install as the app starts again.
+    /// The update is ready to apply on restart (installed in Flatpak, or staged for `Update.exe` on Windows).
     Ready,
-    /// Installing it failed.
+    /// Installing or downloading the update failed.
     Failed(Failure),
 }
 
 impl Update {
-    /// The button the main window shows for it: none for a failure that trying again
-    /// won't mend.
+    /// Returns the action button to display in the main window, or `None` if retrying cannot help.
     pub fn button(&self) -> Option<Button> {
         match self {
             Self::Available | Self::Failed(Failure::Other(_)) => Some(Button::Install),
@@ -100,8 +93,7 @@ impl Update {
         }
     }
 
-    /// The notification's title and body while the main window isn't open; `None` takes
-    /// it back: being installed (from the window, which shows how it goes) or failed.
+    /// Returns the notification title and body when the main window is closed, or `None` to retract it.
     pub fn notice(&self) -> Option<(Text, Text)> {
         match self {
             Self::Available => Some((
@@ -117,11 +109,11 @@ impl Update {
     }
 }
 
-/// What the main window's update button does.
+/// Action triggered by the main window's update button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Install,
-    /// Nothing, while it shows how far installing is.
+    /// Installation or download is in progress; clicking performs no action.
     Installing(Option<u8>),
     Restart,
 }
@@ -141,15 +133,12 @@ impl Button {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The portal can't install it: the new version asks for more permissions than the
-    /// one installed (the user has to grant them), or it can't ask the user (the desktop
-    /// has no Access portal it finds, or that one fails). The software center or
-    /// `flatpak update` can.
+    /// Portal cannot install the update because it requests new permissions or the Access portal
+    /// is unavailable. Users must update via the software center or `flatpak update`.
     Elsewhere,
-    /// The user didn't let the app update itself, in the dialog the portal showed: the
-    /// portal keeps that answer.
+    /// User denied permission in the portal dialog; the portal remembers this choice.
     NotAllowed,
-    /// Anything else, in the portal's or Velopack's words.
+    /// Any other failure message reported by the portal or Velopack.
     Other(String),
 }
 
@@ -163,14 +152,14 @@ impl Failure {
     }
 }
 
-/// For logs: what the user is told is [`Failure::message`], in the GUI's language.
+/// Formats the variant name for logs; user-facing text comes from [`Failure::message`].
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)
     }
 }
 
-/// Why the newer version couldn't be started.
+/// Error returned when restarting into an update fails.
 #[derive(Debug)]
 pub enum Error {
     #[cfg(windows)]
@@ -198,7 +187,7 @@ impl Error {
     }
 }
 
-/// For logs: what the user is told is [`Error::message`], in the GUI's language.
+/// Formats the variant name for logs; user-facing text comes from [`Error::message`].
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)

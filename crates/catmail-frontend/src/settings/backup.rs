@@ -1,5 +1,5 @@
-//! Backing up and restoring without their widgets: what the save dialog starts with, and
-//! what restoring asks first. The file is the engine's (`catmail_core::backup`).
+//! View helpers and confirmation prompts for backup and restore dialogs, wrapping
+//! `catmail_core::backup`.
 
 use std::path::Path;
 
@@ -8,35 +8,33 @@ use catmail_core::{BackupManifest, BackupScope, SecretString, backup, display};
 use crate::confirm::Confirm;
 use crate::i18n::Text;
 
-/// The extension a backup file has, for the dialogs to show those.
+/// Backup file extension used by file dialogs.
 pub const EXTENSION: &str = backup::EXTENSION;
 
-/// What the save dialog offers as the file's name, after now.
+/// Returns a timestamped default filename for the save dialog.
 pub fn file_name() -> String {
     backup::file_name()
 }
 
-/// What the dialogs call the files they show.
+/// Returns the file filter label shown in file dialogs.
 pub fn file_type() -> Text {
     Text::key("backup.file_type")
 }
 
-/// Said once the backup is written: by the file's name, as for a saved attachment. The
-/// path a save dialog gives isn't always where the file is (in a Flatpak it is the
-/// document portal's).
+/// Formats the completion message using only the filename, because portals (such as in
+/// Flatpak) can obscure the real save path.
 pub fn backed_up(file: &Path) -> Text {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     Text::key("backup.done").arg("name", name.into_owned())
 }
 
-/// Said by the app that came up with the backup in place.
+/// Returns the confirmation banner shown after restarting into a restored backup.
 pub fn restored() -> Text {
     Text::key("backup.restored")
 }
 
-/// The passphrase a backup with the passwords in it is encrypted with, from the two
-/// fields that take it: twice, since a slip of the hand in one would lock the backup for
-/// good. As typed, spaces and all.
+/// Validates and returns an encryption passphrase entered twice, preserving spaces
+/// verbatim.
 pub fn new_passphrase(first: &str, again: &str) -> Result<SecretString, Text> {
     if first.is_empty() {
         return Err(Text::key("backup.passphrase_empty"));
@@ -47,13 +45,13 @@ pub fn new_passphrase(first: &str, again: &str) -> Result<SecretString, Text> {
     Ok(first.into())
 }
 
-/// What the dialog a backup starts with is called: it asks whether the mail kept here
-/// and the passwords go along, and the passphrase for those.
+/// Returns the title for the backup options dialog (mail inclusion, password export, and
+/// passphrase).
 pub fn options_title() -> Text {
     Text::key("backup.options_title")
 }
 
-/// What a backup's options make of it: the mail kept here goes along or it doesn't.
+/// Maps the "include mail" toggle to a [`BackupScope`].
 pub fn scope(with_mail: bool) -> BackupScope {
     match with_mail {
         true => BackupScope::Full,
@@ -61,32 +59,29 @@ pub fn scope(with_mail: bool) -> BackupScope {
     }
 }
 
-/// Whether a backup of that scope takes long enough, written or read, to say how far it
-/// is and to offer to stop it: one with the mail in it does, minutes. One of the
-/// settings is over before a dialog would be read.
+/// Returns `true` when the backup scope is slow enough to show progress and cancellation
+/// (full mail backups take minutes; settings-only finish immediately).
 pub fn takes_a_while(scope: BackupScope) -> bool {
     scope == BackupScope::Full
 }
 
-/// What the dialog that follows a backup being written is called.
+/// Returns the progress dialog title while writing a backup.
 pub fn backing_up_title() -> Text {
     Text::key("backup.progress_title")
 }
 
-/// What the dialog that follows a backup being read is called.
+/// Returns the progress dialog title while reading a backup.
 pub fn restoring_title() -> Text {
     Text::key("backup.restoring_title")
 }
 
-/// What the dialog that asks for an encrypted backup's passphrase is called.
+/// Returns the dialog title requesting an encrypted backup's passphrase.
 pub fn passphrase_title() -> Text {
     Text::key("backup.passphrase_title")
 }
 
-/// Asked before the backup takes the place of what this computer has, with accounts or
-/// (`replaces` false) without any: the first leaves nothing of them. Says whether the
-/// mail comes with it or from the servers, and whether the passwords come with it or are
-/// asked for after.
+/// Builds the restore confirmation prompt, warning when existing accounts will be replaced
+/// and summarizing mail and password scope.
 pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
     let accounts = match manifest.accounts.is_empty() {
         true => Text::key("backup.no_accounts"),
@@ -119,10 +114,9 @@ pub fn restore(manifest: &BackupManifest, replaces: bool) -> Confirm {
     }
 }
 
-/// Told once the backup is staged and its settings couldn't be written (`error`): the
-/// accounts are restored all the same, as the app starts again, which its one button
-/// does. Not a question: what is staged takes the place of what the app has whenever it
-/// next starts, so nothing done in it meanwhile would last.
+/// Builds the notice shown when a staged restore could not write settings (`error`).
+/// Accounts still restore on restart; the single action button restarts the app
+/// immediately.
 pub fn settings_not_restored(error: &str) -> Confirm {
     Confirm {
         title: Text::key("backup.settings_failed_title"),

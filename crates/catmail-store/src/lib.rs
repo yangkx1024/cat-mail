@@ -45,48 +45,48 @@ pub use private::{create_private_dir, private_file_options};
 pub use schema::{Rekeyed, SCHEMA_VERSION, SecretUses, schema_version_of};
 pub use touched::Touched;
 
-/// Every `*_blob_hash` column (a test checks none is missing).
+/// Union of every `*_blob_hash` column (a test verifies that none are missing).
 const BLOB_REFERENCES: &str = "
     SELECT raw_blob_hash AS hash FROM message_bodies WHERE raw_blob_hash IS NOT NULL
     UNION ALL SELECT blob_hash FROM attachments WHERE blob_hash IS NOT NULL
     UNION ALL SELECT blob_hash FROM draft_attachments
     UNION ALL SELECT raw_blob_hash FROM outbox";
 
-/// Read connections, opened with the store; further concurrent reads wait for one to
-/// come back.
+/// Number of pooled read-only connections opened with the store; additional concurrent
+/// reads block until one is returned.
 const READERS: usize = 4;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the WAL file is cut back to once checkpointed: 64 MiB.
+/// Maximum WAL file size retained after a checkpoint (64 MiB).
 const JOURNAL_SIZE_LIMIT: i64 = 64 << 20;
 
-/// Free pages [`Store::release_free_pages`] gives back between letting other writes in:
-/// 16 MiB of them.
+/// Number of free pages [`Store::release_free_pages`] returns to the OS per lock
+/// acquisition (16 MiB worth of 4 KiB pages) so other writes can interleave.
 const RELEASED_AT_ONCE: u64 = 4096;
 
 /// Handle to the SQLite database. Cheap to clone.
 ///
-/// All access goes through [`Store::read`] or [`Store::write`], which hand the closure a
-/// [`Db`] whose repositories share one transaction. Multi-table changes (a local edit
-/// plus its `pending_ops` row, synced messages plus the folder cursor) are therefore
-/// committed atomically or not at all.
+/// All access goes through [`Store::read`] or [`Store::write`], which pass the closure a
+/// [`Db`] whose repositories share one transaction. Multi-table updates (such as a local
+/// edit and its `pending_ops` row, or synced messages and the folder cursor) therefore
+/// commit atomically or roll back together.
 ///
-/// One write connection behind a mutex plus a small pool of read-only connections, so
-/// reads (the message list) don't queue behind a sync batch's write transaction: WAL
-/// gives each read the last committed snapshot meanwhile. The closure must still not
-/// call back into the same `Store`: a write inside a write deadlocks, a read inside a
-/// write doesn't see the uncommitted change, and nested reads can exhaust the pool.
+/// Uses one mutex-guarded write connection and a pool of read-only connections. Reads
+/// (such as the message list) therefore do not wait behind a sync batch's write
+/// transaction; WAL mode gives each read the latest committed snapshot. Closures must
+/// never call back into the same `Store`: nested writes deadlock, a read inside a write
+/// misses uncommitted changes, and nested reads can exhaust the connection pool.
 #[derive(Clone)]
 pub struct Store {
     inner: Arc<Inner>,
 }
 
 struct Inner {
-    /// For a connection of its own to what the others have open (a snapshot).
+    /// Path to the database file, used to open separate snapshot connections.
     path: PathBuf,
-    // Declared first so readers close first: the last connection to close checkpoints
-    // the WAL, which a read-only one can't.
+    // Declared first so readers drop first: the last connection to close checkpoints the WAL,
+    // which a read-only connection cannot do.
     readers: Readers,
     writer: Mutex<Connection>,
 }
@@ -99,8 +99,8 @@ struct Readers {
 impl Readers {
     fn open(path: &Path) -> Result<Self> {
         let open = || -> Result<Connection> {
-            // Read-only, so a write slipped into a `read` closure fails instead of
-            // taking the write lock behind the writer's back.
+            // Open read-only so any accidental write inside a `read` closure fails immediately
+            // instead of acquiring a write lock.
             let conn = Connection::open_with_flags(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -114,7 +114,7 @@ impl Readers {
         })
     }
 
-    /// Lends an idle connection, waiting for one to be returned if all are lent out.
+    /// Lends an idle read connection, blocking until one is returned if all are in use.
     fn get(&self) -> Reader<'_> {
         let mut idle = self
             .returned
@@ -130,7 +130,7 @@ impl Readers {
 /// A pooled read connection, returned to the pool when dropped.
 struct Reader<'r> {
     readers: &'r Readers,
-    /// Only `None` once dropped.
+    /// `Some` while checked out; `None` once returned on drop.
     conn: Option<Connection>,
 }
 
@@ -142,7 +142,7 @@ impl Reader<'_> {
 
 impl Drop for Reader<'_> {
     fn drop(&mut self) {
-        // Any transaction on it ended with its guard, also on a panic.
+        // The transaction guard already rolled back or ended on drop, including during a panic.
         if let Some(conn) = self.conn.take() {
             lock(&self.readers.idle).push(conn);
             self.readers.returned.notify_one();
@@ -151,13 +151,13 @@ impl Drop for Reader<'_> {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A panic while holding the lock can't leave a connection inconsistent: any open
-    // transaction is rolled back when its guard drops.
+    // Any panic while holding the lock drops the transaction guard and rolls back
+    // uncommitted work, so the connection stays consistent.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Repositories bound to one connection and transaction. Changes that run on from one
-/// repository into others are methods of its own (see `cascade`).
+/// Repositories bound to a single connection and transaction. Multi-repository
+/// cascades live on `Db` directly (see `cascade`).
 pub struct Db<'c> {
     conn: &'c Connection,
 }
@@ -171,9 +171,9 @@ impl<'c> Db<'c> {
         Folders::new(self.conn)
     }
 
-    /// A new [`Messages`] each call, with its own [`touched_labels`](Messages::touched_labels):
-    /// keep the one the changes are made through and ask that one, since
-    /// `db.messages().upsert(..)?; db.messages().touched_labels()` always returns nothing.
+    /// Returns a fresh [`Messages`] handle with its own
+    /// [`touched_labels`](Messages::touched_labels) buffer. Reuse the same handle across
+    /// mutations before reading `touched_labels`, because a new `Messages` starts empty.
     pub fn messages(&self) -> Messages<'c> {
         Messages::new(self.conn)
     }
@@ -198,9 +198,9 @@ impl<'c> Db<'c> {
         PendingOps::new(self.conn)
     }
 
-    /// Runs `f` and undoes whatever it changed, keeping what it returns: to see what a
-    /// change would make of the data, inside a write transaction (the rest of which it
-    /// leaves as it was).
+    /// Runs `f` inside a savepoint and rolls back all changes afterward while keeping its
+    /// return value. Used inside a write transaction to preview a change without modifying the
+    /// surrounding transaction.
     pub fn rolled_back<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("SAVEPOINT rolled_back")?;
         let out = f(self);
@@ -217,8 +217,8 @@ impl<'c> Db<'c> {
         Rules::new(self.conn)
     }
 
-    /// Every blob some row refers to, for [`BlobStore::collect_garbage`]. A new
-    /// `*_blob_hash` column must be added here, or GC deletes what it points to.
+    /// Returns every blob hash referenced by any table, for [`BlobStore::collect_garbage`].
+    /// Add every new `*_blob_hash` column to `BLOB_REFERENCES` so GC does not delete live blobs.
     pub fn blob_references(&self) -> Result<HashSet<BlobHash>> {
         let mut stmt = self.conn.prepare(BLOB_REFERENCES)?;
         let rows = stmt.query_map([], |r| columns::parse_text(r, "hash"))?;
@@ -227,36 +227,33 @@ impl<'c> Db<'c> {
 }
 
 impl Store {
-    /// Opens (creating if needed) the database at `path` and migrates it to the latest
-    /// schema. The database and its WAL files are made readable by the user alone.
+    /// Opens or creates the database at `path` and migrates it to the latest schema. Sets
+    /// permissions on the database and its WAL files so only the current user can read them.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         private::new_file(path)?;
-        // SQLite gives the WAL files it creates the database's mode; ones left from an
-        // earlier session keep theirs.
+        // SQLite copies the main database's mode when creating WAL files, but pre-existing WAL
+        // files from an earlier session keep their old permissions.
         for suffix in ["", "-wal", "-shm"] {
             let mut file = path.as_os_str().to_owned();
             file.push(suffix);
             private::make_private(Path::new(&file))?;
         }
         let mut conn = Connection::open(path)?;
-        // Before anything is written to a new file: a database made without it only takes
-        // it on with a VACUUM of the whole file. It keeps track of where each page
-        // belongs, which is what lets `release_free_pages` shrink the file; nothing is
-        // moved until that is called.
+        // Set incremental auto_vacuum before writing any data (switching an existing database
+        // requires a full VACUUM). SQLite tracks page locations so `release_free_pages` can
+        // shrink the file later without moving pages until requested.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        // Commits survive the app crashing, not a power cut; see `write_durable`.
+        // `NORMAL` commits survive app crashes, not power loss; see `write_durable`.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Zeroes deleted rows and freed pages, so a removed account's or message's text
-        // doesn't linger in the file. Costs writing the freed pages (through the WAL),
-        // also those FTS merges free.
+        // Zero deleted rows and freed pages so deleted accounts or messages leave no text in
+        // the file. This adds WAL writes for freed pages, including FTS merges.
         conn.pragma_update(None, "secure_delete", true)?;
-        // The WAL file keeps the size the largest transaction since the last checkpoint
-        // gave it (a removed account's zeroed pages: several hundred MB), for as long as
-        // the app runs. With a limit, the first commit after a checkpoint cuts it back.
+        // Cap the WAL size after checkpoints. Otherwise the WAL keeps the peak size of the
+        // largest transaction (for example, hundreds of MB when deleting an account) forever.
         conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -264,58 +261,57 @@ impl Store {
         Ok(Self {
             inner: Arc::new(Inner {
                 path: path.to_path_buf(),
-                // After the migration, so no read sees an older schema.
+                // Open readers after migrating so no reader ever observes an older schema.
                 readers: Readers::open(path)?,
                 writer: Mutex::new(conn),
             }),
         })
     }
 
-    /// Runs `f` against a consistent snapshot: every query in it sees the database as
-    /// of its first query, so at least everything committed before this call. Nothing
-    /// is written. Doesn't wait for a write in progress.
+    /// Runs `f` against a consistent read-only snapshot. Every query sees the database state
+    /// as of the first query (at least everything committed before this call). Does not block
+    /// on active write transactions.
     pub fn read<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
         let mut reader = self.inner.readers.get();
-        // Dropped without commit: a read-only transaction just ends.
+        // Dropped without commit: the read-only transaction ends automatically.
         let tx = reader
             .conn()
             .transaction_with_behavior(TransactionBehavior::Deferred)?;
         f(&Db { conn: &tx })
     }
 
-    /// Runs `f` in one write transaction, committed only if `f` returns `Ok`.
+    /// Runs `f` in a write transaction, committing only if `f` returns `Ok`.
     ///
-    /// Notify observers (events) after this returns, never from inside `f`: the change
-    /// isn't visible until the commit.
+    /// Emit change events only after this returns, never inside `f`: changes are not visible
+    /// until commit.
     pub fn write<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
         Self::transact(&mut self.conn(), f)
     }
 
-    /// Like [`write`](Self::write), but the commit is on disk when this returns, even if
-    /// the power fails or the OS crashes next; a plain write may be lost to those (not
-    /// to the app crashing). Earlier commits are synced along with it. For commits that
-    /// something irreversible follows, such as the end of a message being sent.
+    /// Like [`write`](Self::write), but syncs the commit to disk before returning so it
+    /// survives OS crashes and power loss (along with earlier commits). Use before
+    /// irreversible steps such as sending the final SMTP dot.
     pub fn write_durable<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
         let mut conn = self.conn();
         conn.pragma_update(None, "synchronous", "FULL")?;
         let out = Self::transact(&mut conn, f);
-        // Failing to switch back only costs speed: later commits get synced too.
+        // If restoring `NORMAL` fails, subsequent commits remain durable at a small speed cost.
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
         out
     }
 
     fn transact<T>(conn: &mut Connection, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
-        // IMMEDIATE takes the write lock up front instead of failing on upgrade later.
+        // Use `IMMEDIATE` to acquire the write lock up front instead of failing on lock upgrade.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let out = f(&Db { conn: &tx })?;
         tx.commit()?;
         Ok(out)
     }
 
-    /// Gives the pages that deletions left free back to the file system, so that the file
-    /// shrinks: SQLite on its own keeps them for later writes, and a removed account's
-    /// space would stay taken for good. Returns how many bytes that was. A few pages at
-    /// a time, each in a transaction of its own, with other writes in between.
+    /// Returns free pages from deletions back to the OS filesystem so the database file
+    /// shrinks. Without this, SQLite keeps freed pages indefinitely (such as space from a
+    /// deleted account). Releases a few pages per transaction so other writes can interleave,
+    /// and returns the number of bytes reclaimed.
     pub fn release_free_pages(&self) -> Result<u64> {
         let free = |conn: &Connection| -> Result<u64> {
             Ok(conn.pragma_query_value(None, "freelist_count", |r| r.get::<_, u32>(0))? as u64)
@@ -329,7 +325,7 @@ impl Store {
             }
             conn.execute_batch(&format!("PRAGMA incremental_vacuum({RELEASED_AT_ONCE})"))?;
             let after = free(&conn)?;
-            // None released: a database made before `auto_vacuum` was set can't.
+            // No pages freed: databases created before `auto_vacuum` was enabled cannot shrink.
             if after >= before {
                 break;
             }
@@ -341,7 +337,7 @@ impl Store {
         Ok(released * page_size as u64)
     }
 
-    /// The write connection.
+    /// Acquires the write connection lock.
     fn conn(&self) -> MutexGuard<'_, Connection> {
         lock(&self.inner.writer)
     }
@@ -359,16 +355,15 @@ pub(crate) mod test_util {
 
     use crate::{RemoteFolder, Store};
 
-    /// A store in a temporary directory, deleted along with it. On a file, not in
-    /// memory: other connections to an in-memory database would open another, empty
-    /// one, so reads couldn't use the pool.
+    /// Temporary database deleted on drop. Uses a real file instead of in-memory storage so
+    /// pooled read connections open the same database.
     pub(crate) struct TestStore {
         store: Store,
         _dir: TempDir,
     }
 
     impl TestStore {
-        /// The database at `path` in `dir`, which goes with the store.
+        /// Wraps the database at `path` inside `dir`, keeping `dir` alive until drop.
         pub(crate) fn at(dir: TempDir, path: &std::path::Path) -> Self {
             Self {
                 store: Store::open(path).unwrap(),
@@ -424,8 +419,8 @@ pub(crate) mod test_util {
             .id
     }
 
-    /// A Gmail account's folders by name: All Mail, Trash and Spam are locations
-    /// (UIDVALIDITY 1), the rest labels.
+    /// Creates a Gmail account and returns its folder map: All Mail, Trash, and Spam are
+    /// locations (`UIDVALIDITY = 1`), and all other mailboxes are labels.
     pub(crate) fn gmail(store: &Store) -> (AccountId, HashMap<&'static str, FolderId>) {
         let account = account(store, "a@gmail.com");
         let mailboxes = [
@@ -512,7 +507,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catmail.db");
         let wal = dir.path().join("catmail.db-wal");
-        // As left by a version that didn't restrict them.
+        // Simulate files left with permissive modes by an older version.
         for file in [&path, &wal] {
             std::fs::write(file, b"").unwrap();
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -556,7 +551,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catmail.db");
         let store = Store::open(&path).unwrap();
-        // A hundred of them are more pages than are released at once.
+        // 100 messages exceed the page count released in a single incremental vacuum step.
         let text = "x".repeat(200_000);
         assert!(100 * text.len() as u64 > RELEASED_AT_ONCE * 4096);
         store
@@ -576,7 +571,7 @@ mod tests {
             })
             .unwrap();
         let size = || {
-            // The file follows at a checkpoint.
+            // Checkpoint so the file size reflects freed pages.
             store
                 .conn()
                 .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -592,10 +587,10 @@ mod tests {
         assert_eq!(size(), full, "SQLite keeps the pages");
         let released = store.release_free_pages().unwrap();
         assert!(released > 100 * text.len() as u64, "{released} of {full}");
-        // The pages that kept track of them go too.
+        // The pointer-map pages tracking freed pages are released too.
         assert!(size() <= full - released);
         assert_eq!(store.release_free_pages().unwrap(), 0);
-        // What is left is intact.
+        // Verify that remaining data is intact.
         let check: String = store
             .conn()
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
@@ -616,7 +611,7 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
             .unwrap();
         assert_eq!(journal, "wal");
-        // NORMAL is 1, FULL 2.
+        // SQLite encodes `NORMAL` as 1 and `FULL` as 2.
         assert_eq!(store.write(|db| Ok(synchronous(db.conn))).unwrap(), 1);
         assert_eq!(
             store.write_durable(|db| Ok(synchronous(db.conn))).unwrap(),
@@ -625,7 +620,7 @@ mod tests {
         assert_eq!(synchronous(&store.conn()), 1, "only for that commit");
     }
 
-    /// The collection lists the bodies' blobs from their index, not by reading every body.
+    /// Verifies that body blob references come from their covering index without scanning rows.
     #[test]
     fn blob_references_of_bodies_come_from_their_index() {
         let store = test_util::store();
@@ -646,7 +641,7 @@ mod tests {
 
     #[test]
     fn blob_references_cover_every_blob_column() {
-        // GC deletes any blob whose column is missing from the query.
+        // GC deletes any blob whose column is missing from `BLOB_REFERENCES`.
         let store = test_util::store();
         let conn = store.conn();
         let columns: Vec<(String, String)> = conn
@@ -752,8 +747,8 @@ mod tests {
         use std::sync::mpsc;
         let store = test_util::store();
         test_util::account(&store, "a@example.com");
-        // The read runs inside the write only to hold the write open meanwhile; on
-        // another thread, so a read stuck behind it fails the test instead of hanging.
+        // Hold the write open while spawning a read on this thread; a blocked read hits the
+        // timeout instead of hanging the test.
         let (done, read) = mpsc::channel();
         let writer = std::thread::spawn({
             let store = store.clone();
@@ -805,7 +800,7 @@ mod tests {
                 std::thread::spawn(move || {
                     start.wait();
                     for j in 0..20 {
-                        // Reads during commits mustn't fail with SQLITE_BUSY either.
+                        // Concurrent reads during commits must not fail with `SQLITE_BUSY`.
                         if i == 0 {
                             test_util::account(&store, &format!("{j}@example.com"));
                         }

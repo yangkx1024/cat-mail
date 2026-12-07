@@ -1,25 +1,22 @@
 //! On-demand download of message bodies and attachments.
 //!
-//! A message up to the whole-message limit (see
-//! [`EngineTuning`](crate::EngineTuning)) is fetched whole (`BODY.PEEK[]`), kept as a
-//! raw blob, and its attachments stored at once. A larger one is fetched as its
-//! BODYSTRUCTURE plus the text parts; each attachment is fetched by section when it is
-//! first opened. Either way the mailbox is opened with EXAMINE (unless the connection has
-//! it open so already) and bodies are fetched with `.PEEK`, so nothing changes on the
-//! server, and the stored UIDVALIDITY is checked before any UID is used.
+//! Download behavior:
+//! - Messages up to the whole-message limit ([`EngineTuning`](crate::EngineTuning)) are
+//!   fetched whole via `BODY.PEEK[]`, storing the raw `.eml` blob and all attachments
+//!   immediately.
+//! - Larger messages fetch `BODYSTRUCTURE` plus text parts; individual attachments download
+//!   by MIME section when opened.
+//! - Folders open read-only via `EXAMINE` (reusing already-open sessions when valid),
+//!   bodies use `.PEEK` so server flags never change, and stored `UIDVALIDITY` is checked
+//!   before using any UID.
+//! - Background prefetch ([`prefetch`]) reuses [`fetch_body`] on its own connection.
+//! - Results write only if the message row still exists; because message IDs are never
+//!   reused and `UIDVALIDITY` changes delete prior rows, existing rows still match the
+//!   original `(folder, UID)`.
 //!
-//! The background prefetch (`prefetch`) fetches bodies the same way ([`fetch_body`]), on a
-//! connection of its own.
-//!
-//! Results are written only if the message row still exists. Message ids are never
-//! reused and a UIDVALIDITY change deletes the rows of the old generation, so an
-//! existing row is still the same (folder, UID) as when the download started.
-//!
-//! What else is done with bodies is inside: what a fetched message is stored as
-//! ([`content`]), file names for its attachments ([`filename`]), fetching bodies in the
-//! background ([`prefetch`]), storing them again once parsing changes ([`rebuild`]), the
-//! remote images of its HTML ([`images`]), and deleting what nothing refers to any more
-//! ([`gc`]).
+//! Submodules: [`content`] (parsing and blob storage), [`filename`] (safe attachment
+//! names), [`prefetch`] (background downloads), [`rebuild`] (re-parsing stale bodies),
+//! [`images`] (remote HTML images), and [`gc`] (unreferenced blob cleanup).
 
 pub(crate) mod content;
 pub(crate) mod filename;
@@ -47,14 +44,14 @@ use content::{Fetched, Parts};
 const GONE: Error = Error::OutOfSync("the message is no longer on the server");
 const REBUILT: &str = "the folder was rebuilt on the server (UIDVALIDITY changed)";
 
-/// Whether `e` says the message's folder has a new UIDVALIDITY on the server: none of its
-/// messages can be fetched until a sync of it starts over.
+/// Returns `true` if `e` indicates the folder's server `UIDVALIDITY` changed (meaning
+/// fetches cannot proceed until the folder re-syncs).
 pub(crate) fn folder_rebuilt(e: &Error) -> bool {
     matches!(e, Error::OutOfSync(text) if *text == REBUILT)
 }
 
-/// How large a message may be (RFC822.SIZE) to be fetched whole, and a text part of a
-/// larger one to be fetched at all (a larger part is listed among the attachments).
+/// Size thresholds (`RFC822.SIZE`) for whole-message download and text-part download on
+/// larger messages (parts exceeding `text` appear as attachments instead).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     pub whole: u32,
@@ -62,7 +59,7 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// As for a message the user opens.
+    /// Limits applied when the user opens a message.
     fn opened(engine: &Engine) -> Self {
         let limit = engine.settings().tuning.whole_message_limit;
         Self {
@@ -71,7 +68,7 @@ impl Limits {
         }
     }
 
-    /// Whole, however large: for the raw message.
+    /// Unbounded limits used when downloading the raw `.eml` message.
     const RAW: Self = Self {
         whole: u32::MAX,
         text: u32::MAX,
@@ -86,7 +83,7 @@ pub(crate) async fn download_message(engine: Arc<Engine>, id: MessageId) -> Resu
         .ok_or(Error::MessageNotFound(id))
 }
 
-/// The decoded content, downloading it first if needed.
+/// Returns decoded attachment bytes, downloading the section from IMAP first if needed.
 pub(crate) async fn attachment_content(engine: Arc<Engine>, id: AttachmentId) -> Result<Vec<u8>> {
     let source = attachment_source(&engine, id).await?;
     if let Some(blob) = &source.blob
@@ -120,13 +117,13 @@ pub(crate) async fn attachment_content(engine: Arc<Engine>, id: AttachmentId) ->
         }
     })
     .await?;
-    // Stored now, with its size as decoded.
+    // Emit change so UI updates with the decoded attachment size.
     engine.emit(Event::MessagesChanged { account, folder });
     Ok(data)
 }
 
-/// The attachment's blob and size, downloading it first if needed. Its GC grace period
-/// restarts, as with `put`, so a row referring to it may follow.
+/// Returns the attachment's blob hash and decoded size, downloading it if needed and
+/// refreshing its GC grace period (as `put` does) so a referencing row can follow.
 pub(crate) async fn attachment_blob(
     engine: Arc<Engine>,
     id: AttachmentId,
@@ -140,12 +137,11 @@ pub(crate) async fn attachment_blob(
         .ok_or(Error::AttachmentNotFound(id))
 }
 
-/// What one FETCH of [`attachment_blobs`] brings back at most, by the sizes the server
-/// gave: the parts are held in memory together until stored. A larger part comes alone.
+/// Maximum total server-reported bytes combined into a single [`attachment_blobs`]
+/// `FETCH` batch (larger individual parts are fetched alone).
 const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 
-/// A part to fetch with others: the attachment, the size the server gave, and where it
-/// is.
+/// Missing attachment queued for batched download.
 struct Missing {
     id: AttachmentId,
     size: u64,
@@ -153,15 +149,14 @@ struct Missing {
 }
 
 pub(crate) struct Blobs {
-    /// The parts it had or fetched, and those that failed alone, with why.
+    /// Per-part results (stored blobs or part-specific errors).
     pub parts: HashMap<AttachmentId, Result<(BlobHash, u64)>>,
-    /// Why the parts in neither weren't fetched: something about the server or the
-    /// account as a whole ([`account_wide`]), which stopped the fetching there.
+    /// Account- or connection-wide error ([`account_wide`]) that halted remaining batches.
     pub stopped: Option<Error>,
 }
 
 impl Blobs {
-    /// The part's blob and size, or why it can't be had.
+    /// Removes and returns the result for `id`, or the halting error if skipped.
     pub fn take(&mut self, id: AttachmentId) -> Result<(BlobHash, u64)> {
         match self.parts.remove(&id) {
             Some(found) => found,
@@ -170,17 +165,13 @@ impl Blobs {
     }
 }
 
-/// The blobs and sizes of `parts`, attachments each with the size the server gave,
-/// downloading those not stored yet with as few FETCHes as [`BATCH_BYTES`] allows, not
-/// one each: a reply or forward of a large message that wasn't read needs its images
-/// and attachments, which came without it. Their GC grace periods restart, as with
-/// [`attachment_blob`].
+/// Downloads missing attachment blobs for `parts` (such as inline images and attachments
+/// when replying to or forwarding a large message), batching `FETCH`es up to
+/// [`BATCH_BYTES`] and refreshing GC grace periods as in [`attachment_blob`].
 ///
-/// Each part has an outcome of its own: one the server sends nothing for, or refuses,
-/// fails alone, and a FETCH of several refused, or answered so that it can't be read, as
-/// a whole is tried again a part at a time, so one bad part doesn't take the others with
-/// it. A failure of the server or the account as a whole stops the fetching
-/// ([`Blobs::stopped`]); what was here or came before it is kept.
+/// If a multi-part `FETCH` is refused or unparsable, retries its parts individually so one
+/// bad part does not fail the rest. Account-wide errors halt remaining batches and record
+/// the error in [`Blobs::stopped`].
 pub(crate) async fn attachment_blobs(
     engine: &Arc<Engine>,
     parts: &[(AttachmentId, u64)],
@@ -202,7 +193,7 @@ pub(crate) async fn attachment_blobs(
             Some(stored) => {
                 found.insert(id, Ok(stored));
             }
-            // Missing from disk too: fetched again.
+            // Re-fetch blobs missing from disk even if previously recorded.
             None => missing.push(Missing { id, size, source }),
         }
     }
@@ -219,9 +210,8 @@ pub(crate) async fn attachment_blobs(
     Ok(blobs)
 }
 
-/// Whether `e` is about the server or the account as a whole rather than one part:
-/// another FETCH would fare no better, and one to an account over its download limit
-/// only adds to it.
+/// Returns `true` if `e` affects the whole account or connection (network failure, rate
+/// limit, rejected login, or cancellation) rather than a single part.
 fn account_wide(e: &Error) -> bool {
     let kind = e.kind();
     matches!(kind, ErrorKind::Network | ErrorKind::OverLimit)
@@ -229,8 +219,7 @@ fn account_wide(e: &Error) -> bool {
         || matches!(e, Error::Cancelled)
 }
 
-/// `missing` in batches to fetch together: of one message, within [`BATCH_BYTES`], in
-/// order.
+/// Groups `missing` parts by message in order, keeping each batch within [`BATCH_BYTES`].
 fn batches(missing: Vec<Missing>) -> Vec<Vec<Missing>> {
     let mut batches: Vec<Vec<Missing>> = Vec::new();
     let mut bytes = 0;
@@ -249,9 +238,8 @@ fn batches(missing: Vec<Missing>) -> Vec<Vec<Missing>> {
     batches
 }
 
-/// Fetches the parts of `batch`, all of one message, with one FETCH, stores them, and
-/// puts each one's outcome in `found`. Fails, for the parts not in `found`, with what
-/// is wrong with the server or the account as a whole ([`account_wide`]).
+/// Fetches a single message's `batch` of parts in one `FETCH`, storing results in `found`
+/// and returning any [`account_wide`] failure.
 async fn fetch_batch(
     engine: &Arc<Engine>,
     batch: Vec<Missing>,
@@ -264,8 +252,8 @@ async fn fetch_batch(
         match session.fetch_sections(location.uid, &sections).await {
             Ok(Some(parts)) => Ok(Some(Ok(parts))),
             Ok(None) => Ok(None),
-            // Refused, or couldn't be read: about these parts, unless the account went
-            // over its limit, which every FETCH would be refused for.
+            // Treat command refusals and incomplete replies as batch-specific unless the
+            // account hit a download limit (which affects every `FETCH`).
             Err(e @ (imap::Error::Command { .. } | imap::Error::Incomplete(_)))
                 if !e.is_over_limit() =>
             {
@@ -298,7 +286,7 @@ async fn fetch_batch(
     let done = blocking({
         let storage = engine.storage();
         move || {
-            // Each decoded and put in the blob store, then recorded in one transaction.
+            // Decode and store blobs first, then update attachment rows in one write.
             let mut done: Vec<(AttachmentId, Result<(BlobHash, u64)>)> = Vec::new();
             for Missing { id, source, .. } in batch {
                 let Some(encoded) = parts.remove(&source.section) else {
@@ -333,7 +321,7 @@ async fn fetch_batch(
     })
     .await?;
     found.extend(done);
-    // Stored now, with their sizes as decoded.
+    // Emit change so UI updates with decoded attachment sizes.
     engine.emit(Event::MessagesChanged { account, folder });
     Ok(())
 }
@@ -342,7 +330,7 @@ async fn stored_blob(engine: &Arc<Engine>, id: AttachmentId) -> Result<Option<(B
     refreshed(engine, attachment_source(engine, id).await?.blob).await
 }
 
-/// `blob` and its size, its GC grace period restarted, if it is on disk.
+/// Returns `blob` and its size if present on disk, resetting its GC grace period.
 async fn refreshed(
     engine: &Arc<Engine>,
     blob: Option<BlobHash>,
@@ -354,10 +342,10 @@ async fn refreshed(
     blocking(move || Ok(storage.refresh(&blob)?.map(|size| (blob, size)))).await
 }
 
-/// The raw message's blob and size, downloading it first if needed, without reading it.
-/// Its GC grace period restarts, as with [`attachment_blob`].
+/// Returns the raw message's blob hash and size, downloading the whole message first if
+/// needed and refreshing its GC grace period as in [`attachment_blob`].
 pub(crate) async fn raw_blob(engine: Arc<Engine>, id: MessageId) -> Result<(BlobHash, u64)> {
-    // Not downloaded yet: fetch it whole, which stores the raw message too.
+    // Download whole if not yet downloaded, which also stores the raw blob.
     ensure_downloaded(&engine, id, true).await?;
     let location = locate(&engine, id).await?;
     if let Some(stored) = refreshed(&engine, location.raw.clone()).await? {
@@ -367,9 +355,9 @@ pub(crate) async fn raw_blob(engine: Arc<Engine>, id: MessageId) -> Result<(Blob
     Ok((hash, raw.len() as u64))
 }
 
-/// The raw message, fetching it if only its parts were downloaded.
+/// Returns the raw RFC 5322 message bytes, fetching them if only MIME parts were stored.
 pub(crate) async fn raw_message(engine: Arc<Engine>, id: MessageId) -> Result<Vec<u8>> {
-    // Not downloaded yet: fetch it whole, which stores the raw message too.
+    // Download whole if not yet downloaded, which also stores the raw blob.
     ensure_downloaded(&engine, id, true).await?;
     let location = locate(&engine, id).await?;
     if let Some(raw) = &location.raw
@@ -380,8 +368,8 @@ pub(crate) async fn raw_message(engine: Arc<Engine>, id: MessageId) -> Result<Ve
     Ok(fetch_raw(&engine, location).await?.1)
 }
 
-/// Fetches the raw message of a message downloaded without it (or whose blob went
-/// missing), and stores it.
+/// Downloads and stores the raw `.eml` bytes for a message fetched without them (or whose
+/// raw blob disappeared).
 async fn fetch_raw(engine: &Arc<Engine>, location: MessageLocation) -> Result<(BlobHash, Vec<u8>)> {
     let (id, account, folder) = (location.id, location.account, location.folder);
     let raw = on_server(engine, location, async move |session, location| {
@@ -402,13 +390,11 @@ async fn fetch_raw(engine: &Arc<Engine>, location: MessageLocation) -> Result<(B
     Ok(stored)
 }
 
-/// Runs `op` against the message's folder on the server (see [`in_folder`]), on one of
-/// the account's pooled connections, cancelled if the account is removed meanwhile. Every
-/// on-demand fetch goes through here.
+/// Runs an on-demand server fetch `op` on `location`'s folder using a pooled connection,
+/// cancelling if the account is removed concurrently.
 ///
-/// The caller looked up `location` before calling, and the cancellation is obtained
-/// after that: a removal that started earlier left the account marked removed, which
-/// cancels at once, and one that starts later is noticed.
+/// Acquires the cancellation token after looking up `location` so any account removal
+/// already in progress cancels immediately and later removals interrupt the fetch.
 async fn on_server<T>(
     engine: &Arc<Engine>,
     location: MessageLocation,
@@ -420,9 +406,7 @@ async fn on_server<T>(
     let began = Instant::now();
     tokio::select! {
         result = with_session(engine, account, async move |session| {
-            // What the user waits for when a message opens: a connection (a new one
-            // logs in, which is logged too), opening the folder unless it is open, then
-            // the fetch.
+            // Log time spent acquiring/logging in a connection, examining, and fetching.
             let connected = began.elapsed();
             let (done, took) = in_folder(&owned, session, &location, &op).await?;
             tracing::info!(%account, folder = %location.remote_name, uid = location.uid,
@@ -434,22 +418,19 @@ async fn on_server<T>(
     }
 }
 
-/// How long [`in_folder`] took to open the folder, if it did, and to fetch.
+/// Timing breakdown for [`in_folder`] (`examine` is `None` when the folder was already
+/// open).
 pub(crate) struct Took {
     pub examine: Option<Duration>,
     pub fetch: Duration,
 }
 
-/// Runs `op` on `session` once the message's folder is open with the UIDVALIDITY
-/// confirmed (see [`examine`]).
+/// Runs `op` on `session` with `location`'s folder opened read-only and `UIDVALIDITY`
+/// verified (see [`examine`]).
 ///
-/// `op` returns `None` if the server sent nothing of what it asked for. A folder that was
-/// open already is opened again and `op` tried once more: this connection's view of it
-/// may be older than the message, whatever [`examine`] made of it. If a UID SEARCH
-/// then finds no such UID, the message is gone and the local copy is deleted, as the
-/// next sync of the folder would: until then it would stay in the list (and in search,
-/// from another Gmail label), failing to open. Otherwise the server left it out: a
-/// protocol error, which drops the connection and its view of the folder.
+/// If `op` returns `None` on an already-open folder, re-opens the folder once in case the
+/// session's view predates the message. If `op` still returns `None`, checks
+/// `UID SEARCH` and either deletes the vanished local copy or fails with a protocol error.
 async fn in_folder<T>(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -474,7 +455,7 @@ async fn in_folder<T>(
         };
         return Ok((done, took));
     }
-    // Gone, or only left out of the answer?
+    // Distinguish an expunged message from a server omitting an existing UID's data.
     if session.uid_search_uids(&[location.uid]).await?.is_empty() {
         forget(engine, location.clone()).await?;
         return Err(GONE);
@@ -486,7 +467,8 @@ async fn in_folder<T>(
     .into())
 }
 
-/// Deletes the local copy of a message the server no longer has at `location`.
+/// Removes the local message row at `location` after confirming it no longer exists on
+/// the server.
 async fn forget(engine: &Arc<Engine>, location: MessageLocation) -> Result<()> {
     let (account, folder) = (location.account, location.folder);
     let (deleted, labels) = engine
@@ -496,7 +478,7 @@ async fn forget(engine: &Arc<Engine>, location: MessageLocation) -> Result<()> {
         })
         .await?;
     if deleted {
-        // On Gmail the labels that listed it too.
+        // Notify both the location folder and any Gmail labels that showed the message.
         for folder in BTreeSet::from_iter(labels.into_iter().chain([folder])) {
             engine.emit(Event::MessagesChanged { account, folder });
         }
@@ -504,10 +486,12 @@ async fn forget(engine: &Arc<Engine>, location: MessageLocation) -> Result<()> {
     Ok(())
 }
 
-/// Downloads and stores the body unless it is stored already. `whole` fetches even a
-/// large message whole, for its raw form.
+/// Downloads and stores the body of `id` if missing, or rebuilds it if stale.
+///
+/// When `whole` is true, fetches the entire raw message regardless of size.
 async fn ensure_downloaded(engine: &Arc<Engine>, id: MessageId, whole: bool) -> Result<()> {
-    // Held until the body is stored: another fetch of it waits for this one.
+    // Claim the body ID so concurrent callers wait on the active download instead of
+    // fetching twice.
     let (location, _claim) = loop {
         let location = locate(engine, id).await?;
         if location.downloaded {
@@ -521,10 +505,10 @@ async fn ensure_downloaded(engine: &Arc<Engine>, id: MessageId, whole: bool) -> 
         }
         match engine.claim_body(id) {
             Claim::Mine(claimed) => break (location, claimed),
-            // Then it is here, or that fetch failed and this one tries.
+            // Wait for the active download to release its claim, then re-check.
             Claim::Theirs(mut fetched) => {
                 let began = Instant::now();
-                // Never sent to: it ends when that claim is released.
+                // Watch channel closes when the holder drops its `Claimed` guard.
                 let _ = fetched.changed().await;
                 tracing::debug!(account = %location.account, message_id = %id,
                     waited = ?began.elapsed(), "waited for the body fetched already");
@@ -555,7 +539,7 @@ async fn ensure_downloaded(engine: &Arc<Engine>, id: MessageId, whole: bool) -> 
             if labels.is_some() {
                 return Ok(labels);
             }
-            // Not stored: a concurrent download stored it first, or the message is gone.
+            // `store_body` returned false: either another task stored it or the row vanished.
             let location = storage.read(|db| db.messages().location(id))?;
             match location {
                 Some(location) if location.downloaded => Ok(None),
@@ -565,7 +549,8 @@ async fn ensure_downloaded(engine: &Arc<Engine>, id: MessageId, whole: bool) -> 
     })
     .await?;
     if let Some(labels) = stored {
-        // Snippet and attachment marker changed, where it is and on Gmail where it shows.
+        // Emit changes for the folder and Gmail labels because snippets and attachment flags
+        // updated.
         for folder in labels.into_iter().chain([folder]) {
             engine.emit(Event::MessagesChanged { account, folder });
         }
@@ -573,8 +558,7 @@ async fn ensure_downloaded(engine: &Arc<Engine>, id: MessageId, whole: bool) -> 
     Ok(())
 }
 
-/// Fetches the message's body on `session` (see [`in_folder`]), for the background
-/// prefetch, which has a connection of its own, and for new mail as sync finds it.
+/// Fetches a message body on `session` for background prefetch or sync-arrival fetch.
 pub(crate) async fn fetch_body(
     engine: &Arc<Engine>,
     session: &mut Session,
@@ -587,9 +571,8 @@ pub(crate) async fn fetch_body(
     in_folder(engine, session, location, &op).await
 }
 
-/// Fetches message `uid` of the folder open on `session`, after [`examine`] (see
-/// [`in_folder`]) or as sync has it open: one larger than `limits.whole` (its
-/// RFC822.SIZE, `size`) in parts. `None` if the message is gone.
+/// Fetches message `uid` from the folder open on `session` (whole if `<= limits.whole`,
+/// else `BODYSTRUCTURE` plus text parts), returning `None` if expunged.
 async fn fetch(
     session: &mut Session,
     uid: u32,
@@ -603,7 +586,7 @@ async fn fetch(
                 let Some(parts) = session.fetch_sections(uid, &sections).await? else {
                     return Ok(None);
                 };
-                // A body stored without some of its text would never be fetched again.
+                // Fall back to whole fetch if the server omitted any requested text part.
                 if sections.iter().all(|s| parts.contains_key(s)) {
                     let Some(headers) = mime_headers(session, uid, &structure).await? else {
                         return Ok(None);
@@ -618,8 +601,7 @@ async fn fetch(
                 );
             }
             Ok(None) => return Ok(None),
-            // Some servers send BODYSTRUCTUREs that can't be parsed; the raw message
-            // can always be.
+            // Fall back to fetching raw bytes when a server sends malformed `BODYSTRUCTURE`.
             Err(imap::Error::Incomplete(_)) => {
                 tracing::warn!(uid, "unparsable BODYSTRUCTURE; fetching the whole message");
             }
@@ -629,9 +611,9 @@ async fn fetch(
     Ok(session.fetch_raw(uid).await?.map(Fetched::Whole))
 }
 
-/// The MIME headers of the parts whose file names lost bytes in the BODYSTRUCTURE (see
-/// [`garbled_sections`](mime::MimeNode::garbled_sections)), so they can be read as in a
-/// whole message. `None` if the message is gone.
+/// Fetches raw MIME headers for parts whose filenames were truncated in `BODYSTRUCTURE`
+/// (see [`garbled_sections`](mime::MimeNode::garbled_sections)), returning `None` if
+/// expunged.
 async fn mime_headers(
     session: &mut Session,
     uid: u32,
@@ -642,7 +624,7 @@ async fn mime_headers(
         .await
     {
         Ok(headers) => Ok(headers),
-        // Only the names stay garbled.
+        // Keep the `BODYSTRUCTURE` names if the server returns malformed MIME headers.
         Err(imap::Error::Incomplete(_)) => {
             tracing::warn!(
                 uid,
@@ -654,11 +636,11 @@ async fn mime_headers(
     }
 }
 
-/// Opens the message's folder read-only and makes sure its UIDs still mean what they
-/// meant when the message was stored. A connection that has it open read-only already,
-/// with that UIDVALIDITY and since before the message arrived, is used as it is (see
-/// [`Session::examined`]): on Gmail nearly every message is in All Mail. Returns how
-/// long opening it took, if it was opened.
+/// Ensures `location`'s folder is examined with matching `UIDVALIDITY`.
+///
+/// Reuses an already-examined session (see [`Session::examined`]) when its `UIDVALIDITY`
+/// matches and it was opened before `location.uid` arrived (notably Gmail All Mail).
+/// Returns the `EXAMINE` duration if the folder had to be opened.
 async fn examine(session: &mut Session, location: &MessageLocation) -> Result<Option<Duration>> {
     if session
         .examined(&location.remote_name, location.uid)
@@ -669,8 +651,7 @@ async fn examine(session: &mut Session, location: &MessageLocation) -> Result<Op
     Ok(Some(reopen(session, location).await?))
 }
 
-/// Opens the message's folder read-only, open or not, and checks its UIDVALIDITY as
-/// [`examine`] does. Returns how long that took.
+/// Runs `EXAMINE` on `location`'s folder, verifies `UIDVALIDITY`, and returns elapsed time.
 async fn reopen(session: &mut Session, location: &MessageLocation) -> Result<Duration> {
     let began = Instant::now();
     let status = session.examine(&location.remote_name).await?;
@@ -694,7 +675,8 @@ async fn attachment_source(engine: &Arc<Engine>, id: AttachmentId) -> Result<Att
         .ok_or(Error::AttachmentNotFound(id))
 }
 
-/// `None` if the blob has gone missing from disk, so the caller fetches it again.
+/// Reads `hash` from the blob store, returning `None` if missing on disk so callers can
+/// re-fetch it.
 pub(crate) async fn read_blob(engine: &Arc<Engine>, hash: BlobHash) -> Result<Option<Vec<u8>>> {
     let storage = engine.storage();
     blocking(move || {

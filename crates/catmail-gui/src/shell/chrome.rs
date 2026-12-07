@@ -1,35 +1,32 @@
-//! What a window has at its top. On macOS the main window has no title bar: its content
-//! goes up to the top, the window's buttons over the sidebar's corner, in the row of the
-//! bars at the top of the panes, which is where the window is moved from. A composer keeps
-//! a title bar, but the app's, in the theme's colors. Elsewhere the system's title bar is
-//! over every window.
+//! Window title-bar chrome and top toolbar layout.
+//!
+//! On macOS, the main window hides its system title bar and places the traffic-light buttons
+//! in the unified top bar row alongside the pane toolbars; composer windows use a custom
+//! themed title bar. On Linux and Windows, windows use the system title bar.
 
 use nsh_base::theme;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{current_window, title_bar};
 use nsh_core::prelude::*;
 
-/// How tall the bars at the top of the panes are where nothing else decides it.
+/// Default height of pane top bars when no window buttons sit inside them.
 const BAR_HEIGHT: f32 = 48.0;
 
-/// How tall the main window's row of the window's buttons is asked to be on macOS: the
-/// row AppKit's unified toolbar gives them, as in Mail.app.
+/// Height of the macOS main window top row, matching AppKit's unified toolbar (as in Mail.app).
 const WINDOW_BUTTONS_ROW: f32 = 52.0;
 
-/// How far the main window's close button is from the window's left edge on macOS: as
-/// far as the sidebar's content (its 12-pt inset), so the buttons line up with Compose.
-/// AppKit's own place, for a window with no toolbar, is closer to the edge.
+/// Left inset for the macOS main window close button, aligning it with the sidebar's
+/// 12-pt content inset and Compose button instead of AppKit's tighter default.
 const WINDOW_BUTTONS_LEFT: f32 = 12.0;
 
-/// How tall the window's buttons are on macOS, to center them in their row.
+/// Diameter of macOS traffic-light buttons used to vertically center them in the row.
 const WINDOW_BUTTON_SIZE: f32 = 14.0;
 
-/// How tall the composer's title bar is asked to be on macOS, the window's buttons
-/// centered in it.
+/// Height of the custom composer title bar on macOS.
 const TITLE_BAR_HEIGHT: f32 = 34.0;
 
-/// The main window has no title bar on macOS: its top bars are the row of the window's
-/// buttons, which sit in its middle, lined up with the sidebar. In the view's root, once.
+/// Configures the macOS main window with a hidden title bar and traffic-light buttons
+/// aligned with the sidebar. Call once from the window's root view.
 pub fn unified() {
     hide_title_bar(
         WINDOW_BUTTONS_ROW,
@@ -40,9 +37,8 @@ pub fn unified() {
     );
 }
 
-/// On macOS, takes the system's title bar off the window being rendered for one of the
-/// app's, `height` tall, with the window's buttons centered in it, or with the close
-/// button's top left corner at `buttons`. Elsewhere the system draws the title bar.
+/// Replaces the system title bar on macOS with a custom `height`-pt title bar area and
+/// optional `buttons` offset. No-ops on Linux and Windows, which keep system title bars.
 fn hide_title_bar(height: f32, buttons: Option<Point<Points>>) {
     if cfg!(target_os = "macos") {
         let mut bar = TitleBarOptions::default();
@@ -55,9 +51,8 @@ fn hide_title_bar(height: f32, buttons: Option<Point<Points>>) {
     }
 }
 
-/// Follows `title` with the title of the window being rendered (the window menu, Mission
-/// Control and accessibility read it, also with the title bar hidden). In the view's root,
-/// once.
+/// Syncs the window title attribute to `title` for the Window menu, Mission Control, and
+/// accessibility even when the title bar is hidden. Call once from the root view.
 pub fn follow_title(title: Memo<String>) {
     let window = current_window();
     effect(move || {
@@ -67,9 +62,8 @@ pub fn follow_title(title: Memo<String>) {
     });
 }
 
-/// How tall the bars at the top of the panes are, the toolbars' and the list's search
-/// row, so they line up: in the main window on macOS, the row the window's buttons sit
-/// in. Follows it (full screen hides the buttons).
+/// Returns the shared height for pane toolbars and the message-list search header.
+/// Tracks the macOS traffic-light row height and updates when toggling full screen.
 pub fn bar_height() -> f32 {
     if has_window_buttons() {
         title_bar().top.0
@@ -78,16 +72,14 @@ pub fn bar_height() -> f32 {
     }
 }
 
-/// Whether the window's buttons are over the top of the window, which then leaves them
-/// their row: on macOS, unless the window is full screen, which hides them. Follows it.
+/// Reports whether window buttons overlay the content area (macOS non-fullscreen windows).
 pub fn has_window_buttons() -> bool {
-    // Elsewhere the system's title bar has them, and there is nothing to follow.
+    // Linux and Windows render buttons in the system title bar.
     cfg!(target_os = "macos") && title_bar().top.0 > 0.0
 }
 
-/// A row as tall as the top bars, which moves the window: what leaves the window's
-/// buttons their room where nothing else is in their row, and what each top bar starts
-/// from.
+/// Draggable spacer row matching [`bar_height`] so window buttons have space above panes
+/// without toolbars of their own.
 pub fn move_row() -> View {
     view()
         .flex_shrink_0()
@@ -104,8 +96,8 @@ pub fn toolbar() -> View {
         .border_color(move || theme().border)
 }
 
-/// `content` under a [`move_row`] where the window's buttons are over its top: a page
-/// with no bar of its own at the top (signing in, why there is no mailbox).
+/// Wraps `content` below a [`move_row`] when window buttons overlap the content area
+/// (used by full-window pages without a toolbar, such as sign-in or error screens).
 pub fn page(content: impl IntoElement) -> View {
     view()
         .flex_1()
@@ -113,9 +105,8 @@ pub fn page(content: impl IntoElement) -> View {
         .child(content)
 }
 
-/// The bar at the top of a page whose way out is a button in its top left corner
-/// (signing in): as tall as the top bars, `button` after the window's buttons where they
-/// are over the top, in the row that moves the window.
+/// Top navigation bar for subpages with a single leading back button, padded past the
+/// window buttons when present and draggable across the window.
 pub fn page_bar(button: impl IntoElement) -> View {
     move_row()
         .flex_row()
@@ -130,14 +121,12 @@ pub fn page_bar(button: impl IntoElement) -> View {
         .child(button)
 }
 
-/// A composer's title bar on macOS, in the theme's colors: `title` in the middle of the
-/// window, as the system's would be. Nothing elsewhere: the system draws it. In the
-/// view's root, once.
+/// Renders a themed custom title bar centering `title` for composer windows on macOS.
+/// No-ops on Linux and Windows. Call once from the composer's root view.
 pub fn title_bar_of(title: Memo<String>) -> impl IntoElement {
     hide_title_bar(TITLE_BAR_HEIGHT, None);
     when(has_window_buttons, move || {
-        // As much room on the right as the buttons take on the left: the title is in the
-        // middle.
+        // Mirror the left button inset on the right so the title stays centered.
         let buttons = move || px(title_bar().left.0);
         view()
             .flex_row()

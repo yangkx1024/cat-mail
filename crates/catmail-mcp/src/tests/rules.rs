@@ -1,5 +1,4 @@
-//! Rules: listed and previewed by any token, drafted by the organize tier, and applied
-//! only by the user.
+//! End-to-end tests for listing, previewing, and drafting inbox rules.
 
 use super::*;
 
@@ -33,13 +32,13 @@ async fn agents_draft_rules_for_the_user_to_apply() {
     assert!(drafted["note"].as_str().unwrap().contains("applies it"));
     let id = rule["id"].as_i64().unwrap();
 
-    // Never run as a draft.
+    // Drafts do not run automatically.
     let listed = f.call("list_rules", json!({})).await;
     assert_eq!(listed["rules"].as_array().unwrap().len(), 1);
     let by_rule = f.call("preview_rule", json!({"rule": id})).await;
     assert_eq!(by_rule["total"], 1);
 
-    // Only its own: another token's draft isn't there for it.
+    // Draft edits/discards are scoped to the proposing token.
     let other = f.token(
         "other",
         Access {
@@ -64,7 +63,7 @@ async fn agents_draft_rules_for_the_user_to_apply() {
         )
         .await;
     assert_eq!(updated["rule"]["name"], "Twos read");
-    // Archive and Junk at once.
+    // Rejects conflicting `archive` and `junk` actions.
     let both = f
         .call_result(
             "update_rule_draft",
@@ -76,7 +75,7 @@ async fn agents_draft_rules_for_the_user_to_apply() {
         .await;
     assert_eq!(both["isError"], true);
 
-    // The user applies it; agents can't.
+    // Only the user can activate a rule; agents cannot.
     let draft = f.client.rules(None).await.unwrap().remove(0);
     f.client
         .activate_rule(draft.id, draft.revision, None, false)
@@ -156,8 +155,8 @@ fn whom_a_rule_looks_for_is_not_logged() {
     assert!(logged.contains(r#""from":"<16 chars>""#), "{logged}");
     assert!(logged.contains(r#""name":"<26 chars>""#), "{logged}");
     assert!(logged.contains(r#""has_attachment":true"#), "{logged}");
-    // Logged before it is checked: a shape that is no criteria's is no exception, nor
-    // are a draft's arguments given to a rule's tool.
+    // Redaction applies before schema parsing, so malformed shapes and foreign tool
+    // fields are redacted.
     let arguments = json!({
         "criteria": {"from": {"to": "boss@example.com"}, "has_words": ["me@example.com"]},
         "to": ["boss@example.com"],
@@ -169,8 +168,8 @@ fn whom_a_rule_looks_for_is_not_logged() {
     }
 }
 
-/// A failure's kind is beside its text, not read back out of it: the text starts with
-/// it for the agent, and the log takes it from where the result says it.
+/// Verifies that failure outcomes are logged via `KIND_META` rather than parsing error
+/// text.
 #[test]
 fn a_failure_says_its_kind_beside_its_text() {
     use crate::tools::{Failed, KIND_META, logged_outcome};
@@ -193,7 +192,7 @@ fn a_failure_says_its_kind_beside_its_text() {
             format!("failed: {kind}")
         );
     }
-    // What the text starts with is not its kind, and a kind that is none isn't kept.
+    // Log extraction ignores text prefixes and unknown or missing `_meta` error kinds.
     let mut result = Failed::invalid(text).into_result();
     let meta = result.meta.as_mut().unwrap();
     meta.0.insert(KIND_META.into(), "boss@example.com".into());
@@ -202,7 +201,8 @@ fn a_failure_says_its_kind_beside_its_text() {
     assert_eq!(logged_outcome(&Ok(result.into())), "failed");
 }
 
-/// Nor how a change went: a failure's text can repeat what the agent sent.
+/// Verifies that `logged_outcome` logs only the outcome category even when error text
+/// echoes arguments.
 #[tokio::test(flavor = "multi_thread")]
 async fn how_a_change_went_is_logged_as_its_kind() {
     let f = Fixture::new(ServeOptions::default()).await;
@@ -211,7 +211,7 @@ async fn how_a_change_went_is_logged_as_its_kind() {
         let result: rmcp::model::CallToolResult = serde_json::from_value(result).unwrap();
         crate::tools::logged_outcome(&Ok(result.into()))
     };
-    // rmcp's error for arguments that don't parse repeats them, as a tool's failure.
+    // rmcp parameter parse errors echo raw argument values as tool errors.
     let unparsed = json!({
         "account": 1, "name": "n", "criteria": {"has_attachment": "boss@example.com"},
         "actions": {"mark_read": true},

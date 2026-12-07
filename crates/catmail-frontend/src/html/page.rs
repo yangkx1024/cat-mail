@@ -1,86 +1,76 @@
-//! The page a message body is shown as in the web view.
+//! Builds the HTML document, Content-Security-Policy, and JS bridge for the reader web
+//! view.
 //!
-//! WebKit has a network of its own, and nsh only checks top-level navigations, not a
-//! page's subresources. So the page shuts the network out itself: a
-//! Content-Security-Policy that allows nothing but inline styles and images that are
-//! `data:` URLs or the reader's own ([`IMAGE_SCHEME`]). The
-//! message's inline parts and remote images are pointed at the reader's URLs, which the
-//! reader serves ([`BodyPages`](super::BodyPages)): a remote image only once it is
-//! cached or the user asked for it, so the page asks for it, but the network never sees
-//! the request.
-//! The page's own scripts are off (`java_script_enabled(false)`); the bridge below is
-//! an injected user script, which WebKit still runs.
+//! - `nsh` only checks top-level navigations, so the page enforces a strict CSP allowing
+//!   only `data:` images, [`IMAGE_SCHEME`] reader images, and inline styles.
+//! - Inline parts and remote images are rewritten to [`IMAGE_SCHEME`] URLs served by
+//!   [`BodyPages`](super::BodyPages). Remote images are held until cached or requested,
+//!   keeping them off the network.
+//! - Message scripts are disabled (`java_script_enabled(false)`); [`BRIDGE`] and
+//!   [`WATCH_IMAGES`] run as injected user scripts.
 
 use catmail_core::html::{DarkPalette, Served, escape, serve_images};
 
 use super::sideways::Sideways;
 
-/// Nothing may load except the message's `data:` images, those the reader serves, and
-/// the inline styles. `form-action` and `base-uri` don't fall back to `default-src`.
+/// Restricts loads to `data:` images, reader-served images, and inline styles
+/// (`form-action` and `base-uri` do not inherit `default-src`).
 const CSP: &str = "default-src 'none'; img-src data: catmail-image:; \
                    style-src 'unsafe-inline'; font-src data:; form-action 'none'; \
                    base-uri 'none'";
 
-/// The scheme of the URLs the page's images have: `catmail-image://app/<page>/<path>`,
-/// the number of the page that refers to them, then
-/// [`ServedImage::path`](catmail_core::html::ServedImage::path). Scheme, host and path:
-/// the form every web view passes on as written (WebView2 registers the scheme with an
-/// authority, and would read `catmail-image:x/y` as `catmail-image://x/y`).
+/// Custom URL scheme for reader-served images: `catmail-image://app/<page>/<path>`, where
+/// `<path>` is [`ServedImage::path`](catmail_core::html::ServedImage::path).
+///
+/// Includes an authority (`app`) so every web view preserves the URL verbatim (WebView2
+/// otherwise parses the first segment as an authority).
 pub const IMAGE_SCHEME: &str = "catmail-image";
 
-/// What the page's image URLs start with, before the page's number ([`IMAGE_SCHEME`]).
+/// Origin prefix before the page number in reader image URLs ([`IMAGE_SCHEME`]).
 pub(super) const IMAGE_ORIGIN: &str = "catmail-image://app/";
 
 fn image_base(number: u64) -> String {
     format!("{IMAGE_ORIGIN}{number}/")
 }
 
-/// Ours, under the message's own styles: the page has no margins of its own (the
-/// reader pads it). Nor has the body a sideways scroller ([`SIZE`]): here for the
-/// WebKits that don't know its `scrollbar-width`.
+/// Base styles placed before the message's own stylesheets. Removes default margins, adds
+/// reader padding, and hides WebKit's native horizontal scrollbar.
 const BASE_STYLE: &str = "html, body { margin: 0; } \
                           body { padding: 16px; overflow-wrap: break-word; \
                           font-family: sans-serif; } \
                           body::-webkit-scrollbar { display: none !important; }";
 
-/// How tall the root and the body are, in their style attributes (with how they
-/// overflow, [`body_page`]): those win over the message's style sheets, `!important` or
-/// not.
+/// Inline style overrides for `<html>` and `<body>` so message stylesheets cannot
+/// override sizing, even with `!important`.
 ///
-/// They are as tall as what is in them. A message's `html, body { height: 100% }`
-/// (common in newsletters) would make them as tall as the web view, which is as tall as
-/// the root says, so the view never grew and the body scrolled what didn't fit. Nor are
-/// they positioned: an absolute body would leave the root empty, and with `top: 0;
-/// bottom: 0` be as tall as the view.
+/// Forces content height (`height: auto`) and normal flow (`position: static`) so
+/// newsletters with `html, body { height: 100% }` or absolute positioning do not collapse
+/// the root or trap vertical scrolling inside the body.
 ///
-/// The page itself never scrolls: on macOS nsh's `scrollable(false)` only sends the
-/// wheel to the reader, and WebKit shows a scroller of its own for a page a fraction of
-/// a pixel taller than the view, or one a sideways scroller makes taller. With the
-/// root's overflow hidden, the body's no longer goes to the viewport: the body is what
-/// scrolls a message wider than the pane, and only sideways. It shows no scroller of its
-/// own, which would be at the end of the message: it says how it is scrolled
-/// ([`FromPage::Sideways`]) and the reader shows a bar for it at the bottom of the pane
-/// (`crate::html::Sideways`).
+/// Disables page-level scrolling (including macOS WebKit rubber-band and fractional-pixel
+/// scrollbars). Horizontal overflow stays on `<body>`, which hides its native scrollbar
+/// and reports scroll metrics ([`FromPage::Sideways`]) so the reader renders a fixed bar
+/// at the bottom of the pane via [`Sideways`](crate::html::Sideways).
 const SIZE: &str = "height: auto !important; min-height: 0 !important; \
                     max-height: none !important; position: static !important;";
 
-/// What the page tells the reader, through `window.nsh.postMessage`, with the page's
-/// number (`body_page`: one web view shows page after page, and what an earlier one
-/// says may come late): its height (`h:<n>:<px>`), so the web
-/// view can be as tall as the page (the root's box, which holds the body's margins,
-/// rounded up: the root's overflow is hidden, so what the view
-/// is short of is cut off; not `scrollHeight`, which is rounded, nor the root's, which
-/// is never less than the view's height and so wouldn't shrink for a shorter message), that it has painted at the web view's height
-/// (`p:<n>:<px>`, two frames after it loaded and after each resize: WebKit has shown it
-/// at that size), how the body is scrolled sideways (`x:<n>:<offset>:<clientWidth>:
-/// <scrollWidth>`, when it changes: scrolled, resized, an image come; the offset from the
-/// left edge whatever the page's direction, see [`scroll_sideways`]), the links clicked
-/// (`o:<url>`), which open in the system's browser
-/// instead of in the view. Nothing else leads the view away from the page: a link's
-/// menu, whose "Open Link" would load it in the view and "Download Linked File" save it,
-/// isn't shown (WebKit's menu elsewhere, with Copy, is), and nothing dropped on the page
-/// is taken (a link dropped on a web view loads in it; links still drag out of it). Its
-/// images are [`WATCH_IMAGES`]'s.
+/// User script injected into reader pages to report state and intercept navigation via
+/// `window.nsh.postMessage`.
+///
+/// Every page carries its sequence number (`<meta name="catmail-page">`) so late events
+/// from a replaced page can be ignored. Messages sent:
+/// - `h:<page>:<px>`: Root border-box height (plus vertical margins, rounded up) whenever
+///   layout changes. Avoids `scrollHeight`, which is rounded and clamped to viewport
+///   height (preventing shrinking).
+/// - `p:<page>:<px>`: Current `window.innerHeight` two animation frames after load and
+///   resize, confirming WebKit painted at the new size.
+/// - `x:<page>:<offset>:<clientWidth>:<scrollWidth>`: Horizontal scroll metrics
+///   (normalized from the left edge even in RTL layouts; see [`scroll_sideways`]).
+/// - `o:<url>`: Clicked link target, opened in the system browser instead of the web view.
+///
+/// Also blocks link context menus (preventing "Open Link" and "Download Linked File" while
+/// keeping selection/Copy menus) and blocks drag-and-drop onto the view. Image load
+/// events are handled separately by [`WATCH_IMAGES`].
 pub const BRIDGE: &str = r#"(function () {
   var number = document.querySelector('meta[name="catmail-page"]');
   var page = number ? number.content : "0";
@@ -166,12 +156,11 @@ pub const BRIDGE: &str = r#"(function () {
   painted();
 })();"#;
 
-/// Tells the reader each of the page's images it serves that has come or failed
-/// (`l:<url>`, the URL carrying the page's number), so the next can go
-/// ([`BodyPages`](super::BodyPages)); others (`data:` ones, megabytes long, and those
-/// blocked) aren't its business. Injected before the page's content, so no image comes
-/// before it listens. An image's load and error don't bubble: they are caught on their
-/// way down.
+/// User script injected before page content to report when each [`IMAGE_SCHEME`] image
+/// finishes loading or fails (`l:<url>`), driving [`BodyPages`](super::BodyPages) pacing.
+///
+/// Ignores `data:` and blocked URLs. Uses capturing listeners because `load` and `error`
+/// events on `<img>` elements do not bubble.
 pub const WATCH_IMAGES: &str = r#"(function () {
   function loaded(e) {
     var src = e.target.tagName === "IMG" ? e.target.src : "";
@@ -181,13 +170,13 @@ pub const WATCH_IMAGES: &str = r#"(function () {
   document.addEventListener("error", loaded, true);
 })();"#;
 
-/// What a message from [`BRIDGE`] or [`WATCH_IMAGES`] says, and of which page (its number).
+/// Parsed message sent from [`BRIDGE`] or [`WATCH_IMAGES`] to the reader.
 #[derive(Debug, PartialEq)]
 pub enum FromPage<'a> {
     Height(u64, f32),
-    /// At the web view's height then, in points.
+    /// Web view viewport height at the time of paint, in points.
     Painted(u64, f32),
-    /// An image has come, or failed: by its URL, which says the page.
+    /// Image load or error event for a reader-served image URL.
     Loaded(&'a str),
     Open(&'a str),
     Sideways(u64, Sideways),
@@ -224,12 +213,11 @@ impl<'a> FromPage<'a> {
     }
 }
 
-/// The web view's height before the page says its own, in points.
+/// Initial web view height before the page reports its layout height, in points.
 pub const MIN_HEIGHT: f32 = 40.0;
 
-/// The script that scrolls the body sideways to `offset` from its left edge, as
-/// [`BRIDGE`] says it is (`x`), whatever the page's direction. On its own: it may not
-/// run where [`BRIDGE`]'s functions are.
+/// Returns a standalone JS snippet that scrolls `document.body` to `offset` points from
+/// the left edge, handling RTL layouts.
 pub fn scroll_sideways(offset: f32) -> String {
     format!(
         "(function (b) {{ b.scrollLeft = getComputedStyle(b).direction === \"rtl\" \
@@ -237,21 +225,19 @@ pub fn scroll_sideways(offset: f32) -> String {
     )
 }
 
-/// Whether a web view `height` points tall shows all of a page `page_height` points tall
-/// (as tall as it is made, [`MIN_HEIGHT`] at least; to the pixel): what
-/// [`FromPage::Painted`] says against the last [`FromPage::Height`].
+/// Returns `true` when the web view viewport `height` covers `page_height` (at least
+/// [`MIN_HEIGHT`]) within 1 point, comparing [`FromPage::Painted`] against
+/// [`FromPage::Height`].
 pub fn tall_enough(height: f32, page_height: f32) -> bool {
     height + 1.0 >= page_height.max(MIN_HEIGHT)
 }
 
-/// The page of a body: its sanitized HTML (`MessageBody::html`), its images pointed at
-/// the reader's URLs, or the plain text when there is no HTML part; with the remote
-/// images it refers to, and whether it is dark. `number` is in what the page says
-/// ([`FromPage`]) and in its images' URLs.
+/// Builds the HTML document for a message body (sanitized HTML or escaped plain text) and
+/// returns its [`Served`] metadata.
 ///
-/// A dark reader's page is dark when the message's colors could be moved for it, or it
-/// is plain text, which has no colors of its own. HTML whose colors couldn't be moved
-/// (they come from CSS variables) is shown as written, on a light page.
+/// Rewrites image URLs to [`IMAGE_SCHEME`] with `number`. In dark mode, uses dark chrome
+/// when HTML colors were successfully shifted (or for plain text); HTML using CSS
+/// variables falls back to a light page.
 pub(super) fn body_page(
     number: u64,
     html: Option<&str>,
@@ -288,30 +274,30 @@ pub(super) fn body_page(
     Served { html, ..served }
 }
 
-/// A page with nothing in it, in the reader's colors: what the web view shows while no
-/// message is, so that its web process is running when one opens.
+/// Builds an empty HTML page using the reader theme colors so the web process warms up
+/// before a message opens.
 pub(super) fn blank_page(number: u64, appearance: &Appearance) -> String {
     body_page(number, None, None, appearance).html
 }
 
 pub struct Appearance {
     pub light: Colors,
-    /// When it is dark.
+    /// Dark mode settings, when active.
     pub dark: Option<DarkAppearance>,
 }
 
 pub struct DarkAppearance {
-    /// What a message's colors move toward.
+    /// Target palette for shifting message HTML colors.
     pub palette: DarkPalette,
     pub colors: Colors,
 }
 
-/// The reader's colors under the message's own, as CSS colors.
+/// Reader theme CSS colors placed beneath message styles.
 pub struct Colors {
     pub foreground: String,
     pub background: String,
     pub link: String,
-    /// The highlight of a selection, as in the app's texts: without it WebKit's own.
+    /// Text selection highlight matching the app theme (overrides WebKit's default).
     pub selection: String,
 }
 
@@ -354,9 +340,9 @@ pub(super) mod tests {
 
     #[test]
     fn the_page_itself_never_scrolls() {
-        // WebKit on macOS would show a scroller of its own next to the reader's, and a
-        // newsletter's `html, body { height: 100% !important }` held the view at its
-        // height and scrolled the body: style attributes outrank any style sheet.
+        // Style attributes override `!important` stylesheet rules like
+        // `html, body { height: 100% !important }` so newsletters cannot trap vertical
+        // scrolling.
         let page = blank_page(1, &light());
         assert!(
             page.contains(&format!(
@@ -373,7 +359,7 @@ pub(super) mod tests {
         for tag in ["<html style=\"", "<body style=\""] {
             let style = &page[page.find(tag).unwrap() + tag.len()..];
             let style = &style[..style.find('"').unwrap()];
-            // Out of the flow, the body would leave the root empty, or as tall as the view.
+            // Keep body in normal flow so it contributes height to the root element.
             assert!(style.contains("position: static !important"), "{style}");
         }
         assert!(!BRIDGE.contains("scrollHeight"));
@@ -381,8 +367,8 @@ pub(super) mod tests {
 
     #[test]
     fn the_body_shows_no_sideways_scroller_and_says_how_it_is_scrolled() {
-        // Its scroller would be at the end of the message, under the reader's view of
-        // it: the reader shows a bar for it at the bottom of the pane instead.
+        // Hide the body's own horizontal scrollbar so the reader can show a fixed bar at
+        // the bottom of the pane.
         let page = blank_page(1, &light());
         assert!(
             page.contains("body::-webkit-scrollbar { display: none !important; }"),
@@ -398,8 +384,8 @@ pub(super) mod tests {
 
     #[test]
     fn a_right_to_left_body_is_scrolled_from_its_left_edge_too() {
-        // Its scrollLeft is 0 at the right edge and negative leftwards: the page says,
-        // and is scrolled to, the offset from the left edge, as the bar's thumb goes.
+        // RTL `scrollLeft` starts at 0 on the right and goes negative leftwards;
+        // normalize both reporting and scrolling to the left edge.
         assert!(
             BRIDGE.contains("offset += body.scrollWidth - body.clientWidth"),
             "{BRIDGE}"
@@ -413,7 +399,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_selection_on_the_page_is_highlighted_as_in_the_app() {
-        // Or WebKit draws its own blue, whatever the theme.
+        // Overrides WebKit's default blue selection color.
         let page = blank_page(1, &light());
         assert!(
             page.contains("::selection { background: #264F784D; }"),
@@ -423,7 +409,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_page_says_each_image_that_came_or_failed() {
-        // Or the images after it wait for the reader to give up on it.
+        // Captures load/error for reader images so the pacer does not stall waiting on them.
         for event in ["load", "error"] {
             let listens = format!("document.addEventListener(\"{event}\", loaded, true)");
             assert!(WATCH_IMAGES.contains(&listens), "{event}");
@@ -438,8 +424,8 @@ pub(super) mod tests {
 
     #[test]
     fn nothing_but_a_click_leads_the_page_to_a_link() {
-        // A link's menu opens it in the view, and a link dropped on the view loads there:
-        // a remote page, with none of the reader's CSP.
+        // Block link context menus and drops so external pages cannot open inside the
+        // CSP-restricted view.
         for event in ["contextmenu", "dragover", "drop"] {
             assert!(BRIDGE.contains(&format!("\"{event}\"")), "{event}");
         }
@@ -555,11 +541,11 @@ pub(super) mod tests {
         assert!(!tall_enough(MIN_HEIGHT, 620.0), "not grown yet");
         assert!(tall_enough(620.0, 620.0));
         assert!(tall_enough(700.0, 620.0), "taller than the page");
-        // To the pixel: the sizes are rounded, and the page's to the next point up.
+        // Allow 1-point tolerance for fractional CSS rounding.
         assert!(tall_enough(619.5, 620.2), "rounded");
         assert!(tall_enough(619.0, 620.0), "a point short");
         assert!(!tall_enough(618.9, 620.0), "more than a point short");
-        // A page shorter than the least height is shown at that height.
+        // Pages shorter than MIN_HEIGHT still pass once the view reaches MIN_HEIGHT.
         assert!(
             tall_enough(MIN_HEIGHT, 12.0),
             "shorter than the least height"

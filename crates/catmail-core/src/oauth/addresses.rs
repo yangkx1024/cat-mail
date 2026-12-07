@@ -1,7 +1,9 @@
-//! The addresses a Microsoft account can send as (docs/architecture/oauth.md): its login
-//! name may be another provider's address, which Exchange sends as all the same but
-//! recipients put in spam. Found when it is added, from Microsoft Graph and from what the
-//! account sent lately; both are best-effort, and either failing finds fewer.
+//! Best-effort discovery of sendable addresses for Microsoft accounts
+//! (`docs/architecture/oauth.md`).
+//!
+//! Microsoft login usernames can belong to third-party domains (which Exchange accepts on
+//! submission but recipients mark as spam). When adding an account, this module queries
+//! Microsoft Graph and recent `Sent` messages concurrently, keeping valid candidates.
 
 use std::cmp::Reverse;
 use std::fmt::Display;
@@ -22,24 +24,25 @@ use crate::engine::connection::login;
 use crate::engine::oauth::{GRAPH_SCOPE, PERSONAL_TENANT};
 use crate::send::find_sent;
 
-/// How long each place has to answer.
+/// Timeout for each address-lookup source.
 const LOOKUP: Duration = Duration::from_secs(20);
-/// How many of the latest messages in Sent are read.
+/// Number of recent messages inspected in `Sent`.
 const RECENT: u32 = 50;
 
-/// What Graph says of the account's addresses.
+/// Sendable addresses reported by Microsoft Graph.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Graphed {
-    /// The primary first, when Graph says which it is.
+    /// Candidate addresses, with the primary address first when known.
     addresses: Vec<String>,
-    /// Only these send: a work account's Exchange addresses.
+    /// True when Graph returns Exchange proxy addresses, restricting candidates to them.
     exclusive: bool,
 }
 
-/// Puts in `grant` the addresses its account can send as, the one to preselect first,
-/// for a provider whose accounts look for them (`OAuthSetup::graph`): from Graph, and from
-/// the account's Sent. `id`: the sign-in's ID token, which tells a personal account
-/// from a work or school one.
+/// Populates `grant.addresses` (with the recommended default first) from Microsoft Graph
+/// and recent `Sent` messages when `OAuthSetup::graph` is configured.
+///
+/// Uses `id`'s `tid` claim to distinguish personal Microsoft accounts from work/school
+/// accounts.
 pub(super) async fn find(engine: &Arc<Engine>, grant: &mut OAuthGrant, id: &IdToken) {
     let Ok(setup) = engine.oauth_setup(grant.provider) else {
         return;
@@ -62,12 +65,12 @@ pub(super) async fn find(engine: &Arc<Engine>, grant: &mut OAuthGrant, id: &IdTo
     );
 }
 
-/// The candidates in the order to offer them, the one to preselect first: the latest
-/// sent from, then the login name, then Graph's (the primary first). A personal account
-/// keeps only Microsoft's own domains' addresses: another's, sent through Exchange, is
-/// taken for spam; that also drops one used wrongly before from Sent. A work account
-/// keeps only its Exchange addresses, once they are known. Only addresses a message can
-/// be sent from.
+/// Orders and filters candidate sending addresses (recent `Sent` first, then `username`,
+/// then Graph addresses).
+///
+/// Personal accounts keep only Microsoft-owned domains so third-party login emails (which
+/// fail SPF/DMARC via Exchange) are excluded; work accounts keep only Exchange proxy
+/// addresses when present. Drops any address invalid for SMTP sending.
 fn candidates(username: &str, personal: bool, sent: &[String], graphed: &Graphed) -> Vec<String> {
     let sends = |address: &str| {
         check_address(address).is_ok()
@@ -96,10 +99,8 @@ fn candidates(username: &str, personal: bool, sent: &[String], graphed: &Graphed
     candidates
 }
 
-/// An address at one of Microsoft's own domains for personal accounts: outlook.com,
-/// hotmail.co.uk, live.fr, msn.com and their like. By the name alone: the candidates are
-/// the account's own addresses, and one at someone else's `outlook.` domain is the
-/// user's to pass over.
+/// Returns `true` if `address` uses a personal Microsoft domain (`outlook.*`,
+/// `hotmail.*`, `live.*`, `windowslive.*`, `msn.*`).
 fn microsofts(address: &str) -> bool {
     let Some((_, domain)) = address.rsplit_once('@') else {
         return false;
@@ -110,14 +111,16 @@ fn microsofts(address: &str) -> bool {
     })
 }
 
-/// Graph's addresses, at `base`, with a token for it traded for the grant's.
+/// Fetches sendable addresses from Microsoft Graph at `base` using an exchanged Graph
+/// token.
 async fn from_graph(
     engine: &Engine,
     grant: &mut OAuthGrant,
     base: &str,
     personal: bool,
 ) -> Option<Graphed> {
-    // Not within LOOKUP: a refresh token Microsoft replaces mustn't be dropped on the way.
+    // Run `trade_for` outside `LOOKUP` so a rotated Microsoft refresh token cannot be
+    // discarded on timeout.
     let token = logged("Graph", grant.trade_for(engine, GRAPH_SCOPE).await)?;
     let read = async {
         let graph = Graph::new(&engine.tls()?, base)?;
@@ -134,8 +137,8 @@ async fn from_graph(
     within("Graph", read).await
 }
 
-/// A work account's addresses from `/me`: its Exchange addresses (`smtp:`, the primary
-/// `SMTP:` first), or without them its address.
+/// Extracts work-account Exchange addresses from `/me` (`SMTP:` primary first, then
+/// `smtp:` aliases), falling back to `me.mail`.
 fn exchanges(me: Me) -> Graphed {
     let mut proxies: Vec<(bool, String)> = me
         .proxy_addresses
@@ -152,7 +155,7 @@ fn exchanges(me: Me) -> Graphed {
     if let Some(mail) = me.mail
         && !addresses.iter().any(|a| a.eq_ignore_ascii_case(&mail))
     {
-        // Its address is the primary, though Exchange's say otherwise.
+        // Keep `SMTP:` primary first even when `me.mail` is also present.
         addresses.insert(usize::from(exclusive), mail);
     }
     Graphed {
@@ -161,8 +164,7 @@ fn exchanges(me: Me) -> Graphed {
     }
 }
 
-/// Whom the latest messages in the account's Sent (as sending finds it) are from, the
-/// latest first.
+/// Returns sender addresses from the latest messages in `Sent`, most recent first.
 async fn from_sent(
     engine: &Engine,
     imap: &ServerConfig,
@@ -180,12 +182,12 @@ async fn from_sent(
         Ok(senders.into_iter().map(|address| address.email).collect())
     };
     let read: Result<Vec<String>> = read.await;
-    // Not waited for: what was read is the lookup's, whenever the server says goodbye.
+    // Log out in the background without delaying address discovery.
     tokio::spawn(session.logout());
     read
 }
 
-/// What `lookup` found within [`LOOKUP`]; else nothing, and why in the log.
+/// Awaits `lookup` up to [`LOOKUP`], logging errors or timeouts and returning `None`.
 async fn within<T, E: Display>(
     place: &str,
     lookup: impl Future<Output = std::result::Result<T, E>>,

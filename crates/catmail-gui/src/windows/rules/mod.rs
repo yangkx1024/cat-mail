@@ -1,8 +1,10 @@
-//! The rules that sort arriving mail and the blocked senders, as the main window last
-//! read them: Settings › Rules lists them, the reader says whether the open message's
-//! sender is blocked, and a draft an AI agent proposes meanwhile is told about. And a
-//! rule's dialog ([`dialog`]), which the mailbox and Settings open. What they say is
-//! `catmail_frontend::mailbox::rules`'.
+//! Window-local cache of sorting rules, blocked senders, and rule review dialogs.
+//!
+//! - [`Rules`] and [`Blocked`]: Latest lists loaded from the engine for Settings › Rules,
+//!   the reader's blocked-sender indicator, and AI agent proposal notifications.
+//! - [`dialog`]: Modal editor for creating, editing, and reviewing proposed rules.
+//!
+//! `catmail_frontend::mailbox::rules` provides the form model and localized copy.
 
 pub mod dialog;
 
@@ -18,18 +20,18 @@ use crate::shell::Window;
 use crate::shell::i18n;
 use crate::toast::{Level, notify_offering, report};
 
-/// The rules of every account: the active ones in the order they run, then the drafts.
+/// Rules across all accounts: active rules in execution order followed by drafts.
 #[derive(Clone, Default)]
 pub struct Rules(pub Vec<Rule>);
 
-/// The senders blocked, in every account.
+/// Blocked sender addresses and domains across all accounts.
 #[derive(Clone, Default)]
 pub struct Blocked(pub Vec<BlockedSender>);
 
-/// The reads under way, and the drafts told about. Not reactive.
+/// Non-reactive tracking for in-flight loads and previously announced draft proposals.
 #[derive(Default)]
 struct Reads {
-    /// The last read of each started: an older one that ends later is dropped.
+    /// Sequence numbers for the latest loads so stale responses are discarded.
     rules: Cell<u64>,
     blocked: Cell<u64>,
     told: RefCell<Proposals>,
@@ -42,13 +44,13 @@ fn reads(w: Window) -> Rc<Reads> {
     w.local::<State>().with_untracked(|s| s.0.clone())
 }
 
-/// Reads both, as the mailbox opens.
+/// Loads both rules and blocked senders when the mailbox window opens.
 pub fn load(w: Window) {
     load_rules(w);
     load_blocked(w);
 }
 
-/// Reads the rules again (`Refresh::rules`).
+/// Reloads rules from the engine and notifies the user of new agent draft proposals.
 pub fn load_rules(w: Window) {
     let reads = reads(w);
     let read = reads.rules.get() + 1;
@@ -76,7 +78,7 @@ pub fn load_rules(w: Window) {
     });
 }
 
-/// Reads the blocked senders again (`Refresh::blocked`).
+/// Reloads blocked senders from the engine.
 pub fn load_blocked(w: Window) {
     let reads = reads(w);
     let read = reads.blocked.get() + 1;
@@ -92,8 +94,7 @@ pub fn load_blocked(w: Window) {
     });
 }
 
-/// Makes a change to the rules, saying under `failure` if it couldn't be made: the
-/// engine's event shows one that was.
+/// Runs a rule mutation in the background and reports errors under `failure`.
 pub fn attempt<T>(
     w: Window,
     failure: &'static str,
@@ -106,7 +107,7 @@ pub fn attempt<T>(
     });
 }
 
-/// Opens the draft `id` for review, as the window has it now; nothing if it is gone.
+/// Opens the review dialog for draft `id` if it still exists in [`Rules`].
 pub fn review(w: Window, id: RuleId) {
     let request = w.local::<Rules>().with_untracked(|rules| {
         let draft = rules.0.iter().find(|r| r.id == id)?;
@@ -117,7 +118,7 @@ pub fn review(w: Window, id: RuleId) {
     }
 }
 
-/// Takes `entries` off the block list.
+/// Removes `entries` from the blocked senders list.
 pub fn unblock(w: Window, entries: Vec<String>) {
     w.spawn(async move {
         for entry in entries {
