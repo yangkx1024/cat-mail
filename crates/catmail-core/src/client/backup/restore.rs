@@ -217,6 +217,7 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
         secrets,
         job,
     } = to;
+    let kept = secrets.is_some();
     let database = dir.join(DATABASE);
     let blobs = BlobStore::open(dir.join(STAGED_BLOBS))?;
     let Opened {
@@ -264,7 +265,14 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
                 config.push((name, contents));
             }
             Some(Entry::Blob(hash)) => {
-                let stored = blobs.put(&mut entry).map_err(reading)?;
+                // A copy that is only checked is deleted again: nothing waits for the
+                // disk on its account.
+                let stored = if kept {
+                    blobs.put(&mut entry)
+                } else {
+                    blobs.put_unsynced(&mut entry)
+                }
+                .map_err(reading)?;
                 if stored != hash {
                     return Err(Error::Backup(format!(
                         "the backup is damaged: the file {hash} in it isn't what it was"
@@ -348,6 +356,10 @@ fn read(file: &Path, key: Option<&Key>, to: Staging<'_>) -> Result<StagedRestore
         .collect();
     forget.sort();
     let ready = serde_json::to_vec(&Ready { forget }).map_err(io::Error::other)?;
+    // The marker says the files are all there, their names too.
+    if kept {
+        blobs.sync_dirs()?;
+    }
     // The last chance: with the marker it is staged.
     job.check()?;
     write_whole(dir, READY, &ready)?;

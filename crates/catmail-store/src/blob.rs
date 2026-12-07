@@ -56,7 +56,37 @@ impl BlobStore {
         })
     }
 
-    pub fn put(&self, mut reader: impl Read) -> io::Result<BlobHash> {
+    pub fn put(&self, reader: impl Read) -> io::Result<BlobHash> {
+        self.store(reader, true)
+    }
+
+    /// [`put`](Self::put) without waiting for the disk: a power cut may leave the blob
+    /// empty or cut short under its name. Only for a store that is thrown away, never
+    /// for one a database row will name.
+    pub fn put_unsynced(&self, reader: impl Read) -> io::Result<BlobHash> {
+        self.store(reader, false)
+    }
+
+    /// Makes the names of the blobs stored so far last: `put` waits for a blob's content
+    /// to reach the disk, not for the directory it is renamed into, and the file system
+    /// may write that one later. For a store that something written next promises to be
+    /// whole. Unix; elsewhere the file system keeps its own order.
+    pub fn sync_dirs(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            for entry in fs::read_dir(&self.root)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    File::open(entry.path())?.sync_all()?;
+                }
+            }
+            // Last: the directories above are entries of it.
+            File::open(&self.root)?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    fn store(&self, mut reader: impl Read, durable: bool) -> io::Result<BlobHash> {
         let mut tmp = NamedTempFile::new_in(self.root.join("tmp"))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
@@ -82,7 +112,9 @@ impl BlobStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        tmp.as_file().sync_all()?;
+        if durable {
+            tmp.as_file().sync_all()?;
+        }
         private::create_private_dir(dest.parent().expect("blob path has a parent"))?;
         // Never replace a blob: a concurrent `put` of the same content may be storing it
         // too, and on Windows replacing a file that is being replaced or is open fails.
@@ -352,6 +384,25 @@ mod tests {
         assert!(blobs.remove(&hash).unwrap());
         assert!(!blobs.contains(&hash));
         assert!(!blobs.remove(&hash).unwrap());
+    }
+
+    #[test]
+    fn an_unsynced_put_stores_what_a_put_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobStore::open(dir.path()).unwrap();
+
+        let hash = blobs.put_unsynced(&b"hello"[..]).unwrap();
+        assert_eq!(blobs.read(&hash).unwrap(), b"hello");
+        assert_eq!(blobs.put_bytes(b"hello").unwrap(), hash);
+        assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+
+        // Nothing to see of it but that every directory can be synced, the empty store's
+        // too.
+        blobs.sync_dirs().unwrap();
+        BlobStore::open(dir.path().join("empty"))
+            .unwrap()
+            .sync_dirs()
+            .unwrap();
     }
 
     #[test]
