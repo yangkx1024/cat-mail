@@ -3,8 +3,8 @@ title: catmail
 # The title tabs, search results and link previews show (routeData.ts copies it to og:title): Starlight's own would read "catmail | catmail".
 head:
   - tag: title
-    content: 'catmail – 支援 Linux、macOS 與 Windows 的輕快郵件應用'
-description: 輕快、順手的跨平台郵件應用，支援 Linux、macOS 與 Windows。郵件直接存在你的電腦上，離線也能讀能搜，內建命令列與 AI 代理程式串接。
+    content: 'catmail – 支援 Linux、macOS 與 Windows 的 Rust 原生輕快郵件應用'
+description: 以 Rust 編寫的輕快、原生跨平台郵件應用，支援 Linux、macOS 與 Windows。非 Electron，郵件儲存在本機 SQLite，離線也能讀能搜，內建命令列與本機 MCP AI 代理程式串接。
 template: splash
 hero:
   title: 輕快、順手，<br />只屬於你的信箱
@@ -29,10 +29,10 @@ landing:
     items:
       - icon: native
         title: 輕快、不佔記憶體
-        body: 直接使用各系統內建的原生介面，不是套殼瀏覽器。關掉視窗後留在背景安靜收信，只佔很少記憶體。
+        body: 以 Rust 與各系統內建原生介面（GTK 4、AppKit、Win32）打造，不是 Electron 或套殼瀏覽器。關掉視窗後留在背景安靜收信，只佔很少記憶體。
       - icon: local
         title: 離線也能讀、能搜
-        body: 郵件直接儲存在你自己的電腦上。沒網路時照樣看信、搜尋、整理，連上網後自動同步；中文、日文、韓文內文都能直接搜。
+        body: 郵件直接儲存在你裝置上的本機 SQLite 資料庫中。沒網路時照樣看信、搜尋、整理，連上網後自動同步；中文、日文、韓文內文都能直接搜。
       - icon: privacy
         title: 預設保護隱私
         body: 密碼只儲存在系統內建的密碼管理員中（鑰匙圈、認證管理員或密鑰環）。看信時不執行指令碼，遠端圖片預設不載入，點擊後才顯示。沒有 catmail 伺服器，不需註冊帳號，也不追蹤資料。
