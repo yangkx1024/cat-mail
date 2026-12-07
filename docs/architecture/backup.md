@@ -288,7 +288,10 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
    `INCREMENTAL` 就 `VACUUM` 换上；[扣下发件箱](#发件箱恢复后扣下)；把带来的密码写进密钥环的新键（先把新键的名单
    写到 `restore/made`）；[其余的键名只按本机的登录沿用](#凭据)，带来密码的行改成新键；关闭（不留 WAL）。
    这是在锁下打开一个暂存的文件，不是绕过 `MailClient` 打开数据目录的库。
-4. blob 经 `BlobStore::put` 进 `restore/blobs/`，核对哈希。库引用而文件里没有的 blob 只计数、报告：缓存的会重新
+4. blob 经 `BlobStore::put` 进 `restore/blobs/`，核对哈希。`put` 逐个 fsync 内容，但不同步它改名进去的目录：写
+   `ready` 之前用 `BlobStore::sync_dirs` 把这些目录同步一遍，`ready` 才担保得起"文件都在"。`check` 的那份读完就删，
+   用 `BlobStore::put_unsynced`，也不同步目录。逐个 fsync 在大邮箱上是恢复里最慢的一段（十万个 blob 在 ext4 上约
+   50 秒，一次 `syncfs` 不到 1 秒），没有改：各系统要各走一条路，而恢复很少做（#492）。库引用而文件里没有的 blob 只计数、报告：缓存的会重新
    下载；草稿附件和发件箱快照由备份一侧保证带上。
 5. 最后写 `restore/ready`（fsync）：内容是要从密钥环删掉的旧键。
 6. 配置文件随暂存的结果（`StagedRestore`）在内存里交还调用方，由它用 `StagedRestore::write_config(dir)` 写回
