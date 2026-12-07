@@ -3,12 +3,14 @@
 //! file is the engine's (`catmail_core::backup`), what the dialogs say
 //! `catmail_frontend::settings::backup`'s.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use catmail_core::backup::{BackupOptions, Job, Progress, StagedRestore, inspect, is_encrypted};
+use catmail_core::backup::{
+    BackupOptions, Job, Key, Progress, StagedRestore, inspect, is_encrypted, unlock,
+};
 use catmail_core::{BackupManifest, BackupScope, Error, SecretString};
 use catmail_frontend::settings::backup;
 use futures_channel::oneshot;
@@ -46,10 +48,17 @@ fn filter() -> FileFilter {
     FileFilter::new(i18n::text_now(&backup::file_type()), [backup::EXTENSION])
 }
 
-/// The dialog a backup starts with, while it is open: what runs once the backup's file
-/// is picked.
+/// What a backup is to have in it: of that scope, and the passwords if there is a
+/// passphrase to encrypt them with.
+type Chosen = (BackupScope, Option<SecretString>);
+
+/// Where the answer of the dialog a backup starts with goes, once: what was chosen, or
+/// `None` for a dialog closed without.
+type Answer = Rc<Cell<Option<oneshot::Sender<Option<Chosen>>>>>;
+
+/// The dialog a backup starts with, while it is open.
 #[derive(Clone, Default)]
-struct Asking(Option<Rc<dyn Fn()>>);
+struct Asking(Option<Answer>);
 
 /// The backup being written or read that the window follows, while it is: what its
 /// dialog is called, and the way to it. Only one that takes a while.
@@ -123,28 +132,57 @@ fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
 /// `chosen` runs once a file is picked, before it is written: for what asked to get out
 /// of the way of what the window says next (the settings dialog covers it).
 pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
-    if begin(w) {
-        w.local::<Asking>().set(Asking(Some(Rc::new(chosen))));
+    if !begin(w) {
+        return;
     }
+    let options = options(w);
+    w.spawn(async move {
+        let written = match options.await {
+            Some((scope, passphrase)) => save(w, scope, passphrase, chosen).await,
+            // Given up on at the question: nothing written, and nothing wrong.
+            None => Ok(None),
+        };
+        w.local::<Working>().set(Working(false));
+        match written {
+            Ok(Some(path)) => notify(w, Level::Info, backup::backed_up(&path)),
+            Ok(None) => {}
+            Err(e) => report(w, i18n::key("error.back_up"), e),
+        }
+    });
+}
+
+/// Opens the dialog a backup starts with ([`options_dialog`]): what it is to have in
+/// it, or `None` if the dialog was closed without.
+fn options(w: Window) -> impl Future<Output = Option<Chosen>> {
+    let (tell, told) = oneshot::channel();
+    let asking = Asking(Some(Rc::new(Cell::new(Some(tell)))));
+    w.local::<Asking>().set(asking);
+    async move { told.await.ok().flatten() }
 }
 
 /// The dialog [`back_up`] asks with.
 pub fn options_dialog(w: Window) -> impl IntoElement {
     dynamic(move || match w.local::<Asking>().get().0 {
-        Some(chosen) => options_form(w, chosen).into_element(),
+        Some(tell) => options_form(w, tell).into_element(),
         None => view().into_element(),
     })
 }
 
-fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
+fn options_form(w: Window, tell: Answer) -> impl IntoElement {
     let with_mail = signal(false);
     let with_passwords = signal(false);
     let (first, again) = (signal(String::new()), signal(String::new()));
     let wrong = signal(None::<i18n::Text>);
-    let close = move || w.local::<Asking>().set(Asking(None));
-    let cancel = move || {
-        close();
-        w.local::<Working>().set(Working(false));
+    // Closes the dialog, with what it was closed on.
+    let answer = Rc::new(move |chosen: Option<Chosen>| {
+        w.local::<Asking>().set(Asking(None));
+        if let Some(tell) = tell.take() {
+            let _ = tell.send(chosen);
+        }
+    });
+    let cancel = {
+        let answer = answer.clone();
+        move || answer(None)
     };
     let submit = Rc::new(move || {
         let passphrase = if with_passwords.get_untracked() {
@@ -160,9 +198,7 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
         };
         // Before the dialog goes, and its signals with it.
         let scope = backup::scope(with_mail.get_untracked());
-        close();
-        let chosen = chosen.clone();
-        save(w, scope, passphrase, move || chosen());
+        answer(Some((scope, passphrase)));
     });
     let on_enter = submit.clone();
     let field = move |label: &'static str, help: Option<&'static str>, value: Signal<String>| {
@@ -207,7 +243,7 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
     form::modal(
         w,
         400.0,
-        cancel,
+        cancel.clone(),
         view()
             .gap(px(12.0))
             .child(form::title(backup::options_title()))
@@ -228,50 +264,39 @@ fn options_form(w: Window, chosen: Rc<dyn Fn()>) -> impl IntoElement {
 
 /// Asks where to save the backup and writes it: of that scope, with the passwords if it
 /// has a passphrase to encrypt them with. One with the mail in it under a dialog that
-/// says how far it is; stopped there, nothing is written and nothing said.
-fn save(
+/// says how far it is. Where it was written; `None` if no file was picked or it was
+/// stopped, nothing written.
+async fn save(
     w: Window,
     scope: BackupScope,
     passphrase: Option<SecretString>,
-    chosen: impl FnOnce() + 'static,
-) {
+    chosen: impl FnOnce(),
+) -> Result<Option<PathBuf>, String> {
     let dialog = SaveDialog::new().file_name(backup::file_name());
     // GTK's dialog adds the file type's ending to a name that has it already
     // (`.catmailbackup.catmailbackup`): the name says the type there.
     #[cfg(not(target_os = "linux"))]
     let dialog = dialog.filter(filter());
-    let path = pick_save_path(dialog);
-    w.spawn(async move {
-        let written = async {
-            let Some(path) = path.await.map_err(|e| e.to_string())? else {
-                return Ok(None);
-            };
-            chosen();
-            let options = BackupOptions {
-                config_dir: shell::config_dir(),
-                // The dialog asked before giving a file that is there.
-                replace: true,
-                passphrase,
-                scope,
-            };
-            let job = Job::new();
-            follow(w, scope, backup::backing_up_title(), &job);
-            let made = client().back_up(path.clone(), options, job).await;
-            unfollow(w);
-            match made {
-                Ok(_) => Ok::<_, String>(Some(path)),
-                Err(Error::Cancelled) => Ok(None),
-                Err(e) => Err(e.to_string()),
-            }
-        }
-        .await;
-        w.local::<Working>().set(Working(false));
-        match written {
-            Ok(Some(path)) => notify(w, Level::Info, backup::backed_up(&path)),
-            Ok(None) => {}
-            Err(e) => report(w, i18n::key("error.back_up"), e),
-        }
-    });
+    let Some(path) = pick_save_path(dialog).await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    chosen();
+    let options = BackupOptions {
+        config_dir: shell::config_dir(),
+        // The dialog asked before giving a file that is there.
+        replace: true,
+        passphrase,
+        scope,
+    };
+    let job = Job::new();
+    follow(w, scope, backup::backing_up_title(), &job);
+    let made = client().back_up(path.clone(), options, job).await;
+    unfollow(w);
+    match made {
+        Ok(_) => Ok(Some(path)),
+        Err(Error::Cancelled) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Asks for a backup file and, once the user has seen what is in it and what it
@@ -322,12 +347,12 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
         let read = off_thread(move || is_encrypted(&file)).await;
         read.ok_or_else(quitting)?.map_err(|e| e.to_string())?
     };
-    let (passphrase, manifest) = if encrypted {
+    let (key, manifest) = if encrypted {
         // Given up on: nothing was restored, and nothing is wrong.
-        let Some((passphrase, manifest)) = passphrase_of(w, file.clone()).await else {
+        let Some((key, manifest)) = key_of(w, file.clone()).await else {
             return Ok(());
         };
-        (Some(passphrase), manifest)
+        (Some(key), manifest)
     } else {
         let file = file.clone();
         let read = off_thread(move || inspect(&file, None)).await;
@@ -352,7 +377,7 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
     let (tell, told) = oneshot::channel();
     let (reached, staged) = oneshot::channel();
     shell::in_root(async move {
-        let outcome = stage(file, passphrase, job).await;
+        let outcome = stage(file, key, job).await;
         // Nothing left to follow or to stop, whatever came of it: the window takes its
         // dialog down, if it is still there to.
         let _ = reached.send(());
@@ -390,15 +415,11 @@ fn quitting() -> String {
 }
 
 /// Asks for the passphrase of the encrypted backup `file` until one opens it, and gives
-/// it with what the backup then says is in it; `None` if the user gave up. The dialog
-/// stays open while a passphrase is tried (a second or so), and says when it is wrong.
-fn passphrase_of(
-    w: Window,
-    file: PathBuf,
-) -> impl Future<Output = Option<(SecretString, BackupManifest)>> {
-    let (tell, told) = oneshot::channel();
-    // Dropped with the dialog, which is how a closed one answers.
-    let tell = Rc::new(RefCell::new(Some(tell)));
+/// what it opened the file with and what the backup then says is in it; `None` if the
+/// user gave up. The dialog stays open while a passphrase is tried (a second or so),
+/// and says when it is wrong. The passphrase is tried here only: the key reads the file
+/// from then on.
+fn key_of(w: Window, file: PathBuf) -> impl Future<Output = Option<(Key, BackupManifest)>> {
     let request = form::NameRequest {
         title: backup::passphrase_title(),
         name: String::new(),
@@ -408,36 +429,29 @@ fn passphrase_of(
         may_be_empty: false,
         masked: true,
         request: Rc::new(move |typed| {
-            let (file, tell) = (file.clone(), tell.clone());
+            let file = file.clone();
             Box::pin(async move {
                 let passphrase = SecretString::from(typed);
-                let tried = passphrase.clone();
-                let read = off_thread(move || inspect(&file, Some(&tried))).await;
-                let manifest = read.unwrap_or(Err(catmail_core::Error::Closed))?;
-                if let Some(tell) = tell.borrow_mut().take() {
-                    let _ = tell.send((passphrase, manifest));
-                }
-                Ok(())
+                let opened = off_thread(move || {
+                    let key = unlock(&file, &passphrase)?;
+                    let manifest = inspect(&file, Some(&key))?;
+                    Ok((key, manifest))
+                });
+                opened.await.unwrap_or(Err(Error::Closed))
             })
         }),
     };
-    form::ask_name(w, request);
-    async move { told.await.ok() }
+    form::asked_name(w, request)
 }
 
 /// Stages the backup `file` for the app to start again with: what is staged, or `None`
 /// if it was stopped; else why it couldn't be. Nothing changed in either.
-async fn stage(
-    file: PathBuf,
-    passphrase: Option<SecretString>,
-    job: Job,
-) -> Result<Option<StagedRestore>, String> {
+async fn stage(file: PathBuf, key: Option<Key>, job: Job) -> Result<Option<StagedRestore>, String> {
     let staged = match engine::open() {
-        Some(client) => client.stage_restore(file, passphrase, job).await,
+        Some(client) => client.stage_restore(file, key, job).await,
         None => {
             let builder = engine::restorer().ok_or_else(quitting)?;
-            let staged =
-                off_thread(move || builder.stage_restore(&file, passphrase.as_ref(), &job)).await;
+            let staged = off_thread(move || builder.stage_restore(&file, key.as_ref(), &job)).await;
             staged.ok_or_else(quitting)?
         }
     };

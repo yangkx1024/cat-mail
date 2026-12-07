@@ -136,22 +136,46 @@ impl Entry {
 
 /// What the backup `file` says is in it, from its first entry: to show before restoring
 /// it. The rest of the file isn't read ([`check`] does that). An encrypted one
-/// ([`is_encrypted`]) takes its passphrase, and about a second to try it; fails with
-/// [`Error::PassphraseNeeded`] without one and [`Error::WrongPassphrase`] if it is
-/// another. Blocks.
-pub fn inspect(file: &Path, passphrase: Option<&SecretString>) -> Result<BackupManifest> {
+/// ([`is_encrypted`]) takes its key ([`unlock`]), and fails with
+/// [`Error::PassphraseNeeded`] without. Blocks.
+pub fn inspect(file: &Path, key: Option<&Key>) -> Result<BackupManifest> {
     // Nobody follows the reading of one entry.
-    let mut archive = open(file, passphrase, &Job::new())?.archive;
+    let mut archive = open(file, key, &Job::new())?.archive;
     let mut entries = archive.entries().map_err(damaged)?;
     let first = entries.next().ok_or_else(not_a_backup)?.map_err(damaged)?;
     manifest(first)
 }
 
-/// Whether `file` is encrypted with a passphrase, which reading it then takes: to ask
-/// for it first. Says nothing of whether the file is a backup.
+/// Whether `file` is encrypted with a passphrase, which reading it then takes
+/// ([`unlock`]): to ask for it first. Says nothing of whether the file is a backup.
 pub fn is_encrypted(file: &Path) -> Result<bool> {
     let mut file = BufReader::new(File::open(file)?);
     Ok(file.fill_buf()?.starts_with(age::MAGIC))
+}
+
+/// What reads one encrypted backup: out of the file with its passphrase ([`unlock`]),
+/// once, for everything that reads the file after. It opens that file only, and not
+/// one written in its place since.
+#[derive(Clone)]
+pub struct Key(age::FileKey);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Key(..)")
+    }
+}
+
+/// Opens the encrypted backup `file` ([`is_encrypted`]) with its passphrase, which takes
+/// about a second and 256 MB to try: fails with [`Error::WrongPassphrase`] if it is
+/// another, and with [`Error::Backup`] for a file no passphrase opens. Blocks.
+pub fn unlock(file: &Path, passphrase: &SecretString) -> Result<Key> {
+    let mut file = BufReader::new(File::open(file)?);
+    if !file.fill_buf()?.starts_with(age::MAGIC) {
+        return Err(Error::Backup(
+            "this file is not encrypted: it takes no passphrase".into(),
+        ));
+    }
+    age::unlock(file, passphrase).map(Key)
 }
 
 /// A backup file being read.
@@ -163,15 +187,15 @@ struct Opened {
 }
 
 /// Opens the backup at `path`; what is read of it from here on is `job`'s progress.
-fn open(path: &Path, passphrase: Option<&SecretString>, job: &Job) -> Result<Opened> {
+fn open(path: &Path, key: Option<&Key>, job: &Job) -> Result<Opened> {
     let file = File::open(path)?;
     job.begin(file.metadata()?.len());
     let mut file = BufReader::new(job.reading(file));
     let start = file.fill_buf()?;
     let encrypted = start.starts_with(age::MAGIC);
     let contents: Box<dyn Read> = if encrypted {
-        let passphrase = passphrase.ok_or(Error::PassphraseNeeded)?;
-        Box::new(age::Reader::new(file, passphrase)?)
+        let key = key.ok_or(Error::PassphraseNeeded)?;
+        Box::new(age::Reader::new(file, &key.0)?)
     } else {
         // What gzip begins with. Without it the decoder says so only once read from.
         if !start.starts_with(&[0x1f, 0x8b]) {

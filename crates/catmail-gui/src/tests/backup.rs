@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use catmail_core::BackupScope;
-use catmail_core::backup::{BackupOptions, Job, inspect, is_encrypted};
+use catmail_core::backup::{BackupOptions, Job, inspect, is_encrypted, unlock};
 use nsh_testing::{DialogAnswer, Headless};
 
 use super::{TestMail, WAIT, open_app_on, open_client};
@@ -323,6 +323,45 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
     restored_in(&data);
 }
 
+/// The page without a mailbox asks in the window's dialogs, as every page does.
+#[test]
+fn asks_for_the_passphrase_over_mail_data_that_cannot_be_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_with(dir.path(), Some("correct horse"));
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("catmail.db"), "no database at all").unwrap();
+
+    let (_turn, mut desktop, _main) = open_app_on(&data);
+    let app = &mut desktop.app;
+    app.wait_for_within("Couldn't open the mail data", WAIT)
+        .unwrap();
+    app.on_pick_paths(vec![file]).unwrap();
+    app.answer_dialogs_myself();
+    // Given up on: the button works again.
+    app.press("Restore from a backup").unwrap();
+    app.wait_for_within("Passphrase of the backup", WAIT)
+        .unwrap();
+    app.press("Cancel").unwrap();
+    assert!(!app.screen().shows("Passphrase of the backup"));
+
+    app.press("Restore from a backup").unwrap();
+    app.wait_for_within("Passphrase of the backup", WAIT)
+        .unwrap();
+    app.type_text("label:Passphrase of the backup", "correct horse")
+        .unwrap();
+    app.press("Continue").unwrap();
+    let question = asked(app);
+    assert!(question.contains("alice@example.com"), "{question}");
+    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
+        .unwrap();
+    desktop.wait_quit();
+    assert!(shell::RESTARTED.load(Ordering::SeqCst));
+    drop(desktop);
+
+    restored_in(&data);
+}
+
 #[test]
 fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -459,8 +498,8 @@ fn backs_up_with_the_passwords_under_a_passphrase_typed_twice() {
         .unwrap();
 
     assert!(is_encrypted(&file).unwrap());
-    let passphrase = "correct horse".into();
-    let manifest = inspect(&file, Some(&passphrase)).unwrap();
+    let key = unlock(&file, &"correct horse".into()).unwrap();
+    let manifest = inspect(&file, Some(&key)).unwrap();
     assert!(manifest.passwords);
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
 

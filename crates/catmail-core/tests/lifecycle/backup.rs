@@ -91,6 +91,11 @@ fn passphrase() -> SecretString {
     "correct horse".into()
 }
 
+/// What [`passphrase`] opens `file` with.
+fn key(file: &Path) -> backup::Key {
+    backup::unlock(file, &passphrase()).unwrap()
+}
+
 /// A backup with the passwords in it, encrypted with [`passphrase`].
 async fn back_up_with_passwords(env: &Env) -> (PathBuf, BackupManifest) {
     let file = env.dir.path().join("sealed.catmailbackup");
@@ -906,7 +911,7 @@ async fn a_passphrase_is_never_empty_and_says_nothing_of_passwords_that_are_not_
     let (file, manifest) = back_up_with_passwords(&env).await;
     assert!(backup::is_encrypted(&file).unwrap());
     assert!(!manifest.passwords);
-    let read = backup::inspect(&file, Some(&passphrase())).unwrap();
+    let read = backup::inspect(&file, Some(&key(&file))).unwrap();
     assert!(!read.passwords);
 }
 
@@ -932,30 +937,40 @@ async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
     let err = backup::inspect(&file, None).unwrap_err();
     assert!(matches!(err, Error::PassphraseNeeded), "{err:?}");
     let wrong: SecretString = "correct horse?".into();
-    let err = backup::inspect(&file, Some(&wrong)).unwrap_err();
+    let err = backup::unlock(&file, &wrong).unwrap_err();
     assert!(matches!(err, Error::WrongPassphrase), "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Invalid);
-    let passphrase = passphrase();
-    assert_eq!(backup::inspect(&file, Some(&passphrase)).unwrap(), manifest);
+    let err = backup::unlock(&plain, &passphrase()).unwrap_err();
+    assert!(err.to_string().contains("not encrypted"), "{err}");
+    // The passphrase is tried once: what it opened reads the file from then on.
+    let key = key(&file);
+    assert_eq!(backup::inspect(&file, Some(&key)).unwrap(), manifest);
     // A check says how many it would bring, and brings none.
-    let checked = backup::check(&file, Some(&passphrase), &Job::new()).unwrap();
+    let checked = backup::check(&file, Some(&key), &Job::new()).unwrap();
     assert_eq!(
         checked.passwords, 2,
         "the account's and the sending address's"
     );
 
-    // The wrong passphrase, or a file cut short, changes nothing here.
+    // No key, the key of another file (this one, written again since the passphrase
+    // was asked for), or a file cut short, changes nothing here.
     let before = (listing(env.dir.path()), env.secrets.values().len());
+    let err = env.client.stage_restore(&file, None, Job::new()).await;
+    assert!(matches!(err, Err(Error::PassphraseNeeded)), "{err:?}");
+    fs::remove_file(&file).unwrap();
+    back_up_with_passwords(&env).await;
     let err = env
         .client
-        .stage_restore(&file, Some(wrong), Job::new())
+        .stage_restore(&file, Some(key.clone()), Job::new())
         .await;
-    assert!(matches!(err, Err(Error::WrongPassphrase)), "{err:?}");
+    let err = err.unwrap_err();
+    assert!(err.to_string().contains("changed since"), "{err}");
+    fs::write(&file, &sealed).unwrap();
     let cut = env.dir.path().join("cut.catmailbackup");
     fs::write(&cut, &sealed[..sealed.len() - 40]).unwrap();
     let err = env
         .client
-        .stage_restore(&cut, Some(passphrase.clone()), Job::new())
+        .stage_restore(&cut, Some(key.clone()), Job::new())
         .await;
     let err = err.unwrap_err();
     assert!(err.to_string().contains("damaged or cut short"), "{err}");
@@ -968,7 +983,7 @@ async fn a_backup_with_a_passphrase_brings_the_passwords_along() {
     // On another computer: the accounts log in without being asked for anything.
     let (dir, secrets) = elsewhere();
     let staged = client_builder(dir.path(), secrets.clone())
-        .restore(&file, Some(&passphrase), &Job::new())
+        .restore(&file, Some(&key), &Job::new())
         .unwrap();
     assert_eq!(staged.restored.passwords, 2);
     let mut kept = secrets.values();
@@ -1006,7 +1021,7 @@ async fn the_passwords_a_backup_brought_are_in_entries_of_their_own() {
     // Staged: the backup's passwords are in the keyring beside this computer's.
     let c = env.client.clone();
     let staged = c
-        .stage_restore(&sealed, Some(passphrase()), Job::new())
+        .stage_restore(&sealed, Some(key(&sealed)), Job::new())
         .await
         .unwrap();
     assert_eq!(staged.restored.passwords, 2);
@@ -1015,7 +1030,7 @@ async fn the_passwords_a_backup_brought_are_in_entries_of_their_own() {
     c.stage_restore(&plain, None, Job::new()).await.unwrap();
     assert_eq!(env.secrets.values().len(), 2);
     // Staged again and given up on before the app starts again: gone as well.
-    c.stage_restore(&sealed, Some(passphrase()), Job::new())
+    c.stage_restore(&sealed, Some(key(&sealed)), Job::new())
         .await
         .unwrap();
     assert_eq!(env.secrets.values().len(), 4);
@@ -1028,7 +1043,7 @@ async fn the_passwords_a_backup_brought_are_in_entries_of_their_own() {
 
     // Swapped in: the rows name the new entries, and the ones they replace are gone.
     let c = env.client.clone();
-    c.stage_restore(&sealed, Some(passphrase()), Job::new())
+    c.stage_restore(&sealed, Some(key(&sealed)), Job::new())
         .await
         .unwrap();
     drop(c);
@@ -1109,8 +1124,8 @@ async fn the_age_tool_opens_what_catmail_seals_and_seals_what_catmail_opens() {
     let theirs = env.dir.path().join("theirs.catmailbackup");
     run("-e", &plain, &theirs);
     assert!(backup::is_encrypted(&theirs).unwrap());
-    let passphrase = passphrase();
-    let read = backup::inspect(&theirs, Some(&passphrase)).unwrap();
+    let key = key(&theirs);
+    let read = backup::inspect(&theirs, Some(&key)).unwrap();
     assert_eq!(read, backup::inspect(&plain, None).unwrap());
-    backup::check(&theirs, Some(&passphrase), &Job::new()).unwrap();
+    backup::check(&theirs, Some(&key), &Job::new()).unwrap();
 }

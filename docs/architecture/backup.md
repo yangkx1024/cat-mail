@@ -188,6 +188,9 @@ tar 里按这个顺序（恢复时顺序读，不回头、不落临时文件）�
   catmail"。
 - **口令错和文件坏分得开**：解不开文件密钥是 `Error::WrongPassphrase`（前端据此再问一次）；密钥解开了而头部的
   MAC 不对、或者后面某一块验不过，是 `Error::Backup`（损坏或被截断）。
+- **口令只拉伸一次**：`age::unlock` 读头部、跑 scrypt、解出文件密钥（`FileKey`）；`age::Reader` 拿文件密钥读，
+  不认口令。头部的 MAC 本来就在文件密钥派生的键下，所以 `Reader` 每次打开照样校验头部：密钥不是这个文件的
+  （问过口令之后文件被重写了）是 `Error::Backup`，不是口令错。
 - **写失败之后不再写**：一块没写出去（磁盘满），`Writer` 记下来，之后的写（gzip 在 drop 时还会写它的结尾）都
   返回错误。
 - **读到文件末尾**：gzip 的校验之后再把密文读完，最后一块带"结束"标记，截断在块边界上也能发现。一块没验过就
@@ -269,9 +272,13 @@ GUI 开着时 `catmail backup` 和别的命令一样得到 `AlreadyRunning`。�
 这时读不出旧库的键，密钥环里的旧条目留着不删；`MailClientBuilder::stage_restore` 是它的前一半，只暂存，给引擎
 打不开的 GUI 用：换入留给重启后的那次打开，和引擎开着时一样会报 `MailClient::restored`。打开会消耗 builder，
 所以 GUI 在打开之前先要一个同目录、同密钥环、不带锁的 `MailClientBuilder::restorer`）。`backup::check` 把文件暂存到一个临时目录再删掉：和恢复走同一条路，
-什么都不改。`backup::inspect` 只读清单，给确认对话框用。这几个入口都多一个口令参数：`backup::is_encrypted`
-看文件开头，前端据此先问口令；加密的文件没给口令是 `Error::PassphraseNeeded`，给错了是 `Error::WrongPassphrase`。
-`inspect` 和暂存各做一次 scrypt（各约一秒）。
+什么都不改。`backup::inspect` 只读清单，给确认对话框用。`backup::is_encrypted` 看文件开头，前端据此先问口令，
+`backup::unlock(file, 口令)` 试它：对了交出 `backup::Key`（不透明，里面是那个文件的文件密钥，用后清零），错了是
+`Error::WrongPassphrase`。上面这几个入口（`inspect`、`check`、两个 `stage_restore`、`restore`）收的是
+`Option<Key>` 而不是口令；加密的文件没给是 `Error::PassphraseNeeded`。scrypt（约一秒、256 MB）因此每试一次
+口令跑一遍，恢复一次只有 `unlock` 那一遍，读清单和暂存都不再拉伸口令。考虑过让 `inspect` 顺带交出句柄：那样
+`check` 和不看清单的调用方还得另有一条收口令的路，口令的入口就不止一个。确认之前留在内存里的是文件密钥而不是
+口令：它只开这一份文件。
 
 1. 顺序读文件到 `<data>/restore/`：解密和 gzip 的校验贯穿始终，任何一块不对就删掉 `restore/` 返回错误。
 2. 清单：格式、schema 版本不比程序新。
@@ -318,7 +325,7 @@ catmail restore --check FILE                 # 读完整个文件并校验，打
 
 `--full` 带上本机保存的邮件。三个命令在 stderr 是终端时显示一行进度（`Backing up: 43% of 280.4 MB`，做完擦掉），
 Ctrl-C（或 SIGTERM）取消：等引擎把临时文件收拾掉再退出，说明什么都没写、什么都没恢复。`restore` 和 `restore --check` 遇到加密的文件先要口令：终端上问一次，否则
-`--passphrase-stdin`（读 stdin 的一行）；口令不对直接失败，不重问。`FILE` 是目录时写成其中的 `catmail-<日期>-<时间>.catmailbackup`；配置目录取
+`--passphrase-stdin`（读 stdin 的一行），当场 `backup::unlock`；口令不对直接失败，不重问。`FILE` 是目录时写成其中的 `catmail-<日期>-<时间>.catmailbackup`；配置目录取
 `--config-dir` 或平台默认的那个，设置跟着备份、恢复。`restore` 在打开引擎之前处理：先 `inspect`（不是备份的文件在
 提问之前就失败），已有账户、或旧库打不开时要 `--replace`（终端上先问），然后 `MailClientBuilder::restore`。
 应用开着时两个命令都是 `AlreadyRunning`。
@@ -337,8 +344,8 @@ Ctrl-C（或 SIGTERM）取消：等引擎把临时文件收拾掉再退出，说
   （`form::progress`，快照做完之前是空的）、Cancel；按了 Cancel 按钮变灰，等引擎那边真的停下对话框才关。
   取消不是错误：不提示，按钮恢复可用。设置备份一两秒就完，不出这个对话框。
 - 恢复带邮件的备份时，确认之后同样出进度对话框。暂存是应用的任务，对话框是窗口的：窗口关了暂存照样做完。
-- 恢复：系统的打开对话框 →（加密的问口令：单行的密码对话框，试一次约一秒，错了留在对话框里再输，取消就什么都
-  不做）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么、邮件是随备份来还是从服务器取回、密码是
+- 恢复：系统的打开对话框 →（加密的问口令：单行的密码对话框，试一次约一秒（`backup::unlock`），错了留在对话框里
+  再输，取消就什么都不做；试对了拿到的是 `backup::Key`，后面的暂存用它）→ 确认对话框列出备份的日期、里面的账户、会替换掉本机的什么、邮件是随备份来还是从服务器取回、密码是
   随备份来还是之后再问 →
   Restore and restart。重启（`shell::restart_restored`，退出原因 `QuitReason::Restore`）：引擎关掉之后由 nsh 的
   `desktop::restart()` 在本进程退出后用原来的参数再启动（macOS 的 `.app` 经 Launch Services）；Flatpak 里沙箱随
@@ -379,7 +386,8 @@ Ctrl-C（或 SIGTERM）取消：等引擎把临时文件收拾掉再退出，说
   登录问题，`set_account_password` 之后恢复正常。
 - 故障：换入的每一步之后中断再打开，都能做完；口令错、文件截断、blob 哈希不符、条目名带 `../`，数据目录原样不动；
   更新 schema 的备份被拒绝；`0001_init` 时期的备份能迁移上来。
-- 加密（`age.rs` 的单元测试）：各种长度（空、不满一块、正好一块两块）往返；口令错；改一个字节、截断在块内和
+- 加密（`age.rs` 的单元测试）：各种长度（空、不满一块、正好一块两块）往返；口令错；文件密钥只开它出自的那个
+  文件，同一口令封的另一个不行；改一个字节、截断在块内和
   块边界、两块对调、末尾多一块、末尾补一个空块，都读不出来；头部的 work factor 过大、MAC 被改、给密钥加密的、
   更新的版本、各种不合格式的行；age 工具（`age -p`）写的一个样本文件能解开。
 - 和 age 命令行互解（`tests/lifecycle/backup.rs`）：catmail 加密的 `age -d` 解开是那个 tar.gz，`age -e` 加密的

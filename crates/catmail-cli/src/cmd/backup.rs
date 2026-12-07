@@ -78,16 +78,20 @@ fn new_passphrase(from_stdin: bool) -> Result<SecretString> {
     Ok(passphrase)
 }
 
-/// The passphrase of the backup `file`, if it is encrypted with one.
-async fn passphrase_of(file: &Path, from_stdin: bool) -> Result<Option<SecretString>> {
+/// What reads the backup `file`, if it is encrypted with a passphrase: asks for it, and
+/// tries it, once. Fails here on one that isn't the file's own.
+async fn key_of(file: &Path, from_stdin: bool) -> Result<Option<backup::Key>> {
+    let file = file.to_owned();
     let encrypted = {
-        let file = file.to_owned();
+        let file = file.clone();
         blocking(move || backup::is_encrypted(&file)).await?
     };
     if !encrypted {
         return Ok(None);
     }
-    secret_line(from_stdin, "The backup's passphrase: ", PASSPHRASE_STDIN).map(Some)
+    let passphrase = secret_line(from_stdin, "The backup's passphrase: ", PASSPHRASE_STDIN)?;
+    let key = blocking(move || backup::unlock(&file, &passphrase)).await?;
+    Ok(Some(key))
 }
 
 /// In a directory, a file named after now.
@@ -168,12 +172,11 @@ pub(crate) async fn restore(
         return check(&args, json).await;
     }
     let file = args.file;
-    let passphrase = passphrase_of(&file, args.passphrase_stdin).await?;
-    // Before anything else is asked: a file that isn't a backup fails here, and so does
-    // a passphrase that isn't its own.
+    let key = key_of(&file, args.passphrase_stdin).await?;
+    // Before anything else is asked: a file that isn't a backup fails here.
     let manifest = {
-        let (file, passphrase) = (file.clone(), passphrase.clone());
-        blocking(move || backup::inspect(&file, passphrase.as_ref())).await?
+        let (file, key) = (file.clone(), key.clone());
+        blocking(move || backup::inspect(&file, key.as_ref())).await?
     };
     if !args.replace {
         let here = here(&open).await?;
@@ -189,9 +192,8 @@ pub(crate) async fn restore(
         }
     }
     let builder = open();
-    let restoring = |job| {
-        tokio::task::spawn_blocking(move || builder.restore(&file, passphrase.as_ref(), &job))
-    };
+    let restoring =
+        |job| tokio::task::spawn_blocking(move || builder.restore(&file, key.as_ref(), &job));
     let staged = followed("Restoring", restoring).await?;
     let staged = staged.map_err(|e| match e {
         Error::AlreadyRunning(_) => crate::open_failed(e),
@@ -211,8 +213,8 @@ pub(crate) async fn restore(
 /// no data directory, and leaves none.
 pub(crate) async fn check(args: &Restore, json: bool) -> Result<()> {
     let file = args.file.clone();
-    let passphrase = passphrase_of(&file, args.passphrase_stdin).await?;
-    let checking = |job| blocking(move || backup::check(&file, passphrase.as_ref(), &job));
+    let key = key_of(&file, args.passphrase_stdin).await?;
+    let checking = |job| blocking(move || backup::check(&file, key.as_ref(), &job));
     let checked = followed("Checking", checking).await?;
     if json {
         return json::print(&JsonRestored::new(&checked, false));

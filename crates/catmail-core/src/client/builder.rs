@@ -11,7 +11,6 @@ use std::time::Duration;
 use catmail_proto::TlsConfig;
 use catmail_store::{BlobStore, SecretUses, Store};
 use catmail_types::{Account, OAuthProvider};
-use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
@@ -205,11 +204,9 @@ impl MailClientBuilder {
     /// [`Error::AlreadyRunning`]: crate::Error::AlreadyRunning
     /// [`Error::Backup`]: crate::Error::Backup
     ///
-    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes it, and
-    /// fails with [`Error::WrongPassphrase`] on another; the passwords in it go into the
+    /// A backup encrypted with a passphrase ([`backup::is_encrypted`]) takes the key the
+    /// passphrase opened it with ([`backup::unlock`]); the passwords in it go into the
     /// keyring.
-    ///
-    /// [`Error::WrongPassphrase`]: crate::Error::WrongPassphrase
     ///
     /// `job` follows the reading of the file, and stops it ([`Error::Cancelled`], nothing
     /// changed) until the file is read and checked.
@@ -218,12 +215,12 @@ impl MailClientBuilder {
     pub fn restore(
         mut self,
         file: &Path,
-        passphrase: Option<&SecretString>,
+        key: Option<&backup::Key>,
         job: &backup::Job,
     ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
-        let staged = self.stage(file, passphrase, job, &*secrets)?;
+        let staged = self.stage(file, key, job, &*secrets)?;
         backup::swap_in(&self.config, &*secrets)?;
         Ok(staged)
     }
@@ -236,19 +233,19 @@ impl MailClientBuilder {
     pub fn stage_restore(
         mut self,
         file: &Path,
-        passphrase: Option<&SecretString>,
+        key: Option<&backup::Key>,
         job: &backup::Job,
     ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
         let secrets = self.secrets.take().unwrap_or_else(default_secrets);
-        self.stage(file, passphrase, job, &*secrets)
+        self.stage(file, key, job, &*secrets)
     }
 
     /// Under the data directory's lock.
     fn stage(
         &self,
         file: &Path,
-        passphrase: Option<&SecretString>,
+        key: Option<&backup::Key>,
         job: &backup::Job,
         secrets: &dyn SecretStore,
     ) -> Result<StagedRestore> {
@@ -258,7 +255,7 @@ impl MailClientBuilder {
             secrets: Some(secrets),
             job,
         };
-        backup::stage(file, passphrase, to)
+        backup::stage(file, key, to)
     }
 
     fn take_lock(&mut self) -> Result<DataDirLock> {
