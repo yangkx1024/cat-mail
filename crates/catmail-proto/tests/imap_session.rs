@@ -1080,11 +1080,37 @@ async fn copies_and_deletes_without_move_or_uidplus() {
     assert!(
         log.ends_with(&[
             "UID COPY 1 Archive".into(),
+            "UID SEARCH UID 1".into(),
             "UID STORE 1 +FLAGS.SILENT (\\Deleted)".into(),
             "EXPUNGE".into()
         ]),
         "{log:?}"
     );
+}
+
+/// A delete replayed after it was made (by the computer a backup was restored from, or
+/// before a crash): what it named is gone, and an EXPUNGE would only take what someone
+/// else marked.
+#[tokio::test]
+async fn a_delete_of_messages_already_gone_expunges_nothing_without_uidplus() {
+    let mut state = three_messages();
+    state.faults.uidplus = false;
+    state.inbox().set_flags(3, &["\\Deleted"]);
+    let fake = FakeImap::start(state).await;
+    let mut session = login(&fake).await;
+    session.select("INBOX").await.unwrap();
+
+    session.uid_delete(&[7, 8]).await.unwrap();
+    assert_eq!(uids(&fake, "INBOX").len(), 3);
+    let sent = |fake: &FakeImap, name: &str| {
+        let state = fake.state();
+        state.log.iter().any(|c| c.line.starts_with(name))
+    };
+    assert!(!sent(&fake, "EXPUNGE") && !sent(&fake, "UID STORE"));
+
+    // With one of them still there it is as ever.
+    session.uid_delete(&[2, 7]).await.unwrap();
+    assert_eq!(uids(&fake, "INBOX"), [(1, vec![])]);
 }
 
 #[tokio::test]
