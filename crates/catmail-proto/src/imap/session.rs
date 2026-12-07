@@ -564,9 +564,16 @@ impl Session {
     /// Deletes messages of the selected mailbox for good: `\Deleted`, then UID EXPUNGE
     /// (UIDPLUS). A server without UIDPLUS only has the plain EXPUNGE, which also removes
     /// any other message someone marked `\Deleted` in this mailbox; as in every client,
-    /// that is what the mark asks for.
+    /// that is what the mark asks for. Not when the mailbox has none of `uids` any more
+    /// (a delete made again, of messages that went the first time): then nothing is
+    /// expunged, which would be the others' messages only.
     pub async fn uid_delete(&mut self, uids: &[u32]) -> Result<()> {
         if uids.iter().all(|&uid| uid == 0) {
+            return Ok(());
+        }
+        // Asked rather than read off the STORE's answers: whether a server tells of a
+        // message that had the flag already isn't something to delete others' mail on.
+        if !self.caps.has("UIDPLUS") && self.uid_search_uids(uids).await?.is_empty() {
             return Ok(());
         }
         self.uid_store(uids, Flags::DELETED, Flags::empty()).await?;
