@@ -36,7 +36,7 @@ x86_64、aarch64 两个架构。用 `flatpak install --user https://catmail.yang
 另外 GTK 4.14 和 WebKitGTK 6.0 要 Ubuntu 24.04 起，基线升到 glibc 2.39，包也会超过 150 MB。Flatpak 里
 WebKit 的沙箱照常工作：网页进程由 `flatpak-spawn --sandbox` 起在子沙箱里。
 
-**权限**（`net.yangkx.catmail.yml` 的 `finish-args`）：网络、Wayland（X11 兜底）、`/dev/dri`，会话总线上多两个名字可以说，系统总线上两个：
+**权限**（`net.yangkx.catmail.yml` 的 `finish-args`）：声明网络、Wayland（X11 兜底）与 `/dev/dri` 访问权限；D-Bus 方面，会话总线上额外允许访问两个名称，系统总线上允许访问两个名称：
 
 - `org.freedesktop.secrets`：`keyring` 直接说 Secret Service（zbus），不走 portal。
 - `org.kde.StatusNotifierWatcher`：托盘。沙箱里 nsh 另开一条会话总线连接，用它的唯一名向 watcher 注册托盘项，不占
@@ -79,11 +79,7 @@ bundle（`--no-install` 只打 bundle，它不会更新，发布用的见下面�
   那两个会重新生成）字节不同，缓存着的旧 superblock 就和新的对不上。
 - **分支** `stable`（manifest 的 `branch:`，ref 的最后一段，不是 git 分支）：Flathub 给正式版的名字；`master`
   一般表示从 git 每天构建的版本。
-- **签名**：一把只给仓库用的 Ed25519 密钥，永不过期（过期的密钥签的东西 ostree 不认），指纹
-  `B8FE97D5D51D05DA84BE4273946D64CCD6168D33`。公钥 `packaging/linux/catmail-flatpak.gpg`，私钥在 `release`
-  environment 的 `FLATPAK_GPG_PRIVATE_KEY`，另有离线备份和吊销证书。不用个人密钥：私钥要放进 CI，公钥又写死在
-  每个装好的 app 里，flatpak 没有自动换密钥的机制，它的生命周期要和个人密钥分开。没有密码：密码只能存在同一个
-  environment 里，不多一层保护。提交和 summary 都签名。
+- **签名**：使用一把专用于仓库的 Ed25519 密钥，永不过期（ostree 不承认过期密钥签名的内容），指纹为 `B8FE97D5D51D05DA84BE4273946D64CCD6168D33`。公钥位于 `packaging/linux/catmail-flatpak.gpg`，私钥保存在 GitHub `release` environment 的 `FLATPAK_GPG_PRIVATE_KEY` 中，另有离线备份和吊销证书。这里不使用个人密钥，因为私钥需要放进 CI，而公钥写死在每个已安装的应用里且 Flatpak 没有自动轮换密钥的机制，必须与个人密钥的生命周期解耦。该私钥不设口令：即使设了口令，也只能存放在同一个 `release` environment 中，不能增加额外保护。提交和 summary 均需签名。
 - **增量**：仓库留每个 ref 的最新版本和它之前的三个（`--prune-depth=3`），从这三个各有一个静态增量；更早的版本
   逐个下载变了的对象，照样能更新。`build-update-repo --generate-static-deltas` 只出从父提交（和从零）的增量，
   还会删掉别的增量，所以另外两个由 `ostree static-delta generate` 在它之后补上，再跑一次不带它的
@@ -148,10 +144,7 @@ catmail.app/Contents/
   （`UNUserNotificationCenter`）在 bundle 外会让进程崩溃，nsh 在那里不碰它，新邮件通知因此只在 bundle 里有；
   LaunchServices 也按 bundle 把再次打开交给已在运行的那个（见[后台运行](background.md#单实例与唤起)）。bundle id 是 `net.yangkx.catmail`，与 `APP_ID`
   和数据目录的限定名相同。
-- **图标**由 `catmail-light.svg` 渲染（resvg，从 crates.io 装 `packaging/resvg.sh` 固定的版本，和 Windows 共用；CI 按版本缓存装好的 `resvg`，PR 写的
-  缓存只有它自己的分支读得到，发布用的只会是 main 上的运行装的）。源文件的底板占 512 中的 480，
-  直接用会比系统的图标大一圈：脚本改它的 `viewBox`，让底板落在 Apple 图标网格的 824/1024 上，四周留出
-  系统图标都有的边距，再用 `iconutil` 生成 16 到 1024 的 `.icns`。
+- **图标**：通过 `resvg` 将 `catmail-light.svg` 渲染成位图（与 Windows 共用 `packaging/resvg.sh` 从 crates.io 固定安装的版本；CI 按版本缓存已安装的 `resvg`——由于 PR 分支写入的缓存仅自身可见，最终发布构建只会命中 `main` 分支安装并缓存的版本）。原图标底板在 512 尺寸中占 480，直接导出会比 macOS 系统图标大一圈，因此脚本会调整 `viewBox`，让底板落入 Apple 图标网格的 `824/1024` 区域以留出四周标准边距，再由 `iconutil` 生成 16 到 1024 像素的 `.icns`。
 - **签名**：Developer ID Application 证书，开 hardened runtime（公证的要求），带安全时间戳。由里往外签，
   不用 `--deep`（Sparkle 文档的顺序）：Sparkle 的 `Autoupdate`、`Updater.app`、framework，最后是 app。不需要任何
   entitlement：没有 JIT、不进沙盒，钥匙串用的是不要 entitlement 的 generic password（`keyring`）。钥匙串
@@ -305,9 +298,7 @@ workflow 建一个临时钥匙串，导入 `.p12` 和它链到的中间证书 De
   `releases.<通道>.json`，和 `Setup.exe`：安装包里就是这个完整包，脚本把它改名成
   `target/windows/setup/catmail-<版本>-<架构>-setup.exe`。vpk 另写的 `assets.<通道>.json` 和 `RELEASES-<通道>`
   （给它自己的上传命令和 Squirrel 的旧客户端）删掉。
-- **保留几个版本**：vpk 不合并原来的更新源，而是按目录里有的包重写它，所以本地副本要有所有要保留的包（CI 把 R2
-  上整个 `windows/` 拉下来）。每个通道留最新的四个版本，更早的包打包前删掉，和 Sparkle、Flatpak 一样：前三个版本
-  用增量包更新，更旧的下载完整包。同一个版本重跑时先删掉它的包重打；更新源里已经有更新的版本就失败（什么都不删）。
+- **保留几个版本**：vpk 不会合并原有更新源，而是按目录中现存的包完全重写，因此本地副本必须包含所有需要保留的包（CI 会先从 R2 拉取整个 `windows/` 目录）。每个通道保留最新的四个版本，更早的包在打包前删除，策略与 Sparkle、Flatpak 一致：最近三个旧版本通过增量包更新，更早的版本下载完整包。重跑同一个版本时先删掉它的旧包再重打；若更新源中已有更新的版本则直接报错退出，不删除任何文件。
 - **增量链**：Velopack 拿安装目录 `packages\` 里最新的完整包（已装的版本，或下载好还没装的更新）打补丁，套用所有
   比它新的增量包，不核对第一个是不是从它算的。落后超过三个版本，或者下载好的版本后来从更新源撤掉了，就会把增量包
   套在不对的文件上。所以应用读更新源时，这个完整包的版本不在里面就去掉增量包，下载完整包（`windows.rs` 的
@@ -443,8 +434,8 @@ Google 的受限权限审核要求首页和隐私政策放在已验证的域名�
   miniflare 锁定的 `ws` 升到修复了 GHSA-37g9-w4hg-h9qr 的 8.23.1；miniflare 自己升级后去掉。
 - `public/.well-known/microsoft-identity-association.json`：Entra 应用注册的发布者域名（`catmail.yangkx.net`）的验证文件，
   列着 `catmail-core` 的 `MICROSOFT_CLIENT_ID`，换 client id 时一起改（见 [OAuth 登录](oauth.md#microsoft)）。
-- **给搜索引擎和链接预览的**：
-  - 各语言首页在 frontmatter 的 `head` 里写自己的 `<title>`：Starlight 的标题是“页面标题 | 站名”，首页就成了 `catmail | catmail`。
-  - `src/routeData.ts`（Starlight 的 `routeMiddleware`）给每页加分享图：取该语言首页截图的上方，用 `getImage` 裁成 1200×630，截图换了就跟着换，不另存图片。在首页上它还把 `og:title` 换成首页的标题，并加上 `SoftwareApplication` 的结构化数据。
-  - `public/robots.txt` 指向站点地图。没有它时，Cloudflare 提供的是它托管的那份：只有一段内容信号的说明，全是注释。
+- **面向搜索引擎与链接预览的配置**：
+  - 各语言首页在 frontmatter 的 `head` 中单独指定 `<title>`，避免套用 Starlight 默认的"页面标题 | 站名"格式生成 `catmail | catmail`。
+  - `src/routeData.ts`（Starlight 的 `routeMiddleware`）自动为每页注入分享图：截取对应语言首页截图的上方区域，用 `getImage` 裁成 1200×630，截图更新时分享图随之更新而不另存副本；在首页上还会把 `og:title` 替换为首页标题，并注入 `SoftwareApplication` 结构化数据。
+  - `public/robots.txt` 明确指向站点地图（如果没有该文件，Cloudflare 会返回其默认托管的内容信号注释文件）。
 - 下载页只链接 `releases/latest`，不显示版本号：最新版本在 GitHub 上看（#448 第 3 步决定不做）。

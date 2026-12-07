@@ -101,30 +101,14 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
 - **端点是数据目录里的 Unix socket `gui.sock`**（`catmail-frontend/src/system/instance.rs`），由持有数据目录锁的
   进程监听：目录只有本用户可访问，socket 本身也设成 0600。Windows 10 起也有 AF_UNIX，std 不支持，用 `uds_windows`（zbus 已经
   带进依赖树），三个平台一套代码；没有选 named pipe，那要自己设 DACL。
-- **路径太长时放进运行时目录。** socket 地址最多约 100 字节（`sun_path`：Linux、Windows 108，macOS 104），
-  数据目录的路径太长（例如很深的 `--data-dir`）时绑定会失败，于是改放在用户自己的运行时目录：Linux 上是
-  `$XDG_RUNTIME_DIR`（经 `directories`；没有它就不放，绝不放进别人也能写的 `/tmp`），其他平台是每个用户的
-  临时目录。文件名取数据目录规范路径的 FNV-1a 哈希：不用 Rust 的 `DefaultHasher`，它在不同版本间可能变，
-  而升级后的新版本要找得到还在运行的旧版本。放哪里也按规范路径（`dunce::canonicalize`，Windows 上不带
-  socket 路径用不了的 `\\?\` 前缀）的长度决定：否则一个启动用很长的真实路径（socket 进运行时目录）、
-  另一个用指向它的短链接（找 `链接/gui.sock`），两者争同一把锁却找不到对方。
-- **谁是实例由引擎的锁决定**，在工具包的应用启动之前，不会闪出窗口：
-  1. 建好数据目录（`Config::prepare_data_dir`，只一次；不行就照常启动，由打开引擎报错），对它加引擎的锁
-     （`Config::lock`）。拿到了，这个启动就是实例：删掉残留的 socket、绑定、开线程
-     监听，再把锁交给引擎（`MailClient::builder_locked`），引擎打开时不再加锁。锁在 `main` 里同步地拿，
-     迁移仍在后台：其间再启动的那个已经连得上 socket。
-  2. 锁被占用：向 socket 发 `Activate { activation_token }`，得到答复就退出。
-  3. 连不上：可能另一个启动正在加锁和绑定之间，每 50 ms 重试，最多 1 秒；仍然不行就是不听 socket 的
-     进程占着锁（CLI），照常启动，打开引擎时显示"数据目录被占用"。
-  4. 绑定失败只记日志，引擎照常打开；之后的启动走第 3 步，显示"数据目录被占用"。
-  5. 实例正在退出：答复带 `quitting`（`error` 也照写，旧版本的启动照旧报错退出），启动接着等，
-     最多 30 秒（MCP 请求最多收尾 5 秒，再等引擎关闭）：拿到锁就成为新实例；仍每轮问 socket，因为同时
-     等着的另一个启动可能先接手，那时交给它。GUI 一确定退出
-     就丢掉请求的接收端（`shell/mod.rs` 的 `quitting`，主循环结束后再兜底一次）：否则
-     请求进了没人读的队列、答复却是成功，启动以为交出去了就退出，之后没有应用在运行；或者在退出途中
-     又开出一个主窗口。仍要等写信窗口保存的 `quit` 可能被取消，那时照旧接请求。（#325）
-  - 起初 GUI 另有一把 `gui.lock`，因为引擎在 `open_async` 里才加锁；改为让核心单独提供加锁，只剩一把锁，
-    也不用对外公开创建数据目录的规则。
+- **路径太长时放进运行时目录。** Unix socket 路径长度上限约为 100 字节（`sun_path` 在 Linux、Windows 为 108 字节，macOS 为 104 字节）。如果数据目录路径过深（例如传入很长的 `--data-dir`），直接绑定会失败，此时改放到用户自己的运行时目录：Linux 用 `$XDG_RUNTIME_DIR`（通过 `directories` 获取；若环境变量缺失则不启用，绝不放进所有用户可写的 `/tmp`），其他平台用每用户独立的临时目录。socket 文件名取数据目录规范路径的 FNV-1a 哈希，不用 Rust 标准库的 `DefaultHasher`，确保版本升级后新旧进程算出的名字一致。路径长度按规范化后的路径（`dunce::canonicalize`，去掉 Windows 上 socket 无法使用的 `\\?\` 前缀）计算，以免一次启动用长真路径（落到运行时目录）、另一次用短符号链接（找 `链接/gui.sock`）而互相失联。
+- **实例仲裁由引擎锁决定**，且在工具包启动窗口前完成，避免窗口一闪而过：
+  1. **抢占引擎锁**：先建好数据目录（`Config::prepare_data_dir`，只执行一次；建不成也照常往下走，交给随后打开引擎时报错），再尝试加引擎锁（`Config::lock`）。拿到锁则成为主实例：清理残留 socket、绑定监听线程，并把锁移交给引擎（`MailClient::builder_locked`），引擎打开时不再重复加锁。锁在 `main` 中同步获取，即使数据库迁移还在后台运行，后续启动也能立刻连上 socket。
+  2. **已有实例在运行**：若锁被占用，通过 socket 发送 `Activate { activation_token }`，收到答复后退出。
+  3. **连接重试**：如果连不上 socket，可能是主实例刚拿到锁、还没来得及绑定 socket，于是每 50 ms 重试一次，最多等 1 秒；仍连不上则说明占锁的是不监听 socket 的进程（如 CLI），继续正常启动并在打开引擎时显示“数据目录被占用”。
+  4. **绑定失败兜底**：若主实例自己绑定 socket 失败，只记日志并照常打开引擎；后续启动按第 3 步处理，提示“数据目录被占用”。
+  5. **主实例正在退出**：若正在退出的实例在答复里返回 `quitting`（同时附带 `error` 字段，使旧版本启动器仍能照旧报错退出），新启动会循环等待最多 30 秒（覆盖 MCP 最长 5 秒收尾与引擎关闭）：拿到锁即接手成为新实例；每次等待仍需询问 socket，因为一起等着的另一个启动可能先接了盘，届时直接向它交接。GUI 一旦确定退出，立刻关闭请求接收端（`shell/mod.rs` 的 `quitting`，主循环结束后再兜底关闭一次），防止新请求落入无人读取的队列却返回成功（导致启动方误以为唤起成功而退出，最后没有实例运行），或防止在退出途中又弹出主窗口。若因写信窗口未保存而取消退出，接收端保持可用（#325）。
+  - 早期 GUI 曾另设一把 `gui.lock`，因为引擎直到 `open_async` 才加锁；后来改为让 `catmail-core` 单独暴露加锁接口，现在整个进程只需一把锁，也不必对外暴露数据目录创建规则。
 - **协议**：一行一个 JSON 请求、一行答复，带版本号；版本不同时答复说明原因，而不是解析失败。先只有
   `Activate { activation_token }`，是请求方的 `XDG_ACTIVATION_TOKEN`（只在 Linux 上有）。起初还带请求方的
   `WAYLAND_DISPLAY`、`DISPLAY`、`XDG_RUNTIME_DIR`，但应用不按它们重连（见下一条），没人读，删掉（版本 2）。以后加 `Compose { mailto }`（注册为默认邮件程序时用）、
@@ -230,31 +214,19 @@ data"。macOS 上 LaunchServices 把同一个 bundle 的再次打开交给已在
 
 ### 系统通知
 
-GUI 的 `system/new_mail/` 在引擎打开时、在应用的根里订阅事件，有窗口时、常驻时都在。攒、措辞、每条通知的 tag 和
-点击后的去处不依赖 UI 库，在 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Target`）；攒、重读各平台共用
-（`new_mail/mod.rs`）。macOS 和 Windows 用 nsh 的通知（`show_notification`）：`run_app` 下它们属于根，常驻时也在。
-Linux 用 GLib 的 `GNotification`（`linux.rs`），原因见下面。
+GUI 的 `system/new_mail/` 在引擎打开时于应用根作用域内订阅新邮件事件，无论主窗口是否打开都持续监听。通知的聚合等待、文案拼装、标签（tag）生成以及点击后的跳转目标，全部由平台无关的 `catmail_frontend::new_mail`（`Arrivals`、`notifications`、`Target`）计算；其中 1 秒聚合与发送前重读的流程在各平台间共用（`new_mail/mod.rs`）。macOS 和 Windows 直接调用 nsh 的 `show_notification`（在 `run_app` 下属于应用根，常驻时依然有效）；Linux 则使用 GLib 的 `GNotification`（`linux.rs`），原因见下文 Linux 小节。
 
-- **先攒 1 秒再说**（`GATHER`，nsh 的 `timer`）。一次同步按批提交、每批一个 `NewMail`，醒来后各账户又同时同步；
-  不攒的话一阵新邮件会弹出好几条。同一个 tag 的通知替换前一条。
-- **主窗口在前台时也说**：不看窗口在不在前台、开没开着。
-- **说之前重读**：`MailClient::unread_in_inbox` 用一条查询挑出各账户仍未读、仍在 INBOX（Gmail：仍带 INBOX 标签）
-  的，与 `Messages::new_mail` 用同一个条件（`UNREAD_IN_INBOX`），攒的这一秒里在别处读过、移走的不再提醒。
-- 三封以内逐封通知（标题是发件人，正文是主题），多了合成一条"N new messages"，正文是不重复的发件人。
-  `Notice` 的标题和正文都是纯文本；只有正文到了会把它当标记读的通知服务时才转义（见下面 Linux），邮件里的
-  `<b>`、`<a href>`、`&` 照字面显示。
-- 设置"Notify about new mail"（Settings › General）默认开，关掉时攒够也不重读、不发。
+- **聚合等待 1 秒**（`GATHER`，使用 nsh 的 `timer`）：一次同步会分批提交、每批发出一个 `NewMail`，唤醒后多个账户也会同时同步；如果不攒一下，一阵新邮件到达会连续弹出多条通知。同一个 tag 的新通知会替换掉前一条。
+- **主窗口在前台时照样发送通知**：无论主窗口当前是否打开或处于前台，新邮件到达都会弹出系统通知。
+- **发送前重读校验**：等待结束时通过 `MailClient::unread_in_inbox` 单次查询各账户中仍未读且仍在 INBOX（Gmail：仍带 INBOX 标签）的邮件，条件与 `Messages::new_mail` 完全一致（`UNREAD_IN_INBOX`）。在这 1 秒内已在其他设备上读过或移走的邮件，不会再弹出提醒。
+- **文案与转义**：3 封以内逐封通知（标题为发件人，正文为主题），超过 3 封合并为一条 `N new messages`（正文列出不重复的发件人）。`Notice` 的标题与正文均为纯文本；仅当目标通知服务会把正文当作富文本标记（markup）解析时才进行转义（见下文 Linux 一节），确保邮件原文里的 `<b>`、`<a href>`、`&` 按字面显示。
+- **设置开关**：Settings › General 中的“Notify about new mail”默认开启；关闭时即使攒够也不重读、不发送。
 
-**点击**：通知的 id 就是 tag（`Target`：`new-mail/账户/邮件`、`new-mail/账户`，多个账户的合成通知是 `new-mail`）。
-应用的根从启动起就等 nsh 交来的点击（`next_notification_press`；点通知启动应用时，那次点击由 nsh 留到这时），
-先问工具包要不要（macOS 的更新提醒是它的），不要的交给 `main.rs` 给的 `Parts::notification_pressed`，即
-`new_mail::pressed`；Linux 的点击从 GLib 的 action 直接到那里。tag 变成一个去处
-（`Destination::Inbox { account, message }`），交给 `shell::show_at`：主窗口开着就转过去；没开就记下，打开主窗口，
-新的邮箱读完文件夹后转过去。哪个是 INBOX 由邮箱按它读到的文件夹决定，与它默认打开的收件箱同一个。邮件可能刚到、
-列表还没读到它：列表记着要选的那封，读到时选中（`list::Reveal`）；只有点击之后开始的读也没有它，才放弃、只打开
-INBOX。这之前用户自己选了别的邮件，就以用户的为准。点击总是去账户的 Inbox，即使窗口正显示 All Inboxes：合并的
-列表里旧一些的新邮件可能不在已加载的那一页。不是新邮件的 id 在 macOS 上可能是更新的提醒（`update`，见
-[打包](packaging.md#macos磁盘映像)的"自动更新"）。
+**点击跳转**：每条通知的 id 就是它的 tag（`Target`：`new-mail/账户/邮件`、`new-mail/账户`，跨账户合并通知则是 `new-mail`）。应用根从启动起就持续等待 nsh 交来的点击事件（`next_notification_press`，点击通知冷启动应用时，该点击会由 nsh 保留到此时才发出）：先询问平台工具包是否认领（macOS 的更新提醒归它处理），其余交给 `main.rs` 注册的 `Parts::notification_pressed`（即 `new_mail::pressed`）；Linux 端的点击则直接通过 GLib action 路由到同一处理函数。tag 随后解析为 `Destination::Inbox { account, message }` 并交给 `shell::show_at`：
+
+- 若主窗口已打开则直接切过去；若主窗口关着，则记下目标并打开主窗口，等邮箱视图读完文件夹后再跳转（由邮箱模型按文件夹列表判定哪个是 INBOX，与默认收件箱一致）。
+- 若刚到达的邮件还没出现在已加载的列表中，列表会记住要揭示的那一封（`list::Reveal`）并在读到时自动选中；只有点击后发起的那轮读取依然找不到它时才放弃，仅停在 INBOX；若这期间用户自己选中了别的邮件，以用户的选择为准。
+- 即使当前正显示合并收件箱（All Inboxes），点击通知仍跳转至对应账户自己的 Inbox，因为合并列表里较早的新邮件可能还没加载进第一页。在 macOS 上，非新邮件的 id 可能是应用更新提醒（`update`，见[打包](packaging.md#macos磁盘映像)的“自动更新”）。
 
 **macOS**：nsh 的通知，即 UserNotifications（`UNUserNotificationCenter`）。`run_app` 在应用完成启动之前把 nsh
 设成通知中心的 delegate，点击通知启动应用时那次点击也收得到；应用在前台时照样显示横幅和声音。根在引擎打开时请求
@@ -303,10 +275,7 @@ nsh 的 GTK 应用跑起来后自己占用 app id（`DO_NOT_QUEUE`），不改�
 菜单（`MENU`、`Command`）和托盘在各平台的样子（`Panel::look`：图标的 SVG、旁边的文字、提示文字；`badged` 画角标，
 模板图在 `crates/catmail-frontend/assets/app-icon/catmail-menu-bar.svg`）。两种样子在每个平台上都有单测。
 
-- **未读数**：`MailClient::count_unread_in_inboxes` 把各账户 INBOX（Gmail：INBOX 标签）的 `unread_count` 加起来，
-  一次读。侧栏要重读的事件（`Refresh::after(..).sidebar`：消息、文件夹、账户的变化，漏掉事件）都重数，一次只数一次
-  （`Coalesce`），数的途中又要数就在数完后再数；数放在 signal 里，数没变就不重设托盘。第一次数完才显示托盘。nsh 不说桌面有没有托盘，所以总是数，
-  一次读的开销可以忽略。
+- **未读计数**：由 `MailClient::count_unread_in_inboxes` 在单次查询中把各账户 INBOX（Gmail：INBOX 标签）的 `unread_count` 相加。凡是侧栏需要重读的事件（`Refresh::after(..).sidebar`：邮件、文件夹、账户变化或事件队列溢出）都会触发重新统计。请求通过 `Coalesce` 合并，同一时刻只运行一次查询；如果统计途中又收到新请求，就在本次结束后再补查一次。结果保存在 signal 中，仅当总数确实变化时才重绘托盘图标；首次统计完成后才显示托盘。由于 nsh 不告诉应用当前桌面是否支持托盘，应用总是维持计数——单次数据库读取开销可以忽略不计。
 - **图标**：单色的模板图（信封和猫爪），nsh 按面板的颜色涂：macOS 由系统按菜单栏着色，Windows 按任务栏的亮暗
   （设置 › 个性化 › 颜色的"Windows 模式"）涂白或黑、变了再涂，Linux 按 portal 的 `color-scheme` 涂白或黑。都跟桌面
   的外观，不跟应用的。
@@ -398,13 +367,7 @@ portal（`org.freedesktop.portal.Flatpak`，flatpak 1.5 起，每个 Flatpak 应
     上跳过。没有"立即检查"：新建一个监视器也不会提前查，所以应用不提供"检查更新"的入口。
   - `UpdateAvailable` 带三个提交：正在跑的、装着的（重启后跑的）、仓库里的。仓库的和装着的不同就是有新版本；只有装着的
     和正在跑的不同，就是已经在后台装好了（软件中心自动更新的），只差重启。
-  - `Update()` 立即返回，之后由 `Progress` 信号说进展：进行中（第几个操作、百分比）、没有要装的、装好、失败。
-    第一次 portal 会弹自己的对话框问用户让不让应用更新自己，记住答复；不让，以后都失败于 `AccessDenied`。新版本要
-    更多权限时失败于 `NotSupported`。弹不出对话框时也失败：flatpak-portal 不读 `portals.conf`，只在自己安装前缀下的
-    `share/xdg-desktop-portal/portals` 里按 `XDG_CURRENT_DESKTOP` 找 Access 的实现，找不到就随便用一个；一个都没有是
-    `NotSupported`，用到的那个依赖别的桌面（比如 GNOME 的要 GNOME Shell）是 `ServiceUnknown`。这几种都只能用
-    软件中心或 `flatpak update`，不再给"更新"按钮；其余的失败可以再点，提示里是 portal 的话（去掉 GLib 加在前面的
-    D-Bus 错误名）。
+  - **`Update()` 信号与权限失败**：调用 `Update()` 后立即返回，后续进展通过 `Progress` 信号报告（进行中带操作序号与百分比、无更新、已装好或失败）。首次更新时 portal 会弹出自带的确认框询问是否允许应用自更新并记住选择：用户拒绝后以后均报 `AccessDenied`；新版本申请了更多权限则报 `NotSupported`。如果系统根本弹不出这个确认框也会失败——因为 `flatpak-portal` 不读取 `portals.conf`，只在自身安装前缀的 `share/xdg-desktop-portal/portals` 目录里按 `XDG_CURRENT_DESKTOP` 查找 `Access` 后端（找不到时随便选一个）：一个后端都没有会报 `NotSupported`，选中的后端依赖未运行的桌面组件（如 GNOME 后端要求 GNOME Shell）则会报 `ServiceUnknown`。遇到以上几类错误说明只能通过软件中心或 `flatpak update` 更新，界面会隐藏“更新”按钮；其余临时错误允许重试，Toast 提示直接显示 portal 的说明（剥掉 GLib 拼接在前面的 D-Bus 错误前缀）。
   - 系统级安装也不用输密码：flatpak 的 polkit 规则 `org.freedesktop.Flatpak.app-update` 对当前活动会话直接放行
     （提交签了名）。
   - 状态是 `Update`：有新版本、更新中（百分比）、可以重启（`Ready`：已装好）、失败（软件中心才行、不被允许、其他）。`Tracker` 把 portal
@@ -464,12 +427,7 @@ Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`
 - **重启**：同样走 `shell::quit_then`（原因 `update`），写信窗口都存好、引擎关闭之后，才让 `Update.exe` 等这个
   进程退出、安装、再起新版本（`wait_exit_then_apply_updates`，不带 `--background`）。新进程连上实例套接字时
   旧进程已经不应答，等它放开数据目录再接手。
-- **卸载**（Velopack 的卸载钩子，有 30 秒）：删掉开机启动的 `Run` 值和 `StartupApproved` 里它的标记（应用里关掉
-  开机启动时标记留着：用户在设置里关的，只能用户在那里打开）、nsh 给 toast 登记的 AUMID 和它指向的
-  COM 类（只删格式对的类 id：空的或别的值会指到整个 `CLSID` 或别的键；⚠️ 这是照着 nsh 写注册表的方式删的：nsh
-  的 `--nsh-unregister` 只在 `run_app` 启动时生效（longbridge/nsh#3714），卸载钩子在那之前，见 `crates/catmail-gui/ROADMAP.md`）、nsh 在 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2`
-  下的数据（网页视图的配置，一份缓存；上面那层目录 nsh 当作应用的数据，它自己的卸载程序也留着）。邮件、设置和密码留着，和 macOS 拖进废纸篓、`flatpak uninstall` 一样：
-  再装一次账户都在。安装目录和开始菜单的快捷方式由 Velopack 删。
+- **卸载**（Velopack 卸载钩子，超时 30 秒）：依次清理开机启动项 `Run` 及对应的 `StartupApproved` 标记（应用内手动关闭开关时特意保留该标记，因为系统设置里关掉后只能去系统设置重开）、nsh 为 toast 登记的 AUMID 及其指向的 COM 类（必须校验 CLSID 格式再删，避免空值或异常值误指向整个 `CLSID` 键；⚠️ 此处照 nsh 注册表写法手动清理，因为 nsh 的 `--nsh-unregister` 只在 `run_app` 启动时生效，见 longbridge/nsh#3714 与 `crates/catmail-gui/ROADMAP.md`），以及 `%LOCALAPPDATA%\net.yangkx.catmail\WebView2` 下的网页视图缓存（上层目录被 nsh 视为应用数据，nsh 自己的卸载器也会保留）。邮件库、设置与密钥环密码均保留（与 macOS 拖进废纸篓、`flatpak uninstall` 一致），安装目录和开始菜单快捷方式由 Velopack 移除。
 - 测试：更新源的签名、下载和进度在所有平台上对着本地 HTTP 服务器测（`feed.rs`）；Velopack 那一层在 Windows
   上对着测试自己目录里的假安装测（检查、下载、校验失败、下次启动认出下载好的）。`Update.exe` 真正安装和
   重启要在 Windows 上实测。
@@ -519,22 +477,10 @@ Windows 版由 Velopack 的 `Setup.exe` 按用户装在 `%LocalAppData%\catmail`
   - 包外运行：自己写这个文件。文件就是设置：在就是开着，桌面关掉的（`Hidden=true`、
     `X-GNOME-Autostart-enabled=false`）读作关着，再打开时整个重写。`Exec` 是当前的可执行文件（`current_exe`），
     `TryExec` 让桌面在它不在了时跳过。文件名按 app id，不分是哪一份拷贝写的，同 macOS 的登录项按 bundle id 一样。
-  - Flatpak（[打包](packaging.md#图形界面flatpak)）：沙箱写不了 `~/.config/autostart`，用 Background portal 的
-    `RequestBackground`（`autostart`，`commandline` 是 `catmail-gui --background`），portal 写出
-    `flatpak run --command=catmail-gui net.yangkx.catmail --background`。portal 不提供读的接口，沙箱也看不到
-    那个文件，所以它最后一次的答复记在应用的配置目录里（空文件 `open-at-login`），当作状态读。配置目录是
-    设置文件所在的那个，设置页每次调 `autostart` 时作为参数传进去（外壳的 `config_dir`），不由 `autostart`
-    自己再找一遍，也不存在 frontend 的全局变量里：`CATMAIL_CONFIG_DIR` 因此对它同样有效。在应用之外
-    关掉的（桌面的自启动设置、应用的后台权限），开关仍显示开着，再按一次就问 portal；不允许后台运行时 portal
-    答复没有 autostart，开关关上并报错；用户关掉 portal 的对话框则什么也不变。portal 在按调用者和
-    `handle_token` 命名的请求对象上答复：先订阅它的 `Response` 再调用，否则答复可能先到。接下请求的
-    portal 离开总线（崩溃、重启）就不再等：新的 portal 不知道这个请求，答复永远不会来，而等着的改动占着
-    `autostart` 的锁，开关会一直不能按。看的是回复的发送方（唯一名），不是 well-known 名：portal 还没运行时
-    总线为这次调用启动它，well-known 名也会换主人，那不是离开。答复记不下来（配置目录写不了）时开关按 portal 的答复显示并报错，不按旧的记录。没有给父窗口：要从
-    工具包拿开关所在窗口的句柄，不值得。
-  - 没有用 `--filesystem=xdg-config/autostart:ro` 去读真实的文件：只为显示开关多要一项文件权限，不划算。
-  - 也没有用 nsh 的 `launch_at_login`（longbridge/nsh#1884，现在跑在 `run_app` 上也拿得到）：Flatpak 里它不可用，
-    `Exec` 也不能带参数。
+  - **Flatpak**（[打包](packaging.md#图形界面flatpak)）：沙箱内无权写入 `~/.config/autostart`，改由 Background portal 的 `RequestBackground` 写入 `flatpak run --command=catmail-gui net.yangkx.catmail --background`：
+    - **状态记录**：portal 不提供读取接口，沙箱也看不到生成的 `.desktop` 文件，因此应用在配置目录（`config_dir`，由设置页作为参数传入，不另存全局变量，确保 `CATMAIL_CONFIG_DIR` 同样生效）里维护一个空标记文件 `open-at-login` 来记录最后一次答复。若用户在系统设置或后台权限中手动关掉了自启动，开关仍会显示开启；再次点击时会重新向 portal 询问：被禁止后台运行时关掉开关并报错，用户取消 portal 对话框则保持现状；若写入 `open-at-login` 失败，开关按 portal 的实际答复显示并报错。
+    - **D-Bus 请求处理**：调用 `RequestBackground` 前先订阅对应请求对象（按调用者与 `handle_token` 命名）的 `Response` 信号，防止回复抢先到达而丢失。监听回复发送方（唯一名）是否离开总线：若接下请求的 portal 在答复前崩溃重启，新的 portal 不知晓旧请求，此时立刻停止等待并释放 `autostart` 锁，防止开关永久锁死；不监听 well-known 名是因为按需拉起 portal 时 well-known 名的主人会切换，那不算崩溃。调用时不传父窗口句柄（避免为此向工具包索取窗口句柄）。
+    - **备选方案取舍**：未申请 `--filesystem=xdg-config/autostart:ro` 去直接读宿主机文件（仅为读一个开关多要一项文件权限不划算），也未用 nsh 的 `launch_at_login`（longbridge/nsh#1884，Flatpak 里不可用且 `Exec` 无法附带 `--background` 参数）。
 - **Windows**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里以 app id 命名的值，
   `"catmail-gui.exe" --background`，登录时由系统启动，设置 › 应用 › 启动和任务管理器的"启动应用"都列着它。和 Linux
   一样，值就是设置：在就是开着，不管哪一份拷贝写的；打开时按当前的可执行文件重写（一样就不写），关掉时删掉。

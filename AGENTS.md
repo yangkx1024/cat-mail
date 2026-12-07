@@ -40,10 +40,10 @@ Module structure is checked by [`deslop-please`](https://github.com/deterministi
 `rust-analyzer` component):
 `scripts/deslop.sh` runs it for macOS, Linux and Windows from any host (`--target`: code
 behind another OS's `cfg` isn't indexed otherwise), against `.deslop-please.allow`. The
-list holds the debt that was there when the check came in; a new finding fails CI. Fix it
-from the design, not by moving code until the finding goes: which layer each module
-belongs to, why other code needs a type's fields or a module's functions, and what
-narrower interface could hide them. Don't add new findings to the list. When a fix
+list holds the debt that was there when the check was introduced; a new finding fails CI.
+Fix it in the design rather than shuffling code until the warning disappears—consider
+which layer each module belongs to, why other code needs a type's fields or a module's
+functions, and what narrower interface could hide them. Don't add new findings to the list. When a fix
 removes entries, write it again with `scripts/deslop.sh --update` (every OS's findings,
 merged), not `deslop-please --update-allow`, which would keep only the host's.
 
@@ -77,11 +77,11 @@ deploys it from `main`.
 | `catmail-types` | Domain types. Pure data: no IO, no async |
 | `catmail-store` | SQLite schema, migrations, repositories, content-addressed `BlobStore`. Synchronous |
 | `catmail-proto` | IMAP (our own command encoding and connection driver; `imap-proto` parses responses), SMTP, MIME adapters; remote images over HTTP; OAuth sign-in and token endpoints; Microsoft Graph for an account's addresses |
-| `catmail-html` | Sanitizing message HTML and its style sheets, and the passes readers make over the result (images, dark recoloring, the text it shows). Pure functions, no IO |
+| `catmail-html` | Sanitizing message HTML and stylesheets, plus post-sanitization transforms for readers (image rewriting, dark-mode recoloring, plain-text extraction). Pure functions, no IO |
 | `catmail-core` | Engine, services, runtime bridge, secrets, the `MailClient` facade |
 | `catmail-cli` | The `catmail` binary |
 | `catmail-gui` | The `catmail-gui` desktop binary, on Native Shell (nsh): GTK 4 and WebKitGTK on Linux, AppKit and WKWebView on macOS, Win32 and WebView2 on Windows; message bodies in a web view |
-| `catmail-frontend` | The desktop logic no UI toolkit needs: the settings file, the themes, single instance, the sidebar's folders and model, which engine events read what again, the list's rows, the commands on messages, the composer's model, the rules' form and wording, the outbox's choices, the login forms, display formats, the reader's header and HTML policy, the tray icon (its menu, what it shows for the unread count; nsh shows the tray), what new-mail notifications say, what happens once the last window closes and how the app quits, opening at login, the MCP server the app hosts (its thread, following the settings) |
+| `catmail-frontend` | Toolkit-independent desktop logic: settings and themes; view models and actions (sidebar, message list, reader, composer, rules, outbox, login forms, display formats); event-driven refresh rules; and OS integration models (single instance, tray menu and unread count, notification text, background residency and quit flow, open at login, and the GUI-hosted MCP server thread) |
 | `catmail-mcp` | The tools AI agents call over MCP, their tokens (a file in the config directory, not the database), and the Streamable HTTP server on a local address that runs them; hosted by whichever process holds the engine (`catmail serve`, the app). See [docs/architecture/mcp.md](docs/architecture/mcp.md) |
 | `catmail-testkit` | Fake IMAP and SMTP servers with fault injection, a fake OAuth token endpoint and Graph; dev-dependency only (and `catmail-core`'s `test-support` feature, which only tests turn on) |
 
@@ -101,8 +101,8 @@ Protocol behaviour is tested against `catmail-testkit`'s fake servers (every OS)
 Dovecot (`testenv/dovecot/run.sh`, run by the Linux CI test job; IMAP, and SMTP submission relaying to a
 mailpit sink). New sync or protocol behaviour gets a
 fake-server test, with a fault injected if the change is about recovering from one.
-What the windows do is tested headless in `catmail-gui`'s `src/tests/` (nsh-testing running
-the app's root and its windows, against the same fake servers): see
+Window behavior is tested headless in `catmail-gui`'s `src/tests/` (nsh-testing running
+the app's root and its windows against the same fake servers); see
 [docs/architecture/testing.md](docs/architecture/testing.md#gui).
 
 ## Rules that are easy to break
@@ -118,9 +118,10 @@ the app's root and its windows, against the same fake servers): see
   in a later transaction: the cursor promises that everything below it is stored. Never call back into the `Store` from inside
   a `read` or `write` closure (one write connection: a nested write deadlocks, a nested
   read misses the uncommitted change).
-- **Events** are emitted after the commit, from inside the engine task that made the
-  change, never from inside a `write` closure and never after an `.await` in the caller's
-  future.
+- **Events** are emitted after the commit from inside the engine task that made the
+  change—never inside a `write` closure (subscribers could read uncommitted state), and
+  never after an `.await` in the caller's future (the caller might drop the future
+  mid-await and lose the event).
 - **A message row is one server message.** It has exactly one location, a (folder,
   UIDVALIDITY, UID), and its own flags. On a standard IMAP account every selectable mailbox
   is a location: copies in two folders are two messages, never merged by Message-ID (it can
@@ -133,7 +134,8 @@ the app's root and its windows, against the same fake servers): see
 - **UIDs are only valid within one UIDVALIDITY.** Anything persisted that refers to a
   remote UID also stores the folder and its UIDVALIDITY, and is checked before use.
 - **Account-owned references** use composite `(id, account_id)` foreign keys; where that is
-  impossible (`ON DELETE SET NULL`), the repository checks the account.
+  impossible (`ON DELETE SET NULL`), the repository verifies that the referenced row belongs
+  to the same account.
 - **Secrets** never go into SQLite. Account creation writes the keyring entry before the
   row; removal deletes the row (`RETURNING secret_key`) before the keyring entry.
 - **Blob GC** may only delete unreferenced blobs older than the grace period
@@ -142,18 +144,19 @@ the app's root and its windows, against the same fake servers): see
 - **Reading never changes the server.** Sync and bodies use EXAMINE and `BODY.PEEK`
   only. Changes to messages go through the operation queue (`pending_ops`, replayed
   under SELECT after checking UIDVALIDITY), never straight to the server.
-- **Outbox sends are never repeated behind the user's back.** `unknown` is committed
-  *before* the final dot of SMTP DATA, with `write_durable` (a plain commit can be lost
-  to a power cut), and only the user moves an entry out of it.
-  Retries before that point are safe (the server discards an unfinished message);
-  saving to Sent never resends. Keep the attempt count bumped before each APPEND, so a
-  retry checks Sent first.
+- **Outbox sends are never repeated behind the user's back.** Commit the outbox entry as
+  `unknown` using `write_durable` *before* sending the final dot of SMTP DATA (a plain
+  commit could be lost on power loss); once `unknown`, only the user may move the entry out
+  of it. Failures before that commit can retry safely because the server discards
+  incomplete DATA transactions; failures while saving to Sent only retry the Sent upload
+  without resending. Increment the attempt count before each APPEND to Sent so any retry
+  checks Sent first.
 - **One engine per data directory**, enforced by the lock file. Don't add code paths that
   open the database without going through `MailClient`.
 - **A window's state** in `catmail-gui` is `shell::local::<T>()`, never nsh's `global`: every
   window renders from the app's one nsh engine, so a global is shared by the main window and
   every composer, and outlives the window.
-- **UI design**, avoid unnecessary secondary labels and descriptions. Let the layout do the
+- **UI design.** Avoid unnecessary secondary labels and descriptions; let the layout do the
   explaining.
 
 ## Migrations
@@ -168,19 +171,20 @@ schema change is a new numbered file, listed in `MIGRATIONS` in `catmail-store/s
 - Unit tests sit next to the code (`#[cfg(test)] mod tests`). A bug fix comes with a test
   that fails without the fix.
 - Match the surrounding code's comment density and naming. Comments explain *why*.
-- A doc comment names an item that only some OSes compile (behind `cfg`) in code style
-  (`` `app_icon` ``), not as an intra-doc link: the link doesn't resolve on the others,
-  and rustdoc fails there.
+- In doc comments, format items compiled only on specific OSes (behind `cfg`) as inline code
+  (`` `app_icon` ``) rather than intra-doc links (`[app_icon]`): unresolved links fail
+  `rustdoc` on other platforms.
 - Pin new dependencies in the root `[workspace.dependencies]` and reference them with
   `.workspace = true`.
 - Project documentation (`docs/`, notes) is written in Chinese; `README.md` is in English
   with a Chinese version in `README.zh-CN.md`; code, comments, commit messages and this file
   are in English.
-- The website is in English (the root), Simplified Chinese (`zh-cn/`), Traditional Chinese (`zh-tw/`) and Japanese (`ja/`): change them together. English
-  is the authoritative one; the privacy policy is what Google's review reads, and it must
-  stay true to what the code does. Write each Chinese and Japanese paragraph on one line: a line break
-  inside it renders as a space between characters. The text lives with each language's pages, not
-  in components: the home and download pages' copy in their frontmatter, interface strings in
+- Keep all four website locales in sync: English (root), Simplified Chinese (`zh-cn/`),
+  Traditional Chinese (`zh-tw/`), and Japanese (`ja/`). English is authoritative, and the
+  privacy policy must stay true to what the code does because Google reviews it. Write each
+  Chinese and Japanese paragraph on a single line (line breaks render as spaces between
+  characters). Keep copy inside each locale's pages rather than shared components—place home
+  and download page copy in page frontmatter, and UI strings in
   `website/src/content/i18n/<lang>.json`.
 
 ## Change notes

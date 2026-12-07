@@ -28,13 +28,8 @@ src/
 加个内部字段都不应该悄悄改变脚本读到的东西，而结构改了 `json.rs` 必须跟着改（枚举是穷尽匹配，
 types 加变体会编译失败）。
 
-- 每次输出是一个对象，带 `"schema_version": 1`。项目尚未发布，发布前调整结构保持版本 1；首次发布后，
-  删除字段、改名或改变含义时加一，只增加字段不加。
-  只做改动、没有东西可交回的命令（`draft rm`、`account password`、`identity default` / `name` / `password` /
-  `rm` / `saves-sent`、
-  `mcp token rm`、`ops dismiss`）在 `--json` 下什么也不输出，做成没有看退出码。改了一个对象、手里有它新样子的
-  照常输出它（`draft edit`、`draft detach` 输出改后的草稿）。
-  列表放在对象的一个键下（`{"messages": [...]}`），以后可以并列加分页等信息。
+- 每次输出是一个 JSON 对象，带 `"schema_version": 1`。项目目前已正式发布（`0.1.0`–`0.1.3`），版本 1 的结构保持向后兼容：仅新增字段时保留版本号 1；删除字段、改名或改变现有字段含义时才将版本号加一。
+- 只执行改动、没有实体对象需要交回的命令（`draft rm`、`account password`、`identity default` / `name` / `password` / `rm` / `saves-sent`、`mcp token rm`、`ops dismiss`）在 `--json` 模式下没有任何 stdout 输出，是否成功通过退出码判断。若命令修改了某个对象且手头持有新状态，则照常输出该对象（如 `draft edit`、`draft detach` 输出改后的草稿）。列表统一放在对象的一个键下（如 `{"messages": [...]}`），方便以后并列增加分页字段。
 - 时间是 UTC 的 RFC 3339 字符串；标记是单词数组（`"flags": ["seen", "flagged"]`），状态和类别是
   小写单词；ID 是整数，引用别的对象用对象名作键（`"account": 1`、`"folder": 3`）。
 - `catmail sync` 失败的账户也在输出里，带 `error: {kind, message}`，`ops flush` 等回放没做完的账户
@@ -64,16 +59,13 @@ types 加变体会编译失败）。
 
 ## 规则与屏蔽
 
-`catmail rules [list|add|edit|rm|mv|enable|disable|run|preview|drafts|apply|discard]`，`catmail block <地址>`、
-`unblock <地址>`、`blocked`。规则的文件夹按名字找；没给 `--name` 时用条件和动作拼一个。`edit` 照 `add` 的选项整条重写，
-位置、开关、命中次数不变。`preview` 默认也问服务器正文里的字词，`--local` 只看本地（有"不包含"的词时，正文没下载的邮件不算匹配）。`apply` 审核 agent 起草的规则：在 stderr
-打出起草的令牌、要改的旧规则、条件、动作和收件箱里匹配的数量，读到 `y` 才生效（`--yes` 不问），生效的是打出来的那个
-revision，期间被 agent 改过就 `Conflict`。`--json` 输出 `{"rule": …}`、`{"rules": […]}`、`{"blocked": […]}`，预览是
-`{"total", "messages"}`。规则改了邮件的（`run`、`--apply-to-inbox`）先同步收件箱再匹配（离线时失败，`apply --apply-to-inbox` 的草稿保持不变；其后的回放总包括规则所在的账户，这次同步做的回放并进它的结果，有被拒绝的
-命令同样以失败退出），之后照 `mark` 一样立即回放；`--json` 仍是一个文档：
-`run` 输出 `{"messages", "accounts"}`（收件箱里匹配了几封，和 `ops flush` 那样按账户的回放结果），`add` / `apply` 带
-`--apply-to-inbox` 时输出 `{"rule", "applied": {"messages", "accounts"}}`。文字输出说的也是匹配的邮件封数（已读的再"标为已读"也算），不是 op 数。设计见
-[规则与屏蔽](rules.md)。
+相关命令：`catmail rules [list|add|edit|rm|mv|enable|disable|run|preview|drafts|apply|discard]`，以及 `catmail block <地址>`、`unblock <地址>`、`blocked`。详细设计见[规则与屏蔽](rules.md)。
+
+- **创建与编辑**：规则的目标文件夹按名字查找；`add` 未指定 `--name` 时，自动由条件和动作拼出名称。`edit` 按 `add` 的选项整条重写规则，同时保留原来的排列位置、启停开关与命中次数。
+- **预览（`preview`）**：默认会连带向服务器查询正文关键词；加上 `--local` 则仅查本地已有正文（此时若条件包含“不包含某词”，本地尚未下载正文的邮件不算匹配）。
+- **审核 agent 草稿（`apply`）**：在 stderr 打印起草令牌、待修改的旧规则、条件、动作以及收件箱内的匹配数量，用户键入 `y` 后才生效（`--yes` 跳过确认）。生效时校验打出来的 revision，若确认期间规则已被 agent 修改，则返回 `Conflict`。
+- **同步与立即回放**：会改动邮件的命令（`run` 以及带 `--apply-to-inbox` 的 `add` / `apply`）先同步收件箱再匹配（离线时直接失败，`apply --apply-to-inbox` 的草稿保持不动）。随后的操作队列回放总是包含规则所在账户，并把这次同步期间顺带做的回放并入结果统计；只要有命令被服务器拒绝，命令同样以失败退出。
+- **`--json` 输出**：常规命令输出 `{"rule": …}`、`{"rules": […]}`、`{"blocked": […]}`；预览输出 `{"total", "messages"}`；`run` 输出 `{"messages", "accounts"}`（分别表示收件箱匹配封数，以及类似 `ops flush` 的按账户回放结果）；带 `--apply-to-inbox` 的 `add` / `apply` 输出 `{"rule", "applied": {"messages", "accounts"}}`。纯文本输出同样报告匹配的邮件封数（例如对已读邮件再“标为已读”也算在内），而非生成的 op 数量。
 
 ## `serve` 与 MCP 令牌
 
@@ -171,29 +163,16 @@ broken pipe 时记下来，之后的输出丢掉，命令照常做完（信照�
 
 ## 备份与恢复
 
-`catmail backup FILE [--full] [--passwords]`、`catmail restore FILE [--replace]`、`catmail restore --check FILE`，设计和
-文件格式见[备份与恢复](backup.md)。
+提供 `catmail backup FILE [--full] [--passwords]`、`catmail restore FILE [--replace]` 与 `catmail restore --check FILE`，容器格式、加密与恢复机制见[备份与恢复](backup.md)。
 
-- `backup` 在引擎里做（`MailClient::back_up`），照[写文件](#写文件)的约定不覆盖已有文件；`FILE` 是目录时写成其中的
-  `catmail-<日期>-<时间>.catmailbackup`。配置目录（`--config-dir` 或平台默认）里的设置、主题、MCP 令牌跟着进备份。
-- `backup --full` 带上本机保存的邮件（`BackupScope::Full`），文件和数据目录差不多大；输出照实说里面有没有邮件。
-- 三个命令都可能要几分钟（带邮件的备份），所以 stderr 是终端时显示一行进度（`Backing up: 43% of 280.4 MB`，
-  `\r` 重画，做完擦掉；`--json` 的 stdout 不受影响），Ctrl-C 或 SIGTERM 取消（`backup::Job::cancel`）：等引擎
-  停下、临时文件收拾掉，以"interrupted"失败退出，什么都没写、什么都没恢复（`cmd/backup.rs` 的 `followed`）。
-- `restore` 换掉的是引擎要打开的东西，所以在 `main` 打开引擎之前处理：先读清单，数据目录里已有账户（或库打不开）
-  时要 `--replace`，终端上则先列出本机有什么、备份里有什么再问；然后 `MailClientBuilder::restore` 暂存并换入，
-  把设置写回配置目录。库损坏、或 schema 比程序新时照样能恢复。
-- `--check` 读完整个文件并校验（和恢复走同一条路，暂存在临时目录里），不改任何东西：在 `main` 里先于数据目录和
-  日志文件处理，全新的机器上跑完不留下数据目录。
-- `backup --passwords` 把密码带进备份，整个文件用口令加密：终端上问两遍（两遍不一样就失败），否则
-  `--passphrase-stdin` 读 stdin 的一行，和 `--password-stdin` 一样去掉行尾；空口令拒绝。`restore` 和
-  `restore --check` 遇到加密的文件（`backup::is_encrypted`）先要口令，在读清单之前：终端上问一次，否则
-  `--passphrase-stdin`；口令不对（`Error::WrongPassphrase`）直接失败，什么都没问、什么都没改。`--passphrase-stdin`
-  占了 stdin，所以这时替换已有账户要带 `--replace`。
-- 输出说明扣下了几封待发的邮件、备份里缺几个文件、带来几条密码；`--json` 是 `{file, backup}` 和
-  `{backup, withheld, missing_files, passwords, settings_restored}`，`backup` 是清单（账户只有地址和登录方式，
-  `passwords` 说里面有没有密码：加密的备份没有密码可带时是 `false`，`backup` 的输出也照实说；`scope` 是
-  `settings` 或 `full`，`messages` 是里面的邮件数）。
+- **备份（`backup`）**：在引擎内执行（`MailClient::back_up`），遵循[写文件](#写文件)的约定不覆盖已有文件；若 `FILE` 是目录，则在其中生成 `catmail-<日期>-<时间>.catmailbackup`。配置目录（`--config-dir` 或平台默认路径）里的设置、主题与 MCP 令牌一并打包。带上 `--full` 时包含本地已下载的邮件（`BackupScope::Full`），体积接近整个数据目录，输出会如实注明是否包含邮件。
+- **进度与中断**：由于完整备份和恢复可能耗时数分钟，当 stderr 是终端时，会在同一行刷新进度（`Backing up: 43% of 280.4 MB`，`\r` 重画并在结束后擦除；不影响 `--json` 的 stdout）。收到 Ctrl-C 或 SIGTERM 时调用 `backup::Job::cancel`，等引擎安全停下并清理临时文件后以“interrupted”失败退出，不会留下半成品或改动任何数据（见 `cmd/backup.rs` 的 `followed`）。
+- **恢复与校验（`restore` / `--check`）**：`restore` 会替换引擎要打开的数据库和文件，因此在 `main` 打开引擎前处理。程序先读清单：若数据目录中已有账户或现有库无法打开，非交互模式需传入 `--replace`，终端交互模式则先列出本机现有数据与备份内容让用户确认，随后交由 `MailClientBuilder::restore` 暂存并换入，并将配置写回配置目录（数据库损坏或 schema 比当前程序新时同样可恢复）。`restore --check` 会完整读完并校验整个备份文件（与恢复走同一条暂存路径，写到临时目录后清理），且先于数据目录和日志文件创建步骤执行，在全新机器上校验完不会留下数据目录。
+- **口令与密码**：`backup --passwords` 将密码写进备份并用口令加密整份文件；在终端里要求输入两遍口令（不一致则失败），非终端通过 `--passphrase-stdin` 读取一行（与 `--password-stdin` 一样去掉行尾换行），拒绝空口令。`restore` 与 `restore --check` 遇到加密备份（`backup::is_encrypted`）时，会在读取清单前先索要口令（终端问一次，否则走 `--passphrase-stdin`）；口令错误（`Error::WrongPassphrase`）直接失败，不进行后续询问或改动。由于 `--passphrase-stdin` 占用了标准输入，此时替换已有账户必须显式传入 `--replace`。
+- **输出与 `--json`**：纯文本输出会说明扣下了几封待发邮件、备份中缺失几个文件以及导入了几条密码。`--json` 结构如下：
+  - `backup`：`{"file", "backup"}`；
+  - `restore` 与 `restore --check`：`{"backup", "withheld", "missing_files", "passwords", "settings_restored"}`。
+  - 其中 `backup` 为清单摘要：账户只列邮箱地址和登录方式；`scope` 为 `settings` 或 `full`；`messages` 为备份内的邮件封数；`passwords` 表示文件里是否实际携带了密码（即使加了密，若账户全是 OAuth 或密钥环里本就没有密码，该字段与文本输出仍如实记为 `false`）。
 
 ## 写文件
 

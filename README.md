@@ -37,8 +37,8 @@
 - **Credential isolation**: Passwords and OAuth refresh tokens stay in the system keyring and never enter SQLite; access tokens live only in memory. Passwords leave the keyring only into a backup you choose to encrypt with a passphrase.
 - **Untrusted content isolation**: Email HTML and stylesheets are sanitized before display. The reader disables scripts and blocks network access via CSP; remote images are blocked by default and fetched through the engine (without cookies or `Referer`) only when you ask to show them.
 - **Read-only by default**: Syncing and reading use `EXAMINE` and `BODY.PEEK` only without changing server state; "Mark messages as read when opened" can be turned off in Settings.
-- **No silent resends**: Outgoing messages whose delivery wasn't confirmed by the server (`unknown`) are never resent automatically—you decide whether to retry or mark them sent.
-- **Minimal trust surface**: TLS uses `rustls` exclusively (no OpenSSL or second crypto stack); `unsafe` is forbidden across all crates except small platform-integration calls in the desktop frontend (AppKit, Win32, `malloc_trim`); dependencies are audited weekly with `cargo deny`.
+- **No silent resends**: If the connection drops before the server confirms delivery, the message is marked as unconfirmed (delivery may or may not have succeeded) and is never resent automatically—you choose whether to retry or mark it as sent.
+- **Minimal trust surface**: TLS uses `rustls` exclusively (no OpenSSL or second crypto stack). `unsafe` is forbidden across all crates except for small OS-integration calls in the desktop frontend (AppKit, Win32, and memory release on Linux). Dependencies are audited weekly with `cargo deny`.
 
 ### Focused & Capable
 
@@ -59,7 +59,7 @@ Downloads, installation guides, and documentation are on the project website ([E
 - [Download](https://catmail.yangkx.net/download/), and install guides for [Linux](https://catmail.yangkx.net/install/linux/), [macOS](https://catmail.yangkx.net/install/macos/), and [Windows](https://catmail.yangkx.net/install/windows/)
 - [Getting started](https://catmail.yangkx.net/guides/getting-started/): adding accounts and app passwords for common providers
 - [Settings](https://catmail.yangkx.net/guides/settings/), [Themes](https://catmail.yangkx.net/guides/themes/), [Keyboard shortcuts](https://catmail.yangkx.net/guides/keyboard-shortcuts/)
-- [Command line](https://catmail.yangkx.net/guides/command-line/): see [docs/architecture/cli.md](docs/architecture/cli.md) for `--json` schema and exit code details
+- [Command line](https://catmail.yangkx.net/guides/command-line/): see [docs/architecture/cli.md](docs/architecture/cli.md) for `--json` schema and exit code details (in Chinese)
 - [AI agents (MCP)](https://catmail.yangkx.net/guides/ai-agents/)
 - [Where your data is](https://catmail.yangkx.net/guides/data-locations/), [FAQ](https://catmail.yangkx.net/guides/faq/)
 

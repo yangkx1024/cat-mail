@@ -4,8 +4,7 @@
 
 `catmail-gui`，基于 longbridge 的 [Native Shell](https://github.com/longbridge/nsh)（nsh）：界面是各平台自己的
 控件，Linux 上 GTK 4 加 Pango，macOS 上 AppKit，Windows 上 Win32 加 Direct2D、DirectWrite；布局用 Taffy，状态是
-SolidJS 式的 signal。邮件正文放在 nsh 的 web view 里（WebKitGTK 6.0、WKWebView、WebView2）。Windows 版还没有
-安装包。
+SolidJS 式的 signal。邮件正文放在 nsh 的 web view 里（WebKitGTK 6.0、WKWebView、WebView2）。
 
 与 UI 库无关的模型都在 `catmail-frontend`（侧栏、列表、命令、写信、发件箱、登录表单、主题、设置、托盘、通知
 的措辞……），这个 crate 只有视图和外壳。nsh 用 crates.io 上的版本（根 `Cargo.toml`）。逐项的进度、未做的事和 nsh 的变通（⚠️）见 [`crates/catmail-gui/ROADMAP.md`](../../crates/catmail-gui/ROADMAP.md)。
@@ -99,50 +98,20 @@ src/
 为止外壳是自己跑工具包的应用（`gtk::Application`、`NSApplication`、自己的 Win32 消息循环），每个窗口嵌一个 `AppView`：
 那时的 `run_app` 一个视图一个窗口、关窗就结束。评估与迁移见 #413。
 
-- **两个线程**：nsh 的引擎线程跑根和所有窗口：开关窗口、退出流程、常驻、设置与主题的应用、后来的启动交来的请求。
-  工具包的主线程（平台的 UI 线程，`run_app` 在上面跑主循环）跑窗口外、只有工具包有的部分：唤醒、Flatpak 的更新、
-  MCP 服务跟随设置、Linux 的 `GNotification`。托盘和新邮件通知在根里（`Parts::engine_opened_in_app`），通知的点击
-  也在根里听（`next_notification_press`）。主线程经 `shell::in_app`（一个队列，根
-  启动后由它的任务来取，之前交的排着）请应用做事（`show_at`、信号、Linux 托盘的亮暗变化）；应用经 `toolkit::invoke` 或
-  nsh 的 `run_on_main_thread` 请主线程做事。两者有意并存：nsh 的只能在引擎线程上调、等这一轮提交之后才跑，宿主没有
-  自己的主线程时（无头测试）就在引擎线程上跑；`shell::on_main` 走工具包的队列，哪个线程都能调，测试里落到测试的
-  主线程上，要在那里 `shell::spawn` 的（`engine_opened`、MCP 服务）只能用它。
-- **窗口自己的状态**：所有窗口共用一个引擎，nsh 的 `global` 是整个应用一份。视图的状态放在 `shell::Window` 里：外壳
-  做窗口内容时造一个，一个类型一个 signal（`w.local::<T>()`），随窗口的内容销毁。写信窗口之间、写信窗口和主窗口之间
-  不串（字段、通知、开着的对话框的计数），主窗口关了再开也从头开始，和以前一个窗口一个引擎时一样。`Window` 是 `Copy`
-  的句柄，作为参数一路传给要读窗口状态的函数，处理函数和任务都捕获它，不在读的地方查 context：处理函数在它被创建时的
-  owner 下运行，一次点击拿掉了自己的按钮（取消最后一个勾选，列表标题的命令随之消失）就销毁了这个 owner，之后的
-  `use_context` 什么也找不到。这是 nsh 的规则（不在事件处理函数和定时器里读 context），crate 的 `clippy.toml` 禁用了
-  `use_context` / `provide_context`。处理函数里要比它的元素活得久的任务用 `w.spawn`（窗口内容的 owner），
-  或在更窄的 `shell::Scope` 里跑（登录页、重新登录对话框的：离开页面、关掉对话框就停），不用直接的 `spawn`：
-  后者属于处理函数的 owner，一次拿掉自己元素的点击会让它当场被销毁。
-- **引擎**由应用持有（`engine.rs`）：根在引擎线程上 `open_async`，视图用 `engine::opened` 等它；打不开时窗口显示原因，库本身打不开时还给出
-  Restore from a backup（`engine::Failure::restorable`，见[备份与恢复](backup.md#前端)）。
-  门面的 future 在 nsh 的任务里 await，工作在引擎自己的 runtime 上做。
-- **退出**：`QuitMode::Explicit`，最后一个窗口关掉后由应用决定退出还是常驻。用户的退出（Ctrl+Q、macOS 的应用菜单和
-  Dock、托盘、SIGINT / SIGHUP，macOS 上还有注销和 Sparkle 装更新：`QuitRequestOptions::system`）都进 `quit`：先让写信
-  窗口存完关掉（有一个关不了就取消，macOS 上 `cancel_quit_request` 连注销一起取消），再关 MCP 服务、
-  `MailClient::shut_down` 并等 `closed()`（最多 2 秒），最后调 nsh 的 `quit()`。Windows 上 `run_app` 结束时直接结束
-  进程，所以引擎一律在 `quit()` 之前关完。注销、关机在三个平台上都先问应用（`QuitRequestOptions::system`；Linux 上
-  只在会话管理器先问应用时，longbridge/nsh#3669），有一个写信窗口关不了就取消注销。平台不问就结束应用时（Linux 的
-  SIGTERM、没有会话管理器的注销，Windows 上用户在系统的阻止界面选了仍然注销），`on_app_quit` 里同步关引擎
-  （`finish`）。⚠️ 这时写信窗口来不及存，见[后台运行 / 退出](background.md#退出)。
-- **快捷键**：Linux 的 Ctrl+Q、Ctrl+W 是 nsh 的；macOS 的 ⌘Q、⌘W 在菜单栏里（`appkit::menu_bar`，`set_application_menu`
-  的角色；打包的 app 还有"Check for Updates…"）。Windows 上 nsh 只有应用菜单（会显示成菜单栏）的 Quit 项接 Ctrl+Q，
-  又不让应用自己绑。⚠️ 外壳在 UI 线程上挂一个 `WH_GETMESSAGE` hook，在分发前认出 Ctrl+Q；Ctrl+W 用 `on_key`。
-- **写信窗口** `close_on_press: false`：关闭按钮和 Ctrl+W 先问视图，视图存完再关（`shell::composer_closed`，在根上下一轮
-  才关：视图自己正在跑的任务先跑完）。最小尺寸是 nsh 的 `min_size`。
-- **工具包的部分**（`gtk.rs`、`appkit.rs`、`win32.rs`）只剩 nsh 没有的：
-  - Linux：在会话总线上占用 app id（通知的点击，见[后台运行](background.md#单实例与唤起)）、SIGHUP 和 SIGINT、后来的启动带来的
-    激活令牌（按标题找到主窗口，`set_startup_id`；托盘给的令牌 nsh 自己用）。⚠️ 都从 `gio::Application::default()` 拿 nsh 建的 GTK 对象。
-  - macOS：`run_app` 之前启动 Sparkle、装好 Ctrl+C 的处理，并观察
-    `NSApplicationDidFinishLaunchingNotification`（这时启动的 Apple Event 还是当前的，判断是不是登录启动）；常驻时切到
-    Accessory，窗口显示时切回 Regular（`resident`、`presented`），`--background` 由 `AppOptions::activation_policy` 一开始
-    就是 Accessory。主线程的 future 用 `async-task` 跑在主 dispatch queue 上。
-  - Windows：nsh 的 UI 线程上一个 message-only 窗口，别的线程交给主线程的事挂在它上面（`invoke`）；
-    它建好之前交来的事排着队，建好后一起跑。Ctrl+C（debug 构建的控制台）。release 构建是 GUI 子系统，不开控制台窗口。
-    `run_app` 之前把应用图标的 `.ico`（`catmail_frontend::system::app_icon`）交给 `AppOptions::icon`（窗口和 toast 的，见[后台运行](background.md#系统通知)）。
-    打出来的包里 exe 自己带着图标（`build.rs`，见[打包](packaging.md#构建build-windowssh)），nsh 的窗口就用它，toast 仍用那个文件。
+- **两个线程**：nsh 的引擎线程跑应用根和所有窗口（开关窗口、退出流程、常驻、应用设置与主题、接收后续启动实例发来的激活请求）；工具包主线程（平台的 UI 线程，`run_app` 在上面跑事件循环）负责窗口之外、必须依赖平台 API 的部分（系统唤醒、Flatpak 更新、MCP 服务线程管理、Linux 的 `GNotification`）。托盘与新邮件通知挂在应用根里（`Parts::engine_opened_in_app`），通知点击也在根里接收（`next_notification_press`）。
+  - 主线程通过 `shell::in_app`（一个队列，根启动后由后台任务消费，启动前入队的会先排着）请求应用根做事（`show_at`、信号、Linux 托盘亮暗变化）；应用通过 `toolkit::invoke` 或 nsh 的 `run_on_main_thread` 把任务派回主线程。两者并存是有意的：nsh 的 `run_on_main_thread` 只能在引擎线程上调用且要等本轮提交后才运行，且在无头测试（无平台主线程）时会落回引擎线程；`shell::on_main` 走工具包队列，任何线程都能调，在测试中落到测试主线程，要在主线程上 `shell::spawn` 的逻辑（`engine_opened`、MCP 服务）只能走它。
+- **nsh 响应式模型（`owner` / `signal` / `effect`）**：nsh 采用类似 SolidJS 的细粒度响应式模型——`signal` 是可订阅的状态单元；`effect` 会在内部读取的 `signal` 变化时自动重新执行；而每个 `signal`、`effect` 和异步任务都归属一个 `owner`（所有权作用域，如某次列表渲染或按钮子树），当 `owner` 销毁（例如组件从视图移除）时，其名下的状态、监听和任务会自动清理与取消。
+- **窗口自己的状态**：由于所有窗口共用同一个 nsh 引擎，nsh 的 `global` 在整个应用内全局共享。因此窗口隔离的状态放在 `shell::Window` 里：外壳构建窗口内容时创建一个 `Window` 句柄，每种类型对应一个 `signal`（`w.local::<T>()`），随窗口内容销毁。写信窗口之间、写信窗口与主窗口之间的表单字段、通知和弹窗计数互不串扰；主窗口关了再开也从头初始化，与早先“一窗一引擎”时相同。
+  - `Window` 是 `Copy` 句柄，作为参数一路传给需要读写窗口状态的函数，事件处理函数与异步任务直接捕获它，而不在回调里查 context。这是因为事件处理函数运行在“它被创建时的 `owner`”下：如果一次点击移除了按钮自身（例如取消最后一个勾选使标题栏按钮消失），该 `owner` 会被当场销毁，随后的 `use_context` 就会找不到任何上下文。这是 nsh 的硬性规则，`clippy.toml` 已全局禁用 `use_context` / `provide_context`。
+  - 处理函数里需要比触发元素活得更久的异步任务，必须用 `w.spawn`（挂在窗口内容的 `owner` 上）或更窄的 `shell::Scope`（用于登录页、重新登录对话框：离开页面或关窗即停），绝不能直接调 `spawn`（后者归属元素自身的 `owner`，点击移除元素时会当场把任务取消）。
+- **引擎**由应用持有（`engine.rs`）：根在引擎线程上 `open_async`，视图通过 `engine::opened` 等待它；打不开时窗口显示原因，若属于数据库损坏或版本过新等可恢复情况则给出 Restore from a backup（`engine::Failure::restorable`，见[备份与恢复 / 前端](backup.md#前端)）。门面返回的 future 在 nsh 任务里 await，实际工作仍在引擎自己的 tokio runtime 上跑。
+- **退出**：外壳设置 `QuitMode::Explicit`，最后一个窗口关闭后由应用决定进入常驻还是退出。用户发起或系统询问的退出请求（`QuitRequestOptions::system`）统一经 `on_quit_request` 交给 `shell/app.rs` 的 `quit`：先依次关闭写信窗口并保存草稿（任意一扇关不了则取消退出），再停 MCP 服务与引擎并调用 nsh 的 `quit()`；若平台不经询问直接强行结束，则在 `on_app_quit` 里同步兜底关闭引擎（`finish`，⚠️ 此时写信窗口来不及保存）。完整退出状态机与各平台信号处理见[后台运行 / 退出](background.md#退出)。
+- **快捷键**：Linux 的 Ctrl+Q、Ctrl+W 由 nsh 处理；macOS 的 ⌘Q、⌘W 放在菜单栏里（`appkit::menu_bar`，设置 `set_application_menu`；打包版在 About 下另带“Check for Updates…”）。Windows 上 nsh 仅在显示菜单栏时才用应用菜单的 Quit 接管 Ctrl+Q，且不提供自定义绑定；⚠️ 外壳在 UI 线程挂载 `WH_GETMESSAGE` hook 在消息分发前拦截 Ctrl+Q，Ctrl+W 则走 `on_key`。
+- **写信窗口** `close_on_press: false`：点击关闭按钮或按 Ctrl+W 时先交由视图确认保存，完成后再请外壳销毁窗口（`shell::composer_closed`，在应用根的下一轮循环才执行，确保视图收尾任务跑完）。最小尺寸由 nsh 的 `min_size` 限制。
+- **工具包胶水层**（`gtk.rs`、`appkit.rs`、`win32.rs`）只补齐 nsh 尚未提供的平台能力（具体机制见[后台运行](background.md)）：
+  - Linux：从 `gio::Application::default()` 获取 nsh 创建的 GTK 对象（⚠️），用于抢占会话总线 app id（通知点击）、监听 SIGHUP / SIGINT，以及将后续启动传来的激活令牌设给主窗口（`set_startup_id`；托盘激活令牌由 nsh 自行处理）。
+  - macOS：在 `run_app` 前启动 Sparkle 更新器、安装 Ctrl+C 处理器、监听 `NSApplicationDidFinishLaunchingNotification`（识别登录项启动），并在常驻 / 显示窗口间切换 Accessory / Regular 激活策略；主线程 future 通过 `async-task` 跑在主 dispatch queue 上。
+  - Windows：在 UI 线程创建 message-only 窗口承接跨线程 `invoke`（窗口就绪前的任务先排队），在 debug 控制台接管 Ctrl+C（release 为 GUI 子系统，无控制台），并在 `run_app` 前把 `.ico` 图标（`catmail_frontend::system::app_icon`）传给 `AppOptions::icon`（打包版 exe 还通过 `build.rs` 内嵌图标组，见[打包](packaging.md#构建build-windowssh)）。
 - **输入框失焦**：在输入框外按下时焦点离开输入框，像浏览器那样，作用于邮件的单键（E、X、L）才到得了视图。
   nsh 0.8.0 起三个平台都这样（longbridge/nsh#3846），之前 Linux 和 macOS 由外壳各用一个事件 monitor 补上（#248）。
 - **对话框开着时停掉列表的键**：nsh 的窗口键表先于对话框拿到按键，对话框打开时也不把焦点留在里面，所以
@@ -210,11 +179,9 @@ src/
 
 ## 侧栏
 
-模型在 `catmail-frontend`：文件夹的层级在 `folders`，地方（`Place`：名字、图标、列出哪些文件夹）在 `mailbox`，
-侧栏的分组和排序、折叠（`sidebar_groups`、`Folds`）和读回账户之后做什么（`SidebarModel`：一次一个读取、保留更新的
-草稿数、窗口打开前托盘或通知要求去的位置和写信、原来的位置不在了时回到开始处、列表显示的文件夹变了时重读列表）
-在 `mailbox::sidebar`，都有表驱动测试。`mailbox/sidebar.rs` 只把模型的结果放进 nsh 的 signal 再画出来。分组的
-子树用 `Rc` 共享，账户每变一次只建一次，传给各层时不再整棵复制。
+侧栏模型全部在 `catmail-frontend` 中实现并配有表驱动测试：`folders` 负责文件夹层级树，`mailbox` 定义侧栏位置（`Place`，含名称、图标和所列文件夹），`mailbox::sidebar` 负责分组排序、折叠状态（`sidebar_groups`、`Folds`）以及账户刷新后的响应决策（`SidebarModel`，包括串行读取、保留更新的草稿数、消化窗口打开前由托盘或通知传入的跳转/写信请求、原位置消失时回到起始处，以及所列文件夹变化时触发列表重读）。
+
+`mailbox/sidebar.rs` 只负责把模型结果写入 nsh 的 signal 并渲染出来。各账户的分组子树通过 `Rc` 共享：每当账户变化时只构建一次，向各视图层传递时无需整棵复制。
 
 有多个账户时第一项是 **All Inboxes**（只有一个账户时不列，它就是那个账户的 Inbox）：每个账户的 INBOX（与引擎
 同样按 `special_folder` 挑；Gmail 上是 INBOX 标签）合成一个列表，`MailClient::list_inboxes` 按与单个文件夹相同
@@ -247,15 +214,11 @@ src/
 
 ## 邮件列表
 
-行的模型在 `catmail_frontend::mailbox::list`（来源怎么分页读、按天分组、重读后选中去哪、按标记勾选、行上的文字）。
-列表显示什么是 `Listing`：行、按天的分组和排成的条目，条目只记日期标题和行的下标，翻页时只追加，不再把每行
-复制一份。怎么读是 `ListModel`：换来源时作废旧来源的读取、一次一个读取（`Coalesce`）、搜索框停顿后换成什么（`typed`、
-`paused`：期间又有按键就不搜，没输入就回到选中的地方，和正显示的一样就不动）、什么时候问服务器（`server_search`，
-用户已经离开这次搜索就不问）、搜索时带上服务器找到的、
-读完后按 `Removal`、`Reveal`、`Reselect` 定下选中哪一行、哪些勾选不在了、要不要再读一次（`loaded`），都有表驱动
-测试。`mailbox/listing.rs` 发起读取、把结果交给模型，再把 `Listing`、选中、勾选和"正在读"放进 nsh 的 signal，
-`mailbox/list/` 只画它们；
-"正在读"单独一个 signal，同步时每次刷新不再让读行的地方重算。
+列表的数据模型和读取状态机位于 `catmail_frontend::mailbox::list`（涵盖来源分页、按天分组、重读后选中保持、按标记勾选以及行内文字格式化），均配有表驱动测试：
+
+- **展示快照（`Listing`）**：保存已拉取的行、按天分组以及扁平化的条目索引。条目只记录日期标题和行下标，翻页加载时仅向尾部追加，不会把已有行重新复制一遍。
+- **读取与搜索状态机（`ListModel`）**：负责切换来源时作废旧请求、用 `Coalesce` 保证同一时间只进行一次读取、管理搜索框输入停顿（`typed` / `paused`：防抖期间若有新按键则取消搜索，清空输入则回到原先选中的位置，结果与当前一致则不动）、决定何时向服务器查询（`server_search`：若用户已离开本次搜索则放弃）并合并服务器补充结果，以及在读取完成后由 `Removal`、`Reveal`、`Reselect` 决定新的选中行、清理失效勾选和判断是否补读（`loaded`）。
+- **视图绑定（`mailbox/listing.rs` 与 `mailbox/list/`）**：`listing.rs` 负责发起读取并把结果喂给模型，随后将 `Listing`、选中行、勾选集合和“正在加载”分别放进 nsh 的 signal；`mailbox/list/` 只消费这些 signal 并渲染列表。其中“正在加载”放在单独一个 signal 中，避免同步刷新状态切换时连带重算整张列表。
 
 - **按天分组**：列表（都是新的在前）按本地日期分组，标题是 Today、Yesterday、今年的"Monday, October 12"、
   更早的"October 12, 2025"，没有日期的归到 No date；行里只显示时间。只合并相邻的同一天，顺序不是按日期时
@@ -293,38 +256,20 @@ src/
 - **行的增删有动画**：重读已显示的列表（新邮件到了、移走或删除了一封）前调 `animate_layout`（`motion::glide_rows`），
   留下的行滑到新位置（240 ms），新来的行淡入。换来源、翻页时不做；列表随读信区开关变形时也不做（`motion::still_rows`，见下）。日期标题按日期和它是这天的第几段作身份（`LineKey::Day`），上面多了行时跟着滑，而不是换一个标题淡入。
   减弱动态效果时没有动画。
-- **右栏打开、关上**：列表和右栏分开变（`list::follow_selection`）。列表一次到位：变窄（变宽）、行换形状，同一次
-  提交里一个不带动画的 `scroll_to_index` 把选中的那封放回原处，列表上除了它周围的行什么都不动。打开时先变列表，
-  晚一帧右栏再 240 ms 从右边滑进来，盖住列表让出的地方；关上时先让右栏滑出去，滑完（`motion::glide_over`）列表
-  才变宽，不然变宽的列表会和还在滑的右栏叠在一起。那封的位置在列表变之前量（行里一个透明的视图带着
-  `AnchorRef`，造出来晚一帧才排得出来）：顶边留在原处；离视口底边不到 40 点的，留底边，往上长，不被挤出去；
-  本来露出一半的，整个进视口；行还没造出来的（通知打开列表很靠下的一封），打开时滚到视口中间，关上时不滚。这期间又开关一次的，前一次作废。从开关到列表变好的那次提交发出去之前，重读的行
-  不滑（`motion::still_rows`，`glide_rows` 自己查）：同步正好在这时重读，滑动会把列表变形的那次提交也带上动画，和放回原处的滚动
-  叠在一起，列表停在了开头之前（顶上空一大块）。加动画之前列表变形和滚到中间都在选中的那次提交里一次到位，
-  行的重读也不滑，所以没有这个问题。
-  ⚠️ 别让行一边滑一边滚：nsh 只让行随它自己做的滚动留在原处（`list_motion.rs` 里的 `ScrollBy`），不管滚动命令；
-  不带动画的滚动命令让滑动中的行整体跳一下，带动画的在 macOS 上走自己的曲线，还被同一批里列表自己的
-  `ScrollBy` 再挪一遍（`scroll_by`："an animation in flight moves along"）。试过：滑动时滚到中间（先闪到中间、再
-  滚到顶上）、滑完再滚（先被挤出去、再跳回来）、先用一次不动的滚动钉住再改布局（macOS 上钉不住：中间别的
-  提交让列表重排一次，nsh 就放掉了）、改完布局下一帧再动画滚进视口（先往上滚、再被挤到底）。
-  右栏只挪位置、不改宽度：web view 每换一个宽度都要重排一次页面。所以右栏关着时宽度冻结在上次打开时的值，
-  拖边、改窗口大小不会让它重排；关着期间窗口变了，下次打开时重排一次。第一次打开前 web view 是空的，宽度
-  就按打开时会有的算。不用 `invisible` 藏起来：不画的 web view 再画时先黑一帧。关上时右栏留着上一次的内容，
-  滑出去后才换；关着时对读屏隐藏。
-  减弱动态效果时直接切换。
+- **右栏打开、关上**：列表与右栏（读信区）按顺序错开变化（`list::follow_selection`），减弱动态效果时则直接切换：
+  - **动画时序**：打开时，列表先一步到位（变窄、切换为两行形式并用不带动画的 `scroll_to_index` 把选中行放回原处），晚一帧右栏再以 240 ms 从右侧滑入覆盖让出的区域；关闭时先让右栏滑出（`motion::glide_over`），滑完列表才变宽，防止变宽的列表与滑行中的右栏重叠。若动画期间再次开关，前一次切换作废。
+  - **锚定选中行位置**：在列表变形前通过行内透明锚点视图（`AnchorRef`，创建后晚一帧才能排出位置）量出选中行的位置：通常保持顶边原地不动；离视口底边不足 40 点时固定底边向上长，避免被挤出视口；原本仅露出一半的行则完整滚入视口；若行尚未创建（如通过通知跳转到列表靠下的邮件），打开时滚到视口中央、关闭时不滚。
+  - **防止列表行与布局变形同时滑动**：从触发开关到列表完成变形的提交发出前，重读列表禁止触发行滑动动画（`motion::still_rows`，由 `glide_rows` 自行检查）。否则若同步恰好在此时重读，行滑动动画会与变形和回位滚动叠在一起，导致列表停在开头之前（顶部出现一大块空白）。早期没有行增删动画时，变形和滚回原位在同一次提交里一步完成，不会触发这个问题。
+  - ⚠️ **不要让列表行一边滑动一边滚动**：nsh 只会让行跟随它自己内部的滚动偏移（`list_motion.rs` 里的 `ScrollBy`）保持不动，而不顾外部滚动命令——不带动画的滚动会让滑动中的行整体跳变，带动画的滚动在 macOS 上既走独立曲线又会被列表自身的 `ScrollBy` 再次叠加位移（`scroll_by`：“an animation in flight moves along”）。此前尝试过四种办法均行不通：滑动时滚向中央（先闪到中央再滚回顶上）、滑完再滚（先被挤出去再跳回来）、先用静止滚动钉住再改布局（macOS 上只要中间有提交触发重排就会脱落）、以及改完布局下一帧再动画滚入（先往上滚再被挤到底）。
+  - **web view 宽度冻结与遮罩策略**：由于 web view 每次改变宽度都会触发页面重排，右栏关闭期间会冻结在上次打开时的宽度，拖动边框或改变窗口大小都不重排；若关闭期间窗口宽度变了，只等下次打开时重排一次（首次打开前 web view 为空，按目标打开宽度计算）。不用 `invisible` 隐藏，因为停画的 web view 重新绘制时会先闪一帧黑屏；关闭时右栏仍保留上一封内容，滑出屏幕后再清空，关闭期间仅对读屏软件隐藏。
 - Escape 关上读信区。
 
 ## 读与改
 
-命令的模型在 `catmail_frontend::mailbox::commands`（`Applies`、命令的名字、"Move to"列出的文件夹、永久删除的确认文案、
-被拒改动的说明），都直接拿账户列表（`&[AccountEntry]`）。每个改动是一个 `Change`：改哪些邮件、向引擎要做什么
-（`Op`，`Change::run` 调对应的 `MailClient` 方法）、失败时怎么说（`Change::failure`，"Couldn't {what}"，和删除
-文件夹、发件箱的选项一样）、会不会让邮件离开列表（`may_remove`，改标记以外都会）、做完要不要去掉勾选
-（`unchecks`，归档、移动、删除）。快捷键作用于哪些邮件是 `Listing::keyed`，只等选中的那封离开是
-`ListModel::expect_removal`，一封邮件"在哪看"（Gmail 上移动会去掉的标签、行上不用再写的标签）是
-`Source::shown_in`，移动和行上的标签名都用它（行上的按账户先算好一份，`shown_in_each`）。运行改动的只有一个
-`listing::run_change`：按 `Change` 去掉勾选、等选中的那封离开、运行、出错时通知。它在列表的模型里，命令、
-"Move to"与"Labels"、打开即已读都经过它；`mailbox/commands.rs` 是画按钮和决定改什么。
+命令模型位于 `catmail_frontend::mailbox::commands`，直接基于当前账户列表（`&[AccountEntry]`）计算 `Applies`（可用状态）、命令名称、“Move to”目标文件夹列表、永久删除的确认文案以及被拒改动的说明。
+
+- **统一的改动描述（`Change`）**：每项改动描述目标邮件、要调用的引擎操作（`Op`，由 `Change::run` 分派至对应 `MailClient` 方法）、失败提示模板（`Change::failure`：“Couldn't {what}”，与删除文件夹、发件箱动作同一格式）、是否可能导致邮件离开当前列表（`may_remove`，除标记操作外均为 true），以及执行后是否取消勾选（`unchecks`，归档、移动、删除为 true）。
+- **状态查询与执行入口**：快捷键的作用对象由 `Listing::keyed` 决定；仅跟踪选中邮件是否离开由 `ListModel::expect_removal` 处理；一封邮件“在哪个视图下被查看”（影响 Gmail 移动时去掉哪个标签以及列表行省略哪个标签名）由 `Source::shown_in` 给出（列表行按账户预先缓存一份 `shown_in_each`）。所有变动操作——包括命令栏、“Move to”与“Labels”对话框以及“打开即标为已读”——最终都通过 `listing::run_change` 统一执行（先按 `Change` 取消勾选、登记预期移除、调用引擎、失败时弹通知）；`mailbox/commands.rs` 只负责画按钮和决定下发什么 `Change`。
 
 - **三处同一套按钮**：读信区工具栏、勾选工具栏、悬停的行都由 `commands::group` 生成，只显示图标，按用途分组：
   位置（Archive、Delete、Move to）；标记（已读 / 未读、Flag）；读信区另有内容（Show remote images、Open in
@@ -417,16 +362,9 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   写在 `<html>`、`<body>` 的 `style` 属性里：`style` 属性里的 `!important` 比任何样式表里的都优先，邮件盖不
   掉。邮件里的元素用 `100vh` 定高时 vh 就是 web view 的高度，还会撑住，暂不处理。
 - **链接**：只把 `http` / `https` / `mailto` 交给系统打开（`is_openable_link`），不在页面里导航。
-- **不离开页面**：web view 设了 `allow_navigation([])`，nsh 在请求发出之前就拒掉一切 `http` / `https` 的顶层
-  导航（三个平台都是），远程页面载不进来。别的 scheme 它不管（拖进来的 `file:`），nsh 给 Rust 应用的策略又放行
-  它们，所以其余的要我们自己拦。点链接由 `BRIDGE` 的 `click` 交给系统；链接上的右键菜单不显示（WebKit 的「打开链接」会在
-  web view 里载入远程页面，没有我们的 CSP，「下载链接文件」会存下来），别处的菜单（复制）照旧；页面上
-  `dragover` / `drop` 一律不收（拖到 web view 上的链接会在里面载入；从页面往外拖链接照旧）。页面看不到的兜底：
-  `on_load_start` / `on_load` 报的 URL 不是我们给的页面（WebKit 报 `about:blank`，WebView2 的 `NavigateToString`
-  报装着页面的 `data:` URL，页面自己导航不到 `data:`）就把当前页面再载一遍（`StaysOnPage`；同样的 HTML
-  不会重载，所以在后面交替加一个换行），它会取代开始的或已经载入的远程页面，页号不变；重载期间不再触发，
-  免得来回重载，直到这一页的 `BRIDGE` 报了高度或画好（不等载完：用户没要的远程图片的请求一直不应答，页面
-  永远载不完）。
+- **不离开页面**：web view 设置 `allow_navigation([])`，nsh 在请求发出前就会拒绝所有 `http` / `https` 顶层导航（三平台一致），远程页面载不进来；但 nsh 不管拖入的 `file:` 等其他 scheme，且给 Rust 应用的默认策略会放行它们，因此其余逃逸路径由应用自己拦截：
+  - **链接与拖放拦截**：点击链接由注入脚本 `BRIDGE` 交给系统打开；不显示链接右键菜单（否则 WebKit 的“打开链接”会在 web view 里加载无 CSP 保护的远程页面，“下载链接文件”会把文件存盘），空白处与文本复制菜单保留；拦截页面上的 `dragover` / `drop`，防止拖入的链接在内部打开（从页面向外拖链接保留）。
+  - **兜底重载（`StaysOnPage`）**：一旦 `on_load_start` / `on_load` 报告的 URL 不是当前加载的页面（WebKit 正常应报 `about:blank`，WebView2 的 `NavigateToString` 报装有页面的 `data:` URL，而页面自身无法导航到 `data:`），就立刻重新加载当前页面（保持页号不变，并在 HTML 末尾交替增删一个换行以免同内容被忽略）。重载期间暂停再次触发，直到新一页的 `BRIDGE` 报出高度或首帧绘制完成为止（不等页面完全载完，因为未放行的远程图片请求会一直挂起）。
 - **Windows 的遮挡判断**：Chromium 判断窗口有没有被别的窗口挡住，挡住就不再出帧。在一些虚拟机和远程会话里它
   会误判，WebView2 于是一帧也不画，`requestAnimationFrame` 也不跑：正文一片空白，`p` 永远不来，打开 DevTools
   才画出来。启动时（`main` 最前面，还没有别的线程）经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 给它
@@ -466,34 +404,16 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   就是空的；点了以后下载到的逐批应答，下载失败的继续留着，按钮回来时可以再试。换邮件不撤这些请求：旧页面在新
   页面画好之前还显示着，应答失败会闪出破图；它们随旧页面被 WebKit 取消，下一个页面的请求来时丢掉。页号不是当前
   页面的请求直接丢掉（失败）。字节是 `Arc<[u8]>`，应答不复制。
-- **限流（Linux）**：WebKitGTK 把 scheme 的应答按 8 KB 一块读、每块一条 IPC 发给网页进程，页面显示着的图片每来
-  一块就重画一次。几十张几 MB 的照片一起应答时网页进程要忙一两秒，下一封邮件的页面排在后面：25 张共 48 MB 的
-  邮件，切到下一封要等到 3 秒，第一张图约 1 秒才出来；同样的图经 HTTP 加载（网络进程，大块）切换只要几十毫秒。
-  所以 Linux 上同时在传的图片不超过 1 MiB（`IMAGES_IN_FLIGHT`，一张更大的单独传），按页面请求的顺序，页面报
-  `l` 再放行下一批；有图片被压着时，每 3 秒看一次有没有进展，没有（某张图没报）就放行剩下的，以免卡住。之后
-  第一张图 35–93 ms，切换最多约 0.37 秒，剩下的差距是每张图仍按 8 KB 一块传。限流是过渡办法，单独在
-  `html::pacer`（`BodyPages` 只是用它），等 WebKitGTK 按大块读之后整块删掉。不放进 nsh 的 Linux 后端：在 nsh 里
-  试过按 WebKit 的 `WebKitWebResource::finished` 放行，效果和这里相当，但光限流不够，换页面时必须立刻停发旧
-  页面的图（切走后再放出一张大图，WebKit 会先把它完整解码，导航多等约 0.5 秒）。哪次导航是换页面只有应用知道：
-  读信区建新页面时（`BodyPages` 换页号）就清空限流队列、不再理旧页面的回报；nsh 只能靠猜（用户手势、URL），猜错
-  要等兜底，还会改变所有应用默认的加载方式。macOS 上 nsh 把整张图作为一个 `NSData` 交给
-  `WKURLSchemeHandler`，没有这个问题，不限流（限流只会让 WebKit 不能并行解码）。传完前把图片藏起来、
-  `decoding="async"` 都量过，没有帮助。
-- **内嵌图片**：取的是 `MessageBody::inline_parts`，内嵌的规则见[正文与附件](bodies.md)，读信区不另加条件。
-  打开时先显示文字，内嵌部分一张张取，取到一张就应答等它的请求。没有 HTML 的邮件不取。
-- **远程图片**：建页时 `serve_images` 一并列出正文引用的远程图片，缓存里有的（`cached_remote_images`）
-  直接应答，其余的在用户点"Show remote images"后交给 `MailClient::fetch_remote_images`（限制见
-  [正文与附件](bodies.md)），按下载完成的顺序逐批应答，按钮转圈；一张也没拿到时提示原因、按钮恢复。点击只对
-  这一封、这一次打开有效，换邮件时下载随任务取消；不记住发件人。
-- 页面因外观变化重新建好时，新页面的请求都立即应答：图片都还在 `BodyPages` 里，页面不用嵌入什么。
+- **限流（Linux）**：WebKitGTK 读取自定义 scheme 响应时按每块 8 KB 逐块通过 IPC 发给网页进程，且网页进程每收到一块就重绘一次正在显示的图片。几十张数 MB 的照片同时应答时，网页进程会忙上一两秒并阻塞切换下一封邮件（实测 25 张共 48 MB 的邮件切到下一封要等 3 秒，首图约 1 秒才出；改走网络进程大块 HTTP 加载仅需几十毫秒）。
+  - **并发控制**：Linux 上限制同时传输的图片不超过 1 MiB（`IMAGES_IN_FLIGHT`，单张超过 1 MiB 的单独传），按页面请求顺序放行；每当页面发回图片就绪消息 `l` 时再放下一批；若存在积压图片，每 3 秒检查一次进度，超时未收到回报则放行剩余队列以防卡死。限流后首图降至 35–93 ms，切换最多约 0.37 秒（剩余开销来自 8 KB 分块传输）。
+  - **独立过渡模块**：限流逻辑隔离在 `html::pacer` 中（仅由 `BodyPages` 调用），待上游 WebKitGTK 改为大块读取后即可整块移除。未放进 nsh 的 Linux 后端是因为光靠 `WebKitWebResource::finished` 限流不够，切换邮件时必须立刻掐断旧页面的图片队列（否则切走后放出一张大图会让 WebKit 完整解码并拖慢新导航约 0.5 秒），而只有应用知道何时切页（`BodyPages` 换页号时立即清空队列并忽略旧页回报），nsh 只能猜测且会改变所有应用的默认加载行为。macOS 上 nsh 直接把整张图作为单个 `NSData` 交给 `WKURLSchemeHandler`，不存在此问题，因此不限流（限流反而妨碍并行解码）。此前还测过“传完前隐藏图片”和 `decoding="async"`，均无改善。
+- **内嵌图片**：取 `MessageBody::inline_parts`，具体判定规则见[正文与附件](bodies.md)，读信区不另加条件。打开邮件时先显示文字，内嵌部分逐张拉取并随时应答页面请求；纯文本邮件不拉取。
+- **远程图片**：建页时由 `serve_images` 列出正文引用的远程图片。缓存已命中的（`cached_remote_images`）直接应答；其余在用户点击“Show remote images”后交由 `MailClient::fetch_remote_images` 下载（限额见[正文与附件](bodies.md)），按完成顺序逐批应答、按钮转圈，若一张都未成功则提示原因并恢复按钮。该授权仅针对当前这封邮件的这一次打开，切走邮件时下载任务随视图任务取消，不记住发件人。
+- 页面因外观变化重新建页时，新页面的请求都会立即应答：图片已缓存在 `BodyPages` 中，页面无需内联任何字节。
 
 ### 深色
 
-深色主题下正文显示成深色：建页时 `serve_images` 在改写图片的同一遍里（见[正文](bodies.md)）把邮件自己的颜色按用途搬到主题色上，自带深色
-样式的原样保留；颜色用了 CSS 变量的转换不了，按原样显示成浅色。纯文本没有自己的颜色，总跟主题。页面的底色、
-文字色、链接色在我们的样式里，邮件自己的样式优先；用哪一套由 `catmail_frontend::html` 建页时按
-`serve_images` 返回的 `dark` 定（读信区传 `Appearance`：浅色的颜色，深色主题下再加调色板和深色的颜色）。
-外观变了就重新建页，滚动位置不变。
+深色主题下正文默认以深色展示：建页时 `serve_images` 在改写图片的同一遍遍历中（见[正文 / HTML 清洗与深色改写](bodies.md#html-清洗与深色改写)）把邮件颜色按用途搬到主题调色板上，即使邮件自带 `prefers-color-scheme: dark` 深色样式也会一并调整，防止少量深色规则压不住行内黑字；只有颜色使用了 CSS 变量（`var()`）的邮件无法安全转换，会按原样以浅色显示（若自带深色样式声明则按深色显示）。纯文本没有自有颜色，始终跟随主题。页面的默认底色、文字色和链接色由我们的样式表提供（邮件自身样式优先），具体采用浅色还是深色外壳样式由 `catmail_frontend::html` 根据 `serve_images` 返回的 `dark` 标志决定（读信区传入的 `Appearance` 包含浅色颜色，深色主题下另带调色板和深色颜色）。外观切换时页面会重建，并保持当前滚动位置不变。
 
 ## 写信窗口
 
@@ -602,24 +522,18 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   `set_theme_overrides` 给每个视图。nsh 读不了的颜色值（手改坏的主题文件）跳过，那个 token 用 nsh 的默认值。
   旗标、头像、徽章、发件箱的警告都用 token，不写死颜色。
 - **跟随系统外观**是 nsh 自带的（Linux 上经 XDG portal）。
-- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）。文案属于 GUI：`catmail-frontend` 只返回 `i18n::Text`（翻译键加参数、原样显示的文本，或按语言的 `list.separator` 分隔的列表），不持有目录也不知道当前语言；目录 `crates/catmail-gui/locales/*.json` 用 `include_str!` 编进 `catmail-gui`，通过应用根的 `Root::translations` 交给 nsh（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，nsh 否则会回退到简体 `zh`），并用 `set_locale` 应用设置。默认 `Language::System` 由 nsh 按系统语言列表选取，未命中时回退英文；用户也可以在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图与 `effect` 中订阅语言，所有打开的窗口、列表日期分组、托盘菜单与 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即时生效；点击处理、异步任务、对话框与系统通知用不订阅的 `t_now` / `tf_now` / `text_now`。共用控件的文字参数是 `shell::i18n::Label`：`Text`、原样显示的 `String`，或读 signal 的闭包。macOS 打包在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
+- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）：
+  - **翻译归属与注册**：所有文案归属 `catmail-gui`，`catmail-frontend` 只返回抽象的 `i18n::Text`（翻译键加参数、原样显示的文本，或按当前语言 `list.separator` 拼接的列表），本身不持有语言目录也不知道当前语言。翻译文件 `crates/catmail-gui/locales/*.json` 通过 `include_str!` 编进 `catmail-gui`，在应用根由 `Root::translations` 交给 nsh（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，否则 nsh 会回退到简体 `zh`），并通过 `set_locale` 应用设置。macOS 在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
+  - **语言选择与即时切换**：默认 `Language::System` 由 nsh 按系统语言列表匹配，未命中时回退英文；用户也可在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图和 `effect` 中自动订阅语言变更，使得所有打开的窗口、列表日期分组、托盘菜单以及 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即可即时切换；点击回调、异步任务、对话框与系统通知则使用不订阅的 `t_now` / `tf_now` / `text_now`。共用控件接收 `shell::i18n::Label`（可为 `Text`、原样 `String` 或读 signal 的闭包）。
 - **远程图片缓存**属于引擎的数据目录，不是偏好：Settings › Reading 显示它占多少，"Clear image cache"清空。
 - **Rules**：整理到达邮件的规则、等待审核的草稿和屏蔽的发件人，见[规则与屏蔽 / GUI](rules.md#gui)。规则和屏蔽列表是
   主窗口读到的状态（`windows/rules/`），跟着引擎的事件重读，设置页、读信区和侧栏都读它；规则的对话框也在那里，
   主窗口和设置页都能打开。
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
-- **General** 最下面一组是备份：Back up（保存对话框，默认名 `catmail-<日期>-<时间>.catmailbackup`，`MailClient::back_up`
-  连同配置目录）和 Restore（见[登录页](#登录页)的 Restore from a backup，同一个流程）。代码在 `windows/backup.rs`，
-  文案和确认对话框的内容在 `catmail_frontend::settings::backup`，设计见[备份与恢复](backup.md#前端)。一个窗口里同时只做一件，
-  进行中两个按钮都变灰。选好文件后设置对话框就关掉：它盖在窗口的提示和确认对话框上面，
-  不关的话"已备份"看不全、"Restore this backup?"看不到；取消文件对话框则留着。Back up 先出选项对话框
-  （`backup::options_dialog`）：Include downloaded mail 开关（带邮件的完整备份）和 Include passwords 开关，后者
-  打开后是两个密码框（`catmail_frontend::settings::backup::new_passphrase` 判空和两次是否一致），Continue 之后才是
-  保存对话框；取消这个对话框什么都不写。对话框的回答是 await 来的（选了什么，或 `None`），所以 `back_up` 是一个
-  任务，"进行中"只在它末尾清一次。开关是 `form::toggle`，和设置里的开关同一个。带邮件的备份写和读都要
-  一阵子，期间出进度对话框（`backup::progress_dialog`：标题、`form::progress` 的进度条、Cancel，跟着
-  `backup::Job`）；取消不提示、不算错。
+- **General（备份与恢复）**：最底部一组放 Back up 与 Restore（共用[登录页](#登录页)的 Restore from a backup 流程），界面实现在 `windows/backup.rs`，文案在 `catmail_frontend::settings::backup`，架构与暂存重启机制见[备份与恢复 / 前端](backup.md#前端)。
+  - **防重入与关闭设置窗口**：同一时间窗口里只执行一项备份/恢复操作，进行中两个按钮变灰。选定文件后主动关掉设置对话框（防止它盖住确认框或截断提示；取消文件选择则保留设置框）。
+  - **选项与进度**：Back up 先由 `backup::options_dialog` 询问两个 `form::toggle` 开关（均默认关闭，不记入设置）：开启“包含密码”后才展开两个口令框（由 `backup::new_passphrase` 校验非空与一致性），点 Continue 再弹保存框（默认名 `catmail-<日期>-<时间>.catmailbackup`）。对话框的回答均通过 await 获取，取消则什么都不写，任务末尾统一清掉“进行中”状态。仅完整备份在读写期间弹出 `backup::progress_dialog`（含 `form::progress` 进度条与 Cancel，跟随 `backup::Job`），取消不算错。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
   对话框（见[登录页](#登录页)）。
@@ -646,16 +560,9 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
   OAuth 账户的 `Auth`（服务器不收 token）没有按钮，那不是密码能解决的。Save 调 `PasswordOf::set`
   （`set_account_password` / `set_identity_password(.., Verify::Login)`）：提交时转圈，服务器不收就留在对话框里
   说明原因，收了才存、才关。
-- 没有账户时，第一步下面多一个 Restore from a backup（`windows::backup::restore`）：打开对话框选文件，后台线程读
-  清单（`backup::inspect`，不是备份的文件这里就报错；加密的文件先用单行的密码对话框问口令：`form::asked_name`，
-  可以 await 的 `form::ask_name`，对话框开着试（`backup::unlock`），口令不对就留着说明，试对了给出
-  `Some((Key, 清单))`，关掉对话框明确给出 `None`，流程据此放弃），确认对话框列出备份的
-  日期和账户、会替换掉什么、密码随不随备份来
-  （`catmail_frontend::settings::backup::restore`，本机有没有账户文案不同），确认后 `MailClient::stage_restore` 暂存、
-  停掉设置的写入（`shell::stop_saving_settings`）、把备份里的设置写回配置目录，然后重启
-  （`shell::restart_restored`，见[备份与恢复](backup.md#前端)）。设置写不回去时先用对话框说明哪一半恢复了、
-  为什么另一半没有（`form::told`），再重启。重启后的窗口提示一次"已从备份恢复"
-  （`MailClient::restored`）。
+- **Restore from a backup**（`windows::backup::restore`）：当尚未添加任何账户时出现在登录页第一步下方（同时复用给 Settings › General 的 Restore 以及库打不开时的错误页），交互流程如下（完整暂存、重启与多端约束见[备份与恢复 / 前端](backup.md#前端)）：
+  1. **选文件与口令解锁**：先通过系统打开对话框选定文件，在后台线程读清单（`backup::inspect`）；若为加密备份，先弹出单行密码框（可 await 的 `form::ask_name` / `form::asked_name`）在对话框保持打开时直接调用 `backup::unlock` 校验：口令错误就留在对话框内提示重输，校验通过返回 `Some((Key, 清单))`，用户关闭对话框返回 `None` 并放弃流程。
+  2. **确认与执行**：弹出确认对话框展示备份日期、账户列表、将替换的内容与密码来源（`catmail_frontend::settings::backup::restore`，区分本机是否已有账户）；确认后调用 `MailClient::stage_restore` 暂存（带邮件的备份同步弹出进度框）、停止设置写入（`shell::stop_saving_settings`）并写回配置目录，随后触发重启（`shell::restart_restored`）。若配置写回失败，先用提示框（`form::told`）说明库已暂存而配置沿用旧值，再强制重启。重启后由引擎通过 `MailClient::restored` 弹出“已从备份恢复”提示。
 - 进行中不能取消：`add_account` 一旦开始就会写入，此时离开也撤销不了。
 - 字段怎么读、端口的默认值（与 CLI 相同）、提交的状态和登录页的步骤在 `catmail_frontend::login`
   （`AccountValues`、`IdentityValues`、`Submission`、`SignInPage`）；表单只检查端口格式，其余由引擎的校验负责。登录也检查 SMTP。

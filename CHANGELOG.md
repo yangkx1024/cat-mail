@@ -1,28 +1,14 @@
 # Changelog
 
-A release publishes the section under Unreleased as its notes, on the GitHub release, in
-the apps' update window and in GNOME Software, and moves it under the new version's
-heading. Write paragraphs and `- ` lists one level deep only: what the Flatpak's metadata
-can show.
+Releasing publishes the content under `Unreleased` as the release notes (for GitHub Releases, in-app update windows, and GNOME Software) and moves it under the new version heading. Write plain paragraphs and single-level `- ` bullet lists only so Flatpak metadata can render them cleanly.
 
 ## Unreleased
 
-- Back up your accounts, sending addresses, rules, blocked senders, drafts, outbox and
-  settings to one file and restore it on this or another computer: Back up and Restore
-  in Settings › General, Restore from a backup on the sign-in page and in the window that
-  says the mail data couldn't be opened, or `catmail backup` and `catmail restore`. A backup
-  holds no mail, which comes back as the accounts sync, unless you turn on Include
-  downloaded mail (`catmail backup --full`): the mail kept on this computer then goes along,
-  with a progress bar and Cancel while the larger file is written or read. It holds no passwords unless you
-  turn on Include passwords when backing up (`catmail backup --passwords`), which encrypts the whole file
-  with a passphrase you choose; restoring takes the same passphrase.
-- When a login is rejected or the keyring has no password for it, the command line names
-  the command that takes the password again.
+- Back up your accounts, sending addresses, rules, blocked senders, drafts, outbox, and settings into a single file via **Settings › General** (**Back up**) or `catmail backup`. By default, backups exclude downloaded mail (accounts resync it after restore) and passwords. Turn on **Include downloaded mail** (`catmail backup --full`) to include locally cached mail (with a progress bar and Cancel while writing), and **Include passwords** (`catmail backup --passwords`) to encrypt the entire file with a passphrase you choose.
+- Restore a backup on the same or another computer via **Settings › General** (**Restore**), **Restore from a backup** on the sign-in screen or the data-open error window, or `catmail restore`. Encrypted backups require the same passphrase, and large backups show a progress bar with Cancel while reading.
+- When a login is rejected or its password is missing from the keyring, the CLI error message now names the exact command to re-enter the password.
 - Settings › About links to the website and shows the copyright.
-- After you change a password at your provider, enter the new one instead of removing the
-  account and adding it again: with Enter password in the sidebar once the server rejects the
-  old one, with the key button in Settings › Accounts, or with `catmail account password`
-  (`catmail identity password` for a sending address with its own login).
+- Update a changed account or identity password without removing and re-adding the account: click **Enter password** in the sidebar after a rejected login, click the key button in **Settings › Accounts**, or run `catmail account password` (`catmail identity password` for a sending address with its own login).
 
 ## 0.1.3 - 2026-12-05
 
@@ -33,8 +19,8 @@ can show.
   you edit, and optionally apply a rule to mail already in the inbox.
 - Blocking a sender or a whole domain (`@domain`) sends their mail to Junk in every
   account, from a message's toolbar, Settings › Rules, or `catmail block`.
-- AI agents can draft rules over MCP and preview what they would take; a draft does
-  nothing until you review and apply it in Settings › Rules or with `catmail rules apply`.
+- AI agents can draft rules over MCP and preview matching messages; drafts stay inactive
+  until you review and apply them in Settings › Rules or with `catmail rules apply`.
 - With a dark theme, mail with a few dark styles of its own is now recolored like other
   mail: its text was left near-black on the dark page, hard to read.
 - Popup menus in the desktop app no longer stop responding when the list or view behind
@@ -51,8 +37,8 @@ can show.
 - Resting the pointer beside the sidebar's settings button no longer shows an empty
   tooltip.
 - On macOS, updates download only what changed, not the whole app.
-- On macOS, from this version on, the app comes back with its window after an update
-  if it had one open.
+- On macOS, starting from this version, the app automatically reopens its window after
+  installing an update if one was open beforehand.
 
 ## 0.1.1 - 2026-12-03
 
