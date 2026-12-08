@@ -1388,16 +1388,26 @@ async fn background_sync_uploads_a_refused_draft_again_only_once_it_changes() {
         background(Duration::ZERO),
     )
     .await;
+    let mut events = env.client.subscribe();
     let id = env.draft("one").await;
-    eventually("the refusal", async || {
-        let draft = env.client.get_draft(id).await.unwrap().unwrap();
-        draft.upload_error.is_some()
-    })
-    .await;
+    // Creating the draft and refusing it emit one `DraftsChanged` each. The refusal's comes
+    // when the upload pass ends, after the error is stored, so wait for the event, not the
+    // error, before counting what new mail brings.
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(
+                events.recv().await.unwrap(),
+                catmail_core::Event::DraftsChanged { .. }
+            ) {}
+        })
+        .await
+        .expect("timed out waiting for DraftsChanged");
+    }
+    let draft = env.client.get_draft(id).await.unwrap().unwrap();
+    assert!(draft.upload_error.is_some());
 
     // New mail wakes background sync to replay before syncing INBOX; the refused draft is
     // not retried automatically and emits no `DraftsChanged` event.
-    let mut events = env.client.subscribe();
     for subject in ["new", "newer"] {
         env.fake.state().inbox().append_simple(subject);
         eventually("the new mail", async || {
