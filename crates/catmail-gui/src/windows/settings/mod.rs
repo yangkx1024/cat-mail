@@ -25,9 +25,10 @@ use nsh_base::{SwitchElement, theme};
 use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
-use crate::buttons::{Size, icon_button, labelled_button, menu_item};
+use crate::buttons::{Size, fold_button, fold_label, icon_button, labelled_button, menu_item};
 use crate::form::{self, modal, switch_, toggle};
 use crate::icons::Icon;
+use crate::motion;
 use crate::shell;
 use crate::shell::Window;
 use crate::shell::i18n::{self, Label, Language};
@@ -171,6 +172,7 @@ fn settings_dialog(w: Window) -> impl IntoElement {
         800.0,
         move || close(w),
         view()
+            .test_id("settings")
             .gap(px(16.0))
             .child(
                 view()
@@ -217,12 +219,64 @@ fn help(text_: impl Label) -> Text {
 
 /// Renders a titled subsection with extra top spacing to separate it from preceding rows.
 fn part(heading: impl Label) -> View {
-    view().gap(px(12.0)).pt(px(8.0)).child(
-        text(heading.into_label())
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(move || theme().foreground),
+    view()
+        .gap(px(12.0))
+        .pt(px(8.0))
+        .child(part_heading(heading))
+}
+
+/// Renders a [`part`] whose `content` folds away under its heading, `name`, followed by how many
+/// items it holds, `count`.
+fn folding_part(
+    name: impl Fn() -> String + Copy + 'static,
+    count: impl Fn() -> usize + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    toggle: impl Fn() + Copy + 'static,
+    content: impl IntoElement,
+) -> View {
+    let heading = view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        // The heading has nothing else to do, so pressing anywhere on it folds, as in the sidebar.
+        // The keyboard reaches the fold button alone: one stop, named, with its expanded state.
+        .on_press(toggle)
+        .focusable(false)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(part_heading(name).min_w(px(0.0)).number_of_lines(1))
+                .child(
+                    text(move || count().to_string())
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(fold_button(
+            open,
+            move || fold_label(open(), &name()),
+            Size::Row,
+            toggle,
+        ));
+    // A fold's gap would stay while it is closed, so the content carries the part's 12 pt, less
+    // the 2 pt the 24 pt fold button adds below the heading's 20 pt line.
+    view().pt(px(8.0)).child(
+        motion::fold(open)
+            .child(heading)
+            .content(view().pt(px(10.0)).child(content)),
     )
+}
+
+fn part_heading(heading: impl Label) -> Text {
+    text(heading.into_label())
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(move || theme().foreground)
 }
 
 /// Renders a standalone switch with an accessible `name` label when the row provides its own text.

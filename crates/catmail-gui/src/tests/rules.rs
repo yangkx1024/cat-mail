@@ -100,6 +100,46 @@ fn a_rule_is_turned_off_and_deleted_in_settings() {
 }
 
 #[test]
+fn an_accounts_rules_fold_in_settings() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    pollster::block_on(mail.client.create_rule(account, from_bob(mark_read()))).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Rules").unwrap();
+    app.wait_for_within("From bob", WAIT).unwrap();
+    // The heading counts the account's rules.
+    app.wait_for_within("id:settings >> text:1", WAIT).unwrap();
+    let to_carol = RuleSpec {
+        criteria: RuleCriteria {
+            from: "carol".into(),
+            ..RuleCriteria::default()
+        },
+        ..from_bob(mark_read())
+    };
+    pollster::block_on(mail.client.create_rule(account, to_carol)).unwrap();
+    app.wait_for_within("id:settings >> text:2", WAIT).unwrap();
+
+    // The sidebar has its own fold buttons for the account.
+    let expanded = |app: &nsh_testing::Headless, name: &str| {
+        let fold = format!("id:settings >> label:{name} alice@example.com");
+        app.screen().accessibility_state(&fold).unwrap().expanded
+    };
+    assert_eq!(expanded(app, "Collapse"), Some(true));
+    app.press("id:settings >> label:Collapse alice@example.com")
+        .unwrap();
+    app.wait_for_gone("From bob", WAIT).unwrap();
+    assert_eq!(expanded(app, "Expand"), Some(false));
+    app.press("id:settings >> label:Expand alice@example.com")
+        .unwrap();
+    app.wait_for_within("From bob", WAIT).unwrap();
+    // Pressing the heading itself folds too.
+    app.press("id:settings >> text:alice@example.com").unwrap();
+    app.wait_for_gone("From bob", WAIT).unwrap();
+}
+
+#[test]
 fn a_draft_changed_under_review_is_shown_again_before_it_applies() {
     let mail = TestMail::start();
     let account = mail.account.unwrap();

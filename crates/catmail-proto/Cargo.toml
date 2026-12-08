@@ -34,7 +34,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 catmail-testkit.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util"] }
 
 [lints]
 workspace = true
