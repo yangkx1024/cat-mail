@@ -107,6 +107,41 @@ pub fn warning_badge() -> AdaptiveColor {
     tint(warning())
 }
 
+/// Text on `destructive`. Themes have no foreground for their danger color (those made from a
+/// terminal palette have only the red), and it isn't always dark: a dark theme's is often a light
+/// red. So, in each appearance, whichever of the theme's background and foreground has the
+/// higher contrast on it, or black or white when neither is readable (a mid-tone red, as Nord's).
+pub fn destructive_foreground() -> AdaptiveColor {
+    let theme = theme();
+    readable_on(theme.destructive, theme.background, theme.foreground)
+}
+
+/// WCAG AA contrast for body-size text.
+const READABLE: f32 = 4.5;
+
+fn readable_on(
+    fill: AdaptiveColor,
+    background: AdaptiveColor,
+    foreground: AdaptiveColor,
+) -> AdaptiveColor {
+    let on = |fill: Hsla, background: Hsla, foreground: Hsla| {
+        let better = |a: Hsla, b: Hsla| match fill.contrast_ratio(a) >= fill.contrast_ratio(b) {
+            true => a,
+            false => b,
+        };
+        let theirs = better(background, foreground);
+        match fill.contrast_ratio(theirs) >= READABLE {
+            true => theirs,
+            // One of the two always reaches it.
+            false => better(Hsla::black(), Hsla::white()),
+        }
+    };
+    AdaptiveColor {
+        light: on(fill.light, background.light, foreground.light),
+        dark: on(fill.dark, background.dark, foreground.dark),
+    }
+}
+
 pub fn danger_badge() -> AdaptiveColor {
     tint(theme().destructive)
 }
@@ -201,6 +236,23 @@ mod tests {
         for (token, _) in TOKENS {
             let color = tokens.color(token).unwrap_or_else(|| panic!("{token}"));
             assert_ne!(color.light, color.dark, "{token}");
+        }
+    }
+
+    #[test]
+    fn text_on_every_builtin_danger_color_is_readable() {
+        for theme in Themes::load(None).entries() {
+            let tokens =
+                nsh_base::theme_overrides(&css_vars(&theme.config, &theme.config)).unwrap();
+            let color = |token: &str| tokens.color(token).unwrap().light;
+            let danger = color("destructive");
+            let text = readable_on(
+                danger.into(),
+                color("background").into(),
+                color("foreground").into(),
+            );
+            let ratio = danger.contrast_ratio(text.light);
+            assert!(ratio >= READABLE, "{}: {ratio}", theme.name());
         }
     }
 

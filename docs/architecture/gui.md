@@ -116,12 +116,31 @@ src/
   nsh 0.8.0 起三个平台都这样（longbridge/nsh#3846），之前 Linux 和 macOS 由外壳各用一个事件 monitor 补上（#248）。
 - **对话框开着时停掉列表的键**：nsh 的窗口键表先于对话框拿到按键，对话框打开时也不把焦点留在里面，所以
   列表的键（E、X、L、Delete / Backspace、Enter、Ctrl+Shift+M / U / L、F2）会作用于对话框后面的邮件，Escape
-  也被「关上读信区」拿走、到不了对话框的取消。`form::modal` 和 picker 打开时记一个数（`form::count_as_open`），
-  这些键只在没有对话框时绑定（`form::keys_without_dialog`），对话框一开就解绑，Escape 交给对话框。
-- 单行的名字对话框（`form::name_dialog`）和备份的选项、进度对话框在窗口根上各挂一次（`mailbox::window`，在
-  `toast::toasts` 之前），盖在打开中、邮箱、库打不开三种页面之上：哪一页发问都有地方显示，新加一个带 Restore 的
-  页面不用自己挂。别的对话框挂在 `mailbox()` 里，层叠在它们之下，和原来的先后一样。名字对话框一次一个：开着时
-  再问，前一个明确按放弃回答（`asked_name` 得到 `None`）。
+  也被「关上读信区」拿走、到不了对话框的取消。应用的对话框都用同一个外框（`form::modal`，
+  picker 用 `form::dialog_frame`），打开时登记到窗口的对话框栈，这些键只在栈空时绑定（`form::keys_without_dialog`，
+  主窗口和写信窗口都是），对话框一开就解绑，Escape 交给对话框。
+- **通知跟着最上层的对话框**：nsh 的 overlay 只盖在它所在的根视图（窗口或包着它的 dialog）之上，挂在窗口根上的
+  通知会被任何对话框盖住（设置里的报错、备份完成的提示都看不见）。所以外框里都带一份通知，只有栈顶的那个
+  显示；没有对话框时显示窗口根上的那份（`form::window_layers`）。有通知时才建通知栈；悬停（暂停计时）记在窗口
+  里，计时任务读它。每建一份通知栈都把它清成没悬停：悬停时搬走的那份收不到指针离开，不清的话通知再也不消失。
+  通知上的按钮在对话框里也能按，所以它打开的东西不能顶掉正在编辑的内容：规则草稿的 Review 在编辑器开着别的规则
+  时等它关上再打开（`rules::review`）。
+- **确认和提示是应用自己的对话框**（`form::confirmed`、`form::told`），不用 nsh 的 `alert_dialog`：后者是系统原生的
+  alert，Linux 上会被设置之类的 nsh 对话框盖住（它们各在自己的原生窗口层），样式也和应用不一致。`confirmed`
+  （Cancel 和用危险色填充的动作，上面的字按对比度取主题的背景色或前景色）、`told`（只有一个按钮）都要传窗口，返回可以 await 的回答；窗口关掉时回答是取消。一次
+  一个：开着时再问，前一个按取消回答。无障碍角色是 alert dialog，名字是标题；打开时焦点在 Cancel（提示框在唯一
+  的按钮上），Enter / Space 按下它，Escape 取消。它们和原生 alert 一样要先回答：开着时主窗口自己的快捷键（写信、
+  回复、设置、同步、搜索）都停掉（`form::keys_unless_asked`），不然按 Ctrl+, 设置会盖在问题上。说明太长（备份里的
+  账户、出错原文）时在窗口里滚动，按钮一直在下面。危险色上的字两种主题色都不到 4.5:1 时（Nord 的中间调红）
+  用黑或白。
+- 单行的名字对话框（`form::name_dialog`）、备份的选项和进度对话框在窗口根上各挂一次（`mailbox::window`），
+  最后是 `form::window_layers`（确认对话框、通知；写信窗口的根上也有），盖在打开中、邮箱、库打不开三种页面之上：哪一页发问都有地方
+  显示，新加一个带 Restore 的页面不用自己挂。别的对话框（设置、规则等）挂在 `mailbox()` 里。nsh 按出现的先后叠，
+  不按树里的位置，从设置里发起的确认、进度后出现，所以显示在设置上面；同一轮里一起出现时设置反而在上，所以
+  不要在打开设置的同一轮里发问。这几个对话框（名字、备份选项、确认）都是"问一次、答一次"：
+  请求类型实现 `form::Request`（说明回答的类型），`form::ask` 打开并返回可以 await 的回答，`form::answer` 关掉它，
+  `form::asked` 把它挂在窗口根上。同一类型一次一个，开着时再问，前一个按放弃回答（`None`）；点取消、窗口关掉
+  也是 `None`。名字对话框请求失败时留着重试，成功才回答。
 - **单实例**：nsh 建的 GTK 应用是 `NON_UNIQUE`（不设 `single_instance`、URL scheme），不经 D-Bus 判断唯一；一个
   数据目录一个应用由引擎的锁和 `gui.sock` 决定（见[后台运行](background.md#单实例与唤起)），这在 `run_app` 之前。
 - **app id** 是 `net.yangkx.catmail`（`catmail_core::APP_ID`，frontend 和 `shell` 重新导出）：Wayland 的
@@ -206,7 +225,7 @@ src/
   折叠的账户和文件夹也带着它们的地点和子文件夹（`Heading::open`、`Item::open` 说是否显示），视图收拢完才移除。
   减弱动态效果时立即收起、展开。
 - **右键菜单**新建、重命名、删除文件夹和标签，F2 重命名选中的（见[文件夹与标签的管理](folders.md#界面)）。
-  菜单是原生的 `popup_menu`，删除确认是原生的 `alert_dialog`。
+  菜单是原生的 `popup_menu`，删除确认是应用的确认对话框（`form::confirmed`）。
 - 顶部是 Compose（Ctrl+N），底部是 Settings 和一行连接问题（登录被拒、超出下载限额、连不上、发不出去；
   发不出去时列出每个发不出的地址），截断时悬停显示全文；Flatpak 或 Windows 版有更新时，这一行最后是更新的按钮
   （见[后台运行](background.md#更新flatpak)、[Windows](background.md#更新windows)）。
@@ -532,7 +551,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **Agents**：给 AI agent 的 MCP 服务（开关、端口）和令牌，服务由外壳在自己的线程上托管，见
   [MCP / GUI 托管](mcp.md#gui-托管)。
 - **General（备份与恢复）**：最底部一组放 Back up 与 Restore（共用[登录页](#登录页)的 Restore from a backup 流程），界面实现在 `windows/backup.rs`，文案在 `catmail_frontend::settings::backup`，架构与暂存重启机制见[备份与恢复 / 前端](backup.md#前端)。
-  - **防重入与关闭设置窗口**：同一时间窗口里只执行一项备份/恢复操作，进行中两个按钮变灰。选定文件后主动关掉设置对话框（防止它盖住确认框或截断提示；取消文件选择则保留设置框）。
+  - **防重入**：同一时间窗口里只执行一项备份/恢复操作，进行中两个按钮变灰。设置对话框一直开着：确认框、进度框挂在窗口根上，层叠在设置之上，备份完成的提示跟着最上层的对话框显示。
   - **选项与进度**：Back up 先由 `backup::options_dialog` 询问两个 `form::toggle` 开关（均默认关闭，不记入设置）：开启“包含密码”后才展开两个口令框（由 `backup::new_passphrase` 校验非空与一致性），点 Continue 再弹保存框（默认名 `catmail-<日期>-<时间>.catmailbackup`）。对话框的回答均通过 await 获取，取消则什么都不写，任务末尾统一清掉“进行中”状态。仅完整备份在读写期间弹出 `backup::progress_dialog`（含 `form::progress` 进度条与 Cancel，跟随 `backup::Job`），取消不算错。
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的

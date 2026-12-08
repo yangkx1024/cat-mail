@@ -1,43 +1,83 @@
-//! Shared form primitives, dialogs, submission handling (`catmail_frontend::login::Submission`),
-//! and the single-field name prompt dialog.
+//! Shared form primitives, dialogs (their frame, and the window's dialogs answered once:
+//! [`ask`]), submission handling (`catmail_frontend::login::Submission`), confirmations and
+//! notices, and the single-field name prompt dialog.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use catmail_frontend::confirm::Confirm;
 use catmail_frontend::login::Submission;
 use futures_channel::oneshot;
 use futures_util::future::LocalBoxFuture;
 use nsh_base::{
-    ProgressElement, SwitchElement, alert_dialog, button, dialog, progress as progress_, switch,
+    ButtonElement, ProgressElement, SwitchElement, button, dialog, progress as progress_, switch,
     theme,
 };
 use nsh_core::ModalAnimation;
-use nsh_core::element::input;
+use nsh_core::element::{AccessibilityRole, Dialog, element_ref, input};
 use nsh_core::prelude::*;
 
 use crate::buttons::spinner;
 use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::i18n::{self, Label};
-use crate::shell::theme::SelectableText as _;
+use crate::shell::theme::{self as app_theme, SelectableText as _};
+use crate::toast;
 
 pub const PADDING: f32 = 24.0;
 
-/// Number of dialogs currently open over the window (including [`modal`] and pickers).
-#[derive(Clone, Copy, Default)]
-struct OpenDialogs(u32);
+/// Dialogs currently open over the window (including [`modal`] and pickers), oldest first.
+#[derive(Clone, Default)]
+struct OpenDialogs {
+    open: Vec<u64>,
+    made: u64,
+}
 
-/// Increments the window's open-dialog count until the calling scope is disposed.
-pub fn count_as_open(w: Window) {
+/// Records a dialog as open over the window until the calling scope is disposed, and returns
+/// its id.
+fn count_as_open(w: Window) -> u64 {
     let open = w.local::<OpenDialogs>();
-    open.update(|o| o.0 += 1);
+    let mut id = 0;
+    open.update(|o| {
+        o.made += 1;
+        id = o.made;
+        o.open.push(id);
+    });
     // Guard against the window closing while a dialog is still open (its signals drop first).
     cleanup(move || {
-        if let Some(OpenDialogs(n)) = open.try_get() {
-            open.try_set(OpenDialogs(n - 1));
+        if let Some(mut o) = open.try_get() {
+            o.open.retain(|&open| open != id);
+            open.try_set(o);
         }
     });
+    id
+}
+
+/// Counts a dialog as open over the window while the calling scope lives, and returns the
+/// window's toasts to place in it. An overlay shows only above the dialog it is in, so toasts
+/// at the window root would sit under every dialog; each dialog carries them, and only the
+/// newest shows them.
+fn dialog_layer(w: Window) -> impl IntoElement {
+    let id = count_as_open(w);
+    toast::toasts(w, move || {
+        w.local::<OpenDialogs>()
+            .with(|o| o.open.last() == Some(&id))
+    })
+}
+
+/// Returns what goes last among a window root's children, in this order: the question dialog
+/// ([`confirmed`], [`told`]), after the window's other dialogs so it stacks above the one that
+/// asked, then the toasts shown while no dialog is open.
+pub fn window_layers(w: Window) -> [AnyElement; 2] {
+    [
+        question_dialog(w).into_element(),
+        toast::toasts(w, move || no_dialog(w)).into_element(),
+    ]
+}
+
+fn no_dialog(w: Window) -> bool {
+    w.local::<OpenDialogs>().with(|o| o.open.is_empty())
 }
 
 /// Binds keyboard shortcuts via `bind` only while no modal dialog is open over the window.
@@ -45,7 +85,18 @@ pub fn count_as_open(w: Window) {
 /// message shortcuts behind dialogs and swallow Escape.
 pub fn keys_without_dialog(w: Window, bind: impl Fn() + 'static) {
     effect(move || {
-        if w.local::<OpenDialogs>().with(|o| o.0 == 0) {
+        if no_dialog(w) {
+            untracked(&bind);
+        }
+    });
+}
+
+/// Binds the window's own shortcuts via `bind` only while no question or notice is open: those
+/// must be answered first, and a dialog opened by a shortcut would cover them (nsh stacks
+/// dialogs in the order they open).
+pub fn keys_unless_asked(w: Window, bind: impl Fn() + 'static) {
+    effect(move || {
+        if w.local::<Asking<Question>>().with(|a| a.0.is_none()) {
             untracked(&bind);
         }
     });
@@ -88,31 +139,52 @@ pub fn modal(
     cancel: impl Fn() + 'static,
     content: impl IntoElement,
 ) -> impl IntoElement {
-    count_as_open(w);
-    dialog()
+    framed(w, dialog(), cancel, card(width, content))
+}
+
+/// Presents `card` centered over a dimmed backdrop, calling `cancel` on Escape: the frame of
+/// every dialog in the app, which counts it as open over the window and carries its toasts.
+pub fn dialog_frame(
+    w: Window,
+    cancel: impl Fn() + 'static,
+    card: impl IntoElement,
+) -> impl IntoElement {
+    framed(w, dialog(), cancel, card)
+}
+
+fn framed(
+    w: Window,
+    dialog: Dialog,
+    cancel: impl Fn() + 'static,
+    card: impl IntoElement,
+) -> impl IntoElement {
+    dialog
         .animation(ModalAnimation::Fade)
         .on_cancel(cancel)
+        .child(dialog_layer(w))
         .child(
             view()
                 .flex_1()
                 .items_center()
                 .justify_center()
                 .bg(hsla(0.0, 0.0, 0.0, 0.4))
-                .child(
-                    // Clamp height to the window so inner scroll containers can scroll.
-                    view()
-                        .w(px(width))
-                        .flex_shrink(1.0)
-                        .min_h(px(0.0))
-                        .p(px(PADDING))
-                        .gap(px(16.0))
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .bg(move || theme().popover)
-                        .child(content),
-                ),
+                .child(card),
         )
+}
+
+fn card(width: f32, content: impl IntoElement) -> View {
+    // Clamp height to the window so inner scroll containers can scroll.
+    view()
+        .w(px(width))
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .p(px(PADDING))
+        .gap(px(16.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .child(content)
 }
 
 pub fn title(text_: impl Label) -> Text {
@@ -129,7 +201,43 @@ pub fn form_button(
     busy: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let spinning = move || primary && busy();
+    let look = if primary { Look::Primary } else { Look::Plain };
+    styled_button(label, look, busy, press)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Plain,
+    Primary,
+    Destructive,
+}
+
+impl Look {
+    /// Fill and border; `None` for an outlined button.
+    fn fill(self) -> Option<AdaptiveColor> {
+        match self {
+            Look::Plain => None,
+            Look::Primary => Some(theme().primary),
+            Look::Destructive => Some(theme().destructive),
+        }
+    }
+
+    fn text(self) -> AdaptiveColor {
+        match self {
+            Look::Plain => theme().foreground,
+            Look::Primary => theme().primary_foreground,
+            Look::Destructive => app_theme::destructive_foreground(),
+        }
+    }
+}
+
+fn styled_button(
+    label: impl Label,
+    look: Look,
+    busy: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> ButtonElement {
+    let spinning = move || look == Look::Primary && busy();
     button()
         .disabled(busy)
         .on_press(press)
@@ -138,33 +246,15 @@ pub fn form_button(
         .rounded(px(16.0))
         .justify_center()
         .border_1()
-        .border_color(move || {
-            if primary {
-                theme().primary
-            } else {
-                theme().border
-            }
-        })
-        .bg(move || {
-            if primary {
-                theme().primary
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
+        .border_color(move || look.fill().unwrap_or(theme().border))
+        .bg(move || look.fill().unwrap_or(AdaptiveColor::TRANSPARENT))
         .child(
             text(label.into_label())
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 // Keep the invisible label in layout to preserve button width while spinning.
                 .opacity(move || if spinning() { 0.0_f32 } else { 1.0 })
-                .text_color(move || {
-                    if primary {
-                        theme().primary_foreground
-                    } else {
-                        theme().foreground
-                    }
-                }),
+                .text_color(move || look.text()),
         )
         .child(when(spinning, move || {
             view()
@@ -353,41 +443,183 @@ pub fn change<T: Clone + 'static, R>(signal: Signal<T>, f: impl FnOnce(&mut T) -
     out.expect("`update` runs `f`")
 }
 
-/// Displays a destructive confirmation alert and resolves to `true` if the user confirms.
-pub fn confirmed(confirm: Confirm) -> impl Future<Output = bool> {
-    let answer = alert_dialog()
-        .title(i18n::text_now(&confirm.title))
-        .description(i18n::text_now(&confirm.description))
-        .cancel("cancel", i18n::t_now("common.cancel"))
-        .destructive("go-on", i18n::text_now(&confirm.action))
-        .show();
-    async move {
-        answer
-            .await
-            .is_ok_and(|r| r.action.as_deref() == Some("go-on"))
+/// What a window's dialog asks with: the dialog stays until it is answered once with a
+/// `Self::Answer`, or given up. One of each type is open in a window at a time.
+pub trait Request: Clone + 'static {
+    type Answer: 'static;
+}
+
+/// Where the answer to an open dialog goes, taken once.
+type Tell<A> = Rc<Cell<Option<oneshot::Sender<A>>>>;
+
+/// The window's open dialog of type `R`, and where its answer goes.
+struct Asking<R: Request>(Option<(R, Tell<R::Answer>)>);
+
+impl<R: Request> Default for Asking<R> {
+    fn default() -> Self {
+        Self(None)
     }
 }
 
-/// Displays a single-button notice alert and resolves once dismissed.
-pub fn told(notice: Confirm) -> impl Future<Output = ()> {
-    let answer = alert_dialog()
-        .title(i18n::text_now(&notice.title))
-        .description(i18n::text_now(&notice.description))
-        .action("ok", i18n::text_now(&notice.action))
-        .show();
+// By hand: a derive would ask `R::Answer: Clone`, which the shared sender doesn't need.
+impl<R: Request> Clone for Asking<R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+/// Opens the window's dialog for `request` and resolves to its answer: `None` if the user gives
+/// it up, another request of the type replaces it, or the window closes.
+pub fn ask<R: Request>(w: Window, request: R) -> impl Future<Output = Option<R::Answer>> {
+    let (tell, told) = oneshot::channel();
+    let open = (request, Rc::new(Cell::new(Some(tell))));
+    let replaced = change(w.local::<Asking<R>>(), |a| a.0.replace(open));
+    // Give the replaced one up now: the form it is shown in may hold the sender a while longer.
+    if let Some((_, tell)) = replaced {
+        drop(tell.take());
+    }
+    async move { told.await.ok() }
+}
+
+/// Closes the window's dialog of type `R` with `answer`, or gives it up with `None`.
+pub fn answer<R: Request>(w: Window, answer: Option<R::Answer>) {
+    let Some((_, tell)) = change(w.local::<Asking<R>>(), |a| a.0.take()) else {
+        return;
+    };
+    if let (Some(tell), Some(answer)) = (tell.take(), answer) {
+        let _ = tell.send(answer);
+    }
+}
+
+/// Whether the window's dialog of type `R` is open.
+pub fn asking<R: Request>(w: Window) -> bool {
+    w.local::<Asking<R>>().with_untracked(|a| a.0.is_some())
+}
+
+/// Renders the window's dialog of type `R` with `form` while it is open. Mount once, at the
+/// window root, so any page can ask.
+pub fn asked<R: Request>(w: Window, form: impl Fn(R) -> AnyElement + 'static) -> impl IntoElement {
+    dynamic(move || {
+        let request = w
+            .local::<Asking<R>>()
+            .with(|a| a.0.as_ref().map(|(r, _)| r.clone()));
+        match request {
+            Some(request) => form(request),
+            None => view().into_element(),
+        }
+    })
+}
+
+/// A confirmation or a notice ([`confirmed`], [`told`]), answered when the user chooses its
+/// action.
+#[derive(Clone)]
+struct Question {
+    copy: Confirm,
+    /// Whether it asks before something destructive (Cancel and the action) rather than tells
+    /// (the action alone).
+    asks: bool,
+}
+
+impl Request for Question {
+    type Answer = ();
+}
+
+/// Asks the destructive confirmation `confirm` in the window and resolves to `true` if the
+/// user confirms.
+pub fn confirmed(w: Window, confirm: Confirm) -> impl Future<Output = bool> {
+    let answer = ask(
+        w,
+        Question {
+            copy: confirm,
+            asks: true,
+        },
+    );
+    async move { answer.await.is_some() }
+}
+
+/// Tells the window's user `notice`, with its action as the only button, and resolves once
+/// dismissed.
+pub fn told(w: Window, notice: Confirm) -> impl Future<Output = ()> {
+    let answer = ask(
+        w,
+        Question {
+            copy: notice,
+            asks: false,
+        },
+    );
     async move {
-        let _ = answer.await;
+        answer.await;
     }
 }
 
 /// Prompts for confirmation via [`confirmed`] and runs `go` if the user accepts.
 pub fn confirm_then(w: Window, confirm: Confirm, go: impl FnOnce() + 'static) {
-    let answer = confirmed(confirm);
+    let answer = confirmed(w, confirm);
     w.spawn(async move {
         if answer.await {
             go();
         }
     });
+}
+
+fn question_dialog(w: Window) -> impl IntoElement {
+    asked(w, move |question| question_form(w, question).into_element())
+}
+
+fn question_form(w: Window, question: Question) -> impl IntoElement {
+    let Question { copy, asks } = question;
+    let cancel = move || answer::<Question>(w, None);
+    let main = move |look| {
+        let chosen = move || answer::<Question>(w, Some(()));
+        styled_button(copy.action.clone(), look, || false, chosen)
+    };
+    // Start the keyboard on the button that does nothing irreversible: Cancel when asking.
+    let first = element_ref();
+    let (other, main) = if asks {
+        let cancel = styled_button(i18n::key("common.cancel"), Look::Plain, || false, cancel);
+        (Some(cancel.element_ref(&first)), main(Look::Destructive))
+    } else {
+        (None, main(Look::Primary).element_ref(&first))
+    };
+    spawn(async move {
+        // Wait for the dialog's first commit so the button exists to take the focus.
+        timer(Duration::ZERO).await;
+        first.focus();
+    });
+    let dialog = dialog()
+        .role(AccessibilityRole::AlertDialog)
+        .label(i18n::text_now(&copy.title));
+    framed(
+        w,
+        dialog,
+        cancel,
+        card(
+            400.0,
+            // A long description (a backup's accounts, an error) scrolls in a short window, and
+            // the buttons stay in view below it.
+            view()
+                .gap(px(8.0))
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .child(title(copy.title).flex_shrink_0())
+                .child(
+                    scroll().flex_shrink(1.0).min_h(px(0.0)).child(
+                        text(copy.description.into_label())
+                            .text_sm()
+                            .selectable_text()
+                            .text_color(move || theme().muted_foreground),
+                    ),
+                )
+                .child(
+                    buttons(
+                        other.map(IntoElement::into_element),
+                        Some(main.into_element()),
+                    )
+                    .flex_shrink_0()
+                    .pt(px(8.0)),
+                ),
+        ),
+    )
 }
 
 #[derive(Clone)]
@@ -409,21 +641,15 @@ pub struct NameRequest<T = ()> {
     pub request: Rc<dyn Fn(String) -> LocalBoxFuture<'static, catmail_core::Result<T>>>,
 }
 
-/// Active state of the window's single-field prompt dialog.
-#[derive(Clone, Default)]
-struct NameDialog(Option<AskedName>);
-
-#[derive(Clone)]
-struct AskedName {
-    request: NameRequest,
-    /// Invoked when the user cancels or replaces the dialog before submitting.
-    given_up: Rc<dyn Fn()>,
+/// Answered once the request succeeds.
+impl Request for NameRequest {
+    type Answer = ();
 }
 
 /// Opens the window's single-field prompt dialog for `request`, replacing any open prompt.
 /// Keeps the dialog open until `request` succeeds or the user cancels.
 pub fn ask_name(w: Window, request: NameRequest) {
-    open_name_dialog(w, request, Rc::new(|| {}));
+    drop(ask(w, request));
 }
 
 /// Opens the window's single-field prompt dialog and resolves to `Some(value)` on success
@@ -432,14 +658,8 @@ pub fn asked_name<T: 'static>(
     w: Window,
     request: NameRequest<T>,
 ) -> impl Future<Output = Option<T>> + use<T> {
-    let (tell, told) = oneshot::channel();
-    let tell = Rc::new(Cell::new(Some(tell)));
-    let answer = move |value: Option<T>| {
-        if let Some(tell) = tell.take() {
-            let _ = tell.send(value);
-        }
-    };
-    let (made, ask) = (answer.clone(), request.request);
+    let made = Rc::new(Cell::new(None));
+    let (keep, make) = (made.clone(), request.request);
     let request = NameRequest {
         title: request.title,
         name: request.name,
@@ -449,50 +669,28 @@ pub fn asked_name<T: 'static>(
         may_be_empty: request.may_be_empty,
         masked: request.masked,
         request: Rc::new(move |name| {
-            let (asked, made) = (ask(name), made.clone());
+            let (making, keep) = (make(name), keep.clone());
             Box::pin(async move {
-                made(Some(asked.await?));
+                keep.set(Some(making.await?));
                 Ok(())
             })
         }),
     };
-    open_name_dialog(w, request, Rc::new(move || answer(None)));
-    // Return `None` if the sender drops when the window closes.
-    async move { told.await.ok().flatten() }
-}
-
-fn open_name_dialog(w: Window, request: NameRequest, given_up: Rc<dyn Fn()>) {
-    give_up_name(w);
-    let asked = AskedName { request, given_up };
-    w.local::<NameDialog>().set(NameDialog(Some(asked)));
+    let answer = ask(w, request);
+    async move {
+        answer.await?;
+        made.take()
+    }
 }
 
 pub fn asking_name(w: Window) -> bool {
-    w.local::<NameDialog>().with_untracked(|n| n.0.is_some())
-}
-
-/// Closes the prompt dialog after its request succeeds.
-fn close_name_dialog(w: Window) {
-    w.local::<NameDialog>().set(NameDialog(None));
-}
-
-/// Closes the prompt dialog without submitting and invokes its cancel callback.
-fn give_up_name(w: Window) {
-    let dialog = w.local::<NameDialog>();
-    let Some(asked) = dialog.with_untracked(|n| n.0.clone()) else {
-        return;
-    };
-    dialog.set(NameDialog(None));
-    (asked.given_up)();
+    asking::<NameRequest>(w)
 }
 
 /// Renders the active single-field prompt dialog over the window, displaying any error
 /// returned by the engine. Mount once at the window root so any page can invoke it.
 pub fn name_dialog(w: Window) -> impl IntoElement {
-    dynamic(move || match w.local::<NameDialog>().get().0 {
-        Some(asked) => name_form(w, asked.request).into_element(),
-        None => view().into_element(),
-    })
+    asked(w, move |request| name_form(w, request).into_element())
 }
 
 fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
@@ -500,7 +698,7 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
     let submission = signal(Submission::new(request.failure_key));
     let busy = move || submission.with(Submission::busy);
     let (may_be_empty, masked) = (request.may_be_empty, request.masked);
-    let ask = request.request.clone();
+    let make = request.request.clone();
     let submit_ = move || {
         let name = value.get_untracked();
         // Preserve leading and trailing spaces in passwords.
@@ -512,13 +710,15 @@ fn name_form(w: Window, request: NameRequest) -> impl IntoElement {
         if !may_be_empty && none {
             return;
         }
-        submit(w, submission, Ok(ask(name)), move |()| close_name_dialog(w));
+        submit(w, submission, Ok(make(name)), move |()| {
+            answer::<NameRequest>(w, Some(()));
+        });
     };
     let submit_ = Rc::new(submit_);
     let on_enter = submit_.clone();
     let cancel = move || {
         if !untracked(busy) {
-            give_up_name(w);
+            answer::<NameRequest>(w, None);
         }
     };
     let length = request.name.chars().count() as u32;
@@ -575,6 +775,39 @@ mod tests {
         BOUND.with(|b| b.get()) > 0
     }
 
+    #[derive(Clone)]
+    struct Probe;
+
+    impl Request for Probe {
+        type Answer = u8;
+    }
+
+    #[test]
+    fn a_request_is_answered_once_and_given_up_when_replaced_or_cancelled() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (_window, w) = create_root(Window::for_test);
+
+        let first = ask(w, Probe);
+        let second = ask(w, Probe);
+        assert!(asking::<Probe>(w));
+        answer::<Probe>(w, Some(7));
+        assert!(!asking::<Probe>(w));
+        assert_eq!(
+            pollster::block_on(first),
+            None,
+            "the replaced one is given up"
+        );
+        assert_eq!(pollster::block_on(second), Some(7));
+
+        let third = ask(w, Probe);
+        answer::<Probe>(w, None);
+        assert_eq!(pollster::block_on(third), None);
+        // Answering again, with nothing open, changes nothing.
+        answer::<Probe>(w, Some(8));
+        assert!(!asking::<Probe>(w));
+    }
+
     #[test]
     fn keys_unbind_while_any_dialog_is_open() {
         let runtime = Runtime::default();
@@ -586,7 +819,11 @@ mod tests {
         });
         assert!(bound());
 
-        let dialog = || create_root(move || count_as_open(w));
+        let dialog = || {
+            create_root(move || {
+                count_as_open(w);
+            })
+        };
         let (settings, ()) = dialog();
         assert!(!bound(), "bound behind the dialog");
         let (picker, ()) = dialog();

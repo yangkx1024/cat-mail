@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::{
-    Anchor, ToastManager, ToastMotion, ToastOptions, ToastStackState, ToastTransitionStatus, theme,
-    toast, toast_stack,
+    Anchor, ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus, theme, toast,
+    toast_stack,
 };
 use nsh_core::prelude::*;
 
@@ -79,9 +79,10 @@ struct Toasts(Rc<RefCell<Manager>>);
 #[derive(Clone, Default)]
 struct Shown(Vec<(u64, Note, ToastTransitionStatus)>);
 
-/// Tracks whether the pointer hovers over the stack, pausing auto-dismiss timers.
-#[derive(Clone, Default)]
-struct Expanded(Option<ToastStackState>);
+/// Whether the pointer hovers over the stack, pausing auto-dismiss timers. Window-owned so the
+/// ticking task can read it after a stack is gone; each stack starts it again (see [`stack`]).
+#[derive(Clone, Copy, Default)]
+struct Expanded(bool);
 
 fn manager(w: Window) -> Rc<RefCell<Manager>> {
     w.local::<Toasts>().with_untracked(|t| t.0.clone())
@@ -145,9 +146,7 @@ fn tick(w: Window) {
     w.spawn(async move {
         loop {
             timer(Duration::from_millis(50)).await;
-            let paused = w
-                .local::<Expanded>()
-                .with_untracked(|e| e.0.is_some_and(|s| untracked(|| s.is_expanded())));
+            let paused = w.local::<Expanded>().with_untracked(|e| e.0);
             let manager = manager(w);
             let (changed, empty) = {
                 let mut m = manager.borrow_mut();
@@ -176,15 +175,25 @@ fn dismiss(w: Window, id: u64) {
     tick(w);
 }
 
-pub fn toasts(w: Window) -> impl IntoElement {
-    let state = ToastStackState::new();
-    w.local::<Expanded>().set(Expanded(Some(state)));
+/// Renders the window's toast stack while `shown` is true: one place in the window at a time,
+/// the newest dialog or the root (`form::dialog_layer`, `form::window_layers`).
+pub fn toasts(w: Window, shown: impl Fn() -> bool + 'static) -> impl IntoElement {
+    // Build the stack only while it has toasts: it moves each time a dialog opens or closes.
+    let any = move || w.local::<Shown>().with(|s| !s.0.is_empty());
+    when(move || shown() && any(), move || stack(w))
+}
+
+fn stack(w: Window) -> impl IntoElement {
+    // The stack moves between the window and its dialogs (`form::dialog_layer`), and one that
+    // goes while hovered never hears the pointer leave: a new one starts unhovered.
+    let expanded = w.local::<Expanded>();
+    expanded.set(Expanded(false));
     overlay().absolute().right(px(16.0)).bottom(px(16.0)).child(
         toast_stack()
             .placement(Anchor::BottomRight)
             // Keep Escape available for closing the open message.
             .close_on_escape(false)
-            .state(state)
+            .on_expanded_change(move |e: &bool| expanded.set(Expanded(*e)))
             .w(px(360.0))
             .child(each(
                 move || w.local::<Shown>().with(|s| s.0.clone()),
@@ -234,8 +243,11 @@ pub fn toasts(w: Window) -> impl IntoElement {
                         )
                         .children(offer.map(|Offer { label, press }| {
                             text_button(label, true, move || {
+                                // Read the id first: an offer that opens a dialog moves the
+                                // stack into it, disposing this one.
+                                let id = item.get_untracked().0;
                                 press();
-                                dismiss(w, item.get_untracked().0);
+                                dismiss(w, id);
                             })
                             // Align the button label with the first line of notification text.
                             .my(px(-5.0))

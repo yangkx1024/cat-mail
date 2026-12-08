@@ -68,7 +68,7 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
 }
 
 fn confirm_delete(w: Window, id: DraftId, subject: Option<&str>) {
-    let answer = confirmed(draft_deletion(subject));
+    let answer = confirmed(w, draft_deletion(subject));
     w.spawn(async move {
         if answer.await
             && let Err(e) = client().delete_draft(id).await

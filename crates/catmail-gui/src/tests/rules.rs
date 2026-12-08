@@ -1,9 +1,8 @@
 //! Headless tests for mail rules, AI-proposed rule draft review, and sender blocking.
 
 use catmail_core::{Rule, RuleActions, RuleCriteria, RuleSpec, RuleState};
-use nsh_testing::DialogAnswer;
 
-use super::{TestMail, WAIT, open_message, wait_until};
+use super::{TestMail, WAIT, answer, asked, open_message, wait_until};
 
 /// Builds an unnamed [`RuleSpec`] matching `bob` with `actions`.
 fn from_bob(actions: RuleActions) -> RuleSpec {
@@ -93,12 +92,9 @@ fn a_rule_is_turned_off_and_deleted_in_settings() {
     wait_until("the rule flags too", || mail.rules()[0].spec.actions.flag);
     app.wait_for_gone("Edit rule", WAIT).unwrap();
 
-    app.on_dialog(|dialog| {
-        let button = dialog.buttons.last().expect("a button").text.clone();
-        DialogAnswer::Press(button)
-    });
     app.press("label:More for “From bob”").unwrap();
     app.choose_menu_item("Delete").unwrap();
+    answer(app, "Delete");
     app.wait_for_gone("From bob", WAIT).unwrap();
     assert!(mail.rules().is_empty());
 }
@@ -153,6 +149,37 @@ fn a_draft_changed_under_review_is_shown_again_before_it_applies() {
 }
 
 #[test]
+fn a_draft_reviewed_from_its_note_waits_for_the_rule_being_made() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Rules").unwrap();
+    app.press("label:New rule").unwrap();
+    app.type_text("label:From", "carol").unwrap();
+    pollster::block_on(mail.client.draft_rule(
+        account,
+        from_bob(mark_read()),
+        "claude".into(),
+        None,
+    ))
+    .unwrap();
+
+    // The note shows over the rule being made; its review doesn't replace that rule.
+    app.wait_for_within("claude proposed a rule", WAIT).unwrap();
+    app.press("label:claude proposed a rule >> Review").unwrap();
+    assert_eq!(
+        app.screen().input_text("label:From").unwrap(),
+        Some("carol")
+    );
+    assert!(!app.screen().shows("Proposed by claude"));
+    app.press("Cancel").unwrap();
+    app.wait_for_within("Proposed by claude", WAIT).unwrap();
+    assert_eq!(app.screen().input_text("label:From").unwrap(), Some("bob"));
+}
+
+#[test]
 fn a_draft_is_discarded_from_its_review_in_settings() {
     let mail = TestMail::start();
     let account = mail.account.unwrap();
@@ -203,13 +230,10 @@ fn a_sender_is_blocked_from_the_reader_and_unblocked_there() {
     let (mut desktop, _main) = mail.open();
     let app = &mut desktop.app;
     open_message(app, "Lunch on Friday");
-    app.on_dialog(|dialog| {
-        let title = dialog.title.as_deref().unwrap_or_default();
-        assert!(title.contains("bob@example.com"), "{dialog:?}");
-        let button = dialog.buttons.last().expect("a button").text.clone();
-        DialogAnswer::Press(button)
-    });
     app.press("label:Block sender").unwrap();
+    let question = asked(app);
+    assert!(question.contains("bob@example.com"), "{question}");
+    answer(app, "Block");
     // Without a Junk folder, the message stays open and displays the blocked-sender banner.
     app.wait_for_within("id:reader >> text:You blocked this sender", WAIT)
         .unwrap();
@@ -360,10 +384,6 @@ fn a_rules_menu_outlives_the_row_that_opened_it() {
     app.press_key("mod+,").unwrap();
     app.press("Rules").unwrap();
     app.wait_for_within("From bob", WAIT).unwrap();
-    app.on_dialog(|dialog| {
-        let button = dialog.buttons.last().expect("a button").text.clone();
-        DialogAnswer::Press(button)
-    });
     app.press("label:More for “From bob”").unwrap();
     // Update the rule externally while its context menu remains open.
     let mut spec = from_bob(mark_read());
@@ -371,5 +391,7 @@ fn a_rules_menu_outlives_the_row_that_opened_it() {
     pollster::block_on(mail.client.update_rule(rule.id, spec)).unwrap();
     app.wait_for_within("Mark as read, Flag", WAIT).unwrap();
     app.choose_menu_item("Delete").unwrap();
+    // The question shows over the settings, which stay open behind it.
+    answer(app, "Delete");
     app.wait_for_gone("From bob", WAIT).unwrap();
 }

@@ -161,7 +161,7 @@ fn choose(w: Window, choice: Choice, status: OutboxStatus) {
         run(w, choice);
         return;
     };
-    let answer = confirmed(confirm);
+    let answer = confirmed(w, confirm);
     w.spawn(async move {
         if answer.await {
             run(w, choice);

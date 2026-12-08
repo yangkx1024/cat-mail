@@ -4,9 +4,10 @@ use catmail_frontend::new_mail::Target;
 use catmail_testkit::{FakeHttp, Reply, response};
 use nsh_core::notifications::NotificationEvent;
 use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
-use nsh_testing::DialogAnswer;
 
-use super::{TestMail, WAIT, older_subject, open_message, servers_runtime, wait_until};
+use super::{
+    TestMail, WAIT, answer, asked, older_subject, open_message, servers_runtime, wait_until,
+};
 
 #[test]
 fn opens_a_message_from_the_list_and_marks_it_read() {
@@ -150,26 +151,15 @@ fn deleting_from_trash_asks_first() {
     app.press("Trash").unwrap();
     app.wait_for_within("Weekend plans", WAIT).unwrap();
     open_message(app, "Weekend plans");
-    app.on_dialog(|dialog| {
-        assert!(
-            dialog
-                .title
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Delete"),
-            "{dialog:?}"
-        );
-        DialogAnswer::Press("Cancel".into())
-    });
     app.press("label:Delete").unwrap();
+    let question = asked(app);
+    assert!(question.contains("Delete"), "{question}");
+    answer(app, "Cancel");
     assert!(app.shows("Weekend plans"));
     assert_eq!(mail.on_server("Trash"), ["Weekend plans"]);
 
-    app.on_dialog(|dialog| {
-        let button = dialog.buttons.last().expect("a button").text.clone();
-        DialogAnswer::Press(button)
-    });
     app.press("label:Delete").unwrap();
+    answer(app, "Delete");
     app.wait_for_gone("Weekend plans", WAIT).unwrap();
     wait_until("the server deleted it", || {
         mail.on_server("Trash").is_empty()

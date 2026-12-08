@@ -1,6 +1,8 @@
 //! Headless tests for composing, sending, replying, link insertion, and draft persistence.
 
-use super::{TestMail, WAIT, compose, parse, reopen_draft, reply, wait_until};
+use super::{
+    QUESTION, TestMail, WAIT, answer, asked, compose, parse, reopen_draft, reply, wait_until,
+};
 
 #[test]
 fn sends_a_new_message() {
@@ -174,4 +176,23 @@ fn a_quote_removed_stays_removed() {
 #[test]
 fn a_quote_answered_in_stays_in_the_text() {
     quote_change_is_kept("Respond inline");
+}
+
+#[test]
+fn asks_in_the_composer_before_discarding_it() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let composer = compose(&mut desktop, &main);
+    let app = &mut desktop.app;
+    app.press(&composer.at("label:Discard draft")).unwrap();
+    let question = asked(app);
+    assert!(question.contains("Discard this draft?"), "{question}");
+    // Escape closes the question, not the composer behind it.
+    app.press_key("escape").unwrap();
+    app.wait_for_gone(QUESTION, WAIT).unwrap();
+    assert!(app.screen().matches(&composer.at("label:To")).unwrap());
+
+    app.press(&composer.at("label:Discard draft")).unwrap();
+    answer(app, "Discard");
+    desktop.wait_closed(&composer);
 }

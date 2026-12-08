@@ -18,7 +18,6 @@ use crate::icons::{Icon, icon};
 use crate::shell::Window;
 use crate::shell::chrome;
 use crate::shell::i18n::{self, Label};
-use crate::toast;
 
 use super::{
     Attachments, Composing, Formatting, From, LinkDialog, Shared, Shown, Typed, ask_link, attach,
@@ -81,17 +80,13 @@ pub fn composer(
         computed(move || i18n::text(&w.local::<Typed>().with(|t| window_title(&t.subject))));
     chrome::follow_title(title);
     // Ctrl+W is handled by the window shell, which forwards close requests via `close_requests`.
-    on_key("mod+enter", move |_| send(w));
-    // Intercept Escape at the window level so it closes the link dialog before closing the composer.
-    on_key("escape", move |_| {
-        if w.local::<LinkDialog>().with_untracked(|d| d.0.is_some()) {
-            close_link_dialog(w);
-        } else {
-            close_requested(w);
-        }
+    // The keys go while a dialog is open: Escape is then the dialog's.
+    form::keys_without_dialog(w, move || {
+        on_key("mod+enter", move |_| send(w));
+        on_key("escape", move |_| close_requested(w));
+        on_key("mod+shift+a", move |_| attach(w));
+        on_key("mod+k", move |_| ask_link(w));
     });
-    on_key("mod+shift+a", move |_| attach(w));
-    on_key("mod+k", move |_| ask_link(w));
     w.local::<LinkDialog>().set(LinkDialog::default());
 
     view()
@@ -106,7 +101,7 @@ pub fn composer(
         .child(attachments(w))
         .child(footer(w))
         .child(link_dialog(w))
-        .child(toast::toasts(w))
+        .children(form::window_layers(w))
 }
 
 fn error(w: Window) -> impl IntoElement {

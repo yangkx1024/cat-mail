@@ -274,7 +274,7 @@ fn close_requested(w: Window) {
 }
 
 fn discard(w: Window) {
-    let answer = confirmed(discard_confirm());
+    let answer = confirmed(w, discard_confirm());
     w.spawn(async move {
         if answer.await {
             finish(w, Finish::Discard);

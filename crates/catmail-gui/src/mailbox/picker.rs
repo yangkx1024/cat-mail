@@ -6,7 +6,6 @@ use catmail_core::{FolderId, MessageId, MessageSummary};
 use catmail_frontend::mailbox::commands;
 
 use nsh_base::theme;
-use nsh_core::ModalAnimation;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -177,87 +176,75 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
                 icon(|| Icon::Check, 16.0).text_color(move || theme().primary)
             }))
     };
-    form::count_as_open(w);
-    nsh_base::dialog()
-        .animation(ModalAnimation::Fade)
-        .on_cancel(move || close_picker(w))
-        .child(
-            view()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0.0, 0.0, 0.0, 0.4))
-                .child(
+    form::dialog_frame(
+        w,
+        move || close_picker(w),
+        view()
+            .w(px(416.0))
+            .h(px(420.0))
+            .p(px(16.0))
+            .gap(px(12.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().popover)
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        text(move || i18n::t(title_key))
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().popover_foreground),
+                    )
+                    // Close button matching Escape; negative vertical margin centers the taller button on the title row.
+                    .child(
+                        icon_button(
+                            || Icon::XMark,
+                            i18n::key("common.close"),
+                            || true,
+                            Size::Row,
+                            move || close_picker(w),
+                        )
+                        .my(px(-4.0)),
+                    ),
+            )
+            .child(
+                input()
+                    .placeholder(move || i18n::t(placeholder_key))
+                    .auto_focus(true)
+                    .on_change(move |text: &str| {
+                        query.set(text.to_owned());
+                        highlighted.set(0);
+                    })
+                    .on_submit(move |_: &str| pick_highlighted())
+                    .h(px(36.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(move || theme().input)
+                    .text_sm()
+                    .text_color(move || theme().popover_foreground),
+            )
+            .child(
+                scroll().flex_1().child(
                     view()
-                        .w(px(416.0))
-                        .h(px(420.0))
-                        .p(px(16.0))
-                        .gap(px(12.0))
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .bg(move || theme().popover)
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .child(
-                                    text(move || i18n::t(title_key))
-                                        .flex_1()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().popover_foreground),
-                                )
-                                // Close button matching Escape; negative vertical margin centers the taller button on the title row.
-                                .child(
-                                    icon_button(
-                                        || Icon::XMark,
-                                        i18n::key("common.close"),
-                                        || true,
-                                        Size::Row,
-                                        move || close_picker(w),
-                                    )
-                                    .my(px(-4.0)),
-                                ),
-                        )
-                        .child(
-                            input()
-                                .placeholder(move || i18n::t(placeholder_key))
-                                .auto_focus(true)
-                                .on_change(move |text: &str| {
-                                    query.set(text.to_owned());
-                                    highlighted.set(0);
+                        .child(each(move || shown.get(), |(id, _)| *id, row))
+                        .child(when(
+                            move || shown.with(Vec::is_empty),
+                            move || {
+                                text(move || {
+                                    i18n::text(&commands::picker_empty_text(labels.is_some(), any))
                                 })
-                                .on_submit(move |_: &str| pick_highlighted())
-                                .h(px(36.0))
-                                .px(px(10.0))
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(move || theme().input)
                                 .text_sm()
-                                .text_color(move || theme().popover_foreground),
-                        )
-                        .child(
-                            scroll().flex_1().child(
-                                view()
-                                    .child(each(move || shown.get(), |(id, _)| *id, row))
-                                    .child(when(
-                                        move || shown.with(Vec::is_empty),
-                                        move || {
-                                            text(move || {
-                                                i18n::text(&commands::picker_empty_text(
-                                                    labels.is_some(),
-                                                    any,
-                                                ))
-                                            })
-                                            .text_sm()
-                                            .p(px(16.0))
-                                            .text_color(move || theme().muted_foreground)
-                                        },
-                                    )),
-                            ),
-                        ),
+                                .p(px(16.0))
+                                .text_color(move || theme().muted_foreground)
+                            },
+                        )),
                 ),
-        )
+            ),
+    )
 }
 
 /// Moves eligible `messages` in the account to folder `to`.

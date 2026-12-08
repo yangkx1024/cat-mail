@@ -14,6 +14,7 @@ use std::rc::Rc;
 use catmail_core::{BlockedSender, Rule, RuleId};
 use catmail_frontend::mailbox::rules::Proposals;
 use dialog::Request;
+pub use dialog::review;
 
 use crate::engine::client;
 use crate::shell::Window;
@@ -107,8 +108,8 @@ pub fn attempt<T>(
     });
 }
 
-/// Opens the review dialog for draft `id` if it still exists in [`Rules`].
-pub fn review(w: Window, id: RuleId) {
+/// Opens the review dialog for draft `id` if it still exists in [`Rules`] (see [`review`]).
+fn open_review(w: Window, id: RuleId) {
     let request = w.local::<Rules>().with_untracked(|rules| {
         let draft = rules.0.iter().find(|r| r.id == id)?;
         Some(Request::review(draft, &rules.0))

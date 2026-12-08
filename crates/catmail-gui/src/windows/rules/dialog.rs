@@ -97,12 +97,40 @@ impl Request {
 #[derive(Clone, Default)]
 struct Open(Option<Request>);
 
+/// A review asked for while another rule was open: it opens once that one closes, so a rule
+/// being edited is never replaced under the user.
+#[derive(Clone, Copy, Default)]
+struct Next(Option<RuleId>);
+
 pub fn open(w: Window, request: Request) {
     w.local::<Open>().set(Open(Some(request)));
 }
 
+/// Opens the review of draft `id` now, or after the rule open in the dialog closes.
+pub fn review(w: Window, id: RuleId) {
+    let open = w.local::<Open>().with_untracked(|o| match &o.0 {
+        None => None,
+        Some(Request {
+            kind: Kind::Review { id: shown, .. },
+            ..
+        }) => Some(*shown == id),
+        Some(_) => Some(false),
+    });
+    match open {
+        None => super::open_review(w, id),
+        // Already under review.
+        Some(true) => {}
+        Some(false) => w.local::<Next>().set(Next(Some(id))),
+    }
+}
+
 fn close(w: Window) {
     w.local::<Open>().set(Open(None));
+    let next = w.local::<Next>();
+    if let Some(id) = next.with_untracked(|n| n.0) {
+        next.set(Next(None));
+        super::open_review(w, id);
+    }
 }
 
 pub fn dialog(w: Window) -> impl IntoElement {
