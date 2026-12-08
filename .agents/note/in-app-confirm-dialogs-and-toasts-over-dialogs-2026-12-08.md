@@ -67,3 +67,7 @@
     同一份草稿已在审核就不动（`a_draft_reviewed_from_its_note_waits_for_the_rule_being_made`）。
   - 说明放进可以收缩的滚动区，标题和按钮不收缩：窗口太矮时恢复确认的按钮不再被挤出窗口
     （`a_restore_question_keeps_its_buttons_in_a_short_window`，200pt 高）。
+- CI（Windows）上 `says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again` 失败过一次：
+  `AlreadyRunning`。应用退出后引擎在单独的线程里关（`MailClient::shut_down` 不等它），数据目录的锁可能比应用晚
+  放开，测试紧接着在同一目录开客户端就撞上。main 上已有的竞争，改用应用内按钮后时序变了才碰到。测试里的
+  `open_client` 改成锁被占着时重试，最多等 `WAIT`；退出后重开的测试（恢复后重启、退出后读草稿）都走它。

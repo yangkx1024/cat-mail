@@ -286,16 +286,29 @@ pub fn open_app_on(dir: &std::path::Path) -> (Turn, Desktop, TestWindow) {
     (turn, desktop, main)
 }
 
-/// Opens a [`MailClient`] on `dir` with background sync and send enabled.
+/// Opens a [`MailClient`] on `dir` with background sync and send enabled, once no engine holds
+/// it: an app that quit closes its engine on a thread of its own (`MailClient::shut_down`), so
+/// the lock on its data directory can outlive it for a moment.
 fn open_client(
     dir: &std::path::Path,
-    build: impl FnOnce(MailClientBuilder) -> MailClientBuilder,
+    build: impl Fn(MailClientBuilder) -> MailClientBuilder,
 ) -> MailClient {
-    let builder = MailClient::builder(Config::with_data_dir(dir))
-        .secrets(Arc::new(MemorySecrets::default()))
-        .sync_in_background(Some(SyncSchedule::default()))
-        .send_in_background(true);
-    build(builder).open().unwrap()
+    let open = || {
+        let builder = MailClient::builder(Config::with_data_dir(dir))
+            .secrets(Arc::new(MemorySecrets::default()))
+            .sync_in_background(Some(SyncSchedule::default()))
+            .send_in_background(true);
+        build(builder).open()
+    };
+    let mut opened = open();
+    poll_until(WAIT, || {
+        if !matches!(opened, Err(catmail_core::Error::AlreadyRunning(_))) {
+            return true;
+        }
+        opened = open();
+        false
+    });
+    opened.unwrap()
 }
 
 pub fn parse(raw: &[u8]) -> Message<'_> {
