@@ -4,6 +4,8 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+- Confirmation dialogs and notifications no longer appear behind Settings or other open dialogs.
+
 ## 0.1.4 - 2026-12-07
 
 - Back up your accounts, sending addresses, rules, blocked senders, drafts, outbox, and settings into a single file via **Settings › General** (**Back up**) or `catmail backup`. By default, backups exclude downloaded mail (accounts resync it after restore) and passwords. Turn on **Include downloaded mail** (`catmail backup --full`) to include locally cached mail (with a progress bar and Cancel while writing), and **Include passwords** (`catmail backup --passwords`) to encrypt the entire file with a passphrase you choose.
