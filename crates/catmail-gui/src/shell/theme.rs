@@ -107,6 +107,33 @@ pub fn warning_badge() -> AdaptiveColor {
     tint(warning())
 }
 
+/// Text on `destructive`. Themes have no foreground for their danger color (those made from a
+/// terminal palette have only the red), and it isn't always dark: a dark theme's is often a light
+/// red. So, in each appearance, whichever of the theme's background and foreground has the
+/// higher contrast on it.
+pub fn destructive_foreground() -> AdaptiveColor {
+    let theme = theme();
+    readable_on(theme.destructive, theme.background, theme.foreground)
+}
+
+fn readable_on(
+    fill: AdaptiveColor,
+    background: AdaptiveColor,
+    foreground: AdaptiveColor,
+) -> AdaptiveColor {
+    let on = |fill: Hsla, background: Hsla, foreground: Hsla| {
+        if fill.contrast_ratio(background) >= fill.contrast_ratio(foreground) {
+            background
+        } else {
+            foreground
+        }
+    };
+    AdaptiveColor {
+        light: on(fill.light, background.light, foreground.light),
+        dark: on(fill.dark, background.dark, foreground.dark),
+    }
+}
+
 pub fn danger_badge() -> AdaptiveColor {
     tint(theme().destructive)
 }
@@ -201,6 +228,23 @@ mod tests {
         for (token, _) in TOKENS {
             let color = tokens.color(token).unwrap_or_else(|| panic!("{token}"));
             assert_ne!(color.light, color.dark, "{token}");
+        }
+    }
+
+    #[test]
+    fn text_on_the_builtin_danger_color_is_readable() {
+        let themes = Themes::load(None);
+        let (light, dark) = (
+            themes.find(DEFAULT_LIGHT).unwrap(),
+            themes.find(DEFAULT_DARK).unwrap(),
+        );
+        let tokens = nsh_base::theme_overrides(&css_vars(&light.config, &dark.config)).unwrap();
+        let color = |token: &str| tokens.color(token).unwrap();
+        let danger = color("destructive");
+        let text = readable_on(danger, color("background"), color("foreground"));
+        for (fill, text) in [(danger.light, text.light), (danger.dark, text.dark)] {
+            let ratio = fill.contrast_ratio(text);
+            assert!(ratio >= 4.5, "{ratio}");
         }
     }
 

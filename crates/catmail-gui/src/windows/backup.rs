@@ -9,7 +9,6 @@
 //! `catmail_core::backup` handles the archive format and staging, while
 //! `catmail_frontend::settings::backup` provides the dialog copy.
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,12 +56,13 @@ fn filter() -> FileFilter {
 /// Chosen backup scope and optional passphrase for encrypting account passwords.
 type Chosen = (BackupScope, Option<SecretString>);
 
-/// One-shot sender for the backup options dialog result (`None` if cancelled).
-type Answer = Rc<Cell<Option<oneshot::Sender<Option<Chosen>>>>>;
+/// The backup options dialog, answered with the user's choices.
+#[derive(Clone)]
+struct Options;
 
-/// Holds the response channel while the backup options dialog is open.
-#[derive(Clone, Default)]
-struct Asking(Option<Answer>);
+impl form::Request for Options {
+    type Answer = Chosen;
+}
 
 /// Active long-running backup or restore job tracked by this window's progress dialog.
 #[derive(Clone, Default)]
@@ -128,17 +128,14 @@ fn progress_form(w: Window, title: i18n::Text, job: Job) -> impl IntoElement {
 }
 
 /// Prompts for backup scope, optional passphrase, and destination path, then writes the backup.
-///
-/// Calls `chosen` after the user picks a destination file so the caller (such as Settings) can
-/// close before the progress dialog appears.
-pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
+pub fn back_up(w: Window) {
     if !begin(w) {
         return;
     }
     let options = options(w);
     w.spawn(async move {
         let written = match options.await {
-            Some((scope, passphrase)) => save(w, scope, passphrase, chosen).await,
+            Some((scope, passphrase)) => save(w, scope, passphrase).await,
             // The user cancelled the options dialog; nothing was written.
             None => Ok(None),
         };
@@ -153,36 +150,20 @@ pub fn back_up(w: Window, chosen: impl Fn() + 'static) {
 
 /// Opens [`options_dialog`] and resolves to the user's choices, or `None` if cancelled.
 fn options(w: Window) -> impl Future<Output = Option<Chosen>> {
-    let (tell, told) = oneshot::channel();
-    let asking = Asking(Some(Rc::new(Cell::new(Some(tell)))));
-    w.local::<Asking>().set(asking);
-    async move { told.await.ok().flatten() }
+    form::ask(w, Options)
 }
 
 /// Modal dialog rendered while [`back_up`] prompts for backup options.
 pub fn options_dialog(w: Window) -> impl IntoElement {
-    dynamic(move || match w.local::<Asking>().get().0 {
-        Some(tell) => options_form(w, tell).into_element(),
-        None => view().into_element(),
-    })
+    form::asked(w, move |Options| options_form(w).into_element())
 }
 
-fn options_form(w: Window, tell: Answer) -> impl IntoElement {
+fn options_form(w: Window) -> impl IntoElement {
     let with_mail = signal(false);
     let with_passwords = signal(false);
     let (first, again) = (signal(String::new()), signal(String::new()));
     let wrong = signal(None::<i18n::Text>);
-    // Close the dialog and deliver the user's selection (or `None` on cancel).
-    let answer = Rc::new(move |chosen: Option<Chosen>| {
-        w.local::<Asking>().set(Asking(None));
-        if let Some(tell) = tell.take() {
-            let _ = tell.send(chosen);
-        }
-    });
-    let cancel = {
-        let answer = answer.clone();
-        move || answer(None)
-    };
+    let cancel = move || form::answer::<Options>(w, None);
     let submit = Rc::new(move || {
         let passphrase = if with_passwords.get_untracked() {
             let typed = first.with_untracked(|first| {
@@ -197,7 +178,7 @@ fn options_form(w: Window, tell: Answer) -> impl IntoElement {
         };
         // Read the scope before closing the dialog disposes its signals.
         let scope = backup::scope(with_mail.get_untracked());
-        answer(Some((scope, passphrase)));
+        form::answer::<Options>(w, Some((scope, passphrase)));
     });
     let on_enter = submit.clone();
     let field = move |label: &'static str, help: Option<&'static str>, value: Signal<String>| {
@@ -242,7 +223,7 @@ fn options_form(w: Window, tell: Answer) -> impl IntoElement {
     form::modal(
         w,
         400.0,
-        cancel.clone(),
+        cancel,
         view()
             .gap(px(12.0))
             .child(form::title(backup::options_title()))
@@ -268,7 +249,6 @@ async fn save(
     w: Window,
     scope: BackupScope,
     passphrase: Option<SecretString>,
-    chosen: impl FnOnce(),
 ) -> Result<Option<PathBuf>, String> {
     let dialog = SaveDialog::new().file_name(backup::file_name());
     // Omit the filter on Linux because GTK appends the extension twice when the default
@@ -278,7 +258,6 @@ async fn save(
     let Some(path) = pick_save_path(dialog).await.map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    chosen();
     let options = BackupOptions {
         config_dir: shell::config_dir(),
         // The OS save dialog already confirmed overwriting an existing file.
@@ -298,9 +277,7 @@ async fn save(
 }
 
 /// Prompts for a backup file, confirms the restore, stages the data, and restarts the app.
-///
-/// Calls `chosen` after the user picks a file so the caller can close before confirmation.
-pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
+pub fn restore(w: Window) {
     if !begin(w) {
         return;
     }
@@ -317,10 +294,7 @@ pub fn restore(w: Window, chosen: impl FnOnce() + 'static) {
             }
         };
         let failed = match file {
-            Some(file) => {
-                chosen();
-                restore_file(w, file).await.err()
-            }
+            Some(file) => restore_file(w, file).await.err(),
             None => None,
         };
         w.local::<Working>().set(Working(false));
@@ -361,7 +335,7 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
         // No engine is open, so treat the existing unreadable data as about to be replaced.
         None => true,
     };
-    if !form::confirmed(backup::restore(&manifest, replaces)).await {
+    if !form::confirmed(w, backup::restore(&manifest, replaces)).await {
         return Ok(());
     }
     // Show progress if the backup includes mail; cancelling aborts cleanly with no changes.
@@ -391,7 +365,7 @@ async fn restore_file(w: Window, file: PathBuf) -> Result<(), String> {
             // Notify the originating window if it is still open, then restart anyway since
             // the mail database is already staged.
             if !tell.is_canceled() {
-                form::told(backup::settings_not_restored(&e)).await;
+                form::told(w, backup::settings_not_restored(&e)).await;
             }
         }
         shell::restart_restored();

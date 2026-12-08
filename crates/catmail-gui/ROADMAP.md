@@ -45,8 +45,8 @@ Win32 和 WebView2。它起初是
 - [x] All Inboxes、有角色的文件夹、Gmail 的 Labels 一节、本机草稿、有待发时才出现的 Outbox、连接问题的说明
 - [x] 侧栏一次读完（`overview`）；`DraftsChanged` 只重数该账户的草稿。引擎事件按 `Refresh::after` 决定重读什么，
       200 ms 节流，读侧栏一次一个
-- [x] 右键菜单新建、重命名、删除文件夹和标签，F2 重命名。菜单是原生的 `popup_menu`，删除确认是原生的
-      `alert_dialog`，命名用 `dialog()` 加输入框
+- [x] 右键菜单新建、重命名、删除文件夹和标签，F2 重命名。菜单是原生的 `popup_menu`，删除确认是应用的
+      确认对话框（`form::confirmed`），命名用 `dialog()` 加输入框
 - [x] 打开文件夹时同步它（`sync_folder`）
 - [x] 账户折叠（一个账户默认展开，多个默认折叠）、子文件夹折叠
 - [x] 折叠的动画：`Collapsible` 的 `reveal` 弹簧收拢高度，箭头转动
@@ -73,7 +73,7 @@ Win32 和 WebView2。它起初是
 - [x] 工具栏、勾选工具栏、悬停的行用同一套按钮（`commands::group`）；快捷键 E、Delete / Backspace、L、
       Ctrl+Shift+M / U / L，作用于勾选的邮件，没有勾选时是选中的那封
 - [x] Reply、Reply all、Forward（Ctrl+R、Ctrl+Shift+R、Ctrl+Shift+F）
-- [x] 打开即已读；归档、删除、移动、去掉标签后打开下一封（`Removal`）；永久删除先确认（原生 `alert_dialog`）
+- [x] 打开即已读；归档、删除、移动、去掉标签后打开下一封（`Removal`）；永久删除先确认（`form::confirmed`）
 - [x] "Move to"、"Labels"对话框
 - [x] 服务器拒绝的改动用通知说明。⚠️ nsh-base 只有无样式的 toast 原件，通知的样式和计时在 `toast.rs`；出错也
       改成通知，不再写在侧栏底部
@@ -103,7 +103,7 @@ Win32 和 WebView2。它起初是
 
 ## P6 发件箱（gui.md「发件箱」）
 
-- [x] 右栏按条目状态给出操作，可能重复的 Send again 先用 `alert_dialog` 确认
+- [x] 右栏按条目状态给出操作，可能重复的 Send again 先用 `form::confirmed` 确认
 - [x] 后台发送；`unknown` 的条目从不自动重发（引擎的规则）
 
 ## P7 设置与主题（gui.md「主题与设置」）

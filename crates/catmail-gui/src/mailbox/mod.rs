@@ -33,7 +33,7 @@ use crate::engine::client;
 use crate::shell::Window;
 use crate::shell::theme::SelectableText as _;
 use crate::windows::login::{self, SignIn};
-use crate::{form, shell, shell::chrome, toast, windows::settings};
+use crate::{form, shell, shell::chrome, windows::settings};
 use catmail_frontend::mailbox::list::Listing;
 use listing::{Selected, SelectedPlace};
 
@@ -74,7 +74,7 @@ pub fn window(w: Window) -> impl IntoElement {
         .child(crate::windows::backup::options_dialog(w))
         .child(crate::windows::backup::progress_dialog(w))
         .child(form::name_dialog(w))
-        .child(toast::toasts(w))
+        .children(form::window_layers(w))
 }
 
 /// Displays the startup failure reason and, when the store is restorable, a backup restore button (Settings is unavailable without an open engine).
@@ -94,7 +94,7 @@ fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
             .child(crate::buttons::text_button(
                 crate::shell::i18n::key("error.open_mail_data_restore"),
                 true,
-                move || crate::windows::backup::restore(w, || {}),
+                move || crate::windows::backup::restore(w),
             ))
     });
     view()

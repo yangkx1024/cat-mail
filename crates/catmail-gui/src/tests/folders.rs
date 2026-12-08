@@ -1,8 +1,6 @@
 //! Headless tests for creating, renaming, deleting, and folding folders in the sidebar.
 
-use nsh_testing::DialogAnswer;
-
-use super::{TestMail, WAIT, wait_until};
+use super::{TestMail, WAIT, answer, wait_until};
 
 #[test]
 fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
@@ -28,9 +26,9 @@ fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
     app.wait_for_gone("Projects", WAIT).unwrap();
     assert!(mail.has_folder("Clients") && !mail.has_folder("Projects"));
 
-    app.on_dialog(|_| DialogAnswer::Press("Delete".into()));
     app.right_click("Clients").unwrap();
     app.choose_menu_item("Delete").unwrap();
+    answer(app, "Delete");
     app.wait_for_gone("Clients", WAIT).unwrap();
     wait_until("Clients is deleted on the server", || {
         !mail.has_folder("Clients")

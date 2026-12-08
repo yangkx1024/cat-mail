@@ -301,15 +301,14 @@ fn backup_row(w: Window) -> impl IntoElement {
                     i18n::key("settings.general.back_up"),
                     true,
                     move || backup::idle(w),
-                    // Close Settings once a file is chosen so the progress dialog is not obscured.
-                    move || backup::back_up(w, move || close(w)),
+                    move || backup::back_up(w),
                 ))
                 .child(labelled_button(
                     Icon::ArrowPath,
                     i18n::key("settings.general.restore"),
                     true,
                     move || backup::idle(w),
-                    move || backup::restore(w, move || close(w)),
+                    move || backup::restore(w),
                 )),
         )
 }

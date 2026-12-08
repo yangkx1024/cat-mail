@@ -176,9 +176,29 @@ fn dismiss(w: Window, id: u64) {
     tick(w);
 }
 
-pub fn toasts(w: Window) -> impl IntoElement {
-    let state = ToastStackState::new();
-    w.local::<Expanded>().set(Expanded(Some(state)));
+/// Returns the window's hover state, made once for the window's lifetime: the stack moves
+/// between the window root and its dialogs (`form::dialog_layer`), and the ticking task reads
+/// the state after the place that showed it is gone.
+fn stack_state(w: Window) -> ToastStackState {
+    let expanded = w.local::<Expanded>();
+    if let Some(state) = expanded.with_untracked(|e| e.0) {
+        return state;
+    }
+    let state = w.run(ToastStackState::new);
+    expanded.set(Expanded(Some(state)));
+    state
+}
+
+/// Renders the window's toast stack while `shown` is true: one place in the window at a time,
+/// the newest dialog or the root (`form::dialog_layer`, `form::window_toasts`).
+pub fn toasts(w: Window, shown: impl Fn() -> bool + 'static) -> impl IntoElement {
+    // Build the stack only while it has toasts: it moves each time a dialog opens or closes.
+    let any = move || w.local::<Shown>().with(|s| !s.0.is_empty());
+    when(move || shown() && any(), move || stack(w))
+}
+
+fn stack(w: Window) -> impl IntoElement {
+    let state = stack_state(w);
     overlay().absolute().right(px(16.0)).bottom(px(16.0)).child(
         toast_stack()
             .placement(Anchor::BottomRight)
@@ -234,8 +254,11 @@ pub fn toasts(w: Window) -> impl IntoElement {
                         )
                         .children(offer.map(|Offer { label, press }| {
                             text_button(label, true, move || {
+                                // Read the id first: an offer that opens a dialog moves the
+                                // stack into it, disposing this one.
+                                let id = item.get_untracked().0;
                                 press();
-                                dismiss(w, item.get_untracked().0);
+                                dismiss(w, id);
                             })
                             // Align the button label with the first line of notification text.
                             .my(px(-5.0))

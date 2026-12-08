@@ -463,7 +463,7 @@ pub fn sign_in_page(w: Window, cancellable: bool) -> impl IntoElement {
                                         false,
                                         move || {
                                             if !submission.with_untracked(Submission::busy) {
-                                                backup::restore(w, || {});
+                                                backup::restore(w);
                                             }
                                         },
                                     ))

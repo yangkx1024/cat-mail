@@ -122,7 +122,7 @@ fn delete_folder(w: Window, id: FolderId) {
     let Some(deletion) = with_entry(w, id, |entry| entry.folder_deletion(id)) else {
         return;
     };
-    let answer = confirmed(deletion.confirm);
+    let answer = confirmed(w, deletion.confirm);
     w.spawn(async move {
         if !answer.await {
             return;

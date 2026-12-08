@@ -307,6 +307,22 @@ pub fn wait_until(what: &str, done: impl FnMut() -> bool) {
     assert!(poll_until(WAIT, done), "timed out: {what}");
 }
 
+/// The window's question dialog (`form::question_dialog`).
+pub const QUESTION: &str = "role:alertdialog";
+
+/// Waits for the window's question dialog and returns the texts on screen, one per line.
+pub fn asked(app: &mut Headless) -> String {
+    app.wait_for_within(QUESTION, WAIT).unwrap();
+    app.screen().texts().join("\n")
+}
+
+/// Waits for the window's question dialog and presses its `button`.
+pub fn answer(app: &mut Headless, button: &str) {
+    app.wait_for_within(QUESTION, WAIT).unwrap();
+    app.press(&format!("{QUESTION} >> role:button[{button}]"))
+        .unwrap();
+}
+
 /// Clicks `subject` in the list and waits for the reading pane to display it.
 pub fn open_message(app: &mut Headless, subject: &str) {
     app.press(subject).unwrap();

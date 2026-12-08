@@ -1,13 +1,11 @@
 //! Headless tests for creating backups from Settings and restoring backups from onboarding or startup error screens.
 
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use catmail_core::BackupScope;
 use catmail_core::backup::{BackupOptions, Job, inspect, is_encrypted, unlock};
-use nsh_testing::{DialogAnswer, Headless};
 
-use super::{TestMail, WAIT, open_app_on, open_client};
+use super::{QUESTION, TestMail, WAIT, answer, asked, open_app_on, open_client};
 use crate::shell;
 
 /// Creates a settings-only backup of [`TestMail::start`] in `dir`.
@@ -41,20 +39,6 @@ fn backup_of(
     file
 }
 
-/// Waits for and returns the next native dialog's title and message (requires [`Headless::answer_dialogs_myself`]).
-fn asked(app: &mut Headless) -> String {
-    let until = Instant::now() + WAIT;
-    loop {
-        if let Some(dialog) = app.pending_dialog() {
-            let title = dialog.title.clone().unwrap_or_default();
-            let message = dialog.message.clone().unwrap_or_default();
-            return format!("{title}\n{message}");
-        }
-        assert!(Instant::now() < until, "the app didn't ask");
-        app.next_change(Duration::from_millis(50)).unwrap();
-    }
-}
-
 #[test]
 fn backs_up_from_the_settings() {
     let mail = TestMail::start();
@@ -69,18 +53,20 @@ fn backs_up_from_the_settings() {
     app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
     app.press("Continue").unwrap();
+    // The note shows in the settings, which stay open: toasts follow the newest dialog.
     // Assert only the filename because sandbox portals (e.g., Flatpak) hide the real path.
-    app.wait_for_within("Backed up to “mail.catmailbackup”", WAIT)
-        .unwrap();
+    app.wait_for_within(
+        "role:dialog >> text:Backed up to “mail.catmailbackup”",
+        WAIT,
+    )
+    .unwrap();
     let manifest = inspect(&file, None).unwrap();
     assert_eq!(manifest.accounts[0].email, "alice@example.com");
     assert!(!manifest.passwords);
-    // Verify Settings closed after choosing a path so the toast is visible.
-    assert!(!app.screen().shows("Back up"));
+    assert!(app.screen().shows("Back up"));
 
     // Cancelling either save or open file pickers leaves state unchanged and re-enables buttons.
     app.on_pick_save_path(None).unwrap();
-    app.press_key("mod+,").unwrap();
     app.press("Back up").unwrap();
     app.press("Continue").unwrap();
     app.on_pick_paths(Vec::new()).unwrap();
@@ -91,11 +77,31 @@ fn backs_up_from_the_settings() {
     app.on_pick_paths(vec![not]).unwrap();
     app.press("Restore").unwrap();
     app.wait_for_within(
-        "Couldn't restore the backup: this file is not a catmail backup",
+        "role:dialog >> text:Couldn't restore the backup: this file is not a catmail backup",
         WAIT,
     )
     .unwrap();
-    assert!(!app.screen().shows("Restore"));
+    assert!(app.screen().shows("Restore"));
+    assert_eq!(mail.account_emails(), ["alice@example.com"]);
+}
+
+#[test]
+fn asks_over_the_settings_before_restoring_from_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_in(dir.path());
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.on_pick_paths(vec![file]).unwrap();
+
+    app.press_key("mod+,").unwrap();
+    app.press("Restore").unwrap();
+    let question = asked(app);
+    assert!(question.contains("alice@example.com"), "{question}");
+    // The question is the topmost layer: Escape closes it and leaves the settings open.
+    app.press_key("escape").unwrap();
+    app.wait_for_gone(QUESTION, WAIT).unwrap();
+    assert!(app.screen().shows("Restore"));
     assert_eq!(mail.account_emails(), ["alice@example.com"]);
 }
 
@@ -202,7 +208,6 @@ fn restores_a_backup_with_the_mail_in_it_and_starts_again() {
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(dir.path().join("config"));
     let app = &mut desktop.app;
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
 
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
     app.press("Restore from a backup").unwrap();
@@ -210,8 +215,7 @@ fn restores_a_backup_with_the_mail_in_it_and_starts_again() {
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
     assert!(question.contains("comes with it"), "{question}");
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
@@ -235,7 +239,6 @@ fn restores_a_backup_where_there_is_no_account_and_starts_again() {
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(config.clone());
     let app = &mut desktop.app;
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
 
     // Declining the confirmation prompt leaves no accounts configured.
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
@@ -243,14 +246,12 @@ fn restores_a_backup_where_there_is_no_account_and_starts_again() {
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
     assert!(question.contains("are put on this computer"), "{question}");
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    answer(app, "Cancel");
     assert!(mail.account_emails().is_empty());
 
     app.press("Restore from a backup").unwrap();
     asked(app);
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
@@ -297,14 +298,12 @@ fn restores_a_backup_over_mail_data_that_cannot_be_opened() {
     .unwrap();
 
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
     app.press("Restore from a backup").unwrap();
     // Verify the confirmation warns that restoring replaces existing data.
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
     assert!(question.contains("replaces everything"), "{question}");
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
@@ -326,7 +325,6 @@ fn asks_for_the_passphrase_over_mail_data_that_cannot_be_opened() {
     app.wait_for_within("Couldn't open the mail data", WAIT)
         .unwrap();
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
     // Cancelling the passphrase prompt re-enables Restore.
     app.press("Restore from a backup").unwrap();
     app.wait_for_within("Passphrase of the backup", WAIT)
@@ -342,8 +340,7 @@ fn asks_for_the_passphrase_over_mail_data_that_cannot_be_opened() {
     app.press("Continue").unwrap();
     let question = asked(app);
     assert!(question.contains("alice@example.com"), "{question}");
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
@@ -364,13 +361,11 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(in_the_way.join("config"));
     let app = &mut desktop.app;
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
 
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
     app.press("Restore from a backup").unwrap();
     asked(app);
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     // Show a blocking modal explaining that mail data succeeded while settings failed.
     let told = asked(app);
     assert!(
@@ -384,8 +379,7 @@ fn says_that_the_settings_of_a_backup_could_not_be_written_and_starts_again() {
     assert!(told.contains("couldn't all be written ("), "{told}");
     assert!(!shell::RESTARTED.load(Ordering::SeqCst));
     // Restarting still opens the restored accounts staged in the data directory.
-    app.answer_dialog(DialogAnswer::Press("Restart".into()))
-        .unwrap();
+    answer(app, "Restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
@@ -406,20 +400,17 @@ fn the_dialog_of_a_restore_is_gone_once_there_is_nothing_left_to_stop() {
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(in_the_way.join("config"));
     let app = &mut desktop.app;
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
 
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
     app.press("Restore from a backup").unwrap();
     asked(app);
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     let told = asked(app);
     assert!(told.contains("settings couldn't be restored"), "{told}");
     // Hide the progress overlay once staging completes so Cancel cannot be pressed.
     app.wait_for_gone("Restoring the backup", WAIT).unwrap();
     assert!(!shell::RESTARTED.load(Ordering::SeqCst));
-    app.answer_dialog(DialogAnswer::Press("Restart".into()))
-        .unwrap();
+    answer(app, "Restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
 }
@@ -431,20 +422,23 @@ fn a_restore_agreed_to_goes_on_when_its_window_is_closed() {
 
     let mail = TestMail::without_account();
     let (mut desktop, main) = mail.open_window();
-    // Keep `keep_running` enabled so the test verifies a confirmed restore still quits and restarts even if the window closes.
+    // Keep `keep_running` enabled so closing the window doesn't quit the app by itself.
     shell::update_settings(|settings| settings.keep_running = true);
+    // Fail writing the settings so the restore waits on a notice in the window.
+    let in_the_way = dir.path().join("in-the-way");
+    std::fs::write(&in_the_way, "").unwrap();
+    *shell::lock(&shell::TEST_CONFIG_DIR) = Some(in_the_way.join("config"));
     desktop.app.on_pick_paths(vec![file]).unwrap();
-    desktop.app.answer_dialogs_myself();
     desktop
         .app
         .wait_for_within("Restore from a backup", WAIT)
         .unwrap();
     desktop.app.press("Restore from a backup").unwrap();
-    asked(&mut desktop.app);
-    desktop
-        .app
-        .answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(&mut desktop.app, "Restore and restart");
+    let told = asked(&mut desktop.app);
+    assert!(told.contains("settings couldn't be restored"), "{told}");
+    assert!(!shell::RESTARTED.load(Ordering::SeqCst));
+    // Closing the window takes the notice with it; the restore still restarts the app.
     desktop.close(&main);
 
     desktop.wait_quit();
@@ -534,7 +528,6 @@ fn restores_an_encrypted_backup_once_given_its_passphrase() {
     *shell::lock(&shell::TEST_CONFIG_DIR) = Some(dir.path().join("config"));
     let app = &mut desktop.app;
     app.on_pick_paths(vec![file]).unwrap();
-    app.answer_dialogs_myself();
 
     // Cancelling the passphrase prompt aborts restore without showing confirmation.
     app.wait_for_within("Restore from a backup", WAIT).unwrap();
@@ -543,7 +536,7 @@ fn restores_an_encrypted_backup_once_given_its_passphrase() {
         .unwrap();
     app.press("Cancel").unwrap();
     assert!(!app.screen().shows("Passphrase of the backup"));
-    assert!(app.pending_dialog().is_none());
+    assert!(!app.screen().matches(QUESTION).unwrap());
 
     // Entering a wrong passphrase shows an error and keeps the prompt open for retry.
     app.press("Restore from a backup").unwrap();
@@ -567,8 +560,7 @@ fn restores_an_encrypted_backup_once_given_its_passphrase() {
         question.contains("The passwords are in the backup and come along"),
         "{question}"
     );
-    app.answer_dialog(DialogAnswer::Press("Restore and restart".into()))
-        .unwrap();
+    answer(app, "Restore and restart");
     desktop.wait_quit();
     assert!(shell::RESTARTED.load(Ordering::SeqCst));
     drop(desktop);
