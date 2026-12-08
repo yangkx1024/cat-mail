@@ -3,6 +3,7 @@
 //! Reads cached lists from `crate::windows::rules`, formats text with
 //! `catmail_frontend::mailbox::rules`, and opens rules in `crate::windows::rules::dialog`.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use catmail_core::{AccountId, BlockedSender, Rule};
@@ -25,7 +26,7 @@ use crate::shell::theme::SelectableText as _;
 use crate::windows::rules::dialog::{self as rule, Request};
 use crate::windows::rules::{Blocked, Rules, attempt, review, unblock};
 
-use super::{bare_toggle, help, part, section_title};
+use super::{bare_toggle, folding_part, help, part, section_title};
 
 pub fn rules(w: Window) -> impl IntoElement {
     let listed = w.local::<Rules>();
@@ -107,7 +108,11 @@ fn draft_row(w: Window, draft: &Rule) -> AnyElement {
         .into_element()
 }
 
-/// Renders all active rules for `account` in execution order.
+/// Accounts whose rules are folded away in Settings › Rules; every account starts open.
+#[derive(Clone, Default, PartialEq)]
+struct Folded(HashSet<AccountId>);
+
+/// Renders all active rules for `account` in execution order, in a part that folds them away.
 fn account_rules(w: Window, account: AccountId) -> impl IntoElement {
     let listed = w.local::<Rules>();
     let own = move || -> Vec<Rule> {
@@ -116,12 +121,30 @@ fn account_rules(w: Window, account: AccountId) -> impl IntoElement {
             own.cloned().collect()
         })
     };
-    let email = move || with_entry(w, account, |e| e.map(|e| e.account.email.clone()));
-    part(move || email().unwrap_or_default()).child(view().child(each(
+    let email =
+        move || with_entry(w, account, |e| e.map(|e| e.account.email.clone())).unwrap_or_default();
+    let folded = w.local::<Folded>();
+    let open = move || folded.with(|f| !f.0.contains(&account));
+    let toggle = move || {
+        folded.update(|f| {
+            if !f.0.remove(&account) {
+                f.0.insert(account);
+            }
+        })
+    };
+    let rows = each(
         own,
         |rule: &Rule| rule.id,
         move |rule, _| dynamic(move || rule.with(|rule| rule_row(w, rule))),
-    )))
+    );
+    let count = move || {
+        listed.with(|r| {
+            rules::active(&r.0)
+                .filter(|r| r.account_id == account)
+                .count()
+        })
+    };
+    folding_part(email, count, open, toggle, rows)
 }
 
 fn rule_row(w: Window, rule: &Rule) -> AnyElement {

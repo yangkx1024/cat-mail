@@ -21,8 +21,8 @@ use nsh_core::prelude::*;
 
 use crate::accounts::{Accounts, has_accounts, with_accounts};
 use crate::buttons::{
-    Size, fold_button, icon_button, menu_item, menu_item_background, primary_button, text_button,
-    tooltip,
+    Size, fold_button, fold_label, icon_button, menu_item, menu_item_background, primary_button,
+    text_button, tooltip,
 };
 use crate::engine::client;
 use crate::icons::{Icon, icon};
@@ -375,6 +375,11 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
                 .and_then(|h| h.note.as_ref().map(i18n::text))
         })
     };
+    let email = move || {
+        group
+            .with(|g| g.heading.as_ref().map(|h| h.email.clone()))
+            .unwrap_or_default()
+    };
     let open = heading(|h| h.open);
     let first = heading(|h| h.first);
     let toggle = move || {
@@ -398,32 +403,26 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
                 .hover(|s| s.bg(menu_item_background(|| false, true)))
                 // Clicking anywhere on the account header toggles folding; its chevron aligns with folder chevrons.
                 .on_press(toggle)
+                // The keyboard reaches the fold button alone, which says what it folds and whether
+                // it is open.
+                .focusable(false)
                 .on_context_menu(move |_: &ContextMenuEvent| {
                     if let Some(account) = account() {
                         folder_menu(w, account, None);
                     }
                 })
                 .child(
-                    text(move || {
-                        group
-                            .with(|g| g.heading.as_ref().map(|h| h.email.clone()))
-                            .unwrap_or_default()
-                    })
-                    .number_of_lines(1)
-                    .flex_1()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().sidebar_foreground),
+                    text(email)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().sidebar_foreground),
                 )
                 .child(
                     fold_button(
                         open,
-                        move || {
-                            let email = group
-                                .with(|g| g.heading.as_ref().map(|h| h.email.clone()))
-                                .unwrap_or_default();
-                            fold_label(open(), &email)
-                        },
+                        move || fold_label(open(), &email()),
                         Size::Row,
                         toggle,
                     )
@@ -519,16 +518,6 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
             .mr(px(-4.0))
         },
     ))
-}
-
-/// Returns the accessibility label to expand or collapse `name`.
-fn fold_label(open: bool, name: &str) -> String {
-    let key = if open {
-        "sidebar.collapse"
-    } else {
-        "sidebar.expand"
-    };
-    i18n::tf(key, &[("name", &name)])
 }
 
 /// Shows a badge beside Settings with the count of unreviewed AI-proposed rule drafts, opening Settings › Rules on click.

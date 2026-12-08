@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::icons::{Icon, icon};
-use crate::shell::i18n::Label;
+use crate::shell::i18n::{self, Label};
 
 /// Button dimensions for toolbars and list rows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,16 +51,32 @@ pub fn icon_button(
         .child(icon(which, size.icon_size()).text_color(move || theme().foreground))
 }
 
-/// Creates an [`icon_button`] with a chevron that rotates downward while `open` is true.
+/// Creates an [`icon_button`] with a chevron that rotates downward while `open` is true, and
+/// tells screen readers whether it is expanded.
 pub fn fold_button(
-    open: impl Fn() -> bool + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
     name: impl Label,
     size: Size,
     press: impl Fn() + 'static,
 ) -> View {
-    button_box(name.into_label(), || true, || true, size, press).child(
-        crate::motion::chevron(open, size.icon_size()).text_color(move || theme().foreground),
-    )
+    button_box(name.into_label(), || true, || true, size, press)
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(open()),
+            ..AccessibilityState::default()
+        })
+        .child(
+            crate::motion::chevron(open, size.icon_size()).text_color(move || theme().foreground),
+        )
+}
+
+/// Names a [`fold_button`] that collapses or expands `name`.
+pub fn fold_label(open: bool, name: &str) -> String {
+    let key = if open {
+        "common.collapse"
+    } else {
+        "common.expand"
+    };
+    i18n::tf(key, &[("name", &name)])
 }
 
 /// Creates an [`icon_button`] that replaces its icon with a spinner while `busy` is true.

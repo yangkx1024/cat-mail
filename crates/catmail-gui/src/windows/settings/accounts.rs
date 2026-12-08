@@ -170,15 +170,21 @@ fn account_rows(w: Window, account: &Account, identities: &[Identity]) -> AnyEle
                             i18n::text(&accounts::signs_in(&account_for_signs_in))
                         })),
                 )
-                .children(PasswordOf::of_account(account).map(|of| change_password(w, of)))
-                // Prompt for confirmation before removing local account data.
-                .child(icon_button(
-                    || Icon::Trash,
-                    i18n::key("settings.accounts.remove_account"),
-                    || true,
-                    Size::Row,
-                    move || remove_account(w, account_id),
-                )),
+                // Group the actions as the identity rows below do, so their buttons line up.
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(2.0))
+                        .children(PasswordOf::of_account(account).map(|of| change_password(w, of)))
+                        // Prompt for confirmation before removing local account data.
+                        .child(icon_button(
+                            || Icon::Trash,
+                            i18n::key("settings.accounts.remove_account"),
+                            || true,
+                            Size::Row,
+                            move || remove_account(w, account_id),
+                        )),
+                ),
         )
         .children(identities)
         .child(

@@ -78,8 +78,7 @@ pub fn about() -> impl IntoElement {
         )
         .child(
             view()
-                .flex_row()
-                .flex_wrap()
+                .items_start()
                 .gap(px(8.0))
                 .child(link_button(HOMEPAGE))
                 .child(link_button(REPOSITORY)),

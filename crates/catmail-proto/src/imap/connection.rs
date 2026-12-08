@@ -808,9 +808,10 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[tokio::test]
+    // On a paused clock: a busy CI runner oversleeps the server's 50 ms naps past the timeout.
+    #[tokio::test(start_paused = true)]
     async fn a_slow_write_is_not_a_stalled_one() {
-        // 16 KiB every 50 ms: each chunk takes 200 ms, while the full transfer takes 1.6 s.
+        // 16 KiB every 50 ms: each 64 KiB piece takes 200 ms, while the full transfer takes 1.6 s.
         let (ours, mut theirs) = tokio::io::duplex(16 * 1024);
         let size = 512 * 1024;
         let server = tokio::spawn(async move {

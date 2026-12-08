@@ -218,8 +218,8 @@ src/
 - **Outbox 只在有待发邮件时出现**，有被拒绝或未确认的条目时带警告图标。
 - Sent、Junk、Trash 不显示未读数。
 - **折叠**：只有一个账户时默认展开，多个时默认折叠，选中某处时展开它的账户；有子文件夹的行可以收起。
-  账户标题和文件夹行尾都是同一个折叠按钮（`buttons::fold_button`，同一列）。点账户标题整行就折叠（它没有别的
-  事可做）；文件夹行单击是选中，双击才同时折叠，单击折叠只能点按钮。
+  账户标题和文件夹行尾都是同一个折叠按钮（`buttons::fold_button`，同一列），它向读屏报出展开与否。点账户标题整行就折叠（它没有别的
+  事可做），但标题不是键盘焦点的一站（`focusable(false)`），Tab 只停在折叠按钮上；文件夹行单击是选中，双击才同时折叠，单击折叠只能点按钮。
   收起和展开有动画：账户的地点、文件夹的子文件夹放在 nsh-base 的 `Collapsible`（`reveal`）里，裁剪区域的高度
   弹簧式收拢、展开（180 ms 响应、临界阻尼），下面的行跟着移动；箭头转 90°（240 ms，`motion::chevron`）。所以模型里
   折叠的账户和文件夹也带着它们的地点和子文件夹（`Heading::open`、`Item::open` 说是否显示），视图收拢完才移除。
@@ -559,7 +559,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   确认文案在 `catmail_frontend::settings::accounts`。
 - **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
   （`catmail_core::commit`，开发构建不问 git，只显示版本）、网站和仓库地址（`Cargo.toml` 的 `homepage` 和
-  `repository`，点了在浏览器里打开），最下面一行版权（年份同 `LICENSE-MIT`，作者是 `Cargo.toml` 的 `authors`，
+  `repository`，上下各占一行，点了在浏览器里打开），最下面一行版权（年份同 `LICENSE-MIT`，作者是 `Cargo.toml` 的 `authors`，
   各语言都不翻译）。版本一行可以选中复制，报 bug 时用。
 
 ## 登录页
