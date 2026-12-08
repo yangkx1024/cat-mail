@@ -20,7 +20,7 @@
 
   <p>
     <a href="https://github.com/yangkx1024/cat-mail/actions/workflows/ci.yml"><img src="https://github.com/yangkx1024/cat-mail/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
-    <a href="https://github.com/yangkx1024/cat-mail/releases/latest"><img src="https://img.shields.io/github/v/release/yangkx1024/cat-mail" alt="Release" /></a>
+    <a href="https://github.com/yangkx1024/cat-mail/releases/latest"><img src="https://badgen.net/github/release/yangkx1024/cat-mail" alt="Release" /></a>
   </p>
 </div>
 
