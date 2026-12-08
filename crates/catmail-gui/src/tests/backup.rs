@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use catmail_core::BackupScope;
 use catmail_core::backup::{BackupOptions, Job, inspect, is_encrypted, unlock};
+use nsh_engine::{Points, Size};
 
 use super::{QUESTION, TestMail, WAIT, answer, asked, open_app_on, open_client};
 use crate::shell;
@@ -37,6 +38,29 @@ fn backup_of(
     };
     pollster::block_on(mail.client.back_up(&file, options, Job::new())).unwrap();
     file
+}
+
+#[test]
+fn a_note_hovered_in_the_settings_still_expires_after_they_close() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    let dir = tempfile::tempdir().unwrap();
+    app.on_pick_save_path(Some(dir.path().join("mail.catmailbackup")))
+        .unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Back up").unwrap();
+    app.press("Continue").unwrap();
+    let note = "text:Backed up to “mail.catmailbackup”";
+    app.wait_for_within(&format!("role:dialog >> {note}"), WAIT)
+        .unwrap();
+    // Hovering holds the note; closing the settings moves it to the window, where nothing is
+    // hovered, so it times out as usual.
+    app.hover(note).unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("role:dialog", WAIT).unwrap();
+    app.hover("Inbox >> nth=0").unwrap();
+    app.wait_for_gone(note, WAIT).unwrap();
 }
 
 #[test]
@@ -103,6 +127,27 @@ fn asks_over_the_settings_before_restoring_from_them() {
     app.wait_for_gone(QUESTION, WAIT).unwrap();
     assert!(app.screen().shows("Restore"));
     assert_eq!(mail.account_emails(), ["alice@example.com"]);
+}
+
+#[test]
+fn a_restore_question_keeps_its_buttons_in_a_short_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = backup_in(dir.path());
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.on_pick_paths(vec![file]).unwrap();
+    // Shorter than the question with all its description: that scrolls, the buttons stay.
+    let height = 200.0;
+    app.set_viewport(Size::new(Points(480.0), Points(height)))
+        .unwrap();
+    app.press_key("mod+,").unwrap();
+    app.press("Restore").unwrap();
+    asked(app);
+    let restore = format!("{QUESTION} >> role:button[Restore and restart]");
+    let shown = app.screen().layout(&restore).unwrap().unwrap();
+    let bottom = shown.bounds.origin.y.0 + shown.bounds.size.height.0;
+    assert!(!shown.clipped && bottom <= height, "{shown:?}");
 }
 
 #[test]

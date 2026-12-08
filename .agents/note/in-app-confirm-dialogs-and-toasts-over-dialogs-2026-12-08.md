@@ -55,3 +55,15 @@
   是 `Option`，放弃（取消、被顶掉、窗口关掉）是 `None`；确认框的回答是 `()`，`confirmed` 看有没有回答；名字
   对话框的值由包装后的请求在成功时存下，对话框只回答"成功了"，原来的 `given_up` 回调不要了。加了单元测试
   `a_request_is_answered_once_and_given_up_when_replaced_or_cancelled`。
+- 评审后补的五处（都是这次改动带来的，各有一个没修时失败的测试）：
+  - 悬停的通知栈随对话框开关搬走时收不到指针离开，共用的 `ToastStackState` 一直是"展开"，通知从此不消失。
+    改成窗口里一个 bool，用 `on_expanded_change` 更新，每建一份通知栈清一次
+    （`a_note_hovered_in_the_settings_still_expires_after_they_close`）。
+  - 危险色上的字：量了全部 11 个内置主题，Nord（3.05）、Solarized Dark（3.26）、Gruvbox Dark 和 Solarized Light
+    （4.29）不到 4.5:1，主题色都不够时改用黑或白；测试改成遍历内置主题。
+  - 原生 alert 是模态的，应用内的提问开着时主窗口的快捷键还在，Ctrl+, 会把设置盖在问题上。加
+    `form::keys_unless_asked` 包住主窗口的快捷键（`folders_are_made_renamed_and_deleted_from_the_sidebar` 里加了断言）。
+  - 通知在对话框里能按了，规则编辑器开着时按草稿通知的 Review 会顶掉未保存的规则。改成等编辑器关上再打开审核，
+    同一份草稿已在审核就不动（`a_draft_reviewed_from_its_note_waits_for_the_rule_being_made`）。
+  - 说明放进可以收缩的滚动区，标题和按钮不收缩：窗口太矮时恢复确认的按钮不再被挤出窗口
+    （`a_restore_question_keeps_its_buttons_in_a_short_window`，200pt 高）。

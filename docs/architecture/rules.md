@@ -436,7 +436,8 @@ MailClient::unblock_address(String) -> bool
   - 搜索时，列表的筛选菜单多一项"Create rule from search"：搜索框里的 `from:`、`to:`、`subject:` 变成对应的条件，
     其余的词进"Has the words"。搜索里的几个 `from:` 是"都要有"，所以合成一个备选项（空格隔开），不是逗号隔开的"任一"；一个词里的逗号（`from:"Smith, John"`）也换成空格，不然会被拆成两个备选项。
   - 有新草稿时一条 toast（"〈令牌〉 proposed a rule"，带 Review 按钮）；侧栏底部设置按钮旁边显示待审核草稿的数量，
-    点它打开 Settings › Rules。窗口打开时已有的草稿不弹 toast，只计数。
+    点它打开 Settings › Rules。窗口打开时已有的草稿不弹 toast，只计数。toast 也显示在规则编辑器上面：编辑器开着
+    别的规则时按 Review，不顶掉正在编辑的，等它关上再打开审核。
 - **读信区**：发件人被屏蔽的邮件在头部下面显示一行"You blocked this sender"和 Unblock；取消屏蔽不移动邮件。屏蔽的是
   整个域时写的是"You blocked everyone at 〈域名〉"：Unblock 去掉的是那一条，放回来的是整个域。命中屏蔽列表里好几条时
   （几位发件人、几个域）逐条写出来：Unblock 去掉的就是写出来的这些。

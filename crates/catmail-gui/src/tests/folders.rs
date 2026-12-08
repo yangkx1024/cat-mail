@@ -1,6 +1,6 @@
 //! Headless tests for creating, renaming, deleting, and folding folders in the sidebar.
 
-use super::{TestMail, WAIT, answer, wait_until};
+use super::{QUESTION, TestMail, WAIT, answer, wait_until};
 
 #[test]
 fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
@@ -28,6 +28,13 @@ fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
 
     app.right_click("Clients").unwrap();
     app.choose_menu_item("Delete").unwrap();
+    // The question is answered first: Settings would open over it.
+    app.wait_for_within(QUESTION, WAIT).unwrap();
+    app.press_key("mod+,").unwrap();
+    assert!(
+        !app.screen().shows("Back up"),
+        "Settings opened over the question"
+    );
     answer(app, "Delete");
     app.wait_for_gone("Clients", WAIT).unwrap();
     wait_until("Clients is deleted on the server", || {

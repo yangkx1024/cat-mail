@@ -149,6 +149,37 @@ fn a_draft_changed_under_review_is_shown_again_before_it_applies() {
 }
 
 #[test]
+fn a_draft_reviewed_from_its_note_waits_for_the_rule_being_made() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Rules").unwrap();
+    app.press("label:New rule").unwrap();
+    app.type_text("label:From", "carol").unwrap();
+    pollster::block_on(mail.client.draft_rule(
+        account,
+        from_bob(mark_read()),
+        "claude".into(),
+        None,
+    ))
+    .unwrap();
+
+    // The note shows over the rule being made; its review doesn't replace that rule.
+    app.wait_for_within("claude proposed a rule", WAIT).unwrap();
+    app.press("label:claude proposed a rule >> Review").unwrap();
+    assert_eq!(
+        app.screen().input_text("label:From").unwrap(),
+        Some("carol")
+    );
+    assert!(!app.screen().shows("Proposed by claude"));
+    app.press("Cancel").unwrap();
+    app.wait_for_within("Proposed by claude", WAIT).unwrap();
+    assert_eq!(app.screen().input_text("label:From").unwrap(), Some("bob"));
+}
+
+#[test]
 fn a_draft_is_discarded_from_its_review_in_settings() {
     let mail = TestMail::start();
     let account = mail.account.unwrap();

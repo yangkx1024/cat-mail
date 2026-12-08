@@ -91,6 +91,17 @@ pub fn keys_without_dialog(w: Window, bind: impl Fn() + 'static) {
     });
 }
 
+/// Binds the window's own shortcuts via `bind` only while no question or notice is open: those
+/// must be answered first, and a dialog opened by a shortcut would cover them (nsh stacks
+/// dialogs in the order they open).
+pub fn keys_unless_asked(w: Window, bind: impl Fn() + 'static) {
+    effect(move || {
+        if w.local::<Asking<Question>>().with(|a| a.0.is_none()) {
+            untracked(&bind);
+        }
+    });
+}
+
 /// Standard toggle switch used by boolean settings.
 pub fn switch_(
     checked: impl Fn() -> bool + Copy + 'static,
@@ -584,20 +595,27 @@ fn question_form(w: Window, question: Question) -> impl IntoElement {
         cancel,
         card(
             400.0,
+            // A long description (a backup's accounts, an error) scrolls in a short window, and
+            // the buttons stay in view below it.
             view()
                 .gap(px(8.0))
-                .child(title(copy.title))
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .child(title(copy.title).flex_shrink_0())
                 .child(
-                    text(copy.description.into_label())
-                        .text_sm()
-                        .selectable_text()
-                        .text_color(move || theme().muted_foreground),
+                    scroll().flex_shrink(1.0).min_h(px(0.0)).child(
+                        text(copy.description.into_label())
+                            .text_sm()
+                            .selectable_text()
+                            .text_color(move || theme().muted_foreground),
+                    ),
                 )
                 .child(
                     buttons(
                         other.map(IntoElement::into_element),
                         Some(main.into_element()),
                     )
+                    .flex_shrink_0()
                     .pt(px(8.0)),
                 ),
         ),

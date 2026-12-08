@@ -153,11 +153,13 @@ fn mailbox(w: Window) -> impl IntoElement {
             login::add_account(w, false);
         }
     });
-    compose::bind_keys(w);
-    settings::bind_keys(w);
-    on_key("mod+shift+n", move |_| accounts::sync(w));
-    on_key("F5", move |_| accounts::sync(w));
-    on_key("mod+f", move |_| list::focus_search(w));
+    form::keys_unless_asked(w, move || {
+        compose::bind_keys(w);
+        settings::bind_keys(w);
+        on_key("mod+shift+n", move |_| accounts::sync(w));
+        on_key("F5", move |_| accounts::sync(w));
+        on_key("mod+f", move |_| list::focus_search(w));
+    });
     // Open Settings immediately when requested via environment variable (for automated screenshots).
     if std::env::var_os("CATMAIL_GUI_SETTINGS").is_some() {
         settings::open(w);
