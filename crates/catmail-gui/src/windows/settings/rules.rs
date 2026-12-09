@@ -241,8 +241,9 @@ fn more(w: Window, rule: &Rule) {
         }),
     ];
     // Anchor the popup menu to the window rather than the row so background rule reloads
-    // do not rebuild and dismiss it.
-    w.open_menu(items);
+    // do not rebuild and dismiss it; it closes only if the rule itself is deleted.
+    let present = move || w.local::<Rules>().with(|r| r.0.iter().any(|r| r.id == id));
+    w.open_menu_while(present, items);
 }
 
 /// Renders the blocked senders list and an input to block an address or `@domain`.

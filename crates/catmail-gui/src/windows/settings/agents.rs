@@ -392,7 +392,7 @@ fn copy_button(text_: impl Fn() -> String + 'static) -> impl IntoElement {
         || true,
         Size::Row,
         move || {
-            let written = set_clipboard(text_());
+            let written = set_clipboard_text(text_());
             presses.update(|n| *n += 1);
             let this = presses.get_untracked();
             spawn(async move {

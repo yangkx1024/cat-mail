@@ -435,3 +435,23 @@ fn a_rules_menu_outlives_the_row_that_opened_it() {
     answer(app, "Delete");
     app.wait_for_gone("From bob", WAIT).unwrap();
 }
+
+#[test]
+fn a_rules_menu_closes_when_its_rule_is_deleted() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    let rule = pollster::block_on(mail.client.create_rule(account, from_bob(mark_read()))).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Rules").unwrap();
+    app.wait_for_within("From bob", WAIT).unwrap();
+    app.press("label:More for “From bob”").unwrap();
+    assert!(app.menu().is_some());
+    pollster::block_on(mail.client.delete_rule(rule.id)).unwrap();
+    app.wait_for_gone("From bob", WAIT).unwrap();
+    assert!(
+        app.menu().is_none(),
+        "the menu of a deleted rule stayed open"
+    );
+}

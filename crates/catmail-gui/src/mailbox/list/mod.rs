@@ -131,17 +131,17 @@ fn toggle_selected(w: Window) {
 }
 
 pub fn list_column(w: Window) -> impl IntoElement {
-    let list = element_ref();
-    w.local::<ListRef>().set(ListRef(Some(list)));
+    let list_ref = element_ref();
+    w.local::<ListRef>().set(ListRef(Some(list_ref)));
     form::keys_without_dialog(w, move || {
         on_key("x", move |_| toggle_selected(w));
         on_key("enter", move |_| edit_selected_draft(w));
         bind_command_keys(w);
     });
     follow_the_calendar(w);
-    follow_selection(w, list);
+    follow_selection(w, list_ref);
     view().flex_1().min_w(px(0.0)).child(header(w)).child(
-        virtual_list(move || w.local::<Listing>().with(Listing::len), {
+        list(move || w.local::<Listing>().with(Listing::len), {
             let rows = Rows::new(w);
             move |at| item(rows, at)
         })
@@ -171,7 +171,7 @@ pub fn list_column(w: Window) -> impl IntoElement {
                 ),
         )
         .estimated_item_size(px(48.0))
-        .element_ref(&list)
+        .element_ref(&list_ref)
         .test_id("list")
         .flex_1(),
     )

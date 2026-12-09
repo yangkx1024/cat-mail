@@ -10,6 +10,7 @@
 //! - Use [`Scope`] or [`Window::spawn`] for tasks that must outlive the triggering element.
 
 use std::any::{Any, TypeId};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use nsh_core::element::desktop::MenuItem;
@@ -43,10 +44,55 @@ impl Scope {
     /// binding to a scope wider than the target state (like the window for a dialog form)
     /// would panic on writes to disposed signals.
     pub fn open_menu(self, items: Vec<MenuItem>) {
-        // nsh retains one popup menu's callbacks at a time, replacing any earlier menu.
-        #[allow(clippy::disallowed_methods)]
-        self.run(|| drop(nsh_core::element::desktop::popup_menu(items)));
+        self.run(|| show(items));
     }
+
+    /// Displays a context menu like [`Self::open_menu`] that closes, nothing chosen, once
+    /// `present` turns false: the folder or rule it acts on was deleted while it was open.
+    ///
+    /// nsh closes a menu when the owner that showed it disposes, so the menu is shown from an
+    /// effect under this scope that runs again only when `present` changes, not on every
+    /// refresh of the data it reads (a sync, a reload) that keeps the target. Those owners
+    /// stay until the next menu replaces them or the scope disposes.
+    pub fn open_menu_while(self, present: impl Fn() -> bool + 'static, items: Vec<MenuItem>) {
+        let pending = Cell::new(Some((present, items)));
+        self.run(|| {
+            // Runs once (it reads nothing): an owner for this menu that the next one disposes.
+            effect(move || {
+                let Some((present, items)) = pending.take() else {
+                    return;
+                };
+                let held = Owner::current();
+                untracked(|| {
+                    let present = computed(present);
+                    let items = Cell::new(Some(items));
+                    effect(move || {
+                        if present.get()
+                            && let Some(items) = items.take()
+                        {
+                            untracked(|| show(items));
+                        }
+                    });
+                });
+                if let Some(earlier) = HELD.replace(Some(held)) {
+                    earlier.dispose();
+                }
+            });
+        });
+    }
+}
+
+thread_local! {
+    /// The owner of the last [`Scope::open_menu_while`] menu, disposed by the next one: nsh
+    /// shows one context menu at a time, so by then it is closed.
+    static HELD: Cell<Option<Owner>> = const { Cell::new(None) };
+}
+
+/// Shows `items` as a context menu under the current owner.
+fn show(items: Vec<MenuItem>) {
+    // nsh retains one popup menu's callbacks at a time, replacing any earlier menu.
+    #[allow(clippy::disallowed_methods)]
+    drop(nsh_core::element::desktop::popup_menu(items));
 }
 
 /// Handle to a window's isolated local signals and root scope. `Copy` so views, handlers,
@@ -102,5 +148,11 @@ impl Window {
     /// Displays a context menu bound to the window's lifetime ([`Scope::open_menu`]).
     pub fn open_menu(self, items: Vec<MenuItem>) {
         self.scope.open_menu(items);
+    }
+
+    /// Displays a context menu bound to the window's lifetime that closes once `present`
+    /// turns false ([`Scope::open_menu_while`]).
+    pub fn open_menu_while(self, present: impl Fn() -> bool + 'static, items: Vec<MenuItem>) {
+        self.scope.open_menu_while(present, items);
     }
 }

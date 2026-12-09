@@ -151,7 +151,7 @@ Win32 和 WebView2。它起初是
 - [x] 测试：用 nsh-testing 无头驱动窗口（读信、写信、设置、文件夹），对着假 IMAP / SMTP 服务器（`src/tests/`）。
       一个 `Headless` 跑应用的根和它开的每个窗口（`shell/headless.rs`），开写信窗口、关窗、退出、常驻都走真实的
       外壳代码。web view 里的正文、画出来的样子不在其内（docs/architecture/testing.md）
-- [x] 依赖回归主 workspace 与 crates.io：nsh 0.5.0 / 0.6.0 已合入所需修复并拆出可选 feature，只启用 `webview` 与 `svg`（不再依赖 GStreamer），并移除了 `deny.toml` 中的 git 依赖例外
+- [x] 依赖回归主 workspace 与 crates.io：nsh 0.5.0 / 0.6.0 已合入所需修复并拆出可选 feature，只启用 `webview` 与 `svg`（不再依赖 GStreamer；0.9.0 起 WebP 解码也成了可选 feature，Linux 和 Windows 另开 `webp`，写信窗口里的 WebP 图片要它），并移除了 `deny.toml` 中的 git 依赖例外
 - [x] `cargo deny` 清理：许可证逐个放行；nsh-updater 升级至 zip 9 后移除 zip 8 的四个安全公告忽略
 - [x] GTK 4.22 `gtk_widget_measure` 警告已随 nsh 0.5.0 修复（已在 GTK 4.22.4 确认无警告）
 - [ ] 性能基准：内存、滚动帧率与冷启动时间
