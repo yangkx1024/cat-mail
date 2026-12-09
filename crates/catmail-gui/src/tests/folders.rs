@@ -43,6 +43,28 @@ fn folders_are_made_renamed_and_deleted_from_the_sidebar() {
 }
 
 #[test]
+fn a_folder_menu_closes_when_its_folder_is_deleted() {
+    let mail = TestMail::start();
+    let account = mail.account.unwrap();
+    let folder = pollster::block_on(mail.client.create_folder(account, None, "Projects")).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for_within("Projects", WAIT).unwrap();
+    app.right_click("Projects").unwrap();
+    assert!(app.menu().is_some());
+    // A refresh that keeps the folder leaves its menu open.
+    pollster::block_on(mail.client.create_folder(account, None, "Clients")).unwrap();
+    app.wait_for_within("Clients", WAIT).unwrap();
+    assert!(app.menu().is_some(), "a refresh closed the menu");
+    pollster::block_on(mail.client.delete_folder(folder.id)).unwrap();
+    app.wait_for_gone("Projects", WAIT).unwrap();
+    assert!(
+        app.menu().is_none(),
+        "the menu of a deleted folder stayed open"
+    );
+}
+
+#[test]
 fn accounts_and_folders_fold_and_unfold() {
     let mail = TestMail::start();
     let (mut desktop, _main) = mail.open();

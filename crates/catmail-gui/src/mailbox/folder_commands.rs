@@ -6,7 +6,7 @@ use catmail_core::{AccountId, FolderId};
 use catmail_frontend::mailbox::{AccountEntry, FolderMenuEntry, Place};
 use nsh_core::element::desktop::MenuItem;
 
-use crate::accounts::{Accounts, with_account};
+use crate::accounts::{self, Accounts, with_account};
 use crate::engine::client;
 use crate::form::{NameRequest, ask_name, asking_name, confirmed};
 use crate::mailbox::listing::SelectedPlace;
@@ -31,7 +31,13 @@ pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
         items
     });
     if let Some(items) = items.filter(|items| !items.is_empty()) {
-        w.open_menu(items);
+        // Close it if a sync finds the folder (or the account) deleted meanwhile.
+        let present = move || {
+            accounts::with_entry(w, account, |entry| {
+                entry.is_some_and(|e| folder.is_none_or(|f| e.folders.get(f).is_some()))
+            })
+        };
+        w.open_menu_while(present, items);
     }
 }
 
