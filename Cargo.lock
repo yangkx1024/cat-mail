@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "catmail-core",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "catmail-core",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-frontend"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "catmail-core",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-gui"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-task",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-html"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ammonia",
  "base64",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-mcp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "catmail-core",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-proto"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "catmail-html",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-store"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "catmail-types",
  "hex",
@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-testkit"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "mail-parser",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "catmail-types"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bytes",
  "serde",
