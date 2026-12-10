@@ -5,6 +5,7 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 ## Unreleased
 
 - Confirmation dialogs and notifications no longer appear behind Settings or other open dialogs.
+- Long waiting messages, such as the one in the sign-in-again dialog, now wrap instead of running off the edge.
 
 ## 0.1.4 - 2026-12-07
 
