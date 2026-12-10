@@ -143,7 +143,16 @@ fn signs_in_again_once_the_sign_in_ended() {
         .unwrap();
 
     endpoint.state().fail = None;
-    sign_in(&mail, app, "Sign in again");
+    let url = mail.provider_page(app, |app| app.press("Sign in again").unwrap());
+    // The note wraps inside the dialog rather than running past its buttons (#505).
+    let right = |app: &Headless, selector: &str| {
+        let shown = app.screen().layout(selector).unwrap().unwrap();
+        shown.bounds.origin.x.0 + shown.bounds.size.width.0
+    };
+    let note = right(app, "text:/^Continue in your browser/");
+    let buttons = right(app, "role:button[Sign in]");
+    assert!(note <= buttons, "{note} > {buttons}");
+    mail.sign_in_in_the_browser(&url);
     app.wait_for_gone("Sign in again", WAIT).unwrap();
     app.wait_for_gone("Sign in to alice@example.com again", WAIT)
         .unwrap();

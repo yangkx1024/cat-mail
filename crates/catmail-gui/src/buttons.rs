@@ -175,7 +175,10 @@ pub fn busy_note(note: impl Label) -> View {
         .gap(px(8.0))
         .child(spinner(16.0).text_color(move || theme().muted_foreground))
         .child(
+            // Flex items don't shrink by default: without this a long note runs past its
+            // container instead of wrapping.
             text(note.into_label())
+                .flex_shrink(1.0)
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
