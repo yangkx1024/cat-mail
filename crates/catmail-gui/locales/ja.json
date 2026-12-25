@@ -428,6 +428,7 @@
   "settings.accounts.rename_title": "%{email} の名前",
   "settings.accounts.new_address_title": "%{email} の新しいアドレス",
   "settings.reading.mark_read_on_open": "メールを開いたときに既読にする",
+  "settings.reading.load_remote_images": "リモート画像を自動的に読み込む",
   "settings.reading.remote_images": "リモート画像",
   "settings.reading.image_cache_help": "表示を許可したリモート画像はこのコンピュータに保存され、次回は再読み込みせずに表示されます。",
   "settings.reading.image_cache_help_size": "表示を許可したリモート画像はこのコンピュータに保存され、次回は再読み込みせずに表示されます。現在 %{size} を使用しています。",

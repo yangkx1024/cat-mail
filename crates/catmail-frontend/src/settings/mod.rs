@@ -82,6 +82,10 @@ pub struct Settings {
     pub text_size: f32,
     /// Marks a message read (and syncs via `pending_ops`) when opened.
     pub mark_read_on_open: bool,
+    /// Fetches a message's remote images when it opens, as if "Show remote images" had
+    /// been pressed. Off unless the user opts in: fetching tells the sender the message
+    /// was opened, so the per-message button stays the default.
+    pub load_remote_images: bool,
     /// Keeps the app syncing and sending in the background after the last window closes.
     pub keep_running: bool,
     /// Shows a system notification for new INBOX mail while the main window is unfocused.
@@ -118,6 +122,7 @@ impl Default for Settings {
             dark_theme: DEFAULT_DARK.into(),
             text_size: DEFAULT_TEXT_SIZE,
             mark_read_on_open: true,
+            load_remote_images: false,
             keep_running: true,
             notify_new_mail: true,
             mcp: McpSettings::default(),
@@ -513,6 +518,18 @@ mod tests {
         file.write_pending();
         std::fs::set_permissions(file.path(), mode(0o600)).unwrap();
         assert_eq!(file.load().dark_theme, "Nord");
+    }
+
+    #[test]
+    fn remote_images_stay_blocked_unless_the_user_allows_them() {
+        // The default is off, and so is a settings file written before the flag existed.
+        assert!(!Settings::default().load_remote_images);
+        let dir = tempfile::tempdir().unwrap();
+        let file = SettingsFile::new(dir.path().to_path_buf());
+        std::fs::write(file.path(), r#"{"mark_read_on_open":false}"#).unwrap();
+        assert!(!file.load().load_remote_images);
+        std::fs::write(file.path(), r#"{"load_remote_images":true}"#).unwrap();
+        assert!(file.load().load_remote_images);
     }
 
     #[test]

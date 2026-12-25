@@ -1,4 +1,5 @@
-//! Settings › Reading section: read-on-open preference and remote image cache.
+//! Settings › Reading section: read-on-open and remote-image preferences, and the
+//! remote image cache.
 
 use catmail_frontend::settings::image_cache_help;
 use nsh_base::theme;
@@ -49,6 +50,11 @@ pub fn reading(w: Window) -> impl IntoElement {
             i18n::key("settings.reading.mark_read_on_open"),
             move || prefs(w, |s| s.mark_read_on_open),
             |on| shell::update_settings(|s| s.mark_read_on_open = on),
+        ))
+        .child(toggle(
+            i18n::key("settings.reading.load_remote_images"),
+            move || prefs(w, |s| s.load_remote_images),
+            |on| shell::update_settings(|s| s.load_remote_images = on),
         ))
         .child(
             view()

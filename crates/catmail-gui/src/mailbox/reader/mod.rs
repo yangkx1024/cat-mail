@@ -212,6 +212,11 @@ async fn open_message(w: Window, id: MessageId, dark: bool) {
         can_reply_all,
     });
     web::add_remote_images(Open(w, id), web::cached_remote_images(remote).await);
+    // Standing consent from Settings › Reading: fetch what the cache didn't cover,
+    // through the same path the "Show remote images" button takes.
+    if crate::shell::settings().load_remote_images {
+        show_remote_images(w);
+    }
     // Fetch inline CID parts sequentially for HTML bodies; cancelled if the user selects another message.
     let Some(body) = body.filter(|b| b.html.is_some()) else {
         return;

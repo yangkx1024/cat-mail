@@ -6,7 +6,8 @@
 //!   residency, notifications, and backup/restore (`crate::windows::backup`).
 //! - `appearance`: light/dark mode, built-in themes, terminal palette import, and text size.
 //! - `accounts`: connected accounts, sending identities, and default sender selection.
-//! - `reading`: mark-read behavior and remote image cache management.
+//! - `reading`: mark-read behavior, automatic remote-image loading, and the remote
+//!   image cache.
 //! - `rules`: agent-proposed rule drafts, active sorting rules, and blocked senders.
 //! - `agents`: local MCP server toggle, port, bearer tokens, and client setup commands.
 //! - `about`: version, build commit, links, and copyright notice.

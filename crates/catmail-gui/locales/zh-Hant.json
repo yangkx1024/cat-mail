@@ -428,6 +428,7 @@
   "settings.accounts.rename_title": "設定 %{email} 的名稱",
   "settings.accounts.new_address_title": "為 %{email} 新增地址",
   "settings.reading.mark_read_on_open": "開啟郵件時標記為已讀",
+  "settings.reading.load_remote_images": "自動載入遠端圖片",
   "settings.reading.remote_images": "遠端圖片",
   "settings.reading.image_cache_help": "你選擇顯示的遠端圖片會保留在本機，再次檢視時不需重新載入。",
   "settings.reading.image_cache_help_size": "你選擇顯示的遠端圖片會保留在本機，再次檢視時不需重新載入。目前已使用 %{size}。",

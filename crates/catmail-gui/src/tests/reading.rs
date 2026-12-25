@@ -203,6 +203,20 @@ fn the_move_to_picker_closes_from_its_button() {
 
 #[test]
 fn shows_the_remote_images_asked_for() {
+    let (mail, _images, _web) = mail_with_a_remote_image();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+
+    open_message(app, "Newsletter");
+    app.press("label:Show remote images").unwrap();
+    // The button disappears once all remote images finish loading.
+    app.wait_for_gone("label:Show remote images", WAIT).unwrap();
+}
+
+/// Starts a fake image server and a mail account holding one HTML message that
+/// references its `/logo.png`. The returned runtime runs the image server; keep it
+/// alive for as long as the server is needed.
+fn mail_with_a_remote_image() -> (TestMail, FakeHttp, tokio::runtime::Runtime) {
     let web = servers_runtime();
     let images = web.block_on(FakeHttp::start(|path| match path {
         "/logo.png" => Reply::Send(response("200 OK", &[], b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")),
@@ -215,14 +229,33 @@ fn shows_the_remote_images_asked_for() {
          <p>This week</p><img src=\"{}\">\r\n",
         images.url("/logo.png"),
     );
-    let mail = TestMail::start_with_messages(&[&raw]);
+    (TestMail::start_with_messages(&[&raw]), images, web)
+}
+
+#[test]
+fn remote_images_wait_for_the_button_by_default() {
+    let (mail, images, _web) = mail_with_a_remote_image();
     let (mut desktop, _main) = mail.open();
     let app = &mut desktop.app;
 
     open_message(app, "Newsletter");
-    app.press("label:Show remote images").unwrap();
-    // The button disappears once all remote images finish loading.
+    // Nothing is fetched until the user asks, and the button stays offered.
+    app.wait(std::time::Duration::from_secs(1)).unwrap();
+    assert_eq!(images.requests(), 0);
+    assert!(app.screen().matches("label:Show remote images").unwrap());
+}
+
+#[test]
+fn remote_images_load_on_open_when_allowed_in_settings() {
+    let (mail, images, _web) = mail_with_a_remote_image();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    crate::shell::update_settings(|s| s.load_remote_images = true);
+
+    open_message(app, "Newsletter");
+    // Nobody presses the button: it disappears on its own once the image arrives.
     app.wait_for_gone("label:Show remote images", WAIT).unwrap();
+    assert_eq!(images.requests(), 1);
 }
 
 /// Tests archiving multiple checked messages using the list header action button.

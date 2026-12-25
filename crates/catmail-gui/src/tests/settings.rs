@@ -25,6 +25,23 @@ fn settings_change_the_appearance() {
 }
 
 #[test]
+fn the_reading_settings_toggle_automatic_remote_images() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.press_key("mod+,").unwrap();
+    app.press("Reading").unwrap();
+    app.press("Load remote images automatically").unwrap();
+    wait_until("automatic remote images are on", || {
+        shell::settings().load_remote_images
+    });
+    app.press("Load remote images automatically").unwrap();
+    wait_until("automatic remote images are off again", || {
+        !shell::settings().load_remote_images
+    });
+}
+
+#[test]
 fn the_text_size_keys_step_it_and_put_it_back() {
     let mail = TestMail::start();
     let (mut desktop, _main) = mail.open();
