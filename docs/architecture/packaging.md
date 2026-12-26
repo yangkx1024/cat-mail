@@ -155,6 +155,7 @@ catmail.app/Contents/
   app 离线也能打开；单个可执行文件钉不了票据，CLI 由 Gatekeeper 联网查。第二轮提交签好名的磁盘映像，
   钉上票据，最后用 `spctl` 按 Gatekeeper 对下载文件的规则检查磁盘映像和 app。
 - 没有签名身份时一律 ad hoc 签名、不公证：只能在构建的那台 Mac 上运行，PR 用它检查打包能跑通。
+- **本地 Google 登录的 secret**：Google 的 client secret 不进仓库；本地构建可以照常设 `CATMAIL_GOOGLE_CLIENT_SECRET`，或把它写进 `$HOME/Library/Application Support/Catmail-Local-Build/google-client-secret`（`CATMAIL_LOCAL_OAUTH_DIR` 可改目录），`build-dmg.sh` 在环境变量未设时读取这个文件，本地产物就带“Sign in with Google”。
 - **自动更新**用 Sparkle 2（[#402](https://github.com/yangkx1024/cat-mail/issues/402)），支持增量更新。
   - GUI 启动时（`shell/appkit/updater.rs`，在建菜单之前）加载 bundle 里的 framework，起一个
     `SPUStandardUpdaterController`。不在 bundle 里（`cargo run`）时不起；bundle 没有 Sparkle 或没写更新源时也不起，记一行警告。应用

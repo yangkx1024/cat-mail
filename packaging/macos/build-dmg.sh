@@ -50,11 +50,20 @@ notary_key=${CATMAIL_NOTARY_KEY:-}
 update_key=${CATMAIL_UPDATE_KEY:-}
 delta_from=${CATMAIL_DELTA_FROM:-}
 release_notes=${CATMAIL_RELEASE_NOTES:-}
+local_oauth_dir=${CATMAIL_LOCAL_OAUTH_DIR:-"$HOME/Library/Application Support/Catmail-Local-Build"}
+local_google_secret_file=$local_oauth_dir/google-client-secret
 
 die() {
   echo "error: $*" >&2
   exit 1
 }
+
+# Keep the Google OAuth client secret out of this repository: local builds can store it
+# in one private file instead of exporting CATMAIL_GOOGLE_CLIENT_SECRET every time.
+if [[ -z ${CATMAIL_GOOGLE_CLIENT_SECRET:-} && -f $local_google_secret_file ]]; then
+  CATMAIL_GOOGLE_CLIENT_SECRET=$(<"$local_google_secret_file")
+  export CATMAIL_GOOGLE_CLIENT_SECRET
+fi
 
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "build on an Apple silicon Mac"
 [[ -z $identity || -n $team ]] || die "CATMAIL_SIGN_IDENTITY needs CATMAIL_TEAM_ID"
