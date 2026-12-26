@@ -14,6 +14,7 @@ use html5ever::LocalName;
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{Tag, TagKind, Token, TokenSink, TokenSinkResult};
 
+use crate::sanitize::without_sheet;
 use crate::text::{escape, has_visible, text, visible};
 use crate::tokens;
 
@@ -470,6 +471,28 @@ pub fn fold_trailing_quote(html: &str, labels: QuoteLabels<'_>) -> Option<String
     ))
 }
 
+/// Splits sanitized `html` into what was written and the quote it ends with, from the
+/// quote's attribution line on: `(written, quote)`. Both are sanitized HTML; the style
+/// sheet stays with the quote, which is what it was written for.
+///
+/// `None` when `html` doesn't end with a quote that has an attribution line (see the
+/// module's description). Unlike a fold, a quote with nothing written above it is split
+/// off too: nothing is hidden by keeping it apart. What is written is then empty, not the
+/// elements that held the quote.
+pub fn split_trailing_quote(html: &str) -> Option<(String, String)> {
+    let (from, to) = Outline::read(html)?.fold()?;
+    let sheet = html.len() - without_sheet(html).len();
+    if from < sheet {
+        return None;
+    }
+    let mut written = [&html[sheet..from], &html[to..]].concat();
+    if !has_visible(&text(&written)) && !written.contains("<img") {
+        written.clear();
+    }
+    let quote = [&html[..sheet], &html[from..to]].concat();
+    Some((written, quote))
+}
+
 /// Renders a plain-text body as preformatted HTML. With `labels`, the `>` lines it ends
 /// with are folded like [`fold_trailing_quote`] folds a quote, from their attribution
 /// line on.
@@ -561,6 +584,48 @@ mod tests {
             out.ends_with("<p>Older</p></blockquote></blockquote></details></div>"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_quote_is_split_off_with_its_attribution_and_the_style_sheet() {
+        let html = sanitize_html(
+            r#"<style>td{color:red}</style><div>Reply</div><br><div class="gmail_quote"><div class="gmail_attr">On Mon, Nov 2, 2026 A wrote:<br></div><blockquote><table><tr><td>Old</td></tr></table></blockquote></div><br>"#,
+        );
+        let (written, quote) = split_trailing_quote(&html).unwrap();
+        assert_eq!(
+            written,
+            r#"<div>Reply</div><br><div class="gmail_quote"></div><br>"#
+        );
+        assert!(quote.starts_with("<style>"), "{quote}");
+        assert!(
+            quote.ends_with("<td>Old</td></tr></tbody></table></blockquote>"),
+            "{quote}"
+        );
+        assert!(quote.contains("On Mon, Nov 2, 2026 A wrote:"), "{quote}");
+
+        // Nothing written yet above it: still a quote.
+        let unanswered =
+            sanitize_html("<div>On 2026-11-02, A wrote:</div><blockquote>Old</blockquote>");
+        let (written, quote) = split_trailing_quote(&unanswered).unwrap();
+        assert_eq!(written, "");
+        assert_eq!(quote, unanswered);
+        // What held the quote, and shows nothing, isn't something written.
+        let wrapped = sanitize_html(
+            r#"<div dir="ltr"><br></div><div class="gmail_quote"><div class="gmail_attr">On Mon, Nov 2, 2026 A wrote:</div><blockquote>Old</blockquote></div>"#,
+        );
+        assert_eq!(split_trailing_quote(&wrapped).unwrap().0, "");
+        // An image is.
+        let image = sanitize_html(
+            r#"<img src="cid:a"><div>On 2026-11-02, A wrote:</div><blockquote>Old</blockquote>"#,
+        );
+        assert_eq!(
+            split_trailing_quote(&image).unwrap().0,
+            r#"<img src="cid:a">"#
+        );
+
+        // No attribution line: what ends the message may be the writer's own quotation.
+        let own = sanitize_html("<p>As they say</p><blockquote>Less is more</blockquote>");
+        assert_eq!(split_trailing_quote(&own), None);
     }
 
     #[test]

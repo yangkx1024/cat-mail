@@ -271,7 +271,7 @@ fn message(w: Window, quote: Rc<Quote>) -> impl IntoElement {
     let height = signal(0.0_f32);
     let headers = match &quote.head {
         QuoteHead::Forward(headers) if !headers.is_empty() => Some(headers.clone()),
-        _ => None,
+        QuoteHead::Forward(_) | QuoteHead::Reply(_) | QuoteHead::Verbatim => None,
     };
     effect(move || {
         let dark = dark();

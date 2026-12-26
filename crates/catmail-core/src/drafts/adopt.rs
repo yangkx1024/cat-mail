@@ -6,12 +6,17 @@
 //! it ([`draft_sync`](super::draft_sync)). The draft refers to the message by its row,
 //! never by its `Message-ID`: a version another client saved again is another row, and is
 //! never deleted in the original's place (see the `draft_originals` schema).
+//!
+//! The quote a reply ends with is kept apart from the body, as it is in a reply written
+//! here: the editor's schema would flatten its tables and colors with the first change.
 
 use std::sync::Arc;
 
 use catmail_proto::mime::{ParsedDraft, Part, parse_draft};
 use catmail_store::{DraftReply, DraftSource, NewDraftAttachment};
-use catmail_types::{BlobHash, Draft, DraftBody, DraftContent, DraftId, MessageId};
+use catmail_types::{
+    BlobHash, Draft, DraftBody, DraftContent, DraftId, MessageId, Quote, QuoteHead,
+};
 
 use super::addresses::validate;
 use super::{attachments_too_large, changed, new_attachments_limit, without_nul};
@@ -40,12 +45,49 @@ struct Fields {
     parts: Vec<Part>,
 }
 
-/// Returns what a draft takes of `parsed`. All of the message's text is the draft's body:
-/// what it quotes isn't told apart.
+/// Returns the body of a draft taken from a message with this `text` and `html`, and the
+/// quote kept apart from it.
+///
+/// The quote a formatted reply ends with, from its attribution line on, is taken out of
+/// the body as the other client wrote it ([`QuoteHead::Verbatim`]). Where none is found
+/// for certain everything is the body, and so it is in a plain-text message, whose `>`
+/// lines the editor keeps.
 ///
 /// The plain text of a formatted message is read off its HTML, as the composer does for
 /// what is written in it: the editor shows the HTML alone, and a plain-text part saying
 /// something else would be sent without ever having been seen.
+fn body_and_quote(
+    text: Option<String>,
+    html: Option<String>,
+    reply: bool,
+) -> (DraftBody, Option<Quote>) {
+    let Some(html) = html else {
+        return (DraftBody::plain(text.unwrap_or_default()), None);
+    };
+    let formatted = |html: String| DraftBody {
+        text: catmail_html::text(&html),
+        html: Some(html),
+    };
+    let Some((written, quote)) = reply
+        .then(|| catmail_html::split_trailing_quote(&html))
+        .flatten()
+    else {
+        return (formatted(html), None);
+    };
+    let body = if written.is_empty() {
+        DraftBody::default()
+    } else {
+        formatted(written)
+    };
+    let quote = Quote {
+        head: QuoteHead::Verbatim,
+        text: catmail_html::text(&quote),
+        html: Some(quote),
+    };
+    (body, Some(quote))
+}
+
+/// Returns what a draft takes of `parsed`.
 fn fields(parsed: ParsedDraft) -> Fields {
     let in_reply_to = parsed.in_reply_to.into_iter().next();
     let references = parsed.references;
@@ -55,21 +97,16 @@ fn fields(parsed: ParsedDraft) -> Fields {
         in_reply_to,
         references,
     });
+    let (body, quote) = body_and_quote(parsed.content.text, parsed.content.html, reply.is_some());
     Fields {
         from: parsed.from.into_iter().next().map(|a| a.email),
         content: DraftContent {
+            body,
+            quote,
             subject: parsed.subject,
             to: parsed.to,
             cc: parsed.cc,
             bcc: parsed.bcc,
-            body: DraftBody {
-                text: match &parsed.content.html {
-                    Some(html) => catmail_html::text(html),
-                    None => parsed.content.text.unwrap_or_default(),
-                },
-                html: parsed.content.html,
-            },
-            quote: None,
         },
         reply,
         parts: parsed.content.parts,
@@ -218,6 +255,39 @@ mod tests {
         assert_eq!(taken.content.body.html.as_deref(), Some("<p>Hello</p>"));
         assert_eq!(taken.content.quote, None);
         assert_eq!(taken.reply, None, "not a reply");
+    }
+
+    #[test]
+    fn the_quote_a_reply_ends_with_is_kept_apart_as_it_was_written() {
+        let html = catmail_html::sanitize_html(
+            "<div>Thanks</div><div>On 2026-11-02, A wrote:</div>\
+             <blockquote><table><tr><td>Old</td></tr></table></blockquote>",
+        );
+        let (body, quote) = body_and_quote(None, Some(html.clone()), true);
+        assert_eq!(body.html.as_deref(), Some("<div>Thanks</div>"));
+        assert_eq!(body.text.trim(), "Thanks");
+        let quote = quote.expect("a quote");
+        assert_eq!(quote.head, QuoteHead::Verbatim);
+        let quoted = quote.html.as_deref().unwrap();
+        assert!(quoted.starts_with("<div>On 2026-11-02, A wrote:</div>"));
+        assert!(quoted.contains("<table>"), "{quoted}");
+        assert!(quote.text.contains("A wrote:") && quote.text.contains("Old"));
+
+        // Not a reply: what it ends with is its own.
+        let (body, quote) = body_and_quote(None, Some(html.clone()), false);
+        assert_eq!((body.html, quote), (Some(html), None));
+
+        // Nothing written yet: the body is empty, not an empty page.
+        let unanswered = catmail_html::sanitize_html(
+            "<div>On 2026-11-02, A wrote:</div><blockquote>Old</blockquote>",
+        );
+        let (body, quote) = body_and_quote(None, Some(unanswered), true);
+        assert_eq!(body, DraftBody::default());
+        assert!(quote.is_some());
+
+        // Plain text stays whole.
+        let (body, quote) = body_and_quote(Some("Hi\n> old\n".into()), None, true);
+        assert_eq!((body, quote), (DraftBody::plain("Hi\n> old\n"), None));
     }
 
     #[test]

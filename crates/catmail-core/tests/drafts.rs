@@ -1560,13 +1560,19 @@ Message-ID: <from-phone@example.com>\r\n\
 \r\n\
 Written elsewhere\r\n";
 
-/// A synced account with [`FROM_PHONE`] in its Drafts folder, and that message.
-async fn from_phone() -> (Env, MessageId) {
+/// A synced account with `raw`, a draft another client wrote, in its Drafts folder, and
+/// that message.
+async fn with_server_draft(raw: &[u8]) -> (Env, MessageId) {
     let mut state = state();
-    state.mailbox_mut("Drafts").append(FROM_PHONE, &["\\Draft"]);
+    state.mailbox_mut("Drafts").append(raw, &["\\Draft"]);
     let env = synced_env(state).await;
     let message = env.server_draft().await;
     (env, message)
+}
+
+/// A synced account with [`FROM_PHONE`] in its Drafts folder, and that message.
+async fn from_phone() -> (Env, MessageId) {
+    with_server_draft(FROM_PHONE).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1674,6 +1680,52 @@ SGVsbG8=\r\n\
     assert_eq!(
         env.drafts_listed().await,
         (vec!["Edited again".into()], vec![])
+    );
+}
+
+/// The quote a reply ends with isn't put into the editor, which would flatten it: it is
+/// kept apart and uploaded as the other client wrote it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_quote_of_an_imported_reply_is_uploaded_as_it_was_written() {
+    let raw = b"From: Alice <alice@example.com>\r\n\
+To: Bob <bob@example.com>\r\n\
+Subject: Re: Plan\r\n\
+In-Reply-To: <plan@example.com>\r\n\
+Message-ID: <answer@example.com>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<div>Thanks</div><div>On 2026-11-02, Bob wrote:</div>\
+<blockquote><table><tr><td>Old</td></tr></table></blockquote>\r\n";
+    let (env, message) = with_server_draft(raw).await;
+
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    assert_eq!(draft.content.body.text.trim(), "Thanks");
+    let body = draft.content.body.html.as_deref().unwrap();
+    assert!(!body.contains("Old"), "{body}");
+    let quote = draft.content.quote.as_ref().expect("a quote");
+    assert_eq!(quote.head, QuoteHead::Verbatim);
+    assert!(quote.html.as_deref().unwrap().contains("<table>"));
+
+    env.retitle(draft.id, "Re: Plan B").await;
+    env.replay().await;
+    assert_eq!(subjects(&env.server_drafts()), ["Re: Plan B"]);
+    let uploaded = env.fake.state().mailbox_mut("Drafts").messages[0]
+        .raw
+        .clone();
+    let parsed = MessageParser::new().parse(&uploaded).unwrap();
+    let html = parsed.body_html(0).unwrap();
+    for kept in [
+        "Thanks",
+        "<div>On 2026-11-02, Bob wrote:</div>",
+        "<blockquote><table><tbody><tr><td>Old</td></tr></tbody></table></blockquote>",
+    ] {
+        assert!(html.contains(kept), "{kept} in {html}");
+    }
+    let text = parsed.body_text(0).unwrap();
+    assert!(
+        text.contains("Thanks") && text.contains("Bob wrote:") && text.contains("Old"),
+        "{text}"
     );
 }
 

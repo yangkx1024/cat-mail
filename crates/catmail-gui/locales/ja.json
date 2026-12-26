@@ -294,6 +294,7 @@
 
   "composer.new_message": "新規メール",
   "composer.forwarded_message": "転送メッセージ",
+  "composer.quoted_text": "引用文",
   "composer.cc_bcc": "Cc、Bcc",
   "composer.message_body": "本文",
   "composer.send": "送信",

@@ -106,6 +106,35 @@ fn a_server_draft_opens_in_the_composer_from_edit() {
     assert!(from_elsewhere().is_empty());
 }
 
+/// The quote of a reply written elsewhere is shown below the editor, not put into it.
+#[test]
+fn the_quote_of_a_server_draft_is_kept_apart_in_the_composer() {
+    let mail = TestMail::start();
+    mail.imap.state().mailbox_mut("Drafts").append(
+        b"From: Alice <alice@example.com>\r\n\
+          To: bob@example.com\r\n\
+          Subject: Re: Plan\r\n\
+          In-Reply-To: <plan@example.com>\r\n\
+          Message-ID: <answer@example.com>\r\n\
+          MIME-Version: 1.0\r\n\
+          Content-Type: text/html; charset=utf-8\r\n\
+          \r\n\
+          <div>Thanks</div><div>On 2026-11-02, Bob wrote:</div>\
+          <blockquote>Old plan</blockquote>\r\n",
+        &["\\Draft"],
+    );
+    let account = mail.account.expect("an account");
+    pollster::block_on(mail.client.sync_account(account)).unwrap();
+
+    let (mut desktop, main) = mail.open();
+    let composer = edit_server_draft(&mut desktop, &main, "Re: Plan");
+    let app = &mut desktop.app;
+    app.wait_for_within(&composer.at("Quoted text"), WAIT)
+        .unwrap();
+    app.wait_for_within(&composer.at("label:Remove quoted text"), WAIT)
+        .unwrap();
+}
+
 /// Edit is for the draft the reader shows: with another message of its conversation
 /// open, it would open one the user isn't looking at.
 #[test]
