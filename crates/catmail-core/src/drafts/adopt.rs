@@ -25,7 +25,7 @@ use catmail_types::{
     Address, BlobHash, Draft, DraftBody, DraftContent, DraftId, MessageId, Quote, QuoteHead,
 };
 
-use super::addresses::{check_address, format_addresses};
+use super::addresses::{check_address, format_addresses, parse_addresses};
 use super::{attachments_too_large, changed, new_attachments_limit, without_nul};
 use crate::engine::Engine;
 use crate::task::{blocking, now};
@@ -47,6 +47,10 @@ pub struct ImportedDraft {
 /// only, so these aren't part of it: they belong in the field the user types recipients
 /// in, after the addresses the draft has
 /// ([`MailClient::unfinished_recipients`](crate::MailClient::unfinished_recipients)).
+///
+/// The entries of a field, joined by `, `, never read as a list of recipients
+/// ([`parse_addresses`](crate::parse_addresses)): nothing in them is sent to before the
+/// user has put it right.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unfinished {
     pub to: Vec<String>,
@@ -73,17 +77,24 @@ struct Fields {
 /// Returns the addresses of one field a draft can hold, and the rest as text: what has no
 /// address yet, and an address mail can't be sent to (`bob@`).
 fn recipients(field: DraftRecipients) -> (Vec<Address>, Vec<String>) {
-    let (addresses, rest): (Vec<_>, Vec<_>) = field
+    let (mut addresses, rest): (Vec<_>, Vec<_>) = field
         .addresses
         .into_iter()
         .partition(|address| check_address(&address.email).is_ok());
-    let unfinished = rest
+    let mut unfinished: Vec<String> = rest
         .iter()
         .map(|address| format_addresses(std::slice::from_ref(address)))
         .chain(field.unfinished)
         // One line, as a list of recipients is ([`parse_addresses`](super::addresses::parse_addresses)).
         .map(|text| text.replace(|c: char| c.is_control(), " "))
         .collect();
+    // A name with nothing after it can be an address (`"bob@example.com" <>`). Put in the
+    // field as text it would read as one, and be sent to though the draft never held it:
+    // what reads as recipients is recipients of the draft, to be seen and saved as such.
+    if let Ok(read) = parse_addresses(&unfinished.join(", ")) {
+        addresses.extend(read);
+        unfinished.clear();
+    }
     (addresses, unfinished)
 }
 
@@ -368,6 +379,24 @@ mod tests {
                 bcc: Vec::new(),
             }
         );
+
+        // A name that is an address is one: as text it would be sent to all the same.
+        let named = |names: &[&str]| DraftRecipients {
+            addresses: vec![address("bob@example.com")],
+            unfinished: names.iter().map(|&name| name.to_owned()).collect(),
+        };
+        let (held, rest) = recipients(named(&["frank@example.com"]));
+        assert_eq!(
+            held,
+            [address("bob@example.com"), address("frank@example.com")]
+        );
+        assert!(rest.is_empty());
+        // Beside what isn't one it stays text: the field doesn't read until that is put
+        // right, and nothing is sent to before.
+        let (held, rest) = recipients(named(&["frank@example.com", "gina"]));
+        assert_eq!(held, [address("bob@example.com")]);
+        assert_eq!(rest, ["frank@example.com", "gina"]);
+        assert!(parse_addresses(&rest.join(", ")).is_err());
     }
 
     #[test]

@@ -233,8 +233,8 @@ fn save(w: Window) {
     if !with_life(w, |l| l.save_due()) {
         return;
     }
-    let (written, _) = written(w);
-    let Some(written) = with_life(w, |l| l.begin_save(written)) else {
+    let (written, problem) = written(w);
+    let Some(written) = with_life(w, |l| l.begin_save(written, problem.is_none())) else {
         return;
     };
     sync(w);
@@ -367,8 +367,8 @@ fn finish(w: Window, how: Finish) {
 
 /// Runs the final save, send, or discard sequence and closes the window on success.
 fn run_finish(w: Window) {
-    let (written, _) = written(w);
-    let Some(steps) = with_life(w, |l| l.begin_finish(&written)) else {
+    let (written, problem) = written(w);
+    let Some(steps) = with_life(w, |l| l.begin_finish(&written, problem.is_none())) else {
         return;
     };
     sync(w);

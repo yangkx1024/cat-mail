@@ -386,6 +386,11 @@ pub struct Lifecycle {
     finishing: Option<Finish>,
     /// Last draft state submitted to the engine; unparseable address fields keep their saved values.
     saved: Written,
+    /// The fields opened with recipients the draft doesn't hold ([`Opening::recipients`]),
+    /// and nothing was saved since. The draft is then still what another client wrote,
+    /// which has them: once the fields read, they are saved even if they say what
+    /// `saved` does, so that taking such a recipient out is a change like any other.
+    unfinished: bool,
 }
 
 impl Lifecycle {
@@ -399,7 +404,17 @@ impl Lifecycle {
             save_state: SaveState::Unchanged,
             finishing: None,
             saved: Written::of(&opening.draft),
+            unfinished: {
+                let content = &opening.draft.content;
+                opening.recipients
+                    != [&content.to, &content.cc, &content.bcc].map(|list| format_addresses(list))
+            },
         }
+    }
+
+    /// Whether `written` is to be saved: `parsed` tells that every recipient field read.
+    fn unsaved(&self, written: &Written, parsed: bool) -> bool {
+        *written != self.saved || (self.unfinished && parsed)
     }
 
     /// Returns the last draft state submitted to the engine.
@@ -460,12 +475,13 @@ impl Lifecycle {
     }
 
     /// Starts saving `written` if a save is due ([`Self::save_due`]) and the fields differ from the last save.
-    pub fn begin_save(&mut self, written: Written) -> Option<Written> {
+    /// `parsed` tells that every recipient field read ([`Self::written`] found no problem).
+    pub fn begin_save(&mut self, written: Written, parsed: bool) -> Option<Written> {
         if !self.save_due() {
             return None;
         }
         self.dirty = false;
-        if written == self.saved {
+        if !self.unsaved(&written, parsed) {
             return None;
         }
         self.saving = true;
@@ -477,6 +493,7 @@ impl Lifecycle {
         match result {
             Ok(()) => {
                 self.saved = written;
+                self.unfinished = false;
                 self.save_state = SaveState::Saved;
             }
             Err(e) => {
@@ -562,10 +579,10 @@ impl Lifecycle {
     }
 
     /// Computes the final [`Steps`] for `written`; run them in order, then call [`Self::finish_ended`].
-    pub fn begin_finish(&mut self, written: &Written) -> Option<Steps> {
+    pub fn begin_finish(&mut self, written: &Written, parsed: bool) -> Option<Steps> {
         let how = self.finishing?;
         self.saving = true;
-        Some(steps(how, self.untouched(), *written != self.saved))
+        Some(steps(how, self.untouched(), self.unsaved(written, parsed)))
     }
 
     /// Records the result of running the final steps; returns an error message if the window must stay open.
@@ -797,6 +814,7 @@ mod tests {
                 content: DraftContent::default(),
                 quoted: false,
             },
+            unfinished: false,
         }
     }
 
@@ -815,14 +833,14 @@ mod tests {
     fn a_send_waits_for_the_save_in_flight() {
         let mut life = lifecycle();
         assert!(life.changed());
-        let saving = life.begin_save(with_subject("a")).unwrap();
+        let saving = life.begin_save(with_subject("a"), true).unwrap();
         // The user edits and sends before the in-flight save finishes.
         assert!(life.changed());
         assert!(!life.finish(Finish::Send));
         // Further edits are ignored once closing starts.
         assert!(!life.changed());
         assert_eq!(life.save_ended(saving, Ok(())), AfterSave::Finish);
-        let steps = life.begin_finish(&with_subject("ab")).unwrap();
+        let steps = life.begin_finish(&with_subject("ab"), true).unwrap();
         assert_eq!(
             steps,
             Steps {
@@ -839,9 +857,9 @@ mod tests {
     fn one_save_at_a_time_and_a_failed_one_again() {
         let mut life = lifecycle();
         life.changed();
-        let saving = life.begin_save(with_subject("a")).unwrap();
+        let saving = life.begin_save(with_subject("a"), true).unwrap();
         life.changed();
-        assert_eq!(life.begin_save(with_subject("ab")), None);
+        assert_eq!(life.begin_save(with_subject("ab"), true), None);
         assert_eq!(
             life.status().map(|s| s.text()),
             Some(Text::key("composer.status.saving"))
@@ -854,7 +872,7 @@ mod tests {
             life.status().map(|s| s.text()),
             Some(Text::key("composer.status.not_saved").arg("error", "Offline."))
         );
-        let saving = life.begin_save(with_subject("ab")).unwrap();
+        let saving = life.begin_save(with_subject("ab"), true).unwrap();
         assert_eq!(life.save_ended(saving, Ok(())), AfterSave::Nothing);
         assert_eq!(
             life.status().map(|s| s.text()),
@@ -862,7 +880,7 @@ mod tests {
         );
         // Matching saved content triggers no new save.
         life.changed();
-        assert_eq!(life.begin_save(with_subject("ab")), None);
+        assert_eq!(life.begin_save(with_subject("ab"), true), None);
     }
 
     #[test]
@@ -887,7 +905,7 @@ mod tests {
         let fields = life.saved().clone();
         assert_eq!(life.close(false), Closing::Finish);
         assert!(life.finish(Finish::Close));
-        let steps = life.begin_finish(&fields).unwrap();
+        let steps = life.begin_finish(&fields, true).unwrap();
         assert!(steps.delete);
         assert_eq!(
             life.finish_ended(Err("gone".into())),
@@ -916,6 +934,31 @@ mod tests {
         assert_eq!(problem.map(|(field, _)| field), Some(Field::To));
         life.changed();
         assert_eq!(life.close(true), Closing::Fix);
+    }
+
+    #[test]
+    fn taking_out_a_recipient_the_draft_doesnt_hold_is_saved() {
+        let as_saved = || lifecycle().saved;
+        let mut life = lifecycle();
+        life.unfinished = true;
+        // The field doesn't read yet: nothing to save.
+        life.changed();
+        assert_eq!(life.begin_save(as_saved(), false), None);
+        // It reads, and says what the draft holds: the other client's draft holds more.
+        life.changed();
+        let saving = life.begin_save(as_saved(), true).expect("a save");
+        life.save_ended(saving, Ok(()));
+        // The draft is what was written here now.
+        life.changed();
+        assert_eq!(life.begin_save(as_saved(), true), None);
+
+        // Closing right after taking it out saves too.
+        let mut life = lifecycle();
+        life.unfinished = true;
+        life.changed();
+        assert!(life.finish(Finish::Close));
+        let steps = life.begin_finish(&as_saved(), true).unwrap();
+        assert_eq!(steps, super::steps(Finish::Close, false, true));
     }
 
     #[test]
