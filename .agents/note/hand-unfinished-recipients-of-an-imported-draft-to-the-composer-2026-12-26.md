@@ -1,0 +1,47 @@
+# Hand unfinished recipients of an imported draft to the composer
+
+- Date: 2026-12-26
+- Type: feature
+
+## Background
+
+#565 第 3 点。编辑其他客户端写的草稿时，只要有一个收件人没写完（`To: bob`、`To: bob <`、`Cc: dave@`），
+整个导入就被拒绝。草稿是边写边存的，写了一半的草稿恰恰最可能被接着写。
+
+## Decisions
+
+- **草稿仍然只存能发信的地址**，没写完的交给界面，放进收件人输入框，接在已有地址后面，当作用户打的字。
+  - 不选"存进草稿"：`drafts` 的收件人列是地址，发信、MCP、CLI 都假定它们能用；为导入加一种"未完成的收件人"
+    要改表和所有读它的地方。
+  - 不选"丢掉没写完的"：悄悄少一个收件人正是原来宁可拒绝导入也要避免的。
+- **它们跟着没改过的原邮件走，不是导入时返回一次。** `MailClient::unfinished_recipients(草稿)`：草稿还是导入
+  时的样子（`draft_originals` 里记的 revision 没变）就从原邮件的头里读，否则是空的。
+  - 第一版是 `ImportedDraft::unfinished`，只有建草稿的那次调用拿得到。审查指出的漏洞：窗口没动过、进程没了，
+    本地草稿留下来却不带它们；再打开只有地址，一改就把原草稿替掉，没写完的收件人悄悄没了。
+  - 现在不管草稿怎么打开（列表里的 Edit、读信区的 Edit）结果都一样，也不再需要"同时问两次，先到的那个拿到"
+    这种分支。代价是每次打开这样的草稿多读一次原邮件（导入时已经存下，只解析头）。
+- **两种"没写完"分两层挑。** 没有地址的那一项（mail-parser 只给出名字）在 `catmail-proto` 留下文字；有地址
+  但不能发信的（`dave@`）由引擎按保存草稿时同一个 `check_address` 挑出来，写成 `名字 <地址>`。
+- **什么都没改就关闭，不要求先改好收件人**（`Lifecycle::close` 看 `edited`）。写信窗口原来的规则是有解析
+  不了的栏就不让关，因为关了会丢掉打的字；导入的草稿一打开这一栏就解析不了，而用户什么都没打。改过任何东西
+  之后原规则照常生效。
+- **剩下的缺口**，接受：改了别的内容、上传之后窗口还开着时进程没了，新草稿里没有它们，输入框也没了。和用户
+  自己在输入框里打了一半的地址是同一种情况。
+
+## Implementation
+
+- `catmail-proto`：`draft_addresses` 返回 `DraftRecipients { addresses, unfinished }`，`parse_draft` 不再因
+  收件人失败；`parse_draft_recipients` 只解析头（`mime/mod.rs`、`mime/content.rs`）。
+- `catmail-store`：`Drafts::unchanged_original`。
+- `catmail-core`：`adopt.rs` 的 `split` / `recipients` 把三栏分成地址和文字；`unfinished_recipients`、
+  `Unfinished`（导出）、`MailClient::unfinished_recipients`。
+- `catmail-frontend`：`ComposeFrom::start` 拿到编辑标记后问一次；`Opening::recipients` 是三栏打开时的文字
+  （`recipients_text`）；有没写完的就把焦点放在收件人栏；`Lifecycle::close`。
+- `catmail-gui`：`composer/view.rs` 用 `Opening::recipients` 填三栏、决定是否展开抄送密送。
+- 测试：proto `a_recipient_that_isnt_written_out_yet_is_kept_as_text`；store 在
+  `a_draft_taken_from_a_message_isnt_uploaded_until_it_changes` 里；core 单元
+  `what_isnt_an_address_yet_is_kept_out_of_the_draft_as_text`、集成
+  `an_unfinished_recipient_stays_with_the_message_until_the_draft_changes`（替换原来断言拒绝的那条）；frontend
+  `a_field_opens_with_its_addresses_and_then_what_isnt_one_yet`、`closing_waits_fixes_or_finishes`；GUI
+  `an_unfinished_recipient_of_a_server_draft_is_in_its_field`、
+  `an_unfinished_recipient_is_in_its_field_when_the_draft_opens_again`，搭建抽成 `TestMail::server_draft`。

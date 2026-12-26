@@ -1929,33 +1929,55 @@ async fn a_server_draft_whose_message_is_gone_is_uploaded() {
     assert_eq!(env.appends(), 1);
 }
 
-/// Half-typed recipients are normal in server drafts; importing must not discard them or
-/// delete the original.
+/// Half-typed recipients are normal in server drafts: the draft takes the addresses, and
+/// what isn't one yet is read from the message for as long as the draft is as it was taken.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unfinished_recipient_rejects_the_import() {
-    let mut state = state();
-    state.mailbox_mut("Drafts").append(
+async fn an_unfinished_recipient_stays_with_the_message_until_the_draft_changes() {
+    let (env, message) = with_server_draft(
         b"From: Alice <alice@example.com>\r\n\
-          To: bob\r\n\
+          To: carol@example.com, bob\r\n\
+          Cc: dave@\r\n\
           Subject: Half typed\r\n\
           Message-ID: <half-typed@example.com>\r\n\
           \r\n\
           Hello\r\n",
-        &["\\Draft"],
-    );
-    let env = synced_env(state).await;
-    let message = env.server_draft().await;
-    let result = env.client.import_server_draft(message).await;
-    assert!(
-        matches!(result, Err(catmail_core::Error::InvalidInput(_))),
-        "{result:?}"
-    );
-    assert_eq!(
-        env.drafts_listed().await,
-        (vec![], vec!["Half typed".into()])
-    );
+    )
+    .await;
+    let imported = env.client.import_server_draft(message).await.unwrap();
+    assert!(imported.created);
+    let content = &imported.draft.content;
+    assert_eq!(content.to.len(), 1);
+    assert_eq!(content.to[0].email, "carol@example.com");
+    assert!(content.cc.is_empty());
+    let draft = imported.draft.id;
+    // Each time the draft is opened, not only the first.
+    for _ in 0..2 {
+        let unfinished = env.client.unfinished_recipients(draft).await.unwrap();
+        assert_eq!(unfinished.to, ["bob"]);
+        assert_eq!(unfinished.cc, ["dave@"]);
+        assert!(unfinished.bcc.is_empty());
+    }
+    // The message is still the draft's copy, with the recipients as they were written.
     assert_eq!(subjects(&env.server_drafts()), ["Half typed"]);
-    assert_eq!(env.messages("Drafts").await.len(), 1);
+    assert_eq!(env.appends(), 0);
+
+    // Changed, the draft is what was written here: the field went with the change.
+    let changes = DraftChanges {
+        subject: Some("Typed on".into()),
+        ..Default::default()
+    };
+    env.client.update_draft(draft, changes).await.unwrap();
+    let unfinished = env.client.unfinished_recipients(draft).await.unwrap();
+    assert!(unfinished.is_empty(), "{unfinished:?}");
+    // A draft made here has none.
+    let own = env.draft("Local").await;
+    assert!(
+        env.client
+            .unfinished_recipients(own)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

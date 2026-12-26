@@ -20,7 +20,7 @@ use std::time::Duration;
 use catmail_core::{
     AccountId, Address, Draft, DraftBody, DraftChanges, DraftContent, DraftEditor, DraftId,
     EditMark, Forwarding, Identity, IdentityId, MailClient, MessageId, Quote, QuoteHead,
-    parse_addresses,
+    format_addresses, parse_addresses,
 };
 use futures_channel::oneshot;
 
@@ -65,6 +65,21 @@ pub struct Opening {
     pub focus_body: bool,
     /// Maps inline image Content-IDs to their local file paths.
     pub images: Images,
+    /// What the To, Cc and Bcc fields hold as the window opens: the draft's addresses,
+    /// then what another client left unfinished
+    /// ([`MailClient::unfinished_recipients`]), for the user to go on typing. The draft
+    /// doesn't hold the latter, and a field with one doesn't parse.
+    pub recipients: [String; 3],
+}
+
+/// The text of a recipient field: `addresses`, then what isn't one yet.
+fn recipients_text(addresses: &[Address], unfinished: &[String]) -> String {
+    let mut entries = Vec::new();
+    if !addresses.is_empty() {
+        entries.push(format_addresses(addresses));
+    }
+    entries.extend(unfinished.iter().cloned());
+    entries.join(", ")
 }
 
 impl ComposeFrom {
@@ -109,6 +124,9 @@ impl ComposeFrom {
         // Re-read the draft as it opens; this snapshot holds until the window closes.
         let (editor, mark, draft) = client.edit_draft(id).await?;
         let identities = client.draft_senders(draft.id).await?;
+        // Of a draft taken from another client's and not changed since, however it is
+        // opened: the mark keeps it from changing meanwhile.
+        let unfinished = client.unfinished_recipients(draft.id).await?;
         let mut images = Images::default();
         for (id, path) in editor.images().await? {
             images.insert(id, path);
@@ -116,9 +134,17 @@ impl ComposeFrom {
         // Focus the body when recipients are already filled in.
         let focus_body = match self {
             ComposeFrom::Reply { .. } => true,
-            ComposeFrom::Draft(_) | ComposeFrom::ServerDraft(_) => !draft.content.to.is_empty(),
+            ComposeFrom::Draft(_) | ComposeFrom::ServerDraft(_) => {
+                !draft.content.to.is_empty() && unfinished.is_empty()
+            }
             _ => false,
         };
+        let content = &draft.content;
+        let recipients = [
+            recipients_text(&content.to, &unfinished.to),
+            recipients_text(&content.cc, &unfinished.cc),
+            recipients_text(&content.bcc, &unfinished.bcc),
+        ];
         let opening = Opening {
             identities,
             draft,
@@ -126,6 +152,7 @@ impl ComposeFrom {
             created_here,
             focus_body,
             images,
+            recipients,
         };
         Ok((opening, mark))
     }
@@ -513,9 +540,11 @@ impl Lifecycle {
     pub fn close(&self, unparsed: bool) -> Closing {
         if self.finishing.is_some() {
             Closing::Wait
-        } else if unparsed {
+        } else if unparsed && self.edited {
             // Unparseable fields are never saved (saved addresses always re-parse via `format_addresses`),
-            // so closing would silently discard what the user typed.
+            // so closing would silently discard what the user typed. Nothing was typed in a
+            // window left as it opened: what doesn't parse came with a draft another client
+            // wrote, which closing leaves as it was.
             Closing::Fix
         } else {
             Closing::Finish
@@ -713,6 +742,12 @@ mod tests {
     #[test]
     fn closing_waits_fixes_or_finishes() {
         let mut life = lifecycle();
+        // Nothing typed here: what doesn't parse is another client's, and stays there.
+        assert_eq!(life.close(true), Closing::Finish);
+        // Also in a window of a draft made before.
+        life.created_here = false;
+        assert_eq!(life.close(true), Closing::Finish);
+        life.changed();
         assert_eq!(life.close(true), Closing::Fix);
         // Clean closes still run through the finish steps to drop unused images.
         assert_eq!(life.close(false), Closing::Finish);
@@ -879,7 +914,21 @@ mod tests {
         assert_eq!(written.from, IdentityId(2));
         assert!(written.quoted);
         assert_eq!(problem.map(|(field, _)| field), Some(Field::To));
+        life.changed();
         assert_eq!(life.close(true), Closing::Fix);
+    }
+
+    #[test]
+    fn a_field_opens_with_its_addresses_and_then_what_isnt_one_yet() {
+        let saved = parse_addresses("Bob <bob@example.com>").unwrap();
+        let unfinished = ["carol".to_owned(), "dave@".to_owned()];
+        assert_eq!(
+            recipients_text(&saved, &unfinished),
+            "Bob <bob@example.com>, carol, dave@"
+        );
+        assert_eq!(recipients_text(&[], &unfinished[..1]), "carol");
+        assert_eq!(recipients_text(&saved, &[]), "Bob <bob@example.com>");
+        assert_eq!(recipients_text(&[], &[]), "");
     }
 
     #[test]

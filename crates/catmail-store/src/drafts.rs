@@ -470,6 +470,22 @@ impl<'c> Drafts<'c> {
         Ok(draft.flatten().map(DraftId))
     }
 
+    /// Returns the message draft `id` was taken from, while the draft is as it was taken:
+    /// what the message holds and a draft can't (a recipient that isn't written out) is
+    /// then still part of what the user is writing.
+    pub fn unchanged_original(&self, id: DraftId) -> Result<Option<MessageId>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT t.message_id FROM draft_originals t
+                 JOIN drafts d ON d.id = t.draft_id AND d.revision = t.revision
+                 WHERE t.draft_id = ?1",
+            )?
+            .query_row([id.0], |r| r.get(0))
+            .optional()?
+            .map(MessageId))
+    }
+
     /// Tells what `message` is to a draft made of it: the one it has, or a draft another
     /// client left in its account's Drafts folder. Fails for any other message: one that
     /// isn't in the Drafts folder, a copy of a draft made here, or one whose draft is being
@@ -1744,12 +1760,19 @@ mod tests {
         assert_eq!(stale(&store, account), (vec![], false));
         assert_eq!(listed(&store), [message].into(), "not listed beside it");
         assert!(due().is_empty());
+        let unchanged = |store: &Store| {
+            store
+                .read(|db| db.drafts().unchanged_original(draft))
+                .unwrap()
+        };
+        assert_eq!(unchanged(&store), Some(message));
 
         // Changed: uploaded like any other, and the message goes once that is settled.
         store
             .write(|db| edit(db, draft, &content("two"), 2))
             .unwrap();
         assert!(!get(&store, draft).on_server);
+        assert_eq!(unchanged(&store), None);
         assert_eq!(stale(&store, account), (vec![draft], true));
         assert!(due().is_empty(), "the upload comes first");
         settle(&store, &begin(&store, draft, folder, "two@x"), 7, &[4]);

@@ -6,7 +6,7 @@ use catmail_html::{cid_image_ids, sanitize_html, split_address, text_and_prehead
 use catmail_types::Address;
 use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind, PartRole};
 
-use super::transcode_fields;
+use super::{DraftRecipients, transcode_fields};
 
 /// Maximum snippet length in Unicode scalar values.
 const SNIPPET_CHARS: usize = 200;
@@ -71,30 +71,44 @@ pub fn parse_message(raw: &[u8]) -> Content {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedDraft {
     pub from: Vec<Address>,
-    pub to: Vec<Address>,
-    pub cc: Vec<Address>,
-    pub bcc: Vec<Address>,
+    pub to: DraftRecipients,
+    pub cc: DraftRecipients,
+    pub bcc: DraftRecipients,
     pub subject: String,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
     pub content: Content,
 }
 
-/// Returns the editable fields of a server-side draft with every parsed address present.
-/// A malformed or unfinished address rejects the whole draft instead of being dropped.
+/// Returns the editable fields of a server-side draft, or `None` for what isn't a message.
+/// No recipient is dropped: one that isn't written out yet is kept as text
+/// ([`DraftRecipients::unfinished`]).
 pub fn parse_draft(raw: &[u8]) -> Option<ParsedDraft> {
     let message = MessageParser::new().parse(raw)?;
     let content = extract(&message, &sections(&message), &[], &HashMap::new());
+    let [to, cc, bcc] = parse_draft_recipients(raw)?;
     Some(ParsedDraft {
-        from: super::draft_addresses(message.from())?,
-        to: super::draft_addresses(message.all_to())?,
-        cc: super::draft_addresses(message.all_cc())?,
-        bcc: super::draft_addresses(message.all_bcc())?,
+        // Only read to choose who it is sent as: one that isn't written out is no one.
+        from: super::addresses(message.from()),
+        to,
+        cc,
+        bcc,
         subject: message.subject().unwrap_or_default().to_owned(),
         in_reply_to: super::id_list(message.in_reply_to()),
         references: super::id_list(message.references()),
         content,
     })
+}
+
+/// Returns the `To`, `Cc` and `Bcc` of a server-side draft as [`parse_draft`] reads
+/// them, from its header alone.
+pub fn parse_draft_recipients(raw: &[u8]) -> Option<[DraftRecipients; 3]> {
+    let message = MessageParser::new().parse_headers(raw)?;
+    Some([
+        super::draft_addresses(message.all_to()),
+        super::draft_addresses(message.all_cc()),
+        super::draft_addresses(message.all_bcc()),
+    ])
 }
 
 /// Decodes `base64` or `quoted-printable` transfer encodings, returning other encodings verbatim.
@@ -611,12 +625,29 @@ mod tests {
         )
         .expect("a draft");
         let emails = |list: &[Address]| list.iter().map(|a| a.email.clone()).collect::<Vec<_>>();
-        assert_eq!(emails(&draft.to), ["one@example.com", "two@example.com"]);
-        assert_eq!(emails(&draft.cc), ["three@example.com", "four@example.com"]);
+        assert_eq!(
+            emails(&draft.to.addresses),
+            ["one@example.com", "two@example.com"]
+        );
+        assert_eq!(
+            emails(&draft.cc.addresses),
+            ["three@example.com", "four@example.com"]
+        );
+    }
 
-        // One unfinished field still rejects the draft.
-        let unfinished = b"To: one@example.com\r\nTo: bob <\r\n\r\nHi\r\n";
-        assert!(parse_draft(unfinished).is_none());
+    #[test]
+    fn a_recipient_that_isnt_written_out_yet_is_kept_as_text() {
+        let draft = parse_draft(
+            b"To: one@example.com, bob <\r\nTo: Carol Jones\r\nCc: =?utf-8?B?5byg5LiJ?=\r\n\
+              Bcc: <>\r\n\r\nHi\r\n",
+        )
+        .expect("a draft");
+        assert_eq!(draft.to.addresses.len(), 1);
+        assert_eq!(draft.to.addresses[0].email, "one@example.com");
+        assert_eq!(draft.to.unfinished, ["bob", "Carol Jones"]);
+        assert_eq!(draft.cc.unfinished, ["张三"]);
+        // Nothing was written there.
+        assert_eq!(draft.bcc, DraftRecipients::default());
     }
 
     #[test]
