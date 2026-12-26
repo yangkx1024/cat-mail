@@ -268,19 +268,33 @@ impl Outline {
         }
     }
 
-    /// The outermost quote the message ends with, as its parent and its place among the
-    /// parent's children: nothing shown follows it, at any level.
-    fn trailing_quote(&self) -> Option<(usize, usize)> {
-        let mut at = 0;
+    /// The outermost quote the message ends with, as the elements it is in (outermost
+    /// first, none when it is in the page itself) and its place among the children of the
+    /// innermost: nothing shown follows it, at any level.
+    fn trailing_quote(&self) -> Option<(Vec<usize>, usize)> {
+        let mut within = Vec::new();
         loop {
+            let at = within.last().copied().unwrap_or(0);
             let children = &self.nodes[at].children;
             let last = children.iter().rposition(|&id| self.shows(id))?;
             match self.name(children[last]) {
-                Some("blockquote") => return Some((at, last)),
+                Some("blockquote") => return Some((within, last)),
                 // A click inside a link opens the link; the fold could never be opened.
                 Some("a") | None => return None,
-                Some(_) => at = children[last],
+                Some(_) => within.push(children[last]),
             }
+        }
+    }
+
+    /// The start and end tags of an element that has children, as they are in `html`.
+    fn tags<'a>(&self, html: &'a str, id: usize) -> (&'a str, &'a str) {
+        let node = &self.nodes[id];
+        match (node.children.first(), node.children.last()) {
+            (Some(&first), Some(&last)) => (
+                &html[node.start..self.nodes[first].start],
+                &html[self.nodes[last].end..node.end],
+            ),
+            _ => ("", ""),
         }
     }
 
@@ -358,7 +372,14 @@ impl Outline {
     /// The bytes to fold, if the message ends with a quote that is safe to: from the line
     /// that introduces the quote ("On … wrote:") to the quote's end.
     fn fold(&self) -> Option<(usize, usize)> {
-        let (parent, index) = self.trailing_quote()?;
+        self.fold_within().map(|(_, from, to)| (from, to))
+    }
+
+    /// What [`fold`](Self::fold) gives, and the elements those bytes are in, outermost
+    /// first.
+    fn fold_within(&self) -> Option<(Vec<usize>, usize, usize)> {
+        let (within, index) = self.trailing_quote()?;
+        let parent = within.last().copied().unwrap_or(0);
         let quote = self.nodes[parent].children[index];
         let first = match self.line_above(parent, index) {
             Some((first, line, marked)) if is_attribution(&line, marked) => first,
@@ -369,7 +390,7 @@ impl Outline {
                 is_attribution(&self.line(&[line]), false).then_some(quote)?
             }
         };
-        Some((self.nodes[first].start, self.nodes[quote].end))
+        Some((within, self.nodes[first].start, self.nodes[quote].end))
     }
 }
 
@@ -472,24 +493,32 @@ pub fn fold_trailing_quote(html: &str, labels: QuoteLabels<'_>) -> Option<String
 }
 
 /// Splits sanitized `html` into what was written and the quote it ends with, from the
-/// quote's attribution line on: `(written, quote)`. Both are sanitized HTML; the style
-/// sheet stays with the quote, which is what it was written for.
+/// quote's attribution line on: `(written, quote)`. Both are sanitized HTML and show what
+/// they showed in `html`: each has the style sheet, whose rules may hide or lay out
+/// either, and the quote is inside copies of the elements it was in (a client's wrapper
+/// with its class, direction and colors).
 ///
 /// `None` when `html` doesn't end with a quote that has an attribution line (see the
-/// module's description). Unlike a fold, a quote with nothing written above it is split
-/// off too: nothing is hidden by keeping it apart. What is written is then empty, not the
-/// elements that held the quote.
+/// module's description), or when an image follows the quote: a fold leaves it where it
+/// is, a split would move it above the quote. Unlike a fold, a quote with nothing written
+/// above it is split off too: nothing is hidden by keeping it apart. What is written is
+/// then empty, not the elements that held the quote.
 pub fn split_trailing_quote(html: &str) -> Option<(String, String)> {
-    let (from, to) = Outline::read(html)?.fold()?;
-    let sheet = html.len() - without_sheet(html).len();
-    if from < sheet {
+    let outline = Outline::read(html)?;
+    let (within, from, to) = outline.fold_within()?;
+    let sheet = &html[..html.len() - without_sheet(html).len()];
+    if from < sheet.len() || html[to..].contains("<img") {
         return None;
     }
-    let mut written = [&html[sheet..from], &html[to..]].concat();
+    let mut written = [&html[..from], &html[to..]].concat();
     if !has_visible(&text(&written)) && !written.contains("<img") {
         written.clear();
     }
-    let quote = [&html[..sheet], &html[from..to]].concat();
+    let tags: Vec<_> = within.iter().map(|&id| outline.tags(html, id)).collect();
+    let mut quote = String::from(sheet);
+    quote.extend(tags.iter().map(|(start, _)| *start));
+    quote.push_str(&html[from..to]);
+    quote.extend(tags.iter().rev().map(|(_, end)| *end));
     Some((written, quote))
 }
 
@@ -592,16 +621,19 @@ mod tests {
             r#"<style>td{color:red}</style><div>Reply</div><br><div class="gmail_quote"><div class="gmail_attr">On Mon, Nov 2, 2026 A wrote:<br></div><blockquote><table><tr><td>Old</td></tr></table></blockquote></div><br>"#,
         );
         let (written, quote) = split_trailing_quote(&html).unwrap();
+        let sheet = &html[..html.find("<div>").unwrap()];
+        assert!(sheet.starts_with("<style>") && sheet.ends_with("</style>"));
         assert_eq!(
             written,
-            r#"<div>Reply</div><br><div class="gmail_quote"></div><br>"#
+            format!(r#"{sheet}<div>Reply</div><br><div class="gmail_quote"></div><br>"#)
         );
-        assert!(quote.starts_with("<style>"), "{quote}");
-        assert!(
-            quote.ends_with("<td>Old</td></tr></tbody></table></blockquote>"),
-            "{quote}"
+        // The quote keeps the element it was in, which the sheet or the client may style.
+        assert_eq!(
+            quote,
+            format!(
+                r#"{sheet}<div class="gmail_quote"><div class="gmail_attr">On Mon, Nov 2, 2026 A wrote:<br></div><blockquote><table><tbody><tr><td>Old</td></tr></tbody></table></blockquote></div>"#
+            )
         );
-        assert!(quote.contains("On Mon, Nov 2, 2026 A wrote:"), "{quote}");
 
         // Nothing written yet above it: still a quote.
         let unanswered =
@@ -622,6 +654,19 @@ mod tests {
             split_trailing_quote(&image).unwrap().0,
             r#"<img src="cid:a">"#
         );
+
+        // What the sheet hides above the quote stays hidden.
+        let hidden = sanitize_html(
+            r#"<style>.h{display:none}</style><div class="h">Private</div><div>Reply</div><div>On 2026-11-02, A wrote:</div><blockquote>Old</blockquote>"#,
+        );
+        let (written, _) = split_trailing_quote(&hidden).unwrap();
+        assert_eq!(text(&written).trim(), "Reply");
+
+        // An image below the quote would end up above it.
+        let image_below = sanitize_html(
+            r#"<p>Reply</p><div>On 2026-11-02, A wrote:</div><blockquote>Old</blockquote><img src="cid:diagram">"#,
+        );
+        assert_eq!(split_trailing_quote(&image_below), None);
 
         // No attribution line: what ends the message may be the writer's own quotation.
         let own = sanitize_html("<p>As they say</p><blockquote>Less is more</blockquote>");
