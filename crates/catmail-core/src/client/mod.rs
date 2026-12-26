@@ -7,9 +7,9 @@ use std::time::Duration;
 use catmail_store::Db;
 use catmail_types::{
     Account, AccountAuth, AccountId, AccountOverview, AccountStatus, Address, Answer, AttachmentId,
-    BackupManifest, ChangeReport, ConversationMessage, DeleteMode, Draft, DraftAttachment,
-    DraftAttachmentId, DraftChanges, DraftContent, DraftId, DraftSummary, Event, Flags,
-    FlushReport, Folder, FolderId, FolderRole, FolderSyncReport, Forwarding, GatheredUnread,
+    BackupManifest, ChangeReport, ConversationMessage, ConversationRow, DeleteMode, Draft,
+    DraftAttachment, DraftAttachmentId, DraftChanges, DraftContent, DraftId, DraftSummary, Event,
+    Flags, FlushReport, Folder, FolderId, FolderRole, FolderSyncReport, Forwarding, GatheredUnread,
     GcReport, Identity, IdentityId, ListQuery, Message, MessageId, MessageSummary, NewAccount,
     NewFile, NewIdentity, OAuthProvider, OutboxEntry, OutboxId, PasswordOf, PendingOp, PendingOpId,
     ReplayReport, SearchQuery, SyncReport, UnifiedFolder, UnifiedPart, special_folder,
@@ -626,6 +626,19 @@ impl MailClient {
             .await
     }
 
+    /// Lists a page of `folder` like [`list_messages`](Self::list_messages), with a row for
+    /// each conversation instead of each message: the newest message of it that the folder
+    /// holds and the filter lets through, standing for the others the folder holds. Pages
+    /// follow these rows.
+    pub async fn list_conversations(
+        &self,
+        folder: FolderId,
+        query: ListQuery,
+    ) -> Result<Vec<ConversationRow>> {
+        self.read(move |db| db.messages().list_conversations(folder, &query))
+            .await
+    }
+
     /// Lists a merged page of `INBOX` messages across `accounts` (or all accounts when
     /// `None`), paged like [`list_messages`](Self::list_messages).
     pub async fn list_inboxes(
@@ -651,12 +664,25 @@ impl MailClient {
         query: ListQuery,
     ) -> Result<Vec<MessageSummary>> {
         self.read(move |db| {
-            let mut accounts = Vec::new();
-            for account in db.accounts().list()? {
-                accounts.push(db.folders().list(account.id)?);
-            }
+            let accounts = folders_by_account(db)?;
             let listed = accounts.iter().flat_map(|folders| folder.parts_in(folders));
             db.messages().list_merged(listed, &query)
+        })
+        .await
+    }
+
+    /// Lists a merged page of what [`list_unified`](Self::list_unified) lists, with a row
+    /// for each conversation as in [`list_conversations`](Self::list_conversations): a row
+    /// stands for what its account's part of `folder` holds of the conversation.
+    pub async fn list_unified_conversations(
+        &self,
+        folder: UnifiedFolder,
+        query: ListQuery,
+    ) -> Result<Vec<ConversationRow>> {
+        self.read(move |db| {
+            let accounts = folders_by_account(db)?;
+            let listed = accounts.iter().flat_map(|folders| folder.parts_in(folders));
+            db.messages().list_merged_conversations(listed, &query)
         })
         .await
     }
@@ -1452,6 +1478,15 @@ fn special_folders(db: &Db<'_>, role: FolderRole) -> catmail_store::Result<Vec<F
 }
 
 /// Counts the drafts other clients left in the Drafts folder among an account's `folders`.
+/// Returns the folders of each account, which a unified folder takes its parts from.
+fn folders_by_account(db: &Db<'_>) -> catmail_store::Result<Vec<Vec<Folder>>> {
+    let mut accounts = Vec::new();
+    for account in db.accounts().list()? {
+        accounts.push(db.folders().list(account.id)?);
+    }
+    Ok(accounts)
+}
+
 fn server_drafts(db: &Db<'_>, folders: &[Folder]) -> catmail_store::Result<usize> {
     match special_folder(folders, FolderRole::Drafts) {
         Some(folder) => db.drafts().count_from_elsewhere(folder),

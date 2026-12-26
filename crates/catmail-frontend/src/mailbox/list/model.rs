@@ -7,12 +7,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use catmail_core::{
-    FlagFilter, ListFilter, MailClient, MessageCursor, MessageId, MessageSummary, SearchQuery,
+    ConversationRow, FlagFilter, ListFilter, MailClient, MessageCursor, MessageId, MessageSummary,
+    SearchQuery,
 };
 use jiff::civil::Date;
 
 use super::selection::{Removal, Reveal, Select};
-use super::{Days, PAGE, Row, RowId, fetch, stood_for};
+use super::{Days, PAGE, Row, RowId, fetch};
 use crate::coalesce::Coalesce;
 use crate::format::Calendar;
 use crate::i18n::Text;
@@ -85,10 +86,15 @@ impl Listing {
         self.rows.iter().find(|row| row.id() == id)
     }
 
+    /// Returns the rows of messages, each with what it stands for.
+    fn conversations(&self) -> impl Iterator<Item = &ConversationRow> {
+        self.rows.iter().filter_map(Row::conversation)
+    }
+
     /// Returns the listed message `id`: a row's own, or one of those it stands for.
     pub fn message(&self, id: MessageId) -> Option<&MessageSummary> {
-        self.messages()
-            .flat_map(MessageSummary::whole)
+        self.conversations()
+            .flat_map(ConversationRow::messages)
             .find(|m| m.id == id)
     }
 
@@ -98,8 +104,11 @@ impl Listing {
         if checked.is_empty() {
             return Vec::new();
         }
-        let checked = self.messages().filter(|m| checked.contains(&m.id));
-        checked.flat_map(stood_for).collect()
+        let checked = (self.conversations()).filter(|row| checked.contains(&row.message.id));
+        checked
+            .flat_map(ConversationRow::messages)
+            .cloned()
+            .collect()
     }
 
     /// Returns the messages a drag of the row `row` carries: those of every checked row
@@ -108,8 +117,9 @@ impl Listing {
         if checked.contains(&row) {
             return self.checked(checked);
         }
-        let row = self.messages().find(|m| m.id == row);
-        row.map(stood_for).unwrap_or_default()
+        let row = self.conversations().find(|r| r.message.id == row);
+        row.map(|row| row.messages().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn len(&self) -> usize {
@@ -575,7 +585,7 @@ mod tests {
 
     fn rows(ids: &[i64]) -> Vec<Row> {
         ids.iter()
-            .map(|&id| Row::Message(message(id, 1, 1)))
+            .map(|&id| Row::Message(message(id, 1, 1).into()))
             .collect()
     }
 
@@ -587,9 +597,10 @@ mod tests {
 
     /// The row of a conversation: the message `id`, standing for `others` too.
     fn conversation(id: i64, others: &[i64]) -> Row {
-        let mut head = message(id, 1, 1);
-        head.others = others.iter().map(|&id| message(id, 1, 1)).collect();
-        Row::Message(head)
+        Row::Message(ConversationRow {
+            message: message(id, 1, 1),
+            others: others.iter().map(|&id| message(id, 1, 1)).collect(),
+        })
     }
 
     #[test]
@@ -606,13 +617,6 @@ mod tests {
             [5, 3, 2]
         );
         assert_eq!(ids(list.listing.dragged(MessageId(4), &checked)), [4]);
-        // Each on its own: what is done to them doesn't carry the others along again.
-        assert!(
-            list.listing
-                .checked(&checked)
-                .iter()
-                .all(|m| m.others.is_empty())
-        );
         // One of the others is found, but has no row of its own.
         assert_eq!(list.listing.message(MessageId(3)).map(|m| m.id.0), Some(3));
         assert_eq!(list.listing.line_of(m(3)), None);
@@ -1098,7 +1102,7 @@ mod tests {
         let dated = |id, day: &str| {
             let mut message = message(id, 1, 1);
             message.date = Some(midday(day));
-            Row::Message(message)
+            Row::Message(message.into())
         };
         let mut listing = Listing::new(Some(FOLDER));
         let calendar = utc();
@@ -1174,7 +1178,7 @@ mod tests {
         let at = |id, time: &str| {
             let mut message = message(id, 1, 1);
             message.date = Some(time.parse::<jiff::Timestamp>().unwrap().as_second());
-            Row::Message(message)
+            Row::Message(message.into())
         };
         let (late, earlier) = (at(1, "2026-10-18T23:30:00Z"), at(2, "2026-10-18T12:00:00Z"));
         let calendar = |now: &str| Calendar::at(&now.parse().unwrap());

@@ -11,14 +11,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use catmail_core::{
-    DraftId, DraftSummary, FlagFilter, Flags, FolderId, ListFilter, ListQuery, MailClient,
-    MessageCursor, MessageId, MessageSummary, OutboxEntry, OutboxId, OutboxStatus, SearchQuery,
+    ConversationRow, DraftId, DraftSummary, FlagFilter, Flags, FolderId, ListFilter, ListQuery,
+    MailClient, MessageCursor, MessageId, MessageSummary, OutboxEntry, OutboxId, OutboxStatus,
+    SearchQuery,
 };
 use jiff::civil::Date;
 
 use crate::format::{self, Calendar};
 use crate::i18n::Text;
-use crate::mailbox::commands::common_flags;
 use crate::mailbox::{Place, Source};
 
 pub use model::{Fetch, Line, LineKey, ListModel, Listing, Loaded, Rows, ServerSearch, Typed};
@@ -40,10 +40,12 @@ pub const ROW_LABELS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
-    Message(MessageSummary),
+    /// A message, standing for the others of its conversation in a list read by
+    /// conversation.
+    Message(ConversationRow),
     /// A draft another client left in the Drafts folder: a message to read like any
     /// other, and to edit as a draft (`ComposeFrom::editing`).
-    ServerDraft(MessageSummary),
+    ServerDraft(ConversationRow),
     /// Reference-counted because the reading pane shares the summary, which may contain a
     /// full forwarded message.
     Draft(Rc<DraftSummary>),
@@ -61,15 +63,21 @@ pub enum RowId {
 impl Row {
     pub fn id(&self) -> RowId {
         match self {
-            Row::Message(m) | Row::ServerDraft(m) => RowId::Message(m.id),
+            Row::Message(row) | Row::ServerDraft(row) => RowId::Message(row.message.id),
             Row::Draft(d) => RowId::Draft(d.id),
             Row::Outbox(e) => RowId::Outbox(e.id),
         }
     }
 
+    /// Returns the row's own message, if it is a row of messages.
     pub fn message(&self) -> Option<&MessageSummary> {
+        self.conversation().map(|row| &row.message)
+    }
+
+    /// Returns what the row shows and stands for, if it is a row of messages.
+    pub fn conversation(&self) -> Option<&ConversationRow> {
         match self {
-            Row::Message(m) | Row::ServerDraft(m) => Some(m),
+            Row::Message(row) | Row::ServerDraft(row) => Some(row),
             _ => None,
         }
     }
@@ -77,14 +85,13 @@ impl Row {
     /// Returns whether this is the row of the message `id`, or of its conversation (a list
     /// read by conversation has one row for the messages of each).
     pub fn holds(&self, id: MessageId) -> bool {
-        self.message()
-            .is_some_and(|m| m.whole().any(|m| m.id == id))
+        self.conversation().is_some_and(|row| row.holds(id))
     }
 
     /// Returns the row's sort timestamp (message date, draft update time, or outbox creation time).
     pub fn date(&self) -> Option<i64> {
         match self {
-            Row::Message(m) | Row::ServerDraft(m) => m.date,
+            Row::Message(row) | Row::ServerDraft(row) => row.message.date,
             Row::Draft(d) => Some(d.updated_at),
             Row::Outbox(e) => Some(e.created_at),
         }
@@ -104,19 +111,27 @@ pub(crate) async fn fetch(
     by_conversation: bool,
 ) -> catmail_core::Result<(Vec<Row>, bool)> {
     // Returning a full page indicates more rows may follow.
-    let page = |messages: Vec<MessageSummary>| {
-        let more = messages.len() == limit as usize;
-        (messages.into_iter().map(Row::Message).collect(), more)
+    let rows = |rows: Vec<ConversationRow>| {
+        let more = rows.len() == limit as usize;
+        (rows.into_iter().map(Row::Message).collect(), more)
     };
+    let page = |messages: Vec<MessageSummary>| rows(messages.into_iter().map(Into::into).collect());
     let query = ListQuery {
         limit,
         after,
         filter,
-        by_conversation,
     };
     Ok(match source {
+        Source::Place(Place::Unified(folder)) if by_conversation => rows(
+            client
+                .list_unified_conversations(folder.clone(), query)
+                .await?,
+        ),
         Source::Place(Place::Unified(folder)) => {
             page(client.list_unified(folder.clone(), query).await?)
+        }
+        Source::Place(Place::Folder(folder)) if by_conversation => {
+            rows(client.list_conversations(*folder, query).await?)
         }
         Source::Place(Place::Folder(folder)) => page(client.list_messages(*folder, query).await?),
         Source::Search(text) => {
@@ -135,7 +150,7 @@ pub(crate) async fn fetch(
                     .list_server_drafts(*account)
                     .await?
                     .into_iter()
-                    .map(Row::ServerDraft),
+                    .map(|draft| Row::ServerDraft(draft.into())),
             );
             rows.sort_by_key(|row| std::cmp::Reverse(row.date()));
             (rows, false)
@@ -215,31 +230,6 @@ pub fn filter_label(filter: FlagFilter) -> Text {
     })
 }
 
-/// Returns the messages the row of `message` stands for, each on its own: the message,
-/// and in a list read by conversation the others of its conversation there. What is done
-/// to a row is done to these.
-pub fn stood_for(message: &MessageSummary) -> Vec<MessageSummary> {
-    let mut own = message.clone();
-    let others = std::mem::take(&mut own.others);
-    std::iter::once(own).chain(others).collect()
-}
-
-/// Returns the flags the row of `message` shows: read once every message it stands for
-/// is, flagged when one of them is.
-pub fn row_flags(message: &MessageSummary) -> Flags {
-    // Read as the toggle reads them: only once all are.
-    let seen = common_flags(message.whole()).contains(Flags::SEEN);
-    let flagged = message.whole().any(|m| m.flags.contains(Flags::FLAGGED));
-    let flag = |on: bool, flag| if on { flag } else { Flags::empty() };
-    (message.flags).apply(flag(flagged, Flags::FLAGGED), flag(!seen, Flags::SEEN))
-}
-
-/// Returns how many messages the row of `message` stands for when it is more than one,
-/// to show on the row.
-pub fn row_count(message: &MessageSummary) -> Option<usize> {
-    (!message.others.is_empty()).then(|| message.others.len() + 1)
-}
-
 /// Returns sorted user label names for `message`, excluding `except` (the currently
 /// viewed label) and looking up display names in `labels` (`AccountFolders::user_labels`).
 pub fn label_names<S: Clone + Ord>(
@@ -283,11 +273,12 @@ pub fn outbox_recipients(entry: &OutboxEntry) -> Text {
 
 /// Builds an accessible screen-reader summary for a message row.
 pub fn message_label(
-    message: &MessageSummary,
+    row: &ConversationRow,
     labels: &[impl AsRef<str>],
     clock: &format::Clock,
 ) -> Text {
-    let flags = row_flags(message);
+    let message = &row.message;
+    let flags = row.flags();
     let unread = !flags.contains(Flags::SEEN);
     let flagged = flags.contains(Flags::FLAGGED);
     let part = |on: bool, key| if on { Text::key(key) } else { Text::default() };
@@ -306,7 +297,7 @@ pub fn message_label(
         )
         .arg(
             "count",
-            row_count(message).map_or_else(Text::default, |count| {
+            row.count().map_or_else(Text::default, |count| {
                 Text::key("list.a11y.count").arg("count", count)
             }),
         )
@@ -314,7 +305,7 @@ pub fn message_label(
         .arg("flagged", part(flagged, "list.a11y.flagged"))
         .arg(
             "attachments",
-            part(message.has_attachments, "list.a11y.has_attachments"),
+            part(row.has_attachments(), "list.a11y.has_attachments"),
         )
         .arg("labels", labels)
 }
@@ -394,16 +385,17 @@ mod tests {
             flags,
             ..fixtures::message(id, 1, 1)
         };
-        let mut row = message(3, Flags::SEEN);
-        assert_eq!(row_flags(&row), Flags::SEEN);
-        assert_eq!(row_count(&row), None);
+        let mut row = ConversationRow::from(message(3, Flags::SEEN));
+        assert_eq!(row.flags(), Flags::SEEN);
+        assert_eq!(row.count(), None);
         row.others = vec![message(2, Flags::FLAGGED), message(1, Flags::SEEN)];
-        assert_eq!(row_flags(&row), Flags::FLAGGED);
-        assert_eq!(row_count(&row), Some(3));
+        assert_eq!(row.flags(), Flags::FLAGGED);
+        assert_eq!(row.count(), Some(3));
         row.others[0].flags = Flags::SEEN;
-        assert_eq!(row_flags(&row), Flags::SEEN);
-        let all: Vec<_> = stood_for(&row).iter().map(|m| m.id.0).collect();
+        assert_eq!(row.flags(), Flags::SEEN);
+        let all: Vec<_> = row.messages().map(|m| m.id.0).collect();
         assert_eq!(all, [3, 2, 1]);
+        assert!(row.holds(MessageId(1)) && !row.holds(MessageId(4)));
     }
 
     #[test]
@@ -425,7 +417,7 @@ mod tests {
     }
 
     fn message(id: i64, day: Option<&str>) -> Row {
-        Row::Message(summary(id, day.map(fixtures::midday)))
+        Row::Message(summary(id, day.map(fixtures::midday)).into())
     }
 
     #[test]

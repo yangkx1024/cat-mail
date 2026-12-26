@@ -180,26 +180,74 @@ pub struct MessageSummary {
     /// Gmail label folder IDs on this message (including unlisted labels, excluding
     /// Starred which maps to `\Flagged`). Empty on standard accounts.
     pub labels: Vec<FolderId>,
-    /// The other messages of its conversation in the list it was read from, newest first,
-    /// when that list was read by conversation
-    /// ([`ListQuery::by_conversation`](crate::ListQuery)): the row stands for all of them.
-    /// Empty otherwise.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub others: Vec<MessageSummary>,
 }
 
 impl MessageSummary {
-    /// Returns the messages the row stands for: this one, then
-    /// [`others`](Self::others).
-    pub fn whole(&self) -> impl Iterator<Item = &MessageSummary> + Clone {
-        std::iter::once(self).chain(&self.others)
-    }
-
     /// Returns a pagination cursor pointing to this message.
     pub fn cursor(&self) -> MessageCursor {
         MessageCursor {
             date: self.date,
             id: self.id,
+        }
+    }
+}
+
+/// A row of a list read by conversation: one message, standing for the others of its
+/// conversation that the list holds. A list of messages read as rows has rows with no
+/// others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRow {
+    /// The row's own message, which the row shows and is known by: the newest of the
+    /// conversation that the list holds and its filter lets through.
+    pub message: MessageSummary,
+    /// The other messages of the conversation in that list, newest first, whether the
+    /// filter lets them through or not.
+    pub others: Vec<MessageSummary>,
+}
+
+impl ConversationRow {
+    /// Returns the messages the row stands for: its own, then the others.
+    pub fn messages(&self) -> impl Iterator<Item = &MessageSummary> + Clone {
+        std::iter::once(&self.message).chain(&self.others)
+    }
+
+    /// Returns the messages the row stands for, as [`messages`](Self::messages) does.
+    pub fn into_messages(self) -> Vec<MessageSummary> {
+        std::iter::once(self.message).chain(self.others).collect()
+    }
+
+    /// Whether `id` is one of the messages the row stands for.
+    pub fn holds(&self, id: MessageId) -> bool {
+        self.messages().any(|m| m.id == id)
+    }
+
+    /// Returns how many messages the row stands for when it is more than one, to show
+    /// on the row.
+    pub fn count(&self) -> Option<usize> {
+        (!self.others.is_empty()).then(|| self.others.len() + 1)
+    }
+
+    /// Returns the flags the row shows: its own message's, read only once every message
+    /// it stands for is, flagged when one of them is.
+    pub fn flags(&self) -> Flags {
+        let seen = self.messages().all(|m| m.flags.contains(Flags::SEEN));
+        let flagged = self.messages().any(|m| m.flags.contains(Flags::FLAGGED));
+        let flag = |on: bool, flag| if on { flag } else { Flags::empty() };
+        (self.message.flags).apply(flag(flagged, Flags::FLAGGED), flag(!seen, Flags::SEEN))
+    }
+
+    /// Whether one of the messages the row stands for has attachments.
+    pub fn has_attachments(&self) -> bool {
+        self.messages().any(|m| m.has_attachments)
+    }
+}
+
+impl From<MessageSummary> for ConversationRow {
+    /// The row of a message in a list of messages: it stands for itself.
+    fn from(message: MessageSummary) -> Self {
+        Self {
+            message,
+            others: Vec::new(),
         }
     }
 }
