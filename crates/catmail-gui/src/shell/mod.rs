@@ -422,3 +422,22 @@ fn reset() {
     *lock(&JOBS) = None;
     MCP_STATUS.set(mcp::Status::Off);
 }
+
+/// Starts a native drag of the local file at `path` out of the active window, if the
+/// platform supports file drag sources (macOS). Returns whether a drag was started.
+pub fn drag_file(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        self::appkit::drag_file(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Returns whether the platform starts native file drags from an attachment chip.
+pub const fn supports_file_drag() -> bool {
+    cfg!(target_os = "macos")
+}

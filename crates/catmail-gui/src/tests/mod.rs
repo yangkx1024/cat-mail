@@ -7,6 +7,7 @@
 
 mod backup;
 mod drafts;
+mod features;
 mod folders;
 mod reading;
 mod rules;

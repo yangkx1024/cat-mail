@@ -61,6 +61,13 @@ objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "block2",
     "NSAppearance",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSPasteboard",
     "NSRunningApplication",
     "NSWindow",
     "NSWorkspace",
@@ -74,6 +81,7 @@ objc2-foundation = { workspace = true, features = [
     "NSNotification",
     "NSOperation",
     "NSString",
+    "NSURL",
     "NSUserDefaults",
 ] }
 

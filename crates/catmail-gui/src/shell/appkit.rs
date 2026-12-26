@@ -21,13 +21,18 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use nsh_core::desktop::MenuRole;
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDidFinishLaunchingNotification,
+    NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSEvent, NSEventModifierFlags, NSEventType, NSPasteboardWriting,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+use objc2_foundation::{
+    NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, NSURL,
+};
 
 use super::APP_NAME;
 
@@ -181,4 +186,89 @@ pub fn presented(_activation_token: Option<&str>) {
     if came_back {
         updater::came_back();
     }
+}
+
+define_class!(
+    /// AppKit dragging session source that offers attachments for copying out to Finder or
+    /// other apps.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CatmailDragSource"]
+    struct DragSource;
+
+    unsafe impl NSObjectProtocol for DragSource {}
+
+    unsafe impl NSDraggingSource for DragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn operation(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+    }
+);
+
+impl DragSource {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `NSObject`'s `init` on an allocated subclass with no ivars.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+thread_local! {
+    static LAST_DRAG_SOURCE: RefCell<Option<Retained<DragSource>>> = const { RefCell::new(None) };
+}
+
+/// Starts a native macOS drag session for the local file at `path` from the key window.
+/// Returns `false` when no key window or event was available.
+pub fn drag_file(path: &std::path::Path) -> bool {
+    // The release may have happened over another view, outside the reader's mouse-up
+    // listener; never start a stale drag after the left button is already up.
+    if NSEvent::pressedMouseButtons() & 1 == 0 {
+        return false;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow() else {
+        return false;
+    };
+    let Some(view) = window.contentView() else {
+        return false;
+    };
+    let Ok(path) = path.to_str().ok_or(()) else {
+        return false;
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+    let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*url);
+    // SAFETY: `url` implements `NSPasteboardWriting`; `alloc` returns an owned object.
+    let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+    let mouse = window.convertPointFromScreen(NSEvent::mouseLocation());
+    let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseDragged,
+            mouse,
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        ) else {
+        return false;
+    };
+    item.setDraggingFrame(NSRect::new(
+        NSPoint::new(mouse.x - 16.0, mouse.y - 16.0),
+        NSSize::new(32.0, 32.0),
+    ));
+    let items = NSArray::from_retained_slice(&[item]);
+    let source = DragSource::new(mtm);
+    // SAFETY: key window's content view is on the main thread and the event belongs to it.
+    let as_source: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(&*source);
+    let _session = view.beginDraggingSessionWithItems_event_source(&items, &event, as_source);
+    LAST_DRAG_SOURCE.with(|slot| *slot.borrow_mut() = Some(source));
+    true
 }

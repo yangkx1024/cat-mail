@@ -1,6 +1,8 @@
 //! UI layout for the reading pane: command toolbar, message header, WebView body, and attachments.
 
+use catmail_core::Attachment;
 use catmail_frontend::format;
+use catmail_frontend::mailbox::attachments;
 use catmail_frontend::mailbox::commands::MessageCommand;
 use catmail_frontend::mailbox::conversation::{Line, earlier_label};
 use catmail_frontend::mailbox::list as rows;
@@ -25,7 +27,8 @@ use crate::{shell::chrome, web};
 use catmail_frontend::mailbox::rules as model;
 
 use super::{
-    BodyHeight, Reading, Retry, State, open_in_browser, page_painted, page_state, save_attachment,
+    BodyHeight, Reading, Retry, State, drag_moved, drag_pressed, drag_released, open_in_browser,
+    page_painted, page_state, preview_attachment, save_all_attachments, save_attachment,
     show_remote_images,
 };
 use crate::shell::Window;
@@ -46,6 +49,8 @@ pub fn reader(w: Window) -> View {
     view()
         .flex_1()
         .min_w(px(0.0))
+        .on_mouse_move(move |event: &MouseEvent| drag_moved(w, event))
+        .on_mouse_up(move |_: &MouseEvent| drag_released(w))
         .child(when(move || !empty(), move || toolbar(w)))
         // The toolbar is also where the window is dragged from on macOS.
         .child(when(
@@ -620,53 +625,91 @@ fn attachments(w: Window) -> impl IntoElement {
         move || w.local::<Reading>().with(|r| !r.attachments.is_empty()),
         move || {
             view()
-                .flex_row()
-                .flex_wrap()
                 .gap(px(8.0))
                 .pt(px(16.0))
                 .border_t_1()
                 .border_color(move || theme().border)
-                .child(each(
-                    attachments,
-                    |a| a.id,
-                    move |attachment, _| {
-                        let image = move || attachment.with(|a| a.mime_type.starts_with("image/"));
-                        let names = computed(move || {
-                            attachment.with(|a| {
-                                let (name, label) = reader::attachment_label(a);
-                                (i18n::text(&name), i18n::text(&label))
-                            })
-                        });
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .hover(|s| s.bg(move || theme().accent))
-                            .on_press(move || save_attachment(w, attachment.get_untracked()))
-                            .tooltip(crate::buttons::tooltip(move || {
-                                names.with(|(name, _)| {
-                                    i18n::tf("reader.save_attachment_tooltip", &[("name", name)])
-                                })
-                            }))
-                            .child(
-                                icon(
-                                    move || if image() { Icon::Photo } else { Icon::Document },
-                                    16.0,
-                                )
-                                .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                text(move || names.with(|(_, label)| label.clone()))
-                                    .text_sm()
-                                    .text_color(move || theme().foreground),
-                            )
+                .child(when(
+                    move || w.local::<Reading>().with(|r| r.attachments.len() > 1),
+                    move || {
+                        view().flex_row().justify_end().child(text_button(
+                            i18n::key("reader.save_all"),
+                            false,
+                            move || save_all_attachments(w),
+                        ))
                     },
                 ))
+                .child(view().flex_row().flex_wrap().gap(px(8.0)).child(each(
+                    attachments,
+                    |a| a.id,
+                    move |attachment, _| attachment_chip(w, attachment),
+                )))
         },
     )
+}
+
+fn attachment_chip(w: Window, attachment: ReadSignal<Attachment>) -> impl IntoElement {
+    let image = move || attachment.with(|a| a.mime_type.starts_with("image/"));
+    let previewable = move || attachment.with(|a| attachments::can_preview(&a.mime_type));
+    let names = computed(move || {
+        attachment.with(|a| {
+            let (name, label) = reader::attachment_label(a);
+            (i18n::text(&name), i18n::text(&label))
+        })
+    });
+    view()
+        .flex_row()
+        .items_center()
+        .h(px(30.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .hover(|s| s.bg(move || theme().accent))
+        .test_id("attachment-chip")
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h_full()
+                .pl(px(10.0))
+                .pr(px(4.0))
+                .on_press(move || preview_attachment(w, attachment.get_untracked()))
+                .on_press_down(move |event: &PressEvent| {
+                    drag_pressed(w, attachment.get_untracked(), event)
+                })
+                .tooltip(crate::buttons::tooltip(move || {
+                    names.with(|(name, _)| {
+                        let key = if previewable() {
+                            "reader.preview_attachment_tooltip"
+                        } else {
+                            "reader.save_attachment_tooltip"
+                        };
+                        i18n::tf(key, &[("name", name)])
+                    })
+                }))
+                .test_id("attachment-preview")
+                .child(
+                    icon(
+                        move || if image() { Icon::Photo } else { Icon::Document },
+                        16.0,
+                    )
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    text(move || names.with(|(_, label)| label.clone()))
+                        .text_sm()
+                        .text_color(move || theme().foreground),
+                ),
+        )
+        .child(crate::buttons::icon_button(
+            || Icon::ArrowDownTray,
+            move || {
+                names
+                    .with(|(name, _)| i18n::tf("reader.save_attachment_tooltip", &[("name", name)]))
+            },
+            || true,
+            Size::Row,
+            move || save_attachment(w, attachment.get_untracked()),
+        ))
 }

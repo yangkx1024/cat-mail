@@ -1402,6 +1402,93 @@ impl MailClient {
             })
             .await
     }
+
+    /// Like [`hand_off`](Self::hand_off), but keeps `filename` (sanitized with
+    /// `safe_filename`) in a private subdirectory of [`Config::handoff_dir`] so previews and
+    /// drag-out keep the attachment's original name. Old subdirectories are cleaned up and
+    /// the file is marked as downloaded (`com.apple.quarantine` on macOS,
+    /// `Zone.Identifier` on Windows).
+    pub async fn hand_off_as(&self, filename: &str, contents: Vec<u8>) -> Result<PathBuf> {
+        let engine = self.engine()?;
+        let root = self.config().handoff_dir().join("attachments");
+        let name = crate::safe_filename(Some(filename), "attachment");
+        self.shared
+            .rt
+            .run_blocking(move || {
+                let _engine = engine;
+                catmail_store::create_private_dir(&root)?;
+                cleanup_handoff_dirs(&root, builder::KEEP_HANDED_OFF);
+                let dir = tempfile::Builder::new()
+                    .prefix("file-")
+                    .tempdir_in(&root)?
+                    .keep();
+                let path = dir.join(name);
+                let mut file = catmail_store::private_file_options()
+                    .write(true)
+                    .truncate(false)
+                    .open(&path)?;
+                file.write_all(&contents)?;
+                mark_downloaded(&path);
+                Ok(path)
+            })
+            .await
+    }
+}
+
+/// Removes handoff subdirectories older than `age`, ignoring errors from files another
+/// program still holds open.
+pub(super) fn cleanup_handoff_dirs(root: &std::path::Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry.metadata().is_ok_and(|meta| {
+            meta.is_dir()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|elapsed| elapsed > age)
+        });
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Marks a handed-off file as downloaded so the OS treats it as untrusted input.
+fn mark_downloaded(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let value = format!("0081;{stamp:x};catmail;");
+        match std::process::Command::new("/usr/bin/xattr")
+            .args(["-w", "com.apple.quarantine"])
+            .arg(&value)
+            .arg(path)
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            other => tracing::warn!(path = %path.display(), ?other,
+                "couldn't mark the handed-off file as quarantined"),
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        if let Err(e) = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+            tracing::warn!(path = %path.display(), error = %e,
+                "couldn't mark the handed-off file as downloaded");
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = path;
+    }
 }
 
 /// Returns each account's folder (or label on Gmail) with `role`, if present.

@@ -395,8 +395,9 @@ src/
     所有行，显示哪些是从它、打开的那封和账户的文件夹算出来的（`opened::conversation`），所以文件夹变了不用重读。
   - **还没做**：对整个会话的操作（"Archive conversation (3)"这样带数量的菜单命令）、列表按会话分组（#553）。
 - **头部**：发件人头像；收件人一行只列名字，"Details"展开完整的 From / To / Cc / Reply-To / Date；Gmail 用户标签。
-- **附件**：列出非内嵌部分，点击后弹系统保存对话框（文件名经 `safe_filename`），需要时先下载，写文件在另一个
-  线程。
+- **附件**：列出非内嵌部分；点击附件条打开系统预览（macOS 用 `qlmanage -p`，其他平台打开默认应用），右侧下载按钮弹系统保存对话框（文件名经
+  `safe_filename`），需要时先下载，写文件在另一个线程；多于一个附件时有 Save all，选择文件夹后逐个保存并对重名加序号后缀。
+  macOS 上可在附件条上按下并拖动超过阈值，经 AppKit `NSDraggingSource` 把临时文件 URL 拖到 Finder 或其他应用（其他平台暂不支持系统拖出）。
 - **在浏览器打开**：清洗后的 HTML 写成独立页面（`embed_inline_images` 嵌进已加载的内嵌图片，CSP
   `default-src 'none'; img-src data:; style-src 'unsafe-inline'`，`no-referrer`），经 `MailClient::hand_off`
   写进数据目录的 `handoff/` 再交给系统浏览器。不带已下载的远程图片。
