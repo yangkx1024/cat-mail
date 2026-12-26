@@ -5,59 +5,88 @@
 
 ## Background
 
-#565 第 3 点。编辑其他客户端写的草稿时，只要有一个收件人没写完（`To: bob`、`To: bob <`、`Cc: dave@`），
-整个导入就被拒绝。草稿是边写边存的，写了一半的草稿恰恰最可能被接着写。
+#565 第 3 点。别的客户端是边写边存草稿的，草稿里常有还没写完的收件人，比如 `To: bob`、`To: bob <`、
+`Cc: dave@`。以前只要有一个这样的收件人，这封草稿就不能在这里打开编辑。而写了一半的草稿，恰恰是最需要
+接着写的。
 
 ## Decisions
 
-- **草稿仍然只存能发信的地址**，没写完的交给界面，放进收件人输入框，接在已有地址后面，当作用户打的字。
-  - 不选"存进草稿"：`drafts` 的收件人列是地址，发信、MCP、CLI 都假定它们能用；为导入加一种"未完成的收件人"
-    要改表和所有读它的地方。
-  - 不选"丢掉没写完的"：悄悄少一个收件人正是原来宁可拒绝导入也要避免的。
-- **它们跟着没改过的原邮件走，不是导入时返回一次。** `MailClient::unfinished_recipients(草稿)`：草稿还是导入
-  时的样子（`draft_originals` 里记的 revision 没变）就从原邮件的头里读，否则是空的。
-  - 第一版是 `ImportedDraft::unfinished`，只有建草稿的那次调用拿得到。审查指出的漏洞：窗口没动过、进程没了，
-    本地草稿留下来却不带它们；再打开只有地址，一改就把原草稿替掉，没写完的收件人悄悄没了。
-  - 现在不管草稿怎么打开（列表里的 Edit、读信区的 Edit）结果都一样，也不再需要"同时问两次，先到的那个拿到"
-    这种分支。代价是每次打开这样的草稿多读一次原邮件（导入时已经存下，只解析头）。
-- **两种"没写完"分两层挑。** 没有地址的那一项（mail-parser 只给出名字）在 `catmail-proto` 留下文字；有地址
-  但不能发信的（`dave@`）由引擎按保存草稿时同一个 `check_address` 挑出来，写成 `名字 <地址>`。
-- **什么都没改就关闭，不要求先改好收件人**（`Lifecycle::close` 看 `edited`）。写信窗口原来的规则是有解析
-  不了的栏就不让关，因为关了会丢掉打的字；导入的草稿一打开这一栏就解析不了，而用户什么都没打。改过任何东西
-  之后原规则照常生效。
-- **不变量：一个没写完的收件人在输入框里恰好是一项，而且这一项解析不了**（审查了三轮之后才立下的）。
-  - 问题的根子：把别的客户端留下的结构化数据（只有名字、没有地址的收件人）压成自由文字，放进一个会重新解析
-    成收件人的输入框。外来文字的任何一部分都可能在用户改了别处之后变成收件人，而哪个客户端都没把它当过
-    收件人。前三轮各堵了一种解析方式（整段是地址；引号把两项括成一项；名字里的逗号把一项拆成两项，补全后
-    一项时前一项跟着生效），都是修实例。
-  - 现在其他客户端写的文字里，分隔项、加引号、加括号的字符（逗号、分号、引号、反斜杠、尖括号）一律去掉。
-    于是一项拆不成几项，也括不住旁边的项，最多变成一个收件人，而且只能是用户改了这一项。本身已经是地址的
-    写成 `bob@example.com <>`，用户删掉尖括号才算数。
-  - 测试断言的是这条性质本身（每一项 `split_addresses` 恰好一项、解析不了；夹在两个地址中间时项数不变），
-    不是逐个攻击方式。
-  - 考虑过、没选的另一条路：外来文字根本不进输入框，在收件人栏下面单独列出来让用户重打。构造上不可能被
-    重新解析，但要加界面和"已处理"的状态，还丢了接着打的便利，而 `To: bob` 这种最常见的情况接着打最顺手。
-  - 中间试过"解析得了就直接算作草稿的地址"，被否了：那样不用用户确认就能发出去，风险没变。
-- **删掉没写完的那一项要保存一次**（审查后加的）。删掉之后输入框的内容和草稿存的一样，原先判断"没变化"就不
-  保存，revision 不变，下次打开它又从原邮件里读出来，服务器上的草稿也没改。`Lifecycle` 记着"打开时带着草稿
-  没有的收件人、之后还没保存过"，这时输入框解析得了就保存。
-- **剩下的缺口**，接受：改了别的内容、上传之后窗口还开着时进程没了，新草稿里没有它们，输入框也没了。和用户
-  自己在输入框里打了一半的地址是同一种情况。
+**1. 没写完的收件人放进收件人输入框，让用户接着打。**
+
+例如原草稿是 `To: carol@example.com, bob`，输入框里就是 `carol@example.com, bob`。本地草稿只存完整的地址
+（`carol@example.com`）。
+
+- 没有把没写完的收件人存进本地草稿：草稿的收件人在各处（发信、MCP、CLI）都被当成能直接发信的地址，为这一种
+  情况改数据库和所有用到的地方不值得。
+- 没有直接丢掉：悄悄少一个收件人，比打不开更糟。
+
+**2. 没写完的收件人每次打开草稿时从原草稿里现读，而不是只在第一次打开时给一次。**
+
+第一版只在第一次打开时给一次。审查发现的问题：窗口开着、什么都没改时程序意外退出，本地草稿留了下来，但里面
+没有没写完的收件人；下次打开只看到完整的地址，用户一改，新草稿就把服务器上的原草稿替换掉，没写完的收件人
+悄悄没了。
+
+现在只要本地草稿还没改过，每次打开都从服务器上那封原草稿的邮件头里读。代价是每次打开多读一次原草稿（已经
+下载在本地，只解析邮件头）。
+
+**3. 只看不改，可以直接关窗口。**
+
+写信窗口原来的规则是：收件人栏里有不合法的内容就不让关，因为关了会丢掉用户打的字。但这种草稿一打开，收件人
+栏就不合法，而用户什么都没打。所以改成：什么都没改过就可以关；改过之后规则照旧。
+
+**4. 删掉没写完的收件人也算一次修改，要保存。**
+
+审查发现的问题：用户只删掉 `bob`，输入框里剩下的地址和本地草稿存的一模一样，程序认为没变化就不保存。结果
+下次打开，`bob` 又从原草稿里读回来了，服务器上的草稿也没改。现在这种情况会保存一次。
+
+**5. 没写完的文字不能不经用户确认就变成收件人。**
+
+这一条审查了三轮才改对，原因在设计上：没写完的文字是别的客户端写的，放进输入框以后，输入框会把里面的文字
+重新当成地址列表来读。于是这段文字的某一部分，可能在用户改了旁边的内容之后变成收件人，而用户从没确认过它。
+前三轮每次只堵住了一种情况：
+
+- 文字本身就是一个完整地址；
+- 文字里有引号，把旁边的地址和它连成了一个；
+- 文字里有逗号，被拆成了两个收件人，用户补完后一个，前一个跟着生效。
+
+最后定下一条规则：**每个没写完的收件人，在输入框里只占一段（逗号隔开的一段），而且这一段一定不是合法地址。**
+用户不动手改这一段，整栏就发不出去。做法：
+
+- 把文字里的逗号、分号、引号、反斜杠、尖括号换成空格。它就不会被拆成几个收件人，也不会和旁边的地址连起来。
+- 文字本身恰好是完整地址时，在后面加上 `<>`（`bob@example.com <>`）。用户删掉 `<>` 才算确认。
+
+测试检查的就是这条规则本身（十几种输入，每一种都只占一段、都不是合法地址），而不是逐个列举出问题的方式。
+
+考虑过但没选的做法：
+
+- 没写完的文字不放进输入框，在收件人栏下面单独列出来，让用户自己重打。这样从根本上不会被误读，但要加界面，
+  还要记"用户处理过没有"，而且 `To: bob` 这种最常见的情况，接着打最顺手。
+- 文字本身是完整地址时直接当成收件人。试过，被否了：用户没确认就能发出去。
+
+**6. 已知的限制，接受。**
+
+用户改了别的内容之后，新草稿上传并替换原草稿，新草稿里没有那些没写完的收件人，它们只在窗口的输入框里。程序
+恰好在这之后意外退出，它们就丢了。这和用户自己打了一半的地址遇到意外退出是一样的。
 
 ## Implementation
 
-- `catmail-proto`：`draft_addresses` 返回 `DraftRecipients { addresses, unfinished }`，`parse_draft` 不再因
-  收件人失败；`parse_draft_recipients` 只解析头（`mime/mod.rs`、`mime/content.rs`）。
-- `catmail-store`：`Drafts::unchanged_original`。
-- `catmail-core`：`adopt.rs` 的 `split` / `recipients` 把三栏分成地址和文字；`unfinished_recipients`、
-  `Unfinished`（导出）、`MailClient::unfinished_recipients`。
-- `catmail-frontend`：`ComposeFrom::start` 拿到编辑标记后问一次；`Opening::recipients` 是三栏打开时的文字
-  （`recipients_text`）；有没写完的就把焦点放在收件人栏；`Lifecycle::close`。
-- `catmail-gui`：`composer/view.rs` 用 `Opening::recipients` 填三栏、决定是否展开抄送密送。
-- 测试：proto `a_recipient_that_isnt_written_out_yet_is_kept_as_text`；store 在
-  `a_draft_taken_from_a_message_isnt_uploaded_until_it_changes` 里；core 单元
-  `what_isnt_an_address_yet_is_kept_out_of_the_draft_as_text`、集成
-  `an_unfinished_recipient_stays_with_the_message_until_the_draft_changes`（替换原来断言拒绝的那条）；frontend
-  `a_field_opens_with_its_addresses_and_then_what_isnt_one_yet`、`closing_waits_fixes_or_finishes`；GUI
-  `an_unfinished_recipient_of_a_server_draft_is_in_its_field`、
-  `an_unfinished_recipient_is_in_its_field_when_the_draft_opens_again`，搭建抽成 `TestMail::server_draft`。
+- `catmail-proto`：解析原草稿的收件人时，没有地址的那一个不再让整封草稿解析失败，而是留下它的文字
+  （`draft_addresses`、`DraftRecipients`）。`parse_draft_recipients` 只读邮件头里的收件人。
+- `catmail-store`：`Drafts::unchanged_original` 查本地草稿是否还没改过，没改过就给出它对应的原草稿。
+- `catmail-core`：`drafts/adopt.rs` 把收件人分成"能发信的地址"和"没写完的文字"，并按第 5 条处理文字
+  （`recipients`、`unfinished_entry`、`unsendable_entry`）。新接口 `MailClient::unfinished_recipients`。
+- `catmail-frontend`：打开草稿时读一次没写完的收件人，拼出三个输入框的文字（`Opening::recipients`）；有
+  没写完的收件人时光标放在收件人栏；关窗口和保存的规则在 `Lifecycle` 里。
+- `catmail-gui`：用 `Opening::recipients` 填三个输入框。
+- 测试：
+  - proto：`a_recipient_that_isnt_written_out_yet_is_kept_as_text`
+  - store：在 `a_draft_taken_from_a_message_isnt_uploaded_until_it_changes` 里加了断言
+  - core 单元测试：`what_isnt_an_address_yet_is_kept_out_of_the_draft_as_text`、
+    `an_unfinished_recipient_is_one_entry_that_doesnt_read`（第 5 条的规则）
+  - core 集成测试：`an_unfinished_recipient_stays_with_the_message_until_the_draft_changes`（替换了原来
+    "打不开"的那条）
+  - frontend：`a_field_opens_with_its_addresses_and_then_what_isnt_one_yet`、
+    `closing_waits_fixes_or_finishes`、`taking_out_a_recipient_the_draft_doesnt_hold_is_saved`
+  - GUI：`an_unfinished_recipient_of_a_server_draft_is_in_its_field`、
+    `an_unfinished_recipient_is_in_its_field_when_the_draft_opens_again`；测试里"放一封别的客户端的草稿"的
+    准备步骤抽成了 `TestMail::server_draft`。
