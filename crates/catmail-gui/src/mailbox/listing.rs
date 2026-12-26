@@ -12,6 +12,7 @@ use std::rc::Rc;
 use catmail_core::{
     AccountId, DraftSummary, FlagFilter, Flags, FolderId, MessageId, MessageSummary, OutboxEntry,
 };
+use catmail_frontend::composer::ComposeFrom;
 use catmail_frontend::mailbox::commands::Change;
 use catmail_frontend::mailbox::conversation::Opened;
 use catmail_frontend::mailbox::list::{
@@ -334,16 +335,9 @@ pub fn selected_id(w: Window) -> Option<MessageId> {
     }
 }
 
-/// Returns the selected server-side draft message, if the Drafts list is shown and a
-/// message row (rather than a local draft) is selected.
-pub fn server_draft_selected(w: Window) -> Option<MessageId> {
-    if !matches!(
-        w.local::<Listing>().with(|l| l.source().cloned()),
-        Some(Source::Place(Place::Drafts(_)))
-    ) {
-        return None;
-    }
-    selected_id(w)
+/// Returns what editing the selected row opens, if it is a draft (reactive).
+pub fn edits_selected(w: Window) -> Option<ComposeFrom> {
+    selected_row(w, ComposeFrom::editing)
 }
 
 /// Returns the selected draft summary, if a draft row is selected (reactive).

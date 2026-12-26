@@ -27,6 +27,7 @@ use futures_channel::oneshot;
 use crate::confirm::Confirm;
 use crate::format;
 use crate::i18n::Text;
+use crate::mailbox::list::Row;
 use crate::mailbox::{AccountEntry, Place};
 use rich_text::Images;
 
@@ -83,6 +84,16 @@ fn recipients_text(addresses: &[Address], unfinished: &[String]) -> String {
 }
 
 impl ComposeFrom {
+    /// Returns what editing `row` opens, if the row is a draft: one written here, or one
+    /// another client left in the Drafts folder.
+    pub fn editing(row: &Row) -> Option<Self> {
+        match row {
+            Row::Draft(draft) => Some(Self::Draft(draft.id)),
+            Row::ServerDraft(message) => Some(Self::ServerDraft(message.id)),
+            Row::Message(_) | Row::Outbox(_) => None,
+        }
+    }
+
     /// Creates or loads the draft, opens it for editing, and fetches valid sender identities.
     pub async fn start(self, client: &MailClient) -> catmail_core::Result<(Opening, EditMark)> {
         let mut created_here = !matches!(self, ComposeFrom::Draft(_));
@@ -1037,6 +1048,49 @@ mod tests {
         let (_, mut answer) = open.close_all();
         open.stop_closing_all();
         assert_eq!(answer.try_recv(), Ok(Some(false)));
+    }
+
+    #[test]
+    fn editing_a_row_opens_its_draft() {
+        use std::rc::Rc;
+
+        use catmail_core::{DraftSummary, IdentityId, OutboxStatus};
+
+        use crate::fixtures;
+
+        let local = DraftSummary {
+            id: DraftId(4),
+            account_id: AccountId(1),
+            identity: IdentityId(1),
+            subject: String::new(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            text: String::new(),
+            formatted: false,
+            quote: None,
+            attachments: Vec::new(),
+            reply_to: None,
+            in_reply_to: None,
+            references: Vec::new(),
+            outbox: None,
+            on_server: false,
+            upload_error: None,
+            updated_at: 0,
+        };
+        assert_eq!(
+            ComposeFrom::editing(&Row::Draft(Rc::new(local))),
+            Some(ComposeFrom::Draft(DraftId(4)))
+        );
+        // The same message is a draft only where the list says another client left it.
+        let message = fixtures::message(7, 1, 1);
+        assert_eq!(
+            ComposeFrom::editing(&Row::ServerDraft(message.clone())),
+            Some(ComposeFrom::ServerDraft(MessageId(7)))
+        );
+        assert_eq!(ComposeFrom::editing(&Row::Message(message)), None);
+        let queued = fixtures::outbox_entry(1, 1, OutboxStatus::Queued);
+        assert_eq!(ComposeFrom::editing(&Row::Outbox(queued)), None);
     }
 
     #[test]

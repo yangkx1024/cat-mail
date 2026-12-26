@@ -130,6 +130,14 @@ impl Opened {
         }
     }
 
+    /// Whether the reader shows the row's own message while `selected` is the selected
+    /// row's, rather than another message of its conversation opened under it. What is
+    /// offered for the row (acting on all it stands for, editing its draft) is offered for
+    /// the open message only then.
+    pub fn shows_row(opened: Option<Self>, selected: MessageId) -> bool {
+        Self::id(opened, selected) == selected
+    }
+
     /// Whether the message has left where it was opened, going by its conversation `all`
     /// as just read: deleted, or moved to another folder (Trash, an archive). It is then
     /// no longer open, as a row that leaves the list is no longer selected.
@@ -328,6 +336,10 @@ mod tests {
         assert_eq!(Opened::id(Some(opened), MessageId(3)), MessageId(2));
         assert_eq!(Opened::id(Some(opened), MessageId(1)), MessageId(1));
         assert_eq!(Opened::id(None, MessageId(3)), MessageId(3));
+        // The row's own message shows until another is opened under that row.
+        assert!(!Opened::shows_row(Some(opened), MessageId(3)));
+        assert!(Opened::shows_row(Some(opened), MessageId(1)));
+        assert!(Opened::shows_row(None, MessageId(3)));
 
         assert!(!opened.left(&all));
         // Moved to Trash (14), then gone.

@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use catmail_core::{ConversationMessage, Event, MessageId, MessageSummary};
 use catmail_frontend::coalesce::Coalesce;
+use catmail_frontend::composer::ComposeFrom;
 use catmail_frontend::mailbox::conversation::{self, Conversation, Opened};
 use catmail_frontend::mailbox::list;
 use nsh_core::prelude::*;
@@ -59,11 +60,17 @@ fn read_message(w: Window, id: MessageId) -> Option<MessageSummary> {
     })
 }
 
-/// Returns the open message if it is a draft another client wrote that can be edited
-/// here (reactive): the selected row of the Drafts list, while the reader shows that
-/// row's own message rather than another one of its conversation.
-pub fn server_draft(w: Window) -> Option<MessageId> {
-    listing::server_draft_selected(w).filter(|&draft| id(w) == Some(draft))
+/// Whether the reader shows the selected row's own message (reactive), rather than
+/// another one of its conversation.
+fn shows_row(w: Window) -> bool {
+    let opened = w.local::<FromReader>().get().0;
+    listing::selected_id(w).is_some_and(|selected| Opened::shows_row(opened, selected))
+}
+
+/// Returns what editing the open message opens (reactive): the selected row's draft,
+/// while the reader shows that row's own message.
+pub fn edits(w: Window) -> Option<ComposeFrom> {
+    listing::edits_selected(w).filter(|_| shows_row(w))
 }
 
 /// Returns what the reader's commands act on (reactive): the open message, which is all
@@ -75,7 +82,7 @@ pub fn acted_on(w: Window) -> Vec<MessageSummary> {
         return Vec::new();
     };
     // The list's summary of the row's own message has the others it stands for.
-    if listing::selected_id(w) == Some(open.id) {
+    if shows_row(w) {
         list::stood_for(&open)
     } else {
         vec![open]

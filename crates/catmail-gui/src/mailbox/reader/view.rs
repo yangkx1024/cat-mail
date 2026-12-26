@@ -1,6 +1,5 @@
 //! UI layout for the reading pane: command toolbar, message header, WebView body, and attachments.
 
-use catmail_frontend::composer::ComposeFrom;
 use catmail_frontend::format;
 use catmail_frontend::mailbox::commands::MessageCommand;
 use catmail_frontend::mailbox::conversation::{Line, earlier_label};
@@ -149,14 +148,14 @@ fn toolbar(w: Window) -> impl IntoElement {
     };
     let has_html = move || w.local::<Reading>().with(|r| r.html.is_some());
     let has_sender = move || message.with(|m| m.as_ref().is_some_and(|m| !m.from.is_empty()));
-    let server_draft = computed(move || opened::server_draft(w));
+    let draft = computed(move || opened::edits(w));
     chrome::toolbar()
         .gap(px(2.0))
         .child(close_button(w))
         .child(separator(Size::Bar))
         // Where a local draft has it (`mailbox::draft`), and the same button.
         .child(when(
-            move || server_draft.get().is_some(),
+            move || draft.get().is_some(),
             move || {
                 view()
                     .flex_row()
@@ -165,8 +164,8 @@ fn toolbar(w: Window) -> impl IntoElement {
                     .child(edit_button(
                         || true,
                         move || {
-                            if let Some(message) = server_draft.get_untracked() {
-                                compose::open(w, ComposeFrom::ServerDraft(message));
+                            if let Some(draft) = draft.get_untracked() {
+                                compose::open(w, draft);
                             }
                         },
                     ))
