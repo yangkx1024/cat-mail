@@ -272,22 +272,25 @@ pub(crate) async fn import_server_draft(
         DraftSource::Taken(draft) => return imported(engine, draft, false).await,
         DraftSource::FromElsewhere(account) => account,
     };
-    // The raw message isn't kept while its attachments are stored.
-    let parsed = {
-        let raw = body::raw_message(engine.clone(), message).await?;
-        parse_draft(&raw)
-    }
-    .ok_or_else(|| Error::InvalidInput("the server draft couldn't be parsed".into()))?;
-    let Fields {
-        from,
-        content,
-        reply,
-        parts,
-    } = fields(parsed);
-    let content = without_nul(content);
-    let (identity, attachments) = blocking({
+    let raw = body::raw_message(engine.clone(), message).await?;
+    // Reading the message is work in proportion to its size (the MIME parse, sanitizing
+    // the HTML, finding the quote), as storing its attachments is: none of it is done on
+    // a thread of the runtime.
+    let (identity, content, reply, attachments) = blocking({
         let storage = engine.storage();
         move || {
+            let parsed = parse_draft(&raw);
+            // The raw message isn't kept while its attachments are stored.
+            drop(raw);
+            let parsed = parsed
+                .ok_or_else(|| Error::InvalidInput("the server draft couldn't be parsed".into()))?;
+            let Fields {
+                from,
+                content,
+                reply,
+                parts,
+            } = fields(parsed);
+            let content = without_nul(content);
             let from = match from.as_deref() {
                 Some(email) => storage.read(|db| db.identities().by_email(account, email))?,
                 None => None,
@@ -306,7 +309,7 @@ pub(crate) async fn import_server_draft(
                 attachments.push(attachment(part, storage.put_bytes(data)?, size));
                 used += size;
             }
-            Ok((identity, attachments))
+            Ok((identity, content, reply, attachments))
         }
     })
     .await?;
