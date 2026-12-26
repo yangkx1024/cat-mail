@@ -45,6 +45,7 @@ pub use catmail_types::*;
 pub use client::backup;
 pub use client::{DraftEditor, MailClient, MailClientBuilder};
 pub use drafts::addresses::{format_addresses, parse_addresses, split_addresses};
+pub use drafts::adopt::ImportedDraft;
 pub use drafts::{EditMark, named_as_image};
 pub use engine::config::{APP_ID, Config, DataDirLock};
 #[cfg(feature = "test-support")]

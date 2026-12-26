@@ -3,6 +3,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use catmail_html::{cid_image_ids, sanitize_html, split_address, text_and_preheader, visible};
+use catmail_types::Address;
 use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind, PartRole};
 
 use super::transcode_fields;
@@ -64,6 +65,36 @@ pub fn parse_message(raw: &[u8]) -> Content {
         Some(message) => extract(&message, &sections(&message), &[], &HashMap::new()),
         None => Content::default(),
     }
+}
+
+/// Editable fields and display content of a draft message stored on the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedDraft {
+    pub from: Vec<Address>,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
+    pub subject: String,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    pub content: Content,
+}
+
+/// Returns the editable fields of a server-side draft with every parsed address present.
+/// A malformed or unfinished address rejects the whole draft instead of being dropped.
+pub fn parse_draft(raw: &[u8]) -> Option<ParsedDraft> {
+    let message = MessageParser::new().parse(raw)?;
+    let content = extract(&message, &sections(&message), &[], &HashMap::new());
+    Some(ParsedDraft {
+        from: super::draft_addresses(message.from())?,
+        to: super::draft_addresses(message.all_to())?,
+        cc: super::draft_addresses(message.all_cc())?,
+        bcc: super::draft_addresses(message.all_bcc())?,
+        subject: message.subject().unwrap_or_default().to_owned(),
+        in_reply_to: super::id_list(message.in_reply_to()),
+        references: super::id_list(message.references()),
+        content,
+    })
 }
 
 /// Decodes `base64` or `quoted-printable` transfer encodings, returning other encodings verbatim.
@@ -571,6 +602,22 @@ mod tests {
         \r\n\
         \xb1\xca\xbc\xc7\r\n\
         --outer--\r\n";
+
+    #[test]
+    fn a_draft_keeps_the_recipients_of_a_repeated_field() {
+        let draft = parse_draft(
+            b"From: a@example.com\r\nTo: one@example.com\r\nTo: two@example.com\r\n\
+              Cc: three@example.com\r\nCc: four@example.com\r\n\r\nHi\r\n",
+        )
+        .expect("a draft");
+        let emails = |list: &[Address]| list.iter().map(|a| a.email.clone()).collect::<Vec<_>>();
+        assert_eq!(emails(&draft.to), ["one@example.com", "two@example.com"]);
+        assert_eq!(emails(&draft.cc), ["three@example.com", "four@example.com"]);
+
+        // One unfinished field still rejects the draft.
+        let unfinished = b"To: one@example.com\r\nTo: bob <\r\n\r\nHi\r\n";
+        assert!(parse_draft(unfinished).is_none());
+    }
 
     #[test]
     fn extracts_text_html_and_attachments() {

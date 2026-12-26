@@ -45,7 +45,9 @@ impl<'c> PendingOps<'c> {
         Self { conn }
     }
 
-    fn set_label(&self, row: MessageId, label: FolderId, add: bool) -> Result<bool> {
+    /// Puts Gmail label `label` on `row` or takes it off, locally only. Returns whether
+    /// that changed anything.
+    pub(crate) fn set_label(&self, row: MessageId, label: FolderId, add: bool) -> Result<bool> {
         let changed = if add {
             self.conn
                 .prepare_cached(

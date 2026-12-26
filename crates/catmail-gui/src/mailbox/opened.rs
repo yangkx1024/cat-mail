@@ -59,6 +59,13 @@ fn read_message(w: Window, id: MessageId) -> Option<MessageSummary> {
     })
 }
 
+/// Returns the open message if it is a draft another client wrote that can be edited
+/// here (reactive): the selected row of the Drafts list, while the reader shows that
+/// row's own message rather than another one of its conversation.
+pub fn server_draft(w: Window) -> Option<MessageId> {
+    listing::server_draft_selected(w).filter(|&draft| id(w) == Some(draft))
+}
+
 /// Returns what the reader's commands act on (reactive): the open message, which is all
 /// the selected row stands for while the reader shows the row's own message. In a list by
 /// conversation that is the conversation's messages there; one of them opened from the

@@ -7,6 +7,9 @@
 //! - Every upload commits a fresh `Message-ID` (`draft_uploads`) before `APPEND` so an
 //!   interrupted response can be settled on the next pass via `UID SEARCH` without
 //!   creating duplicates (which also resolves UIDs on servers without `UIDPLUS`).
+//! - A draft taken from another client's ([`adopt`](super::adopt)) isn't uploaded until it
+//!   changes: the message it was taken from is its copy. Once the draft has a copy of its
+//!   own, or is deleted or sent, that message is deleted as an old copy would be.
 //! - Runs under the account's sync permit right before
 //!   [`ops::replay_queued`](crate::sync::ops::replay_queued).
 
@@ -15,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use catmail_proto::imap::{Error as ImapError, Session};
-use catmail_store::{DraftUpload, Touched, UploadDue};
+use catmail_store::{DraftOriginal, DraftUpload, OriginalCopy, Touched, UploadDue};
 use catmail_types::{AccountId, DraftId, Event, Flags, FolderId, FolderRole};
 
 use crate::engine::Engine;
@@ -79,8 +82,9 @@ impl Uploaded {
     }
 }
 
-/// Settles unsettled draft uploads and uploads stale drafts matching `uploads`,
-/// recording results in `done` even if a later step fails. Keeps drafts local if no
+/// Settles unsettled draft uploads, uploads stale drafts matching `uploads`, and lets go
+/// of the messages drafts were taken from, recording results in `done` even if a later
+/// step fails. Keeps drafts local if no
 /// `Drafts` folder exists.
 pub(crate) async fn upload(
     engine: &Arc<Engine>,
@@ -142,28 +146,81 @@ async fn run(
             *changed = true;
         }
     }
-    let Some((folder, remote_name)) = target else {
-        return Ok(());
-    };
-    let Taken { due, held } = taken;
-    let stale = engine
-        .read(move |db| db.drafts().stale(account, due))
+    if let Some((folder, remote_name)) = target {
+        let Taken { due, held } = taken;
+        let stale = engine
+            .read(move |db| db.drafts().stale(account, due))
+            .await?;
+        for draft in stale.into_iter().filter(|d| !held.contains(d)) {
+            match upload_one(engine, session, draft, (folder, &remote_name)).await? {
+                Outcome::Uploaded(queued) => {
+                    done.saved(draft);
+                    touched.merge(queued);
+                    *changed = true;
+                }
+                Outcome::Failed => {
+                    done.refused.insert(draft);
+                    *changed = true;
+                }
+                Outcome::Skipped => {}
+            }
+        }
+    }
+    // After the uploads: a draft's first copy of its own is what makes its original due.
+    let originals = engine
+        .read(move |db| db.drafts().originals_due(account))
         .await?;
-    for draft in stale.into_iter().filter(|d| !held.contains(d)) {
-        match upload_one(engine, session, draft, (folder, &remote_name)).await? {
-            Outcome::Uploaded(queued) => {
-                done.saved(draft);
-                touched.merge(queued);
-                *changed = true;
-            }
-            Outcome::Failed => {
-                done.refused.insert(draft);
-                *changed = true;
-            }
-            Outcome::Skipped => {}
+    for original in originals {
+        if let Some(queued) = let_go(engine, session, original).await? {
+            touched.merge(queued);
+            *changed = true;
         }
     }
     Ok(())
+}
+
+/// Lets go of `original`, a message a draft was taken from, queuing its deletion where
+/// the Drafts folder still has it. Returns `None` if the server refuses to say where
+/// (tried again on the next pass).
+async fn let_go(
+    engine: &Arc<Engine>,
+    session: &mut Session,
+    original: DraftOriginal,
+) -> Result<Option<Touched>> {
+    // On Gmail the message is stored in `All Mail`; what is deleted is its copy in the
+    // Drafts label's mailbox, as for a draft uploaded from here (`labels.md`).
+    let labelled = match &original.copy {
+        OriginalCopy::Labelled {
+            remote_name,
+            gm_msgid,
+            ..
+        } => match find_labelled(session, remote_name, *gm_msgid).await {
+            Ok(found) => found,
+            Err(e) if e.is_refusal() => {
+                tracing::warn!(folder = %remote_name, error = %e,
+                    "can't tell where the draft another client wrote is");
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        },
+        OriginalCopy::Stored | OriginalCopy::Left => None,
+    };
+    let touched = engine
+        .write(move |db| db.delete_draft_original(&original, labelled, now()))
+        .await?;
+    Ok(Some(touched))
+}
+
+/// Returns the `(UIDVALIDITY, UID)` of the message with `gm_msgid` in the label mailbox
+/// `remote_name`, if it is there.
+async fn find_labelled(
+    session: &mut Session,
+    remote_name: &str,
+    gm_msgid: u64,
+) -> Result<Option<(u32, u32)>> {
+    let status = session.examine(remote_name).await?;
+    let uids = session.uid_search_gm_msgid(gm_msgid).await?;
+    Ok(uids.last().map(|&uid| (status.uidvalidity, uid)))
 }
 
 /// Outcome of attempting to upload a single draft.

@@ -39,6 +39,9 @@ const CACHE: &[&str] = &[
     "prefetch_failures",
     "prefetch_usage",
     "pending_ops",
+    // Refers to cached messages; without it the drafts taken from them are uploaded like
+    // any other.
+    "draft_originals",
     "messages_fts",
     // Derived from the headers of the cached messages.
     "threads",

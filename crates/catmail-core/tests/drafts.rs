@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use catmail_core::{
     Draft, DraftBody, DraftChanges, DraftContent, DraftId, ErrorKind, Forwarding,
-    MailClientBuilder, QuoteHead, ReplayReport, SyncSchedule,
+    MailClientBuilder, MessageId, QuoteHead, ReplayReport, SyncSchedule,
 };
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
 use common::{
@@ -1550,4 +1550,383 @@ async fn uploads_asked_for_dont_wait_for_a_draft_to_settle() {
     env.edit(id, content("two")).await.unwrap();
     env.client.sync_account(env.account).await.unwrap();
     assert_eq!(subjects(&env.server_drafts()), ["two"]);
+}
+
+/// A draft another client left in the Drafts folder.
+const FROM_PHONE: &[u8] = b"From: Alice <alice@example.com>\r\n\
+To: bob@example.com\r\n\
+Subject: From phone\r\n\
+Message-ID: <from-phone@example.com>\r\n\
+\r\n\
+Written elsewhere\r\n";
+
+/// A synced account with [`FROM_PHONE`] in its Drafts folder, and that message.
+async fn from_phone() -> (Env, MessageId) {
+    let mut state = state();
+    state.mailbox_mut("Drafts").append(FROM_PHONE, &["\\Draft"]);
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+    (env, message)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_draft_can_be_imported_and_edited() {
+    let mut state = state();
+    let raw = b"From: Alice <alice@example.com>\r\n\
+To: Bob <bob@example.com>\r\n\
+Cc: Carol <carol@example.com>\r\n\
+Bcc: Dave <dave@example.com>\r\n\
+Subject: From phone\r\n\
+In-Reply-To: <parent@example.com>\r\n\
+References: <root@example.com> <parent@example.com>\r\n\
+Message-ID: <phone@example.com>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Hello <b>Bob</b></p>\r\n\
+--b\r\n\
+Content-Type: text/plain; name=\"note.txt\"\r\n\
+Content-Disposition: attachment; filename=\"note.txt\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+SGVsbG8=\r\n\
+--b--\r\n";
+    state.mailbox_mut("Drafts").append(raw, &["\\Draft"]);
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+
+    let imported = env.client.import_server_draft(message).await.unwrap();
+    assert!(imported.created);
+    let draft = imported.draft;
+    assert_eq!(draft.content.subject, "From phone");
+    let emails = |all: &[catmail_core::Address]| -> Vec<String> {
+        all.iter().map(|a| a.email.clone()).collect()
+    };
+    assert_eq!(emails(&draft.content.to), ["bob@example.com"]);
+    assert_eq!(emails(&draft.content.cc), ["carol@example.com"]);
+    assert_eq!(emails(&draft.content.bcc), ["dave@example.com"]);
+    assert_eq!(draft.in_reply_to.as_deref(), Some("parent@example.com"));
+    assert_eq!(draft.references, ["root@example.com", "parent@example.com"]);
+    assert!(
+        draft
+            .content
+            .body
+            .html
+            .as_deref()
+            .is_some_and(|html| html.contains("Hello") && html.contains("Bob"))
+    );
+    assert_eq!(draft.attachments.len(), 1, "attachment kept");
+    assert_eq!(draft.attachments[0].filename, "note.txt");
+    assert_eq!(draft.attachments[0].mime_type, "text/plain");
+    assert_eq!(draft.attachments[0].size, 5);
+    // The local draft is listed in the message's place, and the message is its copy.
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec!["From phone".into()], vec![])
+    );
+    assert!(draft.on_server);
+    let overview = env.client.overview().await.unwrap();
+    assert_eq!((overview[0].drafts, overview[0].server_drafts), (1, 0));
+
+    // Nothing is uploaded for a draft that was only opened.
+    let report = env.replay().await;
+    assert_eq!((report.drafts_uploaded, report.drafts_failed), (0, 0));
+    assert_eq!(env.appends(), 0);
+    assert_eq!(
+        env.fake.state().mailbox_mut("Drafts").messages[0].raw,
+        raw,
+        "the message is as the other client left it"
+    );
+
+    // The first change replaces it.
+    env.retitle(draft.id, "Edited from catmail").await;
+    assert!(!env.on_server(draft.id).await);
+    env.replay().await;
+    assert_eq!(subjects(&env.server_drafts()), ["Edited from catmail"]);
+    assert!(env.messages("Drafts").await.is_empty());
+    assert!(env.on_server(draft.id).await);
+    let uploaded = env.fake.state().mailbox_mut("Drafts").messages[0]
+        .raw
+        .clone();
+    let parsed = MessageParser::new().parse(&uploaded).unwrap();
+    assert_eq!(
+        parsed.bcc().unwrap().first().unwrap().address(),
+        Some("dave@example.com")
+    );
+    assert_eq!(
+        parsed.in_reply_to().unwrap().first(),
+        Some("parent@example.com")
+    );
+    assert_eq!(
+        parsed.references().unwrap().iter().collect::<Vec<_>>(),
+        ["root@example.com", "parent@example.com"]
+    );
+    assert!(parsed.body_html(0).is_some(), "formatted body kept");
+
+    // From here on it is a draft like any other.
+    env.retitle(draft.id, "Edited again").await;
+    env.replay().await;
+    assert_eq!(subjects(&env.server_drafts()), ["Edited again"]);
+    env.client.sync_account(env.account).await.unwrap();
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec!["Edited again".into()], vec![])
+    );
+}
+
+/// Opening a draft isn't a change to it: deleted as it was opened, the local draft leaves
+/// the other client's where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_draft_opened_and_discarded_is_left_as_it_was() {
+    let (env, message) = from_phone().await;
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    env.replay().await;
+
+    env.client.delete_draft(draft.id).await.unwrap();
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec![], vec!["From phone".into()])
+    );
+    env.replay().await;
+    env.client.sync_account(env.account).await.unwrap();
+    assert_eq!(env.appends(), 0);
+    assert_eq!(subjects(&env.server_drafts()), ["From phone"]);
+    assert_eq!(env.server_draft().await, message, "the same message still");
+}
+
+/// Asked twice (a second press before the list has the draft), the message has one draft.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_draft_is_imported_once() {
+    let (env, message) = from_phone().await;
+    let first = env.client.import_server_draft(message).await.unwrap();
+    env.retitle(first.draft.id, "Edited from catmail").await;
+
+    let again = env.client.import_server_draft(message).await.unwrap();
+    assert!(first.created && !again.created);
+    assert_eq!(again.draft.id, first.draft.id);
+    assert_eq!(again.draft.content.subject, "Edited from catmail");
+    let drafts = env.client.list_drafts(Some(env.account)).await.unwrap();
+    assert_eq!(drafts.len(), 1);
+}
+
+/// A refused upload must leave the original draft on the server intact.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_import_upload_keeps_the_original_draft() {
+    let (env, message) = from_phone().await;
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    env.retitle(draft.id, "Edited from catmail").await;
+    env.fake.state().faults.reject_appends = 1;
+    let report = env.replay().await;
+    assert_eq!(
+        (report.drafts_uploaded, report.drafts_failed),
+        (0, 1),
+        "the server refused the upload"
+    );
+    assert_eq!(subjects(&env.server_drafts()), ["From phone"]);
+    assert_eq!(env.messages("Drafts").await.len(), 1);
+    // Still the draft's, not listed beside it.
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec!["Edited from catmail".into()], vec![])
+    );
+
+    env.fake.state().faults.reject_appends = 0;
+    let report = env.replay().await;
+    assert_eq!((report.drafts_uploaded, report.drafts_failed), (1, 0));
+    assert_eq!(subjects(&env.server_drafts()), ["Edited from catmail"]);
+}
+
+/// The draft knows the message it was taken from by its row, not by its Message-ID: what
+/// another client saved in its place meanwhile is a draft of its own, and is never deleted
+/// for the original.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_another_client_saved_again_is_kept() {
+    let mut state = state();
+    let original = state.mailbox_mut("Drafts").append(FROM_PHONE, &["\\Draft"]);
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    // Changed, and not uploaded yet (offline, within the upload delay, or refused).
+    env.retitle(draft.id, "Edited from catmail").await;
+
+    // The other client saves the draft again: a new message under the same Message-ID.
+    let again = String::from_utf8(FROM_PHONE.to_vec())
+        .unwrap()
+        .replace("Written elsewhere", "Written elsewhere, and more");
+    {
+        let mut state = env.fake.state();
+        let drafts = state.mailbox_mut("Drafts");
+        drafts.expunge(original);
+        drafts.append(again.as_bytes(), &["\\Draft"]);
+    }
+    env.client.sync_account(env.account).await.unwrap();
+    assert_eq!(
+        env.drafts_listed().await,
+        (
+            vec!["Edited from catmail".into()],
+            vec!["From phone".into()]
+        )
+    );
+
+    // Deleting the draft here takes nothing of theirs.
+    env.client.delete_draft(draft.id).await.unwrap();
+    env.replay().await;
+    assert_eq!(subjects(&env.server_drafts()), ["From phone"]);
+    let kept = env.fake.state().mailbox_mut("Drafts").messages[0]
+        .raw
+        .clone();
+    assert_eq!(kept, again.as_bytes());
+
+    // Nor does uploading a change to it.
+    let message = env.server_draft().await;
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    env.retitle(draft.id, "Edited from catmail").await;
+    {
+        let mut state = env.fake.state();
+        let drafts = state.mailbox_mut("Drafts");
+        let uid = drafts.messages[0].uid;
+        drafts.expunge(uid);
+        drafts.append(again.as_bytes(), &["\\Draft"]);
+    }
+    env.client.sync_account(env.account).await.unwrap();
+    env.replay().await;
+    let mut on_server = env.server_drafts();
+    on_server.sort();
+    assert_eq!(subjects(&on_server), ["Edited from catmail", "From phone"]);
+}
+
+/// The location is all it takes to edit a draft and to delete it once it is replaced.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_draft_without_a_message_id_can_be_edited() {
+    let mut state = state();
+    state.mailbox_mut("Drafts").append(
+        b"From: Alice <alice@example.com>\r\n\
+          To: bob@example.com\r\n\
+          Subject: No id\r\n\
+          \r\n\
+          Written elsewhere\r\n",
+        &["\\Draft"],
+    );
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    env.retitle(draft.id, "Edited from catmail").await;
+    env.replay().await;
+    assert_eq!(subjects(&env.server_drafts()), ["Edited from catmail"]);
+}
+
+/// To the user the draft and the message it was taken from are one: once changed, deleting
+/// or sending the draft takes the message too, uploaded or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_server_draft_deleted_or_sent_takes_the_original() {
+    let mut state = state();
+    let drafts = state.mailbox_mut("Drafts");
+    drafts.append(FROM_PHONE, &["\\Draft"]);
+    drafts.append_text("To send", "Written elsewhere\r\n");
+    let env = synced_env(state).await;
+
+    let deleted = env.id_of("Drafts", "From phone").await;
+    let deleted = env.client.import_server_draft(deleted).await.unwrap().draft;
+    env.retitle(deleted.id, "Edited from catmail").await;
+    env.client.delete_draft(deleted.id).await.unwrap();
+    // Not listed as another client's while it waits to be deleted.
+    assert_eq!(env.drafts_listed().await, (vec![], vec!["To send".into()]));
+    assert_eq!(env.appends(), 0);
+
+    // Sent as it was opened, it is still the message that was sent.
+    let sent = env.id_of("Drafts", "To send").await;
+    let sent = env.client.import_server_draft(sent).await.unwrap().draft;
+    env.client
+        .update_draft(
+            sent.id,
+            DraftChanges {
+                to: Some(vec![addr("bob@example.com")]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    env.client.send_draft(sent.id).await.unwrap();
+    env.flush().await;
+    assert_eq!(env.drafts_listed().await, (vec![], vec![]));
+
+    env.replay().await;
+    assert!(env.server_drafts().is_empty(), "{:?}", env.server_drafts());
+    assert!(env.messages("Drafts").await.is_empty());
+}
+
+/// A draft whose message went away (deleted elsewhere, a new UIDVALIDITY) is one made
+/// here from then on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_draft_whose_message_is_gone_is_uploaded() {
+    let mut state = state();
+    let original = state.mailbox_mut("Drafts").append(FROM_PHONE, &["\\Draft"]);
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    env.fake.state().mailbox_mut("Drafts").expunge(original);
+    env.client.sync_account(env.account).await.unwrap();
+    assert!(!env.on_server(draft.id).await);
+
+    env.replay().await;
+    assert!(env.on_server(draft.id).await);
+    assert_eq!(subjects(&env.server_drafts()), ["From phone"]);
+    assert_eq!(env.appends(), 1);
+}
+
+/// Half-typed recipients are normal in server drafts; importing must not discard them or
+/// delete the original.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_recipient_rejects_the_import() {
+    let mut state = state();
+    state.mailbox_mut("Drafts").append(
+        b"From: Alice <alice@example.com>\r\n\
+          To: bob\r\n\
+          Subject: Half typed\r\n\
+          Message-ID: <half-typed@example.com>\r\n\
+          \r\n\
+          Hello\r\n",
+        &["\\Draft"],
+    );
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+    let result = env.client.import_server_draft(message).await;
+    assert!(
+        matches!(result, Err(catmail_core::Error::InvalidInput(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec![], vec!["Half typed".into()])
+    );
+    assert_eq!(subjects(&env.server_drafts()), ["Half typed"]);
+    assert_eq!(env.messages("Drafts").await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_server_drafts_can_be_imported() {
+    let env = synced_env(state()).await;
+    let own = env.draft("Local").await;
+    env.replay().await;
+    env.client.sync_account(env.account).await.unwrap();
+    // Neither a message of another folder nor the copy of a draft made here.
+    let (inbox, copy) = (
+        env.id_of("INBOX", "hello").await,
+        env.id_of("Drafts", "Local").await,
+    );
+    let result = env.client.import_server_draft(inbox).await;
+    assert!(
+        matches!(result, Err(catmail_core::Error::InvalidInput(_))),
+        "{result:?}"
+    );
+    let result = env.client.import_server_draft(copy).await;
+    assert!(
+        matches!(result, Err(catmail_core::Error::Conflict(_))),
+        "{result:?}"
+    );
+    let drafts = env.client.list_drafts(Some(env.account)).await.unwrap();
+    assert_eq!(drafts.iter().map(|d| d.id).collect::<Vec<_>>(), [own]);
 }

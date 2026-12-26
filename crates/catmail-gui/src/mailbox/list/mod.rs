@@ -28,7 +28,7 @@ use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
 use crate::mailbox::listing::{
     Checked, ListRef, Loading, SearchText, Selected, SelectedPlace, checked_messages, clear_search,
-    filter, load_more, settle, toggle_checked, typed,
+    filter, load_more, server_draft_selected, settle, toggle_checked, typed,
 };
 use crate::mailbox::opened;
 use crate::mailbox::rules;
@@ -95,8 +95,12 @@ pub fn close_button(w: Window) -> View {
 
 /// Opens the selected draft in a composer window (triggered by Enter or double-click).
 fn edit_selected_draft(w: Window) {
-    if let Some(RowId::Draft(id)) = w.local::<Selected>().with_untracked(|s| s.0) {
-        super::compose::open(w, ComposeFrom::Draft(id));
+    match w.local::<Selected>().with_untracked(|s| s.0) {
+        Some(RowId::Draft(id)) => super::compose::open(w, ComposeFrom::Draft(id)),
+        Some(RowId::Message(id)) if server_draft_selected(w) == Some(id) => {
+            super::compose::open(w, ComposeFrom::ServerDraft(id));
+        }
+        _ => {}
     }
 }
 

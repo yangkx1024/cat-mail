@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 use self::backup::{BackupOptions, StagedRestore};
 use crate::body::images::RemoteImageStream;
 use crate::drafts::address_book;
+use crate::drafts::adopt::ImportedDraft;
 use crate::engine::Engine;
 use crate::engine::runtime::Runtime;
 use crate::html::RemoteImage;
@@ -1141,6 +1142,24 @@ impl MailClient {
             Ok(listed)
         })
         .await
+    }
+
+    /// Makes a local draft of `message`, a draft another client left in the account's
+    /// `Drafts` folder, to edit it: with its recipients (`Bcc` too), threading headers,
+    /// formatted body, inline images and attachments. Asked again for the same message, it
+    /// returns the draft made before.
+    ///
+    /// Nothing changes on the server until the draft does: `message` stays there as the
+    /// draft's copy. The first change is uploaded like any other draft's, and `message` is
+    /// deleted after that; a draft deleted unchanged leaves it as it was. Fails if `message`
+    /// isn't in a `Drafts` folder, is a copy of a local draft, or has a recipient that
+    /// isn't written out in full.
+    pub async fn import_server_draft(&self, message: MessageId) -> Result<ImportedDraft> {
+        let engine = self.engine()?;
+        self.shared
+            .rt
+            .run(async move { drafts::adopt::import_server_draft(&engine, message).await })
+            .await
     }
 
     /// Counts what [`list_drafts`](Self::list_drafts) and

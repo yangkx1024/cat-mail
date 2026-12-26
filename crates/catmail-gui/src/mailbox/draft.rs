@@ -9,7 +9,7 @@ use catmail_frontend::format;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::buttons::{Size, icon_button, primary_button, separator};
+use crate::buttons::{Size, edit_button, icon_button, separator};
 use crate::engine::client;
 use crate::form::confirmed;
 use crate::form::fact;
@@ -42,10 +42,7 @@ fn toolbar(w: Window, draft: Memo<Option<Rc<DraftSummary>>>) -> impl IntoElement
         .gap(px(2.0))
         .child(close_button(w))
         .child(separator(Size::Bar))
-        .child(primary_button(
-            Icon::PencilSquare,
-            i18n::key("common.edit"),
-            i18n::key("common.edit"),
+        .child(edit_button(
             move || id().is_some(),
             move || {
                 if let Some(id) = untracked(id) {

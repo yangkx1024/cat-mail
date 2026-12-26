@@ -40,7 +40,7 @@
 | 文件夹 | `folders` | 有 | 只留名字和角色，游标清空 | ✓ |
 | 邮件头、标签、正文、附件、搜索索引 | `messages`、`message_labels`、`message_bodies`、`attachments`、`messages_fts`、blob | 有 | 不带 | ✓ |
 | 预取的用量和失败记录 | `prefetch_usage`、`prefetch_failures` | — | 不带 | ✓ |
-| 还没回放的本地改动 | `pending_ops` | — | 不带 | ✓ |
+| 还没回放的本地改动、草稿取自哪封邮件 | `pending_ops`、`draft_originals` | — | 不带 | ✓ |
 | 设置、导入的主题、MCP 令牌（只有哈希） | 配置目录：`settings.json`、`themes/`、`mcp-tokens.json` | 没有 | ✓ | ✓ |
 | 远程图片缓存、日志、`handoff/`、锁、`gui.sock`、`settings.json.bad`、开机启动 | 数据目录、系统 | — | 不带 | 不带 |
 

@@ -8,11 +8,11 @@
 //! removing a draft when its outbox send completes.
 
 use catmail_types::{
-    Account, AccountAuth, AccountId, Flags, FolderId, IdentityId, MessageId, NewAccount,
-    NewIdentity, OutboxEntry, OutboxId,
+    Account, AccountAuth, AccountId, DeleteMode, Flags, FolderId, IdentityId, MessageId,
+    NewAccount, NewIdentity, OutboxEntry, OutboxId,
 };
 
-use crate::drafts::DraftUpload;
+use crate::drafts::{DraftOriginal, DraftUpload, OriginalCopy};
 use crate::folders::RemoteFolder;
 use crate::touched::Touched;
 use crate::{Db, Result};
@@ -202,6 +202,48 @@ impl Db<'_> {
                 .take_label_off(upload.account, upload.folder, &message_id)?;
         }
         Ok(touched)
+    }
+
+    /// Lets go of `original`, a message a draft was taken from
+    /// ([`Drafts::originals_due`](crate::Drafts::originals_due)), and queues its deletion:
+    /// the draft has a copy of its own, or is gone. `labelled` is where the Drafts label's
+    /// mailbox has it on Gmail, `(UIDVALIDITY, UID)`, or `None` if it isn't there any more.
+    /// Returns the affected folders and ops; nothing if `original` was let go of meanwhile.
+    ///
+    /// On Gmail the message stays in `All Mail` until a sync finds it gone, as an old copy
+    /// does (see [`settle_draft_upload`](Self::settle_draft_upload)): its label is taken off.
+    pub fn delete_draft_original(
+        &self,
+        original: &DraftOriginal,
+        labelled: Option<(u32, u32)>,
+        now: i64,
+    ) -> Result<Touched> {
+        // Read again in this transaction: since `original` was read the user may have moved
+        // the message out of Drafts, and deleting it would take a message they kept.
+        let due = self.drafts().originals_due(original.account)?;
+        let Some(current) = due.into_iter().find(|o| o.message == original.message) else {
+            return Ok(Touched::new());
+        };
+        self.drafts().let_go(original.message)?;
+        // `labelled` was looked up for the copy `original` named.
+        let labelled = labelled.filter(|_| current.copy == original.copy);
+        match (&current.copy, labelled) {
+            (OriginalCopy::Stored, _) => {
+                (self.ops()).delete_messages(&[original.message], DeleteMode::Permanent, now)
+            }
+            (OriginalCopy::Labelled { folder, .. }, Some((uidvalidity, uid))) => {
+                let touched = (self.ops()).delete_on_server(
+                    original.account,
+                    *folder,
+                    uidvalidity,
+                    uid,
+                    now,
+                )?;
+                (self.ops()).set_label(original.message, *folder, false)?;
+                Ok(touched)
+            }
+            (OriginalCopy::Labelled { .. } | OriginalCopy::Left, _) => Ok(Touched::new()),
+        }
     }
 
     /// Marks an outbox entry as accepted by SMTP before saving it to Sent. If the entry is a

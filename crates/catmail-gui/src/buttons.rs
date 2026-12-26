@@ -206,6 +206,20 @@ pub fn menu_button(which: Icon, name: impl Label, size: Size, open: impl Fn() + 
         )
 }
 
+/// Renders the Edit button of a draft's toolbar.
+pub fn edit_button(
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    primary_button(
+        Icon::PencilSquare,
+        i18n::key("common.edit"),
+        i18n::key("common.edit"),
+        enabled,
+        press,
+    )
+}
+
 /// Renders a filled pill button with an icon and label for a view's primary action (such
 /// as Compose, Send, or Edit).
 pub fn primary_button(

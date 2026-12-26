@@ -409,12 +409,8 @@ fn activate(draft: DraftId) -> bool {
 
 /// Claims opening rights for `from` unless its draft window is already open or opening.
 pub fn begin_opening(from: ComposeFrom) -> bool {
-    match from {
-        ComposeFrom::Draft(id) => {
-            !activate(id) && COMPOSERS.with_borrow_mut(|open| open.begin_opening(id))
-        }
-        _ => true,
-    }
+    let open = matches!(from, ComposeFrom::Draft(id) if activate(id));
+    !open && COMPOSERS.with_borrow_mut(|open| open.begin_opening(from))
 }
 
 /// Factory function for a composer window's root view, receiving close notifications on its
@@ -424,9 +420,7 @@ pub type ComposerView = fn(super::Window, Opening, mpsc::UnboundedReceiver<()>) 
 /// Opens a composer window for `opening`, or focuses the existing window if one opened while
 /// the draft was loading.
 pub fn opened(from: ComposeFrom, opening: Option<(Opening, EditMark)>, view: ComposerView) {
-    if let ComposeFrom::Draft(id) = from {
-        COMPOSERS.with_borrow_mut(|open| open.end_opening(id));
-    }
+    COMPOSERS.with_borrow_mut(|open| open.end_opening(from));
     let Some((opening, mark)) = opening else {
         return;
     };

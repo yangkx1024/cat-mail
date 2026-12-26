@@ -334,6 +334,18 @@ pub fn selected_id(w: Window) -> Option<MessageId> {
     }
 }
 
+/// Returns the selected server-side draft message, if the Drafts list is shown and a
+/// message row (rather than a local draft) is selected.
+pub fn server_draft_selected(w: Window) -> Option<MessageId> {
+    if !matches!(
+        w.local::<Listing>().with(|l| l.source().cloned()),
+        Some(Source::Place(Place::Drafts(_)))
+    ) {
+        return None;
+    }
+    selected_id(w)
+}
+
 /// Returns the selected draft summary, if a draft row is selected (reactive).
 pub fn selected_draft(w: Window) -> Option<Rc<DraftSummary>> {
     selected_row(w, |row| match row {

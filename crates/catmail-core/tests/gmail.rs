@@ -960,6 +960,68 @@ async fn replaced_draft_copies_are_deleted() {
     assert_eq!(ops[0].status, OpStatus::Conflict);
 }
 
+/// A draft written elsewhere is stored in All Mail with the Drafts label. Editing it
+/// changes nothing on the server until the draft changes; then the new copy is uploaded
+/// and the original is deleted in the Drafts label, where it is found by its X-GM-MSGID.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gmail_server_draft_can_be_imported_and_replaced() {
+    let mut state = gmail();
+    let all = state.all_mail();
+    // No Message-ID: the message is told by its row.
+    let phone = all.append(
+        b"From: Alice <alice@example.com>\r\n\
+          To: bob@example.com\r\n\
+          Subject: From phone\r\n\
+          \r\n\
+          Written on phone\r\n",
+        &[],
+    );
+    all.set_labels(phone, &["\\Draft"]);
+    let env = synced_env(state).await;
+    let message = env.server_draft().await;
+
+    let start = env.fake.state().log.len();
+    let draft = env.client.import_server_draft(message).await.unwrap().draft;
+    assert_eq!(draft.content.subject, "From phone");
+    assert_eq!(draft.content.to[0].email, "bob@example.com");
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec!["From phone".into()], vec![]),
+        "the local draft is listed in the message's place"
+    );
+    // Nothing is looked up in the Drafts label to edit it, and nothing uploaded.
+    let report = env.replay().await;
+    assert_eq!((report.drafts_uploaded, report.drafts_failed), (0, 0));
+    let examined = env.examined(start);
+    assert!(
+        !examined.iter().any(|name| name.contains("Drafts")),
+        "{examined:?}"
+    );
+    assert_eq!(env.on_server("From phone").1, ["\\Draft"]);
+
+    env.retitle(draft.id, "Edited from catmail").await;
+    let report = env.replay().await;
+    assert_eq!((report.drafts_uploaded, report.drafts_failed), (1, 0));
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec!["Edited from catmail".into()], vec![]),
+        "the original isn't listed while it waits for the sync to find it gone"
+    );
+    env.client.sync_account(env.account).await.unwrap();
+
+    let subjects = env.subjects(ALL_MAIL).await;
+    assert!(
+        !subjects.contains(&"From phone".to_owned()),
+        "{subjects:?} should have replaced the server draft"
+    );
+    assert!(subjects.contains(&"Edited from catmail".to_owned()));
+    assert_eq!(env.on_server("Edited from catmail").1, ["\\Draft"]);
+    assert_eq!(
+        env.drafts_listed().await,
+        (vec!["Edited from catmail".into()], vec![])
+    );
+}
+
 /// Drafts is a label: the copies are stored in All Mail, not at the UIDs the drafts record.
 #[tokio::test(flavor = "multi_thread")]
 async fn copies_of_local_drafts_are_not_listed_as_other_clients() {

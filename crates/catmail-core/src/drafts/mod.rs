@@ -2,10 +2,12 @@
 //! submission to the outbox ([`send`](crate::send)).
 //!
 //! Address parsing and validation live in [`addresses`], the recipients to suggest in
-//! [`address_book`]; reply and forward construction live in [`answer`].
+//! [`address_book`]; reply and forward construction live in [`answer`]; editing a draft
+//! another client wrote lives in [`adopt`].
 
 pub(crate) mod address_book;
 pub(crate) mod addresses;
+pub(crate) mod adopt;
 pub(crate) mod answer;
 pub(crate) mod draft_sync;
 
@@ -177,7 +179,8 @@ fn shown_images(content: &DraftContent) -> HashSet<String> {
         .collect()
 }
 
-/// Deletes draft `id` locally; the next upload pass deletes its server copy.
+/// Deletes draft `id` locally; the next upload pass deletes its server copy. A draft taken
+/// from another client's and not changed since only lets go of that one ([`adopt`]).
 pub(crate) async fn delete(engine: &Arc<Engine>, id: DraftId) -> Result<()> {
     let account = engine
         .write(move |db| {
@@ -536,7 +539,7 @@ pub(crate) async fn reply(
     let mut references = message.references.clone();
     references.extend(message.message_id.clone());
     let reply = DraftReply {
-        message: id,
+        message: Some(id),
         in_reply_to: message.message_id.clone(),
         references,
     };

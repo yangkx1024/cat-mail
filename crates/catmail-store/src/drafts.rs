@@ -13,29 +13,51 @@ use crate::folders::Folders;
 use crate::identities::Identities;
 use crate::{Error, Result};
 
+/// Matches a draft (`d`) whose copy on the server is as the draft is: the one uploaded of
+/// this revision, or the message of the Drafts folder it was taken from and hasn't changed
+/// since (see the `draft_originals` schema).
+macro_rules! on_server {
+    () => {
+        "(d.remote_revision IS d.revision
+          OR EXISTS (SELECT 1 FROM draft_originals t
+                     WHERE t.draft_id = d.id AND t.revision = d.revision))"
+    };
+}
+
 /// Columns read for [`DraftSummary`], joining `drafts` (`d`) with `outbox` (`o`).
-const SUMMARY_COLUMNS: &str = "d.id, d.account_id, d.reply_to_message_id, d.in_reply_to,
+const SUMMARY_COLUMNS: &str = concat!(
+    "d.id, d.account_id, d.reply_to_message_id, d.in_reply_to,
     d.references_hdr, d.identity_id, d.subject, d.to_json, d.cc_json, d.bcc_json,
     d.body_text, d.body_html IS NOT NULL AS formatted, d.quote_head,
-    d.quote_text, d.revision, d.updated_at,
-    d.remote_revision IS d.revision AS on_server, d.upload_error, o.id AS outbox_id";
+    d.quote_text, d.revision, d.updated_at, ",
+    on_server!(),
+    " AS on_server, d.upload_error, o.id AS outbox_id"
+);
 
 /// Columns read for [`Draft`]: summary columns plus full HTML content.
-const COLUMNS: &str = "d.id, d.account_id, d.reply_to_message_id, d.in_reply_to, d.references_hdr,
+const COLUMNS: &str = concat!(
+    "d.id, d.account_id, d.reply_to_message_id, d.in_reply_to, d.references_hdr,
     d.identity_id, d.subject, d.to_json, d.cc_json, d.bcc_json, d.body_text, d.body_html,
     d.quote_head, d.quote_text, d.quote_html, d.revision,
-    d.updated_at,
-    d.remote_revision IS d.revision AS on_server, d.upload_error, o.id AS outbox_id";
+    d.updated_at, ",
+    on_server!(),
+    " AS on_server, d.upload_error, o.id AS outbox_id"
+);
 
 /// Drafts whose server copy is missing or stale and that are eligible for upload (not in
-/// `outbox` and without an unsettled `draft_uploads` row). When [`UploadDue`] (`?2`, `?3`)
-/// is provided, skips drafts whose failed revision is still in backoff.
-const STALE: &str = "SELECT d.id FROM drafts d
-     WHERE d.account_id = ?1 AND d.remote_revision IS NOT d.revision
+/// `outbox`, without an unsettled `draft_uploads` row, and changed since they were taken
+/// from a message of the Drafts folder, if they were). When [`UploadDue`] (`?2`, `?3`) is
+/// provided, skips drafts whose failed revision is still in backoff.
+const STALE: &str = concat!(
+    "SELECT d.id FROM drafts d
+     WHERE d.account_id = ?1 AND NOT ",
+    on_server!(),
+    "
        AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = d.id)
        AND NOT EXISTS (SELECT 1 FROM draft_uploads u WHERE u.draft_id = d.id)
        AND (?2 IS NULL OR d.upload_failed_revision IS NOT d.revision
-            OR d.upload_retry_at <= ?2 OR d.upload_retry_at > ?2 + ?3)";
+            OR d.upload_retry_at <= ?2 OR d.upload_retry_at > ?2 + ?3)"
+);
 
 /// Clears a draft's upload failure state (`upload_failures` and `upload_retry_at` only
 /// apply when `upload_failed_revision` matches).
@@ -63,10 +85,11 @@ pub struct UploadDue {
     pub max_wait: i64,
 }
 
-/// Threading metadata preserved for a reply draft.
+/// Threading metadata preserved for a reply or an imported draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftReply {
-    pub message: MessageId,
+    /// The local message being answered, when the reply was made in catmail.
+    pub message: Option<MessageId>,
     /// `Message-ID` headers without angle brackets.
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
@@ -104,6 +127,41 @@ pub(crate) struct Superseded {
     pub message_ids: Vec<String>,
 }
 
+/// What a message asked to be edited as a draft is (see [`Drafts::source`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftSource {
+    /// A draft was taken from it before.
+    Taken(DraftId),
+    /// A draft another client left in this account's Drafts folder (on Gmail, under the
+    /// Drafts label), with no draft here yet.
+    FromElsewhere(AccountId),
+}
+
+/// A message of the Drafts folder a draft was taken from that is to be let go of (see
+/// [`Drafts::originals_due`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftOriginal {
+    pub message: MessageId,
+    pub account: AccountId,
+    pub copy: OriginalCopy,
+}
+
+/// Where the Drafts folder has a [`DraftOriginal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OriginalCopy {
+    /// Not in the Drafts folder any more (moved or unlabelled elsewhere): nothing to delete.
+    Left,
+    /// The message's own location.
+    Stored,
+    /// On Gmail the message is stored in `All Mail` and Drafts is a label: the copy to
+    /// delete is the one of the label's mailbox `folder`, found there by `gm_msgid`.
+    Labelled {
+        folder: FolderId,
+        remote_name: String,
+        gm_msgid: u64,
+    },
+}
+
 /// Draft snapshot prepared for building and sending a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSnapshot {
@@ -114,9 +172,20 @@ pub struct DraftSnapshot {
     pub blobs: Vec<BlobHash>,
 }
 
+/// Matches a message (`m`) the Drafts folder `:folder` lists: stored there, or on Gmail
+/// under that label.
+macro_rules! in_drafts {
+    () => {
+        "(m.folder_id = :folder
+          OR EXISTS (SELECT 1 FROM message_labels
+                     WHERE message_id = m.id AND folder_id = :folder))"
+    };
+}
+
 /// See [`Drafts::copies`]. `CROSS JOIN` looks each `Message-ID` up in `messages`: without
 /// statistics SQLite would rather read every message of the account.
-const COPIES: &str = "SELECT m.id FROM drafts d
+const COPIES: &str = concat!(
+    "SELECT m.id FROM drafts d
      JOIN folders f ON f.id = d.remote_folder_id AND f.uidvalidity = d.remote_uidvalidity
      JOIN messages m ON m.folder_id = f.id AND m.uid = d.remote_uid
      WHERE d.account_id = :account AND d.remote_folder_id = :folder
@@ -133,7 +202,12 @@ const COPIES: &str = "SELECT m.id FROM drafts d
      WHERE m.folder_id = :folder
         OR (m.folder_id IN all_mail
             AND EXISTS (SELECT 1 FROM message_labels
-                        WHERE message_id = m.id AND folder_id = :folder))";
+                        WHERE message_id = m.id AND folder_id = :folder))
+     UNION
+     SELECT m.id FROM draft_originals t JOIN messages m ON m.id = t.message_id
+     WHERE t.account_id = :account AND ",
+    in_drafts!()
+);
 
 pub struct Drafts<'c> {
     conn: &'c Connection,
@@ -170,19 +244,20 @@ impl<'c> Drafts<'c> {
         reply: Option<&DraftReply>,
         now: i64,
     ) -> Result<DraftId> {
-        if let Some(reply) = reply {
+        if let Some(reply) = reply
+            && let Some(message) = reply.message
+        {
             let owner: Option<i64> = self
                 .conn
                 .query_row(
                     "SELECT account_id FROM messages WHERE id = ?1",
-                    [reply.message.0],
+                    [message.0],
                     |r| r.get(0),
                 )
                 .optional()?;
             if owner.is_some_and(|owner| owner != account.0) {
                 return Err(Error::Conflict(format!(
-                    "message {} belongs to another account",
-                    reply.message
+                    "message {message} belongs to another account"
                 )));
             }
         }
@@ -201,7 +276,7 @@ impl<'c> Drafts<'c> {
             .execute(named_params! {
                 ":account": account.0,
                 ":identity": identity.0,
-                ":reply": reply.map(|r| r.message.0),
+                ":reply": reply.and_then(|r| r.message).map(|m| m.0),
                 ":in_reply_to": reply.and_then(|r| r.in_reply_to.as_deref()),
                 ":references": reply.and_then(|r| to_id_list(&r.references)),
                 ":subject": content.subject,
@@ -284,7 +359,8 @@ impl<'c> Drafts<'c> {
     }
 
     /// Returns the messages `folder` (the account's Drafts folder) lists that are copies of
-    /// local drafts, including those being sent and those only waiting to be deleted.
+    /// local drafts, including those being sent and those only waiting to be deleted, and
+    /// the messages drafts were taken from.
     ///
     /// A draft's copy is told by its location, so a version another client saved under the
     /// same `Message-ID` isn't taken for it. On Gmail the location is a UID of the Drafts
@@ -384,9 +460,147 @@ impl<'c> Drafts<'c> {
         Ok(Some(account))
     }
 
-    /// Moves draft `id` to `account` and `identity`. Orphans the old server copy and any
-    /// unsettled upload so the next upload pass deletes them, resets copy and failure tracking
-    /// so the new account uploads a fresh copy, and rejects replies.
+    /// Returns the draft taken from `message`, if there is one still.
+    pub fn taken_from(&self, message: MessageId) -> Result<Option<DraftId>> {
+        let draft: Option<Option<i64>> = self
+            .conn
+            .prepare_cached("SELECT draft_id FROM draft_originals WHERE message_id = ?1")?
+            .query_row([message.0], |r| r.get(0))
+            .optional()?;
+        Ok(draft.flatten().map(DraftId))
+    }
+
+    /// Tells what `message` is to a draft made of it: the one it has, or a draft another
+    /// client left in its account's Drafts folder. Fails for any other message: one that
+    /// isn't in the Drafts folder, a copy of a draft made here, or one whose draft is being
+    /// sent or deleted.
+    pub fn source(&self, message: MessageId) -> Result<DraftSource> {
+        if let Some(draft) = self.taken_from(message)? {
+            return Ok(DraftSource::Taken(draft));
+        }
+        let account: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT account_id FROM messages WHERE id = ?1")?
+            .query_row([message.0], |r| r.get(0))
+            .optional()?;
+        let Some(account) = account.map(AccountId) else {
+            return Err(Error::MessageNotFound(message));
+        };
+        let folders = Folders::new(self.conn);
+        let drafts = match folders.by_role(account, FolderRole::Drafts)? {
+            Some((folder, _)) if self.in_drafts(message, folder)? => folders.get(folder)?,
+            _ => None,
+        };
+        let Some(drafts) = drafts else {
+            return Err(Error::Invalid(
+                "only messages in the Drafts folder can be edited".into(),
+            ));
+        };
+        if self.copies(&drafts)?.contains(&message) {
+            return Err(Error::Conflict(
+                "this draft already has a local copy in catmail".into(),
+            ));
+        }
+        Ok(DraftSource::FromElsewhere(account))
+    }
+
+    fn in_drafts(&self, message: MessageId, folder: FolderId) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(concat!(
+                "SELECT ",
+                in_drafts!(),
+                " FROM messages m WHERE m.id = :message"
+            ))?
+            .query_row(
+                named_params! { ":message": message.0, ":folder": folder.0 },
+                |r| r.get(0),
+            )?)
+    }
+
+    /// Records that draft `id`, as it is now, was taken from `message`, a draft another
+    /// client left in its account's Drafts folder ([`source`](Self::source)): the message
+    /// is its copy on the server until the draft changes, and is deleted once a change has
+    /// been uploaded (see the `draft_originals` schema).
+    pub fn adopt(&self, id: DraftId, message: MessageId) -> Result<()> {
+        let DraftSource::FromElsewhere(account) = self.source(message)? else {
+            return Err(Error::Conflict(format!(
+                "message {message} has a draft already"
+            )));
+        };
+        let taken = self
+            .conn
+            .prepare_cached(
+                "INSERT INTO draft_originals (message_id, account_id, draft_id, revision)
+                 SELECT ?2, d.account_id, d.id, d.revision FROM drafts d
+                 WHERE d.id = ?1 AND d.account_id = ?3",
+            )?
+            .execute(params![id.0, message.0, account.0])?;
+        if taken == 0 {
+            return Err(Error::Conflict(format!(
+                "message {message} isn't one of draft {id}'s account"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Returns the messages drafts of `account` were taken from that are to be let go of:
+    /// the draft has a copy of its own by now, or is gone (deleted after a change, sent,
+    /// moved to another account), or the message has left the Drafts folder.
+    pub fn originals_due(&self, account: AccountId) -> Result<Vec<DraftOriginal>> {
+        let drafts = Folders::new(self.conn).by_role(account, FolderRole::Drafts)?;
+        let folder = drafts.as_ref().map(|(folder, _)| folder.0);
+        let mut stmt = self.conn.prepare_cached(concat!(
+            "SELECT t.message_id, m.folder_id IS :folder, m.gm_msgid, coalesce(",
+            in_drafts!(),
+            ", 0), d.id IS NULL OR d.remote_revision IS NOT NULL
+             FROM draft_originals t
+             JOIN messages m ON m.id = t.message_id
+             LEFT JOIN drafts d ON d.id = t.draft_id
+             WHERE t.account_id = :account ORDER BY t.message_id"
+        ))?;
+        let mut rows = stmt.query(named_params! { ":account": account.0, ":folder": folder })?;
+        let mut due = Vec::new();
+        while let Some(row) = rows.next()? {
+            let (stored, labelled): (bool, bool) = (row.get(1)?, row.get(3)?);
+            // Stored as the bits of the unsigned value, like `messages.gm_msgid`.
+            let gm_msgid = row.get::<_, Option<i64>>(2)?.map(|bits| bits as u64);
+            let copy = match (&drafts, gm_msgid) {
+                (Some(_), _) if stored => OriginalCopy::Stored,
+                (Some((folder, remote_name)), Some(gm_msgid)) if labelled => {
+                    OriginalCopy::Labelled {
+                        folder: *folder,
+                        remote_name: remote_name.clone(),
+                        gm_msgid,
+                    }
+                }
+                _ => OriginalCopy::Left,
+            };
+            if row.get(4)? || copy == OriginalCopy::Left {
+                due.push(DraftOriginal {
+                    message: MessageId(row.get(0)?),
+                    account,
+                    copy,
+                });
+            }
+        }
+        Ok(due)
+    }
+
+    /// Lets go of `message`, which a draft was taken from, without deleting it. Returns
+    /// `false` if no draft holds it (any more).
+    pub(crate) fn let_go(&self, message: MessageId) -> Result<bool> {
+        let gone = self
+            .conn
+            .prepare_cached("DELETE FROM draft_originals WHERE message_id = ?1")?
+            .execute([message.0])?;
+        Ok(gone > 0)
+    }
+
+    /// Moves draft `id` to `account` and `identity`. Orphans the old server copy, any
+    /// unsettled upload and the message the draft was taken from so the next upload pass
+    /// deletes them, resets copy and failure tracking so the new account uploads a fresh
+    /// copy, and rejects replies.
     fn move_to(&self, id: DraftId, account: AccountId, identity: IdentityId) -> Result<()> {
         let reply: bool = self.conn.query_row(
             &format!("SELECT {REPLY} FROM drafts d WHERE d.id = ?1"),
@@ -399,10 +613,12 @@ impl<'c> Drafts<'c> {
             )));
         }
         self.orphan_copy(id)?;
-        self.conn.execute(
-            "UPDATE draft_uploads SET draft_id = NULL WHERE draft_id = ?1",
-            [id.0],
-        )?;
+        for table in ["draft_uploads", "draft_originals"] {
+            self.conn.execute(
+                &format!("UPDATE {table} SET draft_id = NULL WHERE draft_id = ?1"),
+                [id.0],
+            )?;
+        }
         self.conn.execute(
             &format!(
                 "UPDATE drafts SET account_id = ?2, identity_id = ?3, {NO_COPY}, {UPLOAD_OK}
@@ -413,18 +629,27 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// Deletes editable draft `id`; the next upload pass deletes its server copy. Returns
-    /// `false` if `id` does not exist.
+    /// Deletes editable draft `id`; the next upload pass deletes its server copy. A draft
+    /// taken from a message of the Drafts folder and not changed since only lets go of that
+    /// message, which is a draft of another client again: the server is as it was before
+    /// the draft was opened. Returns `false` if `id` does not exist.
     pub fn delete(&self, id: DraftId) -> Result<bool> {
         if self.editable(id)?.is_none() {
             return Ok(false);
         }
+        self.conn
+            .prepare_cached(
+                "DELETE FROM draft_originals
+                 WHERE draft_id = ?1 AND revision = (SELECT revision FROM drafts WHERE id = ?1)",
+            )?
+            .execute([id.0])?;
         self.remove(id)?;
         Ok(true)
     }
 
-    /// Deletes draft `id` regardless of editability, scheduling its server copy (and any
-    /// unsettled uploads) for deletion on the next upload pass.
+    /// Deletes draft `id` regardless of editability, scheduling its server copy (any
+    /// unsettled uploads, and the message it was taken from) for deletion on the next upload
+    /// pass.
     pub(crate) fn remove(&self, id: DraftId) -> Result<()> {
         self.orphan_copy(id)?;
         self.conn
@@ -447,17 +672,23 @@ impl<'c> Drafts<'c> {
         Ok(())
     }
 
-    /// Returns `true` if `account` has unsettled uploads, or stale drafts eligible under `due`
-    /// when `account` has a Drafts folder.
+    /// Returns `true` if `account` has unsettled uploads, messages drafts were taken from to
+    /// let go of ([`originals_due`](Self::originals_due)), or stale drafts eligible under
+    /// `due` when `account` has a Drafts folder.
     pub fn need_upload(&self, account: AccountId, due: Option<UploadDue>) -> Result<bool> {
-        let (unsettled, stale): (bool, bool) = self
+        let (unsettled, originals, stale): (bool, bool, bool) = self
             .conn
             .prepare_cached(&format!(
                 "SELECT EXISTS (SELECT 1 FROM draft_uploads WHERE account_id = ?1),
+                        EXISTS (SELECT 1 FROM draft_originals WHERE account_id = ?1),
                         EXISTS ({STALE})"
             ))?
-            .query_row(due_params(account, due), |r| Ok((r.get(0)?, r.get(1)?)))?;
+            .query_row(due_params(account, due), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        // Few accounts have a draft taken from a message: only they look at which are due.
         Ok(unsettled
+            || originals && !self.originals_due(account)?.is_empty()
             || stale
                 && Folders::new(self.conn)
                     .by_role(account, FolderRole::Drafts)?
@@ -1014,7 +1245,7 @@ mod tests {
                         lookups.push(detail);
                     }
                 }
-                assert_eq!(lookups.len(), 2, "{lookups:?}");
+                assert_eq!(lookups.len(), 3, "{lookups:?}");
                 assert!(
                     lookups[0].contains("(folder_id=? AND uid=?)"),
                     "{lookups:?}"
@@ -1023,6 +1254,8 @@ mod tests {
                     lookups[1].contains("(account_id=? AND message_id_hdr=?)"),
                     "{lookups:?}"
                 );
+                // The messages drafts were taken from, each by its row.
+                assert!(lookups[2].contains("(rowid=?)"), "{lookups:?}");
                 Ok(())
             })
             .unwrap();
@@ -1300,7 +1533,7 @@ mod tests {
             })
             .unwrap();
         let reply = DraftReply {
-            message,
+            message: Some(message),
             in_reply_to: Some("parent@x".into()),
             references: vec!["root@x".into(), "parent@x".into()],
         };
@@ -1458,18 +1691,7 @@ mod tests {
         assert_eq!(stale(&store, account), (vec![draft], true));
         let second = begin(&store, draft, folder, "two@x");
         // Simulate a concurrent sync storing the first server copy.
-        store
-            .write(|db| {
-                let copy = NewMessage {
-                    state: FlagState {
-                        uid: 5,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                db.messages().upsert(account, folder, &[copy])
-            })
-            .unwrap();
+        from_elsewhere(&store, account, folder, 5);
         let touched = settle(&store, &second, 7, &[6]);
         assert_eq!(touched.without_ops(), Touched::from([(account, folder)]));
         assert_eq!(store.read(|db| db.messages().count(folder)).unwrap(), 0);
@@ -1481,6 +1703,222 @@ mod tests {
         assert!(store.write(|db| db.drafts().delete(draft)).unwrap());
         assert_eq!(unsettled(&store, account), [(None, "two@x".into())]);
         assert_eq!(deletions(&store, folder), [5]);
+    }
+
+    /// Stores a message another client left in `folder` at `uid`.
+    fn from_elsewhere(store: &Store, account: AccountId, folder: FolderId, uid: u32) -> MessageId {
+        store
+            .write(|db| {
+                let message = NewMessage {
+                    state: FlagState {
+                        uid,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                db.messages().upsert(account, folder, &[message])
+            })
+            .unwrap();
+        test_util::message_id(store, folder, uid)
+    }
+
+    #[test]
+    fn a_draft_taken_from_a_message_isnt_uploaded_until_it_changes() {
+        let (store, account, folder, draft) = with_drafts_folder();
+        let message = from_elsewhere(&store, account, folder, 3);
+        let due = || store.read(|db| db.drafts().originals_due(account)).unwrap();
+        let listed = |store: &Store| {
+            let folder = store.read(|db| db.folders().get(folder)).unwrap().unwrap();
+            store.read(|db| db.drafts().copies(&folder)).unwrap()
+        };
+        assert!(listed(&store).is_empty());
+
+        store.write(|db| db.drafts().adopt(draft, message)).unwrap();
+        let taken = |store: &Store| store.read(|db| db.drafts().taken_from(message)).unwrap();
+        assert_eq!(taken(&store), Some(draft));
+        assert!(get(&store, draft).on_server, "the message is its copy");
+        assert_eq!(stale(&store, account), (vec![], false));
+        assert_eq!(listed(&store), [message].into(), "not listed beside it");
+        assert!(due().is_empty());
+
+        // Changed: uploaded like any other, and the message goes once that is settled.
+        store
+            .write(|db| edit(db, draft, &content("two"), 2))
+            .unwrap();
+        assert!(!get(&store, draft).on_server);
+        assert_eq!(stale(&store, account), (vec![draft], true));
+        assert!(due().is_empty(), "the upload comes first");
+        settle(&store, &begin(&store, draft, folder, "two@x"), 7, &[4]);
+        let original = DraftOriginal {
+            message,
+            account,
+            copy: OriginalCopy::Stored,
+        };
+        assert_eq!(due(), std::slice::from_ref(&original));
+        assert_eq!(
+            stale(&store, account),
+            (vec![], true),
+            "something to let go of"
+        );
+        let touched = store
+            .write(|db| db.delete_draft_original(&original, None, 6))
+            .unwrap();
+        assert_eq!(touched.without_ops(), Touched::from([(account, folder)]));
+        assert_eq!(deletions(&store, folder), [3]);
+        assert_eq!(taken(&store), None);
+        assert!(due().is_empty());
+        assert_eq!(stale(&store, account), (vec![], false));
+        // Asked again, there is nothing left to delete.
+        let again = store
+            .write(|db| db.delete_draft_original(&original, None, 7))
+            .unwrap();
+        assert!(again.is_empty());
+    }
+
+    /// What is to be let go of is read before the server is asked: a message moved out of
+    /// Drafts meanwhile is kept, and so is its move.
+    #[test]
+    fn an_original_moved_away_meanwhile_is_let_go_of_but_kept() {
+        let (store, account, folder, draft) = with_drafts_folder();
+        let message = from_elsewhere(&store, account, folder, 3);
+        store.write(|db| db.drafts().adopt(draft, message)).unwrap();
+        store
+            .write(|db| edit(db, draft, &content("two"), 2))
+            .unwrap();
+        settle(&store, &begin(&store, draft, folder, "two@x"), 7, &[4]);
+        let due = store.read(|db| db.drafts().originals_due(account)).unwrap();
+        assert_eq!(due[0].copy, OriginalCopy::Stored);
+
+        let archive = store
+            .write(|db| {
+                let remote = |name: &str, role| RemoteFolder {
+                    remote_name: name.into(),
+                    name: name.into(),
+                    delimiter: Some('/'),
+                    role: Some(role),
+                    kind: catmail_types::FolderKind::Location,
+                    selectable: true,
+                    inferiors: true,
+                };
+                let remotes = [
+                    remote("Drafts", FolderRole::Drafts),
+                    remote("Archive", FolderRole::Archive),
+                ];
+                db.reconcile_folders(account, &remotes)?;
+                let archive = db.folders().by_role(account, FolderRole::Archive)?;
+                let (archive, _) = archive.expect("an archive");
+                db.reset_uidvalidity(archive, 3)?;
+                db.ops().move_messages(&[message], None, archive, 5)?;
+                Ok(archive)
+            })
+            .unwrap();
+        let touched = store
+            .write(|db| db.delete_draft_original(&due[0], None, 6))
+            .unwrap();
+        assert!(touched.is_empty(), "{touched:?}");
+        assert_eq!(test_util::count(&store, "draft_originals"), 0);
+        assert_eq!(store.read(|db| db.messages().count(archive)).unwrap(), 1);
+        assert!(deletions(&store, folder).is_empty(), "still a move");
+    }
+
+    #[test]
+    fn a_draft_deleted_as_it_was_taken_lets_go_of_the_message() {
+        let (store, account, folder, draft) = with_drafts_folder();
+        let message = from_elsewhere(&store, account, folder, 3);
+        let due = |store: &Store| store.read(|db| db.drafts().originals_due(account)).unwrap();
+        store.write(|db| db.drafts().adopt(draft, message)).unwrap();
+        assert!(store.write(|db| db.drafts().delete(draft)).unwrap());
+        assert_eq!(test_util::count(&store, "draft_originals"), 0);
+        assert!(due(&store).is_empty());
+
+        // Changed first, the message goes with the draft, uploaded or not; so does one sent.
+        let changed = store
+            .write(|db| db.drafts().insert(account, None, &content("one"), None, 1))
+            .unwrap();
+        store
+            .write(|db| db.drafts().adopt(changed, message))
+            .unwrap();
+        store
+            .write(|db| edit(db, changed, &content("two"), 2))
+            .unwrap();
+        assert!(store.write(|db| db.drafts().delete(changed)).unwrap());
+        assert_eq!(due(&store).len(), 1);
+        assert_eq!(stale(&store, account), (vec![], true));
+        assert!(store.write(|db| db.drafts().let_go(message)).unwrap());
+
+        let sent = store
+            .write(|db| db.drafts().insert(account, None, &content("one"), None, 1))
+            .unwrap();
+        store.write(|db| db.drafts().adopt(sent, message)).unwrap();
+        store.write(|db| db.drafts().remove(sent)).unwrap();
+        assert_eq!(due(&store).len(), 1, "sent as it was taken");
+
+        // The message going takes the row along: nothing of it is left to delete.
+        store
+            .write(|db| {
+                Ok(db
+                    .conn
+                    .execute("DELETE FROM messages WHERE id = ?1", [message.0])?)
+            })
+            .unwrap();
+        assert_eq!(test_util::count(&store, "draft_originals"), 0);
+    }
+
+    #[test]
+    fn a_draft_takes_a_message_of_its_own_account_once() {
+        let (store, account, folder, draft) = with_drafts_folder();
+        let message = from_elsewhere(&store, account, folder, 3);
+        let other = test_util::account(&store, "b@example.com");
+        let elsewhere = store
+            .write(|db| db.drafts().insert(other, None, &content("one"), None, 1))
+            .unwrap();
+        let result = store.write(|db| db.drafts().adopt(elsewhere, message));
+        assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
+        store.write(|db| db.drafts().adopt(draft, message)).unwrap();
+        let second = store
+            .write(|db| db.drafts().insert(account, None, &content("one"), None, 1))
+            .unwrap();
+        assert!(
+            store
+                .write(|db| db.drafts().adopt(second, message))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_a_draft_of_another_client_is_taken() {
+        let (store, account, folder, draft) = with_drafts_folder();
+        let inbox = store
+            .write(|db| {
+                let remote = |name: &str, role| RemoteFolder {
+                    remote_name: name.into(),
+                    name: name.into(),
+                    delimiter: Some('/'),
+                    role: Some(role),
+                    kind: catmail_types::FolderKind::Location,
+                    selectable: true,
+                    inferiors: true,
+                };
+                let remotes = [
+                    remote("Drafts", FolderRole::Drafts),
+                    remote("INBOX", FolderRole::Inbox),
+                ];
+                db.reconcile_folders(account, &remotes)?;
+                let inbox = db.folders().by_role(account, FolderRole::Inbox)?;
+                let (inbox, _) = inbox.expect("an inbox");
+                db.reset_uidvalidity(inbox, 3)?;
+                Ok(inbox)
+            })
+            .unwrap();
+        let received = from_elsewhere(&store, account, inbox, 1);
+        let result = store.write(|db| db.drafts().adopt(draft, received));
+        assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+
+        // The copy of a draft made here isn't another client's.
+        settle(&store, &begin(&store, draft, folder, "one@x"), 7, &[5]);
+        let copy = from_elsewhere(&store, account, folder, 5);
+        let result = store.write(|db| db.drafts().adopt(draft, copy));
+        assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
     }
 
     #[test]
@@ -1550,7 +1988,7 @@ mod tests {
         let a = test_util::account(&store, "a@example.com");
         let b = test_util::account(&store, "b@example.com");
         let reply = DraftReply {
-            message: MessageId(42),
+            message: Some(MessageId(42)),
             in_reply_to: Some("parent@x".into()),
             references: vec!["parent@x".into()],
         };

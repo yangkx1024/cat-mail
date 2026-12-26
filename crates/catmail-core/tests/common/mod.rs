@@ -419,6 +419,25 @@ impl Env {
         found.into_iter().map(|m| m.folder_id).collect()
     }
 
+    /// The one draft of another client the Drafts folder lists.
+    #[allow(dead_code)]
+    pub async fn server_draft(&self) -> MessageId {
+        let listed = self.client.list_server_drafts(Some(self.account)).await;
+        let listed = listed.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        listed[0].id
+    }
+
+    /// Changes the subject of `draft`.
+    #[allow(dead_code)]
+    pub async fn retitle(&self, draft: DraftId, subject: &str) {
+        let changes = DraftChanges {
+            subject: Some(subject.into()),
+            ..Default::default()
+        };
+        self.client.update_draft(draft, changes).await.unwrap();
+    }
+
     /// Subjects of the drafts listed, newest first: the local ones, and those written in
     /// other clients. Checks that they are as many as counted.
     #[allow(dead_code)]
