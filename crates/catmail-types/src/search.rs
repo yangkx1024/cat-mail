@@ -20,6 +20,12 @@ pub struct SearchQuery {
     /// (`MailClient::search_server`), included if they match the account and folder.
     #[serde(default)]
     pub found_on_server: Vec<MessageId>,
+    /// Only list messages with attachments when `true` (used by smart folders).
+    #[serde(default)]
+    pub has_attachments: bool,
+    /// Only list messages dated at or after this Unix timestamp (used by smart folders).
+    #[serde(default)]
+    pub since: Option<i64>,
 }
 
 impl SearchQuery {
@@ -35,6 +41,8 @@ impl SearchQuery {
             folder: None,
             page,
             found_on_server: Vec::new(),
+            has_attachments: false,
+            since: None,
         }
     }
 }
@@ -205,6 +213,7 @@ mod tests {
             serde_json::json!({
                 "text": "lunch", "accounts": null, "folder": null, "limit": 10, "after": null,
                 "filter": {"flags": "unread", "also": []}, "found_on_server": [],
+                "has_attachments": false, "since": null,
             })
         );
         assert_eq!(serde_json::from_value::<SearchQuery>(json).unwrap(), query);

@@ -142,6 +142,21 @@ pub(crate) async fn fetch(
             // Display newest first to match message lists.
             (entries.into_iter().rev().map(Row::Outbox).collect(), false)
         }
+        Source::Place(Place::Pinned) => page(client.list_pinned(None, query).await?),
+        Source::Place(Place::Smart(_)) => (Vec::new(), false),
+        Source::Smart(folder) => {
+            let since = folder.within_days.map(|days| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64)
+                    - i64::from(days) * 86_400
+            });
+            let mut search = SearchQuery::paged(folder.query.clone(), query);
+            search.page.filter.flags = folder.flags;
+            search.has_attachments = folder.has_attachments;
+            search.since = since;
+            page(client.search(search).await?)
+        }
     })
 }
 
@@ -365,6 +380,8 @@ pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
         Some(Source::Search(_)) => "list.empty.search",
         Some(Source::Place(Place::Drafts(_))) => "list.empty.drafts",
         Some(Source::Place(Place::Outbox(_))) => "list.empty.outbox",
+        Some(Source::Place(Place::Pinned)) => "list.empty.pinned",
+        Some(Source::Place(Place::Smart(_)) | Source::Smart(_)) => "list.empty.smart",
     })
 }
 

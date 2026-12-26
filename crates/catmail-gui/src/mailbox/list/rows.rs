@@ -404,6 +404,9 @@ fn marks(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
         .child(when(has(|m| m.whole().any(|m| m.has_attachments)), || {
             icon(|| Icon::PaperClip, 12.0).text_color(move || theme().muted_foreground)
         }))
+        .child(when(has(|m| m.pinned), || {
+            icon(|| Icon::BookmarkSolid, 12.0).text_color(move || theme().primary)
+        }))
         .child(when(
             has(|m| list::row_flags(m).contains(Flags::FLAGGED)),
             || icon(|| Icon::FlagSolid, 12.0).text_color(crate::shell::theme::flag),

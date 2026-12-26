@@ -2,6 +2,7 @@
 //!
 //! Defines the navigation targets ([`Place`], [`Destination`], [`Source`]), account
 //! entries, connection notes, and user-requested actions ([`Asks`]):
+//! - [`accounts`]: Settings › Accounts and login view helpers
 //! - [`folders`]: sidebar folder tree built from flat engine folders
 //! - [`sidebar`]: account loading, selection preservation, and draft counts
 //! - [`list`]: message rows, paging, day grouping, and selection tracking
@@ -10,6 +11,7 @@
 //! - [`rules`]: rule editor forms, review diffs, and block-list formatting
 //! - [`refresh`]: mapping engine events to UI refreshes and throttling
 
+pub mod accounts;
 mod asks;
 pub mod commands;
 pub mod conversation;
@@ -31,6 +33,7 @@ use catmail_core::{
 use crate::confirm::Confirm;
 use crate::i18n::{self, Text};
 use crate::login::PasswordOf;
+use crate::settings::sidebar::{SidebarSettings, SmartFolder};
 use folders::{AccountFolders, FolderIcon};
 
 pub use asks::{Ask, Asks};
@@ -56,13 +59,30 @@ pub enum Place {
     Drafts(Option<AccountId>),
     /// Messages waiting to be sent from an account, or from every account if `None`.
     Outbox(Option<AccountId>),
+    /// Locally pinned messages across all accounts.
+    Pinned,
+    /// Saved local search shown as a virtual folder.
+    Smart(u64),
 }
 
 impl Place {
+    /// Converts this place to a list source, resolving a smart folder from `sidebar`.
+    pub fn source(self, sidebar: &SidebarSettings) -> Source {
+        match self {
+            Place::Pinned => Source::Place(Place::Pinned),
+            Place::Smart(id) => Source::Smart(sidebar.smart(id).cloned().unwrap_or_default()),
+            other => Source::Place(other),
+        }
+    }
+
     /// Returns the account that owns this place, or `None` for unified places.
     pub fn account_in<'a>(&self, accounts: &'a [AccountEntry]) -> Option<&'a AccountEntry> {
         accounts.iter().find(|a| match self {
-            Place::Unified(_) | Place::Drafts(None) | Place::Outbox(None) => false,
+            Place::Unified(_)
+            | Place::Drafts(None)
+            | Place::Outbox(None)
+            | Place::Pinned
+            | Place::Smart(_) => false,
             Place::Folder(id) => a.folders.find(*id).is_some(),
             Place::Drafts(Some(account)) | Place::Outbox(Some(account)) => a.account.id == *account,
         })
@@ -70,7 +90,7 @@ impl Place {
 
     /// Returns whether this place exists among `accounts`.
     /// Unified places only apply when there are multiple accounts.
-    pub fn is_in(&self, accounts: &[AccountEntry]) -> bool {
+    pub fn is_in(&self, accounts: &[AccountEntry], sidebar: &SidebarSettings) -> bool {
         let several = UnifiedFolder::listed_for(accounts.len());
         match self {
             // The inbox stays while the accounts' first sync has yet to list one.
@@ -81,6 +101,8 @@ impl Place {
                 let listed = |a: &AccountEntry| a.folders.unified_unread(unified).is_some();
                 several && accounts.iter().any(listed)
             }
+            Place::Pinned => !accounts.is_empty(),
+            Place::Smart(id) => sidebar.smart(*id).is_some(),
             _ => self.account_in(accounts).is_some(),
         }
     }
@@ -89,7 +111,7 @@ impl Place {
     /// first INBOX or selectable folder.
     pub fn start(accounts: &[AccountEntry]) -> Option<Place> {
         Some(Place::Unified(UnifiedFolder::INBOX))
-            .filter(|inbox| inbox.is_in(accounts))
+            .filter(|inbox| inbox.is_in(accounts, &SidebarSettings::default()))
             .or_else(|| {
                 accounts.iter().find_map(|a| {
                     a.folders
@@ -118,14 +140,18 @@ impl Place {
                 .filter(|a| account.is_none_or(|id| id == a.account.id))
                 .filter_map(|a| a.folders.with_role(FolderRole::Drafts))
                 .collect(),
-            Place::Outbox(_) => Vec::new(),
+            Place::Outbox(_) | Place::Pinned | Place::Smart(_) => Vec::new(),
         }
     }
 
     /// Returns whether this place lists messages of any folder, so that bringing it up to
     /// date takes a full sync rather than one of [`folders`](Self::folders).
     pub fn spans_folders(&self) -> bool {
-        matches!(self, Place::Unified(unified) if unified.spans_folders())
+        match self {
+            Place::Unified(unified) => unified.spans_folders(),
+            Place::Pinned | Place::Smart(_) => true,
+            _ => false,
+        }
     }
 
     /// Returns the unread count to display for this place.
@@ -139,7 +165,7 @@ impl Place {
         }
     }
 
-    pub fn label(&self, accounts: &[AccountEntry]) -> Option<Text> {
+    pub fn label(&self, accounts: &[AccountEntry], sidebar: &SidebarSettings) -> Option<Text> {
         Some(match self {
             Place::Unified(unified) => match unified {
                 UnifiedFolder::Role(role) => i18n::folder_role(*role),
@@ -153,6 +179,11 @@ impl Place {
             }
             Place::Drafts(_) => i18n::folder_role(FolderRole::Drafts),
             Place::Outbox(_) => Text::key("folder.outbox"),
+            Place::Pinned => Text::key("folder.pinned"),
+            Place::Smart(id) => sidebar
+                .smart(*id)
+                .map(|folder| folder.name.clone().into())
+                .unwrap_or_default(),
         })
     }
 
@@ -167,6 +198,8 @@ impl Place {
             }
             Place::Drafts(_) => FolderIcon::Role(FolderRole::Drafts),
             Place::Outbox(_) => FolderIcon::Outbox,
+            Place::Pinned => FolderIcon::Pinned,
+            Place::Smart(_) => FolderIcon::Smart,
         }
     }
 }
@@ -185,9 +218,13 @@ pub enum Destination {
 
 impl Destination {
     /// Resolves this destination to a [`Place`] in `accounts` and an optional message ID to open.
-    pub fn find(self, accounts: &[AccountEntry]) -> Option<(Place, Option<MessageId>)> {
+    pub fn find(
+        self,
+        accounts: &[AccountEntry],
+        sidebar: &SidebarSettings,
+    ) -> Option<(Place, Option<MessageId>)> {
         match self {
-            Destination::Place(place) => place.is_in(accounts).then_some((place, None)),
+            Destination::Place(place) => place.is_in(accounts, sidebar).then_some((place, None)),
             Destination::Inbox { account, message } => {
                 let inbox = AccountEntry::find(accounts, account)?
                     .folders
@@ -203,6 +240,8 @@ impl Destination {
 pub enum Source {
     Place(Place),
     Search(String),
+    /// Saved local search resolved from the sidebar settings.
+    Smart(SmartFolder),
 }
 
 impl Source {
@@ -215,7 +254,9 @@ impl Source {
     /// folders come and go.
     pub fn spans_accounts(&self) -> bool {
         match self {
-            Source::Place(Place::Unified(_)) | Source::Search(_) => true,
+            Source::Place(Place::Unified(_) | Place::Pinned | Place::Smart(_))
+            | Source::Search(_)
+            | Source::Smart(_) => true,
             Source::Place(Place::Folder(_)) => false,
             Source::Place(Place::Drafts(account) | Place::Outbox(account)) => account.is_none(),
         }
@@ -224,7 +265,7 @@ impl Source {
     /// Returns whether this lists messages of any folder, so any folder's change may change it.
     pub fn spans_folders(&self) -> bool {
         match self {
-            Source::Search(_) => true,
+            Source::Search(_) | Source::Smart(_) => true,
             Source::Place(place) => place.spans_folders(),
         }
     }
@@ -239,7 +280,7 @@ impl Source {
                 let folders = place.folders(std::slice::from_ref(entry));
                 folders.first().map(|f| f.id)
             }
-            Source::Search(_) => None,
+            Source::Search(_) | Source::Smart(_) => None,
         }
     }
 
@@ -256,11 +297,13 @@ pub fn list_title(
     source: Option<&Source>,
     place: Option<&Place>,
     accounts: &[AccountEntry],
+    sidebar: &SidebarSettings,
 ) -> Text {
     match source {
         Some(Source::Search(text)) => Text::key("list.results_for").arg("query", text),
+        Some(Source::Smart(folder)) => folder.name.clone().into(),
         _ => place
-            .and_then(|place| place.label(accounts))
+            .and_then(|place| place.label(accounts, sidebar))
             .unwrap_or_default(),
     }
 }
@@ -667,7 +710,11 @@ mod tests {
         let gathered = |unified, accounts: &[AccountEntry]| {
             let place = Place::Unified(unified);
             let ids: Vec<_> = place.folders(accounts).iter().map(|f| f.id.0).collect();
-            (place.is_in(accounts), ids, place.unread(accounts))
+            (
+                place.is_in(accounts, &SidebarSettings::default()),
+                ids,
+                place.unread(accounts),
+            )
         };
         assert_eq!(
             gathered(UnifiedFolder::ARCHIVE, &accounts),
@@ -704,6 +751,13 @@ mod tests {
             under: None,
             path: vec!["Projects".into(), "2026".into()],
         };
+        let sidebar = SidebarSettings {
+            smart_folders: vec![SmartFolder {
+                id: 1,
+                name: "Reports".into(),
+                ..SmartFolder::default()
+            }],
+        };
         #[rustfmt::skip]
         let cases = [
             (Place::Unified(UnifiedFolder::INBOX), i18n::folder_role(FolderRole::Inbox), FolderIcon::Role(FolderRole::Inbox)),
@@ -717,16 +771,29 @@ mod tests {
             (Place::Drafts(None), i18n::folder_role(FolderRole::Drafts), FolderIcon::Role(FolderRole::Drafts)),
             (Place::Drafts(Some(AccountId(1))), i18n::folder_role(FolderRole::Drafts), FolderIcon::Role(FolderRole::Drafts)),
             (Place::Outbox(Some(AccountId(1))), Text::key("folder.outbox"), FolderIcon::Outbox),
+            (Place::Pinned, Text::key("folder.pinned"), FolderIcon::Pinned),
+            (Place::Smart(1), "Reports".into(), FolderIcon::Smart),
         ];
         for (place, label, icon) in cases {
-            assert_eq!(place.label(&accounts), Some(label), "{place:?}");
+            assert_eq!(place.label(&accounts, &sidebar), Some(label), "{place:?}");
             assert_eq!(place.icon(&accounts), icon, "{place:?}");
         }
+        assert!(Place::Pinned.is_in(&accounts, &sidebar));
+        assert!(Place::Smart(1).is_in(&accounts, &sidebar));
+        assert!(!Place::Smart(2).is_in(&accounts, &sidebar));
+        let smart = Place::Smart(1).source(&sidebar);
+        assert_eq!(smart, Source::Smart(sidebar.smart(1).unwrap().clone()));
+        assert!(smart.lists_messages() && smart.spans_accounts() && smart.spans_folders());
+        assert_eq!(smart.shown_in(&accounts[0]), None);
+        let pinned = Place::Pinned.source(&sidebar);
+        assert_eq!(pinned, Source::Place(Place::Pinned));
+        assert!(pinned.lists_messages() && pinned.spans_accounts() && pinned.spans_folders());
+        assert_eq!(pinned.shown_in(&accounts[0]), None);
         for (unified, id) in [(unified_sent, 12), (unified_work, 22), (unified_2026, 31)] {
             let folders = Place::Unified(unified).folders(&accounts);
             assert_eq!(folders.iter().map(|f| f.id.0).collect::<Vec<_>>(), [id]);
         }
-        assert_eq!(Place::Folder(FolderId(99)).label(&accounts), None);
+        assert_eq!(Place::Folder(FolderId(99)).label(&accounts, &sidebar), None);
         assert_eq!(
             Place::Folder(FolderId(99)).icon(&accounts),
             FolderIcon::Folder

@@ -89,6 +89,10 @@ touched、columns
   时间或拿它修正，靠的是 `internal_date`。现在没有查询读这一列，也没有为它建索引。`gm_thrid`
   （`X-GM-THRID`）和 `in_reply_to_hdr` 当初也是这样先存下的，[会话](#会话)分组用的就是它们：已有的邮件
   不用重新取头。
+- **本地固定（Pin）**：`pinned_messages`（迁移 `0004_pinned_messages`）只存本机状态，不同步到服务器；
+  `(message_id, account_id)` 复合外键指向 `messages` 并级联删除，所以删邮件或删账户时自动取消固定。
+  摘要查询用 `EXISTS` 取 `pinned`，Pin 列表按 `pinned_messages` 分页；设置备份把它当作缓存表不带
+  （`schema/backup.rs` 的 `CACHE`），完整备份保留。
 - 索引只为现有查询而建：每条索引都让同步的每次插入、删除多一棵 B 树要改。按账户整体列出邮件的索引已
   删除，多账户合并视图（`list_inboxes` 与统一文件夹的 `list_unified`）复用各文件夹 / 标签索引分页；
   统一的 Flagged 用 `messages_flagged`，Gmail 已归档的邮件沿 All Mail 的 `messages_folder_date` 逐封排除带 INBOX、Sent、

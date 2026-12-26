@@ -32,8 +32,8 @@ use crate::mailbox::folder_commands::{folder_menu, rename_selected};
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
-use crate::shell::Window;
 use crate::shell::i18n::{self, Label};
+use crate::shell::{self, Window};
 use crate::toast::report;
 use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
@@ -58,12 +58,13 @@ pub fn load(w: Window) {
         match loaded {
             Ok(overviews) => {
                 let place = listing::selected_place(w);
+                let sidebar = shell::settings().sidebar;
                 let loaded = w.local::<Accounts>().with_untracked(|shown| {
                     let status = |id| client().account_status(id);
                     let shown = shown.0.as_deref();
                     reads
                         .borrow_mut()
-                        .loaded(read, overviews, status, shown, place)
+                        .loaded(read, overviews, status, shown, place, &sidebar)
                 });
                 if let Some(loaded) = loaded {
                     show(w, loaded);
@@ -95,7 +96,9 @@ fn show(w: Window, loaded: Loaded) {
 
 /// Navigates to `to` (restoring the previous window place or opening a notified message) once accounts are loaded.
 pub fn go_to(w: Window, to: Destination) {
-    let Some((place, message)) = with_accounts(w, |a| reads(w).borrow_mut().go_to(to, a)) else {
+    let sidebar = shell::settings().sidebar;
+    let Some((place, message)) = with_accounts(w, |a| reads(w).borrow_mut().go_to(to, a, &sidebar))
+    else {
         return;
     };
     select(w, Some(place));
@@ -168,8 +171,11 @@ pub fn select(w: Window, place: Option<Place>) {
     if place.is_some() && selected.with_untracked(|p| p.0 == place) {
         // Re-clicking the already selected place during a search clears the search and restores that place.
         if matches!(listing::source(w), Some(Source::Search(_))) {
+            let sidebar = w
+                .local::<settings::Prefs>()
+                .with_untracked(|p| p.0.sidebar.clone());
             listing::clear_search(w);
-            listing::show(w, place.map(Source::Place));
+            listing::show(w, place.map(|place| place.source(&sidebar)));
         }
         return;
     }
@@ -228,9 +234,11 @@ pub fn sidebar(w: Window) -> impl IntoElement {
         w.local::<Folds>().update(Folds::unfold_all);
     }
     let groups = computed(move || {
-        w.local::<Folds>().with(|folds| {
-            w.local::<Accounts>()
-                .with(|a| sidebar_groups(a.list(), folds))
+        w.local::<settings::Prefs>().with(|prefs| {
+            w.local::<Folds>().with(|folds| {
+                w.local::<Accounts>()
+                    .with(|a| sidebar_groups(a.list(), folds, &prefs.0.sidebar))
+            })
         })
     });
     let note = computed(move || {
@@ -267,15 +275,13 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                     move || compose::new_message(w),
                 )),
         )
-        .child(
-            scroll()
-                .flex_1()
-                .child(view().px(px(12.0)).py(px(12.0)).child(each(
-                    move || groups.get(),
-                    |group| group.key.clone(),
-                    move |g, _| group(w, g),
-                ))),
-        )
+        .child(scroll().flex_1().test_id("sidebar-scroll").child(
+            view().px(px(12.0)).py(px(12.0)).child(each(
+                move || groups.get(),
+                |group| group.key.clone(),
+                move |g, _| group(w, g),
+            )),
+        ))
         .child(
             view()
                 .flex_row()

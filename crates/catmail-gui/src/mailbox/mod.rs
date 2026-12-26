@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use catmail_core::{Event, RecvError};
 use catmail_frontend::mailbox::refresh::{Refresh, Throttle};
-use catmail_frontend::mailbox::{Ask, REFRESH_INTERVAL, Source};
+use catmail_frontend::mailbox::{Ask, Place, REFRESH_INTERVAL, Source};
 use futures_util::StreamExt as _;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -132,11 +132,46 @@ fn mailbox(w: Window) -> impl IntoElement {
     });
     effect(move || {
         let place = w.local::<SelectedPlace>().with(|s| s.0.clone());
+        let sidebar = w
+            .local::<settings::Prefs>()
+            .with_untracked(|p| p.0.sidebar.clone());
         // Clear any active search when switching to a sidebar place.
         untracked(|| {
             listing::clear_search(w);
-            listing::show(w, place.map(Source::Place));
+            listing::show(w, place.map(|place| place.source(&sidebar)));
         });
+    });
+    // Fall back when settings remove the smart folder behind the selected place.
+    effect(move || {
+        let Some(place) = w.local::<SelectedPlace>().with(|s| s.0.clone()) else {
+            return;
+        };
+        let Some(accounts) = w.local::<Accounts>().with(|a| a.0.clone()) else {
+            return;
+        };
+        let is_smart = matches!(place, Place::Smart(_));
+        let (still_there, source) = w.local::<settings::Prefs>().with(|p| {
+            (
+                place.is_in(&accounts, &p.0.sidebar),
+                place.source(&p.0.sidebar),
+            )
+        });
+        if !still_there {
+            let next = Place::start(&accounts);
+            untracked(|| sidebar::select(w, next));
+            return;
+        }
+        if is_smart {
+            let current = w.local::<Listing>().with_untracked(|l| l.source().cloned());
+            if let Some(Source::Smart(old)) = current {
+                let Source::Smart(new) = &source else {
+                    return;
+                };
+                if old != *new {
+                    untracked(|| listing::show(w, Some(source)));
+                }
+            }
+        }
     });
     effect(move || reader::follow_open(w));
     // Remember the selected place so the next main window reopens here.

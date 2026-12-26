@@ -8,6 +8,77 @@ use super::{TestMail, WAIT, answer, compose, parse, reply, wait_until};
 use crate::shell;
 
 #[test]
+fn a_smart_folder_is_saved_and_lists_matching_mail() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for_within(&main.at("Lunch on Friday"), WAIT)
+        .unwrap();
+
+    app.press_key("mod+,").unwrap();
+    app.press("Smart folders").unwrap();
+    app.wait_for_within("id:settings >> label:Add smart folder", WAIT)
+        .unwrap();
+    app.press("id:settings >> label:Add smart folder").unwrap();
+    app.wait_for_within("id:smart-folder-editor", WAIT).unwrap();
+    app.type_text("id:smart-folder-editor >> label:Name", "Lunch search")
+        .unwrap();
+    app.type_text("id:smart-folder-editor >> label:Search", "Lunch")
+        .unwrap();
+    app.press("Save").unwrap();
+    wait_until("the smart folder is saved", || {
+        shell::settings()
+            .sidebar
+            .smart_folders
+            .iter()
+            .any(|folder| folder.name == "Lunch search" && folder.query == "Lunch")
+    });
+    app.wait_for_gone("id:smart-folder-editor", WAIT).unwrap();
+    app.press("label:Close").unwrap();
+    app.wait_for_gone("id:settings", WAIT).unwrap();
+
+    app.wait_for_within("Lunch search", WAIT).unwrap();
+    app.press("Lunch search").unwrap();
+    app.wait_for_within("id:list >> text:Lunch on Friday", WAIT)
+        .unwrap();
+    assert!(
+        !app.screen()
+            .matches("id:list >> text:Quarterly report")
+            .unwrap()
+    );
+
+    // Editing the selected smart folder updates its list without navigating away.
+    app.press_key("mod+,").unwrap();
+    app.press("Smart folders").unwrap();
+    app.wait_for_within("id:settings >> label:Edit “Lunch search”", WAIT)
+        .unwrap();
+    app.press("id:settings >> label:Edit “Lunch search”")
+        .unwrap();
+    app.wait_for_within("id:smart-folder-editor", WAIT).unwrap();
+    app.clear("id:smart-folder-editor >> label:Search").unwrap();
+    app.type_text("id:smart-folder-editor >> label:Search", "Weekend")
+        .unwrap();
+    app.press("Save").unwrap();
+    wait_until("the smart folder query is updated", || {
+        shell::settings()
+            .sidebar
+            .smart_folders
+            .iter()
+            .any(|folder| folder.name == "Lunch search" && folder.query == "Weekend")
+    });
+    app.wait_for_gone("id:smart-folder-editor", WAIT).unwrap();
+    app.press("label:Close").unwrap();
+    app.wait_for_gone("id:settings", WAIT).unwrap();
+    app.wait_for_within("id:list >> text:Weekend plans", WAIT)
+        .unwrap();
+    assert!(
+        !app.screen()
+            .matches("id:list >> text:Lunch on Friday")
+            .unwrap()
+    );
+}
+
+#[test]
 fn settings_change_the_appearance() {
     let mail = TestMail::start();
     let (mut desktop, _main) = mail.open();

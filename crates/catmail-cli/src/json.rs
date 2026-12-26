@@ -982,6 +982,7 @@ mod tests {
             snippet: Some("本周".into()),
             flags: Flags::SEEN | Flags::FLAGGED,
             has_attachments: true,
+            pinned: false,
             labels: vec![FolderId(5)],
             others: Vec::new(),
         };

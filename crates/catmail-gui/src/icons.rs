@@ -33,6 +33,8 @@ pub enum Icon {
     /// The handle of a row that is dragged into place.
     Bars2,
     Bold,
+    Bookmark,
+    BookmarkSolid,
     Check,
     ChevronDown,
     ChevronRight,
@@ -110,6 +112,8 @@ macro_rules! folder_icon {
             FolderIcon::Label => hero!($style, "tag"),
             FolderIcon::Folder => hero!($style, "folder"),
             FolderIcon::Outbox => hero!($style, "arrow-up-tray"),
+            FolderIcon::Pinned => hero!($style, "bookmark"),
+            FolderIcon::Smart => hero!($style, "funnel"),
         }
     };
 }
@@ -131,6 +135,7 @@ impl Icon {
             Icon::Cog6Tooth => Icon::Cog6ToothSolid,
             Icon::EnvelopeOpen => Icon::EnvelopeOpenSolid,
             Icon::Flag => Icon::FlagSolid,
+            Icon::Bookmark => Icon::BookmarkSolid,
             Icon::Funnel => Icon::FunnelSolid,
             Icon::InformationCircle => Icon::InformationCircleSolid,
             Icon::Sparkles => Icon::SparklesSolid,
@@ -155,6 +160,8 @@ impl Icon {
             Icon::ArrowUturnRight => hero!("arrow-uturn-right"),
             Icon::Bars2 => hero!("bars-2"),
             Icon::Bold => hero!("bold"),
+            Icon::Bookmark => hero!("bookmark"),
+            Icon::BookmarkSolid => hero!("solid", "bookmark"),
             Icon::Check => hero!("check"),
             Icon::ChevronDown => hero!("chevron-down"),
             Icon::ChevronRight => hero!("chevron-right"),
@@ -228,7 +235,13 @@ mod tests {
         let roles = [
             Inbox, Sent, Archive, All, Important, Flagged, Junk, Trash, Drafts,
         ];
-        let others = [FolderIcon::Label, FolderIcon::Folder, FolderIcon::Outbox];
+        let others = [
+            FolderIcon::Label,
+            FolderIcon::Folder,
+            FolderIcon::Outbox,
+            FolderIcon::Pinned,
+            FolderIcon::Smart,
+        ];
         let folders = roles.map(FolderIcon::Role).into_iter().chain(others);
         let settings = [
             Icon::Cog6Tooth,

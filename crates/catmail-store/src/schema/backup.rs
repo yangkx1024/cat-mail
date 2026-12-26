@@ -33,6 +33,7 @@ const KEPT: &[&str] = &[
 #[cfg(test)]
 const CACHE: &[&str] = &[
     "messages",
+    "pinned_messages",
     "message_labels",
     "message_bodies",
     "attachments",

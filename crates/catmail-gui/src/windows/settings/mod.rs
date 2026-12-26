@@ -8,6 +8,7 @@
 //! - `accounts`: connected accounts, sending identities, and default sender selection.
 //! - `reading`: mark-read behavior, always-visible reading pane, and remote image cache.
 //! - `rules`: agent-proposed rule drafts, active sorting rules, and blocked senders.
+//! - `smart`: saved local searches shown as sidebar folders.
 //! - `templates`: saved message templates.
 //! - `agents`: local MCP server toggle, port, bearer tokens, and client setup commands.
 //! - `about`: version, build commit, links, and copyright notice.
@@ -19,6 +20,7 @@ mod appearance;
 mod reading;
 mod rule_order;
 mod rules;
+mod smart;
 mod templates;
 
 use catmail_frontend::settings::{DEFAULT_TEXT_SIZE, Settings};
@@ -120,6 +122,7 @@ pub fn open(w: Window) {
         Ok("accounts") => Section::Accounts,
         Ok("reading") => Section::Reading,
         Ok("rules") => Section::Rules,
+        Ok("smart") => Section::Smart,
         Ok("templates") => Section::Templates,
         Ok("agents") => Section::Agents,
         Ok("about") => Section::About,
@@ -146,18 +149,20 @@ enum Section {
     Accounts,
     Reading,
     Rules,
+    Smart,
     Templates,
     Agents,
     About,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str, Icon); 8] = [
+    const ALL: [(Section, &'static str, Icon); 9] = [
         (Section::General, "settings.nav.general", Icon::Cog6Tooth),
         (Section::Appearance, "settings.nav.appearance", Icon::Swatch),
         (Section::Accounts, "settings.nav.accounts", Icon::UserCircle),
         (Section::Reading, "settings.nav.reading", Icon::EnvelopeOpen),
         (Section::Rules, "settings.nav.rules", Icon::Funnel),
+        (Section::Smart, "settings.nav.smart", Icon::Funnel),
         (
             Section::Templates,
             "settings.nav.templates",
@@ -207,6 +212,7 @@ fn settings_dialog(w: Window) -> impl IntoElement {
             Section::Accounts => accounts_section(w).into_element(),
             Section::Reading => reading::reading(w).into_element(),
             Section::Rules => rules::rules(w).into_element(),
+            Section::Smart => smart::smart_folders(w).into_element(),
             Section::Templates => templates::templates(w).into_element(),
             Section::Agents => agents::agents(w).into_element(),
             Section::About => about::about().into_element(),

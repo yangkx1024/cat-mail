@@ -177,6 +177,9 @@ pub struct MessageSummary {
     pub snippet: Option<String>,
     pub flags: Flags,
     pub has_attachments: bool,
+    /// Whether this message is pinned locally (shown in the Pin folder).
+    #[serde(default)]
+    pub pinned: bool,
     /// Gmail label folder IDs on this message (including unlisted labels, excluding
     /// Starred which maps to `\Flagged`). Empty on standard accounts.
     pub labels: Vec<FolderId>,

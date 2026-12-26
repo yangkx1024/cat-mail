@@ -17,7 +17,7 @@ use catmail_frontend::login::{
     ServerValues, SignInPage, Step, Submission, sign_in_with,
 };
 use catmail_frontend::mailbox::AccountEntry;
-use catmail_frontend::settings::accounts;
+use catmail_frontend::mailbox::accounts;
 use nsh_base::theme;
 use nsh_core::Checked;
 use nsh_core::element::{Spawned, open_url};

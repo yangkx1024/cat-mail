@@ -924,6 +924,41 @@ impl MailClient {
         self.read(address_book::read).await
     }
 
+    /// Lists locally pinned messages newest first, optionally restricted to `accounts`.
+    pub async fn list_pinned(
+        &self,
+        accounts: Option<Vec<AccountId>>,
+        query: ListQuery,
+    ) -> Result<Vec<MessageSummary>> {
+        self.read(move |db| db.messages().list_pinned(accounts.as_deref(), &query))
+            .await
+    }
+
+    /// Pins or unpins messages locally (shown in the Pin folder; not synced to the server).
+    pub async fn set_pinned(&self, messages: Vec<MessageId>, pinned: bool) -> Result<ChangeReport> {
+        let engine = self.engine()?;
+        self.shared
+            .rt
+            .run(async move {
+                let now = crate::task::now();
+                let affected = engine
+                    .write(move |db| db.messages().set_pinned(&messages, pinned, now))
+                    .await?;
+                let mut accounts = Vec::new();
+                for (account, folder) in affected {
+                    if !accounts.contains(&account) {
+                        accounts.push(account);
+                    }
+                    engine.emit(Event::MessagesChanged { account, folder });
+                }
+                Ok(ChangeReport {
+                    accounts,
+                    ops: Default::default(),
+                })
+            })
+            .await
+    }
+
     /// Searches servers for `query`'s text across `query.accounts` (or all accounts when
     /// `None`) and `query.folder`, returning IDs of matching messages without downloaded
     /// bodies.

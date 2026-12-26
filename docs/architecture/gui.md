@@ -216,6 +216,12 @@ src/
   默认收起。
 - **Folders** 和 **Labels**：没有角色的文件夹、Gmail 用户标签各收在一行下面，按层级嵌套，默认收起。这两行本身不能
   选中，点一下就展开或收起；跳到其中某一项时（`Folds::reveal`）展开它所在的行。
+- **Smart folders** 与 **Pinned**：在统一文件夹之后、账户分组之前是一组智能文件夹和一行 Pinned。智能文件夹存在
+  `settings.json` 的 `sidebar.smart_folders`（`catmail_frontend::settings::sidebar::SmartFolder`：名称、查询、标记过滤、
+  仅附件、最近 N 天），选中时转成 `Source::Smart`，按搜索文本及 `SearchQuery` 的 `has_attachments`、`since` 过滤；
+  在 Settings › Smart folders 中增删改，删掉当前选中的智能文件夹时 `Place::is_in` 失败并回到默认起点。Pinned
+  （`Place::Pinned`）列出本机固定的邮件（本地表 `pinned_messages`，不同步服务器），读信区工具栏和列表行用书签图标
+  标出固定状态。
 
 有两样不是（或不全是）整个文件夹，由 `UnifiedPart` 表示，查询在 `Messages::list_part`：
 
@@ -611,7 +617,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 ## 主题与设置
 
-- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、打开即已读、始终显示读信区、邮件模板、远程图片缓存、MCP 服务）是这个
+- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、打开即已读、始终显示读信区、邮件模板、智能文件夹、远程图片缓存、MCP 服务）是这个
   前端的偏好，存在配置目录的 `settings.json`（`CATMAIL_CONFIG_DIR` 可换），不进引擎的数据库。读写在
   `catmail_frontend::settings`：写入经临时文件替换（rename 前 fsync），在后台按顺序进行，晚到的写不会把旧设置写回去。
   读的时候逐个值解析，解析不了的值（手改的、更新的版本写的）取默认，其余保留；这样的文件在被覆盖前先复制成
@@ -658,7 +664,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
   对话框（见[登录页](#登录页)）。
-  确认文案在 `catmail_frontend::settings::accounts`。
+  确认文案在 `catmail_frontend::mailbox::accounts`。
 - **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
   （`catmail_core::commit`，开发构建不问 git，只显示版本）、网站和仓库地址（`Cargo.toml` 的 `homepage` 和
   `repository`，上下各占一行，点了在浏览器里打开），最下面一行版权（年份同 `LICENSE-MIT`，作者是 `Cargo.toml` 的 `authors`，

@@ -1,5 +1,6 @@
 //! Headless tests for reading messages, scrolling/layout transitions, search, and message commands.
 
+use catmail_core::ListQuery;
 use catmail_frontend::new_mail::Target;
 use catmail_frontend::settings::Settings;
 use catmail_testkit::{FakeHttp, Reply, response};
@@ -224,6 +225,33 @@ fn a_message_still_downloading_shows_its_header_and_that_it_loads() {
             .matches("id:reader >> text:Quarterly report")
             .unwrap()
     );
+}
+
+#[test]
+fn a_message_can_be_pinned_and_listed_in_the_pin_folder() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let app = &mut desktop.app;
+
+    open_message(app, "Lunch on Friday");
+    app.wait_for_within("label:Pin", WAIT).unwrap();
+    app.press("label:Pin").unwrap();
+    let pinned = || pollster::block_on(mail.client.list_pinned(None, ListQuery::new(10))).unwrap();
+    wait_until("the message is pinned", || {
+        pinned()
+            .iter()
+            .any(|m| m.subject.as_deref() == Some("Lunch on Friday"))
+    });
+    app.wait_for_within("label:Unpin", WAIT).unwrap();
+
+    app.press(&main.at("Pinned")).unwrap();
+    app.wait_for_within("id:list >> text:Lunch on Friday", WAIT)
+        .unwrap();
+    open_message(app, "Lunch on Friday");
+    app.press("label:Unpin").unwrap();
+    wait_until("the message is unpinned", || pinned().is_empty());
+    app.wait_for_gone("id:list >> text:Lunch on Friday", WAIT)
+        .unwrap();
 }
 
 #[test]

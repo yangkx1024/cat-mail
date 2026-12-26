@@ -5,15 +5,15 @@
 //!
 //! Submodules:
 //! - [`theme`]: built-in themes, terminal color scheme import, and theme files
-//! - [`accounts`]: Settings › Accounts prompts and defaults
 //! - [`backup`]: backup and restore dialogs
 //! - [`mcp`]: embedded MCP server host and Settings › Agents helpers
+//! - [`sidebar`]: smart folders shown as virtual sidebar folders
 //! - [`templates`]: saved message templates
 //! - [`watched`]: thread-safe observable state for UI views
 
-pub mod accounts;
 pub mod backup;
 pub mod mcp;
+pub mod sidebar;
 pub mod templates;
 pub mod theme;
 pub mod watched;
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::i18n::{Language, Text};
+use sidebar::SidebarSettings;
 pub use templates::MailTemplate;
 use theme::{DEFAULT_DARK, DEFAULT_LIGHT};
 
@@ -95,6 +96,8 @@ pub struct Settings {
     pub notify_new_mail: bool,
     /// Embedded MCP server configuration.
     pub mcp: McpSettings,
+    /// Sidebar preferences, including saved smart folders.
+    pub sidebar: SidebarSettings,
     /// Saved message templates ([`templates`]).
     #[serde(deserialize_with = "templates::numbered")]
     pub templates: Vec<MailTemplate>,
@@ -133,6 +136,7 @@ impl Default for Settings {
             keep_running: true,
             notify_new_mail: true,
             mcp: McpSettings::default(),
+            sidebar: SidebarSettings::default(),
             templates: Vec::new(),
         }
     }
@@ -528,6 +532,34 @@ mod tests {
         file.write_pending();
         std::fs::set_permissions(file.path(), mode(0o600)).unwrap();
         assert_eq!(file.load().dark_theme, "Nord");
+    }
+
+    #[test]
+    fn smart_folders_are_added_updated_and_removed() {
+        let mut settings = Settings::default();
+        let id = settings.sidebar.add_smart(sidebar::SmartFolder {
+            name: "Reports".into(),
+            query: "report".into(),
+            has_attachments: true,
+            ..sidebar::SmartFolder::default()
+        });
+        assert_eq!(id, 1);
+        assert_eq!(settings.sidebar.smart(id).unwrap().name, "Reports");
+        assert!(settings.sidebar.update_smart(
+            id,
+            sidebar::SmartFolder {
+                name: "Recent".into(),
+                within_days: Some(7),
+                ..sidebar::SmartFolder::default()
+            }
+        ));
+        let updated = settings.sidebar.smart(id).unwrap();
+        assert_eq!(updated.name, "Recent");
+        assert_eq!(updated.within_days, Some(7));
+        assert_eq!(updated.summary().sketch(), "[smart.filter.days]");
+        assert!(settings.sidebar.remove_smart(id));
+        assert!(!settings.sidebar.remove_smart(id));
+        assert!(settings.sidebar.smart_folders.is_empty());
     }
 
     #[test]

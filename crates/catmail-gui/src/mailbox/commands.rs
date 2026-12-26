@@ -19,7 +19,7 @@ use crate::mailbox::picker::{Picker, Picking, open_picker};
 use crate::mailbox::{listing, opened};
 use crate::shell::Window;
 use crate::shell::i18n;
-use crate::toast::{Level, notify};
+use crate::toast::{Level, notify, report};
 
 /// Computes command availability and toggle states for `messages`, tracking account folder changes.
 pub fn applies(w: Window, messages: &[MessageSummary]) -> Applies {
@@ -108,6 +108,29 @@ pub fn edit_labels(w: Window) {
             folders: labels,
         },
     );
+}
+
+/// Pins or unpins the selected message locally (shown in the Pin folder).
+pub fn toggle_pin(w: Window, message: &MessageSummary) {
+    let (id, pinned) = (message.id, !message.pinned);
+    let leaving_pin = !pinned
+        && matches!(
+            listing::source(w),
+            Some(catmail_frontend::mailbox::Source::Place(
+                catmail_frontend::mailbox::Place::Pinned
+            ))
+        );
+    w.spawn(async move {
+        let client = client();
+        match client.set_pinned(vec![id], pinned).await {
+            Ok(_) => {
+                if leaving_pin {
+                    w.local::<listing::Selected>().set(listing::Selected(None));
+                }
+            }
+            Err(e) => report(w, i18n::key("error.change_pin"), e),
+        }
+    });
 }
 
 /// Fetches and toasts server-refused changes that the engine rolled back, then clears them. Coalesces concurrent requests.

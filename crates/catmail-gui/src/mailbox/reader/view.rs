@@ -146,6 +146,7 @@ fn toolbar(w: Window) -> impl IntoElement {
     };
     let has_html = move || w.local::<Reading>().with(|r| r.html.is_some());
     let has_sender = move || message.with(|m| m.as_ref().is_some_and(|m| !m.from.is_empty()));
+    let pinned = move || message.with(|m| m.as_ref().is_some_and(|m| m.pinned));
     chrome::toolbar()
         .gap(px(2.0))
         .child(close_button(w))
@@ -166,6 +167,29 @@ fn toolbar(w: Window) -> impl IntoElement {
                 move || commands::edit_labels(w),
             ))
         }))
+        .child(icon_button(
+            move || {
+                if pinned() {
+                    Icon::BookmarkSolid
+                } else {
+                    Icon::Bookmark
+                }
+            },
+            move || {
+                i18n::t(if pinned() {
+                    "command.unpin"
+                } else {
+                    "command.pin"
+                })
+            },
+            move || message.with(|m| m.is_some()),
+            Size::Bar,
+            move || {
+                if let Some(current) = opened::message(w) {
+                    commands::toggle_pin(w, &current);
+                }
+            },
+        ))
         .child(separator(Size::Bar))
         .child(commands::group(
             w,
