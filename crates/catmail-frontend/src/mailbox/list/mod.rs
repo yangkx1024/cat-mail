@@ -41,6 +41,9 @@ pub const ROW_LABELS: usize = 2;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     Message(MessageSummary),
+    /// A draft another client left in the Drafts folder: a message to read like any
+    /// other, and to edit as a draft (`ComposeFrom::editing`).
+    ServerDraft(MessageSummary),
     /// Reference-counted because the reading pane shares the summary, which may contain a
     /// full forwarded message.
     Draft(Rc<DraftSummary>),
@@ -58,7 +61,7 @@ pub enum RowId {
 impl Row {
     pub fn id(&self) -> RowId {
         match self {
-            Row::Message(m) => RowId::Message(m.id),
+            Row::Message(m) | Row::ServerDraft(m) => RowId::Message(m.id),
             Row::Draft(d) => RowId::Draft(d.id),
             Row::Outbox(e) => RowId::Outbox(e.id),
         }
@@ -66,7 +69,7 @@ impl Row {
 
     pub fn message(&self) -> Option<&MessageSummary> {
         match self {
-            Row::Message(m) => Some(m),
+            Row::Message(m) | Row::ServerDraft(m) => Some(m),
             _ => None,
         }
     }
@@ -81,7 +84,7 @@ impl Row {
     /// Returns the row's sort timestamp (message date, draft update time, or outbox creation time).
     pub fn date(&self) -> Option<i64> {
         match self {
-            Row::Message(m) => m.date,
+            Row::Message(m) | Row::ServerDraft(m) => m.date,
             Row::Draft(d) => Some(d.updated_at),
             Row::Outbox(e) => Some(e.created_at),
         }
@@ -132,7 +135,7 @@ pub(crate) async fn fetch(
                     .list_server_drafts(*account)
                     .await?
                     .into_iter()
-                    .map(Row::Message),
+                    .map(Row::ServerDraft),
             );
             rows.sort_by_key(|row| std::cmp::Reverse(row.date()));
             (rows, false)

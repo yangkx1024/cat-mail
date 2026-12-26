@@ -116,7 +116,7 @@ pub fn item(rows: Rows, at: Position) -> impl IntoElement {
     let kind = computed(move || {
         item.with(|item| match item {
             Some(Line::Day(_)) | None => 0,
-            Some(Line::Row(Row::Message(_))) => 1,
+            Some(Line::Row(Row::Message(_) | Row::ServerDraft(_))) => 1,
             Some(Line::Row(Row::Draft(_))) => 2,
             Some(Line::Row(Row::Outbox(_))) => 3,
         })
@@ -200,9 +200,11 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     let w = rows.w;
     // Memoize `list_open` so changing selection does not rebuild row layouts.
     let list_open = computed(move || list_open(w));
-    let message = computed(move || match item.get() {
-        Some(Line::Row(Row::Message(m))) => Some(m),
-        _ => None,
+    let message = computed(move || {
+        item.with(|item| match item {
+            Some(Line::Row(row)) => row.message().cloned(),
+            _ => None,
+        })
     });
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
     let unread = move || {
