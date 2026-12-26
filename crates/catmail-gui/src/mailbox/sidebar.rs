@@ -28,7 +28,7 @@ use crate::engine::client;
 use crate::icons::{Icon, icon};
 use crate::mailbox::compose;
 use crate::mailbox::drag;
-use crate::mailbox::folder_commands::{folder_menu, rename_selected};
+use crate::mailbox::folder_commands::{folder_menu, rename_selected, unified_menu};
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
@@ -267,15 +267,13 @@ pub fn sidebar(w: Window) -> impl IntoElement {
                     move || compose::new_message(w),
                 )),
         )
-        .child(
-            scroll()
-                .flex_1()
-                .child(view().px(px(12.0)).py(px(12.0)).child(each(
-                    move || groups.get(),
-                    |group| group.key.clone(),
-                    move |g, _| group(w, g),
-                ))),
-        )
+        .child(scroll().flex_1().test_id("sidebar-scroll").child(
+            view().px(px(12.0)).py(px(12.0)).child(each(
+                move || groups.get(),
+                |group| group.key.clone(),
+                move |g, _| group(w, g),
+            )),
+        ))
         .child(
             view()
                 .flex_row()
@@ -502,10 +500,11 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
         }
     })
     .on_context_menu(move |_: &ContextMenuEvent| {
-        let (account, folder) = item.with(|i| (i.account, i.folder));
-        // Virtual places (unified folders, Drafts, Outbox) have no folder context menu.
+        let (account, folder, place) = item.with(|i| (i.account, i.folder, i.place.clone()));
         if let (Some(account), Some(folder)) = (account, folder) {
             folder_menu(w, account, Some(folder));
+        } else if let Some(place @ Place::Unified(_)) = place {
+            unified_menu(w, place);
         }
     })
     .child(when(

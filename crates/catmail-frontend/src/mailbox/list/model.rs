@@ -81,6 +81,14 @@ impl Listing {
         self.rows.iter().filter_map(Row::message)
     }
 
+    /// Returns messages currently visible as lines.
+    pub fn visible_messages(&self) -> impl Iterator<Item = &MessageSummary> {
+        self.lines.iter().filter_map(|line| match *line {
+            LineAt::Row(ix) => self.rows[ix].message(),
+            LineAt::Day(_) => None,
+        })
+    }
+
     pub fn row(&self, id: RowId) -> Option<&Row> {
         self.rows.iter().find(|row| row.id() == id)
     }
@@ -90,6 +98,20 @@ impl Listing {
         self.messages()
             .flat_map(MessageSummary::whole)
             .find(|m| m.id == id)
+    }
+
+    /// Returns the visible row message IDs from `from` through `to` inclusive, top to
+    /// bottom. Returns `None` when either message is not currently a visible line.
+    pub fn visible_messages_between(
+        &self,
+        from: MessageId,
+        to: MessageId,
+    ) -> Option<Vec<MessageId>> {
+        let visible: Vec<MessageId> = self.visible_messages().map(|m| m.id).collect();
+        let a = visible.iter().position(|&id| id == from)?;
+        let b = visible.iter().position(|&id| id == to)?;
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        Some(visible[lo..=hi].to_vec())
     }
 
     /// Returns the messages of the checked rows in list order (top to bottom): of a row
@@ -999,6 +1021,27 @@ mod tests {
         );
         let next = list.model.refresh(&list.listing).unwrap();
         assert_eq!(list.load(&next, &[9, 1, 3]).unwrap().select, Select::Keep);
+    }
+
+    #[test]
+    fn a_visible_message_range_follows_display_order() {
+        let (mut list, fetch) = List::new();
+        list.load(&fetch, &[1, 2, 3]);
+        assert_eq!(
+            list.listing
+                .visible_messages_between(MessageId(1), MessageId(3)),
+            Some(vec![MessageId(1), MessageId(2), MessageId(3)])
+        );
+        assert_eq!(
+            list.listing
+                .visible_messages_between(MessageId(3), MessageId(2)),
+            Some(vec![MessageId(2), MessageId(3)])
+        );
+        assert_eq!(
+            list.listing
+                .visible_messages_between(MessageId(1), MessageId(9)),
+            None
+        );
     }
 
     #[test]

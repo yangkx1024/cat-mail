@@ -27,8 +27,9 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
 use crate::mailbox::listing::{
-    Checked, ListRef, Loading, SearchText, Selected, SelectedPlace, checked_messages, clear_search,
-    filter, load_more, settle, toggle_checked, typed,
+    Checked, ListRef, Loading, SearchText, Selected, SelectedPlace, checked_messages,
+    clear_checked, clear_search, filter, load_more, select_all_messages, settle, toggle_checked,
+    typed,
 };
 use crate::mailbox::opened;
 use crate::mailbox::rules;
@@ -143,6 +144,7 @@ pub fn list_column(w: Window) -> impl IntoElement {
     let list_ref = element_ref();
     w.kept::<ListRef>().replace(ListRef(Some(list_ref)));
     form::keys_without_dialog(w, move || {
+        on_key("mod+a", move |_| select_all_messages(w));
         on_key("x", move |_| toggle_selected(w));
         on_key("enter", move |_| edit_selected_draft(w));
         bind_command_keys(w);
@@ -543,13 +545,9 @@ fn check_all(w: Window) -> impl IntoElement {
                 .label(|| i18n::t("list.select_all"))
                 .on_press(move || {
                     if all() {
-                        w.local::<Checked>().set(Checked::default());
+                        clear_checked(w);
                     } else {
-                        // Select all currently loaded messages matching the active filter.
-                        let listed = w
-                            .local::<Listing>()
-                            .with_untracked(|l| l.messages().map(|m| m.id).collect());
-                        w.local::<Checked>().set(Checked(listed));
+                        select_all_messages(w);
                     }
                 })
                 .child(when(all, || {

@@ -348,6 +348,56 @@ fn shows_the_remote_images_asked_for() {
     app.wait_for_gone("label:Show remote images", WAIT).unwrap();
 }
 
+#[test]
+fn mod_a_checks_every_listed_message() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    app.press_key("mod+a").unwrap();
+    app.press("label:Archive").unwrap();
+    wait_until("the server archived all three", || {
+        mail.on_server("Archive").len() == 3 && mail.on_server("INBOX").is_empty()
+    });
+}
+
+#[test]
+fn shift_click_checks_a_range_of_messages() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    // Check the first row, then Shift-click the second row to check the range.
+    app.press("label:Select >> nth=0").unwrap();
+    app.hold_keys("shift", true).unwrap();
+    app.press("text:Quarterly report").unwrap();
+    app.hold_keys("shift", false).unwrap();
+    app.press("label:Archive").unwrap();
+    wait_until("the first two messages are archived", || {
+        mail.on_server("Archive").len() == 2
+    });
+    assert_eq!(mail.on_server("INBOX"), ["Lunch on Friday"]);
+}
+
+#[test]
+fn shift_click_on_an_avatar_checks_the_range() {
+    let mail = TestMail::start();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+
+    app.press("label:Select >> nth=0").unwrap();
+    app.hold_keys("shift", true).unwrap();
+    app.press("label:Select >> nth=2").unwrap();
+    app.hold_keys("shift", false).unwrap();
+    app.press("label:Archive").unwrap();
+    wait_until("the server archived the whole range", || {
+        mail.on_server("Archive").len() == 3
+    });
+}
+
 /// Tests archiving multiple checked messages using the list header action button.
 #[test]
 fn archives_the_messages_checked_from_the_heading() {
