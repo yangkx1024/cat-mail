@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use catmail_core::{Address, DraftAttachment, format_addresses};
+use catmail_core::{Address, DraftAttachment};
 use catmail_frontend::composer::recipients::Suggestions;
 use catmail_frontend::composer::{Field, Finish, Lifecycle, Opening, senders, window_title};
 use catmail_frontend::format;
@@ -58,7 +58,7 @@ pub fn composer(
         })))));
     w.local::<Formatting>().set(Formatting::default());
     w.local::<Typed>().set(Typed {
-        addresses: [&content.to, &content.cc, &content.bcc].map(|list| format_addresses(list)),
+        addresses: opening.recipients.clone(),
         subject: content.subject.clone(),
     });
     w.local::<From>().set(From {
@@ -69,7 +69,7 @@ pub fn composer(
         .set(Attachments::of(&draft.attachments));
     super::quote::start(w, &opening);
     w.local::<Shown>().set(Shown {
-        cc_bcc: !content.cc.is_empty() || !content.bcc.is_empty(),
+        cc_bcc: opening.recipients[1..].iter().any(|text| !text.is_empty()),
         ..Shown::default()
     });
     let mut asks = close_requests;

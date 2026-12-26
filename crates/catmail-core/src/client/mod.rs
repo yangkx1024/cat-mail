@@ -20,7 +20,7 @@ use tokio::sync::broadcast;
 use self::backup::{BackupOptions, StagedRestore};
 use crate::body::images::RemoteImageStream;
 use crate::drafts::address_book;
-use crate::drafts::adopt::ImportedDraft;
+use crate::drafts::adopt::{ImportedDraft, Unfinished};
 use crate::engine::Engine;
 use crate::engine::runtime::Runtime;
 use crate::html::RemoteImage;
@@ -1152,13 +1152,31 @@ impl MailClient {
     /// Nothing changes on the server until the draft does: `message` stays there as the
     /// draft's copy. The first change is uploaded like any other draft's, and `message` is
     /// deleted after that; a draft deleted unchanged leaves it as it was. Fails if `message`
-    /// isn't in a `Drafts` folder, is a copy of a local draft, or has a recipient that
-    /// isn't written out in full.
+    /// isn't in a `Drafts` folder or is a copy of a local draft.
+    ///
+    /// A recipient that isn't written out in full (`To: bob`) is not in the draft, which
+    /// holds addresses only: see [`unfinished_recipients`](Self::unfinished_recipients).
     pub async fn import_server_draft(&self, message: MessageId) -> Result<ImportedDraft> {
         let engine = self.engine()?;
         self.shared
             .rt
             .run(async move { drafts::adopt::import_server_draft(&engine, message).await })
+            .await
+    }
+
+    /// Returns the recipients draft `id` doesn't hold because they aren't addresses yet:
+    /// those of the message it was taken from
+    /// ([`import_server_draft`](Self::import_server_draft)), for as long as the draft is
+    /// as it was taken. Empty for any other draft, and once the draft has changed.
+    ///
+    /// Whoever shows the draft to be written on puts them where recipients are typed: a
+    /// change made without them replaces the message, and they are gone. Downloads the
+    /// message if it isn't stored any more.
+    pub async fn unfinished_recipients(&self, id: DraftId) -> Result<Unfinished> {
+        let engine = self.engine()?;
+        self.shared
+            .rt
+            .run(async move { drafts::adopt::unfinished_recipients(&engine, id).await })
             .await
     }
 

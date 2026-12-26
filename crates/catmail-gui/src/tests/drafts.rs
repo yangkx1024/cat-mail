@@ -53,17 +53,14 @@ fn edit_server_draft(desktop: &mut Desktop, main: &TestWindow, subject: &str) ->
 #[test]
 fn a_server_draft_opens_in_the_composer_from_edit() {
     let mail = TestMail::start();
-    let account = mail.account.expect("an account");
-    mail.imap.state().mailbox_mut("Drafts").append(
+    let account = mail.server_draft(
         b"From: Alice <alice@example.com>\r\n\
           To: bob@example.com\r\n\
           Subject: From phone\r\n\
           Message-ID: <from-phone@example.com>\r\n\
           \r\n\
           Written there.\r\n",
-        &["\\Draft"],
     );
-    pollster::block_on(mail.client.sync_account(account)).unwrap();
     let drafts = || pollster::block_on(mail.client.list_drafts(Some(account))).unwrap();
     let from_elsewhere =
         || pollster::block_on(mail.client.list_server_drafts(Some(account))).unwrap();
@@ -110,7 +107,7 @@ fn a_server_draft_opens_in_the_composer_from_edit() {
 #[test]
 fn the_quote_of_a_server_draft_is_kept_apart_in_the_composer() {
     let mail = TestMail::start();
-    mail.imap.state().mailbox_mut("Drafts").append(
+    mail.server_draft(
         b"From: Alice <alice@example.com>\r\n\
           To: bob@example.com\r\n\
           Subject: Re: Plan\r\n\
@@ -121,10 +118,7 @@ fn the_quote_of_a_server_draft_is_kept_apart_in_the_composer() {
           \r\n\
           <div>Thanks</div><div>On 2026-11-02, Bob wrote:</div>\
           <blockquote>Old plan</blockquote>\r\n",
-        &["\\Draft"],
     );
-    let account = mail.account.expect("an account");
-    pollster::block_on(mail.client.sync_account(account)).unwrap();
 
     let (mut desktop, main) = mail.open();
     let composer = edit_server_draft(&mut desktop, &main, "Re: Plan");
@@ -135,6 +129,69 @@ fn the_quote_of_a_server_draft_is_kept_apart_in_the_composer() {
         .unwrap();
 }
 
+/// A recipient the other client left half typed is in the field to go on typing, and
+/// doesn't keep a window that was only looked at from closing.
+#[test]
+fn an_unfinished_recipient_of_a_server_draft_is_in_its_field() {
+    let mail = TestMail::start();
+    let account = mail.server_draft(
+        b"From: Alice <alice@example.com>\r\n\
+          To: carol@example.com, bob\r\n\
+          Subject: Half typed\r\n\
+          Message-ID: <half-typed@example.com>\r\n\
+          \r\n\
+          Written there.\r\n",
+    );
+
+    let (mut desktop, main) = mail.open();
+    let composer = edit_server_draft(&mut desktop, &main, "Half typed");
+    let screen = desktop.app.screen();
+    let to = screen.input_text(&composer.at("label:To")).unwrap();
+    assert_eq!(to, Some("carol@example.com, bob"));
+
+    desktop.close(&composer);
+    desktop.wait_closed(&composer);
+    wait_until("the draft is another client's again", || {
+        pollster::block_on(mail.client.list_drafts(Some(account)))
+            .unwrap()
+            .is_empty()
+    });
+    assert_eq!(mail.imap.state().received("APPEND"), 0);
+    assert_eq!(mail.on_server("Drafts"), ["Half typed"]);
+}
+
+/// The draft made of such a message has the recipient in its field every time it opens,
+/// not only in the window that made it (the app may have gone down with that one open),
+/// and a window that was only looked at closes without changing anything.
+#[test]
+fn an_unfinished_recipient_is_in_its_field_when_the_draft_opens_again() {
+    let mail = TestMail::start();
+    let account = mail.server_draft(
+        b"From: Alice <alice@example.com>\r\n\
+          To: carol@example.com, bob\r\n\
+          Subject: Half typed\r\n\
+          Message-ID: <half-typed@example.com>\r\n\
+          \r\n\
+          Written there.\r\n",
+    );
+    let message = pollster::block_on(mail.client.list_server_drafts(Some(account))).unwrap()[0].id;
+    pollster::block_on(mail.client.import_server_draft(message)).unwrap();
+    let drafts = || pollster::block_on(mail.client.list_drafts(Some(account))).unwrap();
+    assert_eq!(drafts().len(), 1);
+
+    let (mut desktop, main) = mail.open();
+    let composer = edit_server_draft(&mut desktop, &main, "Half typed");
+    let screen = desktop.app.screen();
+    let to = screen.input_text(&composer.at("label:To")).unwrap();
+    assert_eq!(to, Some("carol@example.com, bob"));
+
+    desktop.close(&composer);
+    desktop.wait_closed(&composer);
+    assert_eq!(drafts().len(), 1, "a draft made before stays");
+    assert_eq!(mail.imap.state().received("APPEND"), 0);
+    assert_eq!(mail.on_server("Drafts"), ["Half typed"]);
+}
+
 /// Edit is for the draft the reader shows: with another message of its conversation
 /// open, it would open one the user isn't looking at.
 #[test]
@@ -143,8 +200,7 @@ fn edit_is_offered_while_the_reader_shows_the_draft() {
          Subject: Where to?\r\nDate: Sat, 17 Oct 2026 10:10:00 +0800\r\n\
          Message-ID: <q@x>\r\n\r\nWhich place did you mean?\r\n";
     let mail = TestMail::start_with_messages(&[question]);
-    let account = mail.account.expect("an account");
-    mail.imap.state().mailbox_mut("Drafts").append(
+    mail.server_draft(
         b"From: Alice <alice@example.com>\r\n\
           To: bob@example.com\r\n\
           Subject: Draft answer\r\n\
@@ -154,9 +210,7 @@ fn edit_is_offered_while_the_reader_shows_the_draft() {
           References: <q@x>\r\n\
           \r\n\
           Written there.\r\n",
-        &["\\Draft"],
     );
-    pollster::block_on(mail.client.sync_account(account)).unwrap();
 
     let (mut desktop, main) = mail.open();
     open_server_draft(&mut desktop, &main, "Draft answer");

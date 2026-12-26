@@ -9,16 +9,23 @@
 //!
 //! The quote a reply ends with is kept apart from the body, as it is in a reply written
 //! here: the editor's schema would flatten its tables and colors with the first change.
+//!
+//! A recipient that isn't written out yet (a draft is saved while it is being typed) is
+//! no address the draft could hold. While the draft is as it was taken, it is read from
+//! the message for whoever opens the draft ([`unfinished_recipients`]), to put where the
+//! user goes on typing it.
 
 use std::sync::Arc;
 
-use catmail_proto::mime::{ParsedDraft, Part, parse_draft};
+use catmail_proto::mime::{
+    DraftRecipients, ParsedDraft, Part, parse_draft, parse_draft_recipients,
+};
 use catmail_store::{DraftReply, DraftSource, NewDraftAttachment};
 use catmail_types::{
-    BlobHash, Draft, DraftBody, DraftContent, DraftId, MessageId, Quote, QuoteHead,
+    Address, BlobHash, Draft, DraftBody, DraftContent, DraftId, MessageId, Quote, QuoteHead,
 };
 
-use super::addresses::validate;
+use super::addresses::{check_address, format_addresses, parse_addresses};
 use super::{attachments_too_large, changed, new_attachments_limit, without_nul};
 use crate::engine::Engine;
 use crate::task::{blocking, now};
@@ -35,6 +42,30 @@ pub struct ImportedDraft {
     pub created: bool,
 }
 
+/// The recipients of a message another client wrote that aren't addresses yet, by field,
+/// each as the text that stands for it (`bob`, `Bob <bob@>`). A draft holds addresses
+/// only, so these aren't part of it: they belong in the field the user types recipients
+/// in, after the addresses the draft has
+/// ([`MailClient::unfinished_recipients`](crate::MailClient::unfinished_recipients)).
+///
+/// Each is one entry of such a field ([`split_addresses`](crate::split_addresses)) that
+/// doesn't read as a recipient ([`parse_addresses`](crate::parse_addresses)), whatever
+/// the other client wrote: it holds nothing that splits, quotes or brackets entries. So
+/// it can become one recipient at most, and only by the user changing that entry; a
+/// field holding one doesn't read until then, and nothing in it is sent to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unfinished {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl Unfinished {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
 /// What a draft takes of a message another client wrote.
 #[derive(Debug, PartialEq, Eq)]
 struct Fields {
@@ -43,6 +74,97 @@ struct Fields {
     content: DraftContent,
     reply: Option<DraftReply>,
     parts: Vec<Part>,
+}
+
+/// What splits, quotes or brackets the entries of a recipient field
+/// ([`split_addresses`](super::addresses::split_addresses)).
+const DELIMITERS: &str = "\"\\<>,;";
+
+/// Returns `text`, which another client wrote where a recipient isn't an address, as one
+/// entry of the field recipients are typed in that doesn't read as a recipient
+/// ([`parse_addresses`]), or `None` when nothing is left of it.
+///
+/// One entry, whatever the text holds: without what delimits entries it can't become
+/// several, nor quote or bracket the entries beside it. So it can only ever become one
+/// recipient, and only by the user changing that entry. A text that is an address already
+/// (`"bob@example.com" <>`) keeps the empty brackets, which the user takes away to say
+/// that it is one.
+fn unfinished_entry(text: &str) -> Option<String> {
+    let plain = text.replace(|c: char| c.is_control() || DELIMITERS.contains(c), " ");
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    match parse_addresses(&plain) {
+        Err(_) => Some(plain),
+        Ok(read) if read.is_empty() => None,
+        Ok(_) => Some(format!("{plain} <>")),
+    }
+}
+
+/// Returns an address mail can't be sent to as such an entry: as it would be written,
+/// `Carol <carol@>`, unless the address itself holds what delimits entries.
+fn unsendable_entry(address: &Address) -> Option<String> {
+    let delimits = |c: char| c.is_control() || DELIMITERS.contains(c);
+    let name = address.name.as_deref().unwrap_or_default();
+    if address.email.contains(delimits) || name.contains(char::is_control) {
+        return unfinished_entry(&format!("{name} {}", address.email));
+    }
+    Some(format_addresses(std::slice::from_ref(address)))
+}
+
+/// Returns the addresses of one field a draft can hold, and the rest as text: what has no
+/// address yet, and an address mail can't be sent to (`bob@`). Each of the latter is one
+/// entry of a recipient field that doesn't read ([`unfinished_entry`]).
+fn recipients(field: DraftRecipients) -> (Vec<Address>, Vec<String>) {
+    let (addresses, rest): (Vec<_>, Vec<_>) = field
+        .addresses
+        .into_iter()
+        .partition(|address| check_address(&address.email).is_ok());
+    let unfinished = rest
+        .iter()
+        .filter_map(unsendable_entry)
+        .chain(
+            field
+                .unfinished
+                .iter()
+                .filter_map(|name| unfinished_entry(name)),
+        )
+        .collect();
+    (addresses, unfinished)
+}
+
+/// Returns the addresses a draft holds of the `To`, `Cc` and `Bcc` of a message, and
+/// what it doesn't.
+fn split(fields: [DraftRecipients; 3]) -> ([Vec<Address>; 3], Unfinished) {
+    let [(to, to_rest), (cc, cc_rest), (bcc, bcc_rest)] = fields.map(recipients);
+    let unfinished = Unfinished {
+        to: to_rest,
+        cc: cc_rest,
+        bcc: bcc_rest,
+    };
+    ([to, cc, bcc], unfinished)
+}
+
+/// Returns the recipients `draft` doesn't hold: those of the message it was taken from
+/// that aren't written out, for as long as the draft is as it was taken. A draft that
+/// changed since has a copy of its own, or will, and what the user left in the field then
+/// went with it.
+///
+/// They are read from the message each time, not kept from the import: a draft opened
+/// again (after the app went down with its window open, say) would otherwise show the
+/// addresses alone, and the first change would replace the message without them.
+pub(crate) async fn unfinished_recipients(
+    engine: &Arc<Engine>,
+    draft: DraftId,
+) -> Result<Unfinished> {
+    let original = engine
+        .read(move |db| db.drafts().unchanged_original(draft))
+        .await?;
+    let Some(message) = original else {
+        return Ok(Unfinished::default());
+    };
+    let raw = body::raw_message(engine.clone(), message).await?;
+    let fields = parse_draft_recipients(&raw)
+        .ok_or_else(|| Error::InvalidInput("the server draft couldn't be parsed".into()))?;
+    Ok(split(fields).1)
 }
 
 /// Returns the body of a draft taken from a message with this `text` and `html`, and the
@@ -98,15 +220,16 @@ fn fields(parsed: ParsedDraft) -> Fields {
         references,
     });
     let (body, quote) = body_and_quote(parsed.content.text, parsed.content.html, reply.is_some());
+    let ([to, cc, bcc], _) = split([parsed.to, parsed.cc, parsed.bcc]);
     Fields {
         from: parsed.from.into_iter().next().map(|a| a.email),
         content: DraftContent {
             body,
             quote,
             subject: parsed.subject,
-            to: parsed.to,
-            cc: parsed.cc,
-            bcc: parsed.bcc,
+            to,
+            cc,
+            bcc,
         },
         reply,
         parts: parsed.content.parts,
@@ -140,7 +263,7 @@ fn attachment(part: &Part, blob: BlobHash, size: u64) -> NewDraftAttachment {
 ///
 /// Downloads the message if it isn't stored. The draft keeps its recipients (`Bcc` too),
 /// threading headers, formatted body, inline images and attachments. A recipient that
-/// isn't written out in full fails the whole import rather than being left out.
+/// isn't written out in full is not in it ([`unfinished_recipients`]).
 pub(crate) async fn import_server_draft(
     engine: &Arc<Engine>,
     message: MessageId,
@@ -161,7 +284,6 @@ pub(crate) async fn import_server_draft(
         reply,
         parts,
     } = fields(parsed);
-    validate(&content)?;
     let content = without_nul(content);
     let (identity, attachments) = blocking({
         let storage = engine.storage();
@@ -239,8 +361,14 @@ mod tests {
     fn a_draft_takes_the_messages_fields_and_all_its_text() {
         let mut parsed = ParsedDraft {
             from: vec![address("alice@example.com"), address("other@example.com")],
-            to: vec![address("bob@example.com")],
-            bcc: vec![address("dave@example.com")],
+            to: DraftRecipients {
+                addresses: vec![address("bob@example.com")],
+                ..Default::default()
+            },
+            bcc: DraftRecipients {
+                addresses: vec![address("dave@example.com")],
+                ..Default::default()
+            },
             subject: "From phone".into(),
             ..Default::default()
         };
@@ -255,6 +383,102 @@ mod tests {
         assert_eq!(taken.content.body.html.as_deref(), Some("<p>Hello</p>"));
         assert_eq!(taken.content.quote, None);
         assert_eq!(taken.reply, None, "not a reply");
+    }
+
+    #[test]
+    fn what_isnt_an_address_yet_is_kept_out_of_the_draft_as_text() {
+        let to = DraftRecipients {
+            addresses: vec![
+                address("bob@example.com"),
+                Address {
+                    name: Some("Carol".into()),
+                    email: "carol@".into(),
+                },
+            ],
+            unfinished: vec!["dave".into()],
+        };
+        let cc = DraftRecipients {
+            addresses: Vec::new(),
+            unfinished: vec!["erin\tm".into()],
+        };
+        let ([to, cc, bcc], unfinished) = split([to, cc, DraftRecipients::default()]);
+        assert_eq!(to, [address("bob@example.com")]);
+        assert!(cc.is_empty() && bcc.is_empty());
+        assert_eq!(
+            unfinished,
+            Unfinished {
+                to: vec!["Carol <carol@>".into(), "dave".into()],
+                cc: vec!["erin m".into()],
+                bcc: Vec::new(),
+            }
+        );
+    }
+
+    /// Every unfinished recipient is one entry of the field, and doesn't read: whatever
+    /// another client wrote, it can become one recipient at most, by the user changing it.
+    #[test]
+    fn an_unfinished_recipient_is_one_entry_that_doesnt_read() {
+        use crate::split_addresses;
+
+        let named = |names: &[&str]| DraftRecipients {
+            addresses: vec![address("bob@example.com")],
+            unfinished: names.iter().map(|&name| name.to_owned()).collect(),
+        };
+        let unsendable = |name: Option<&str>, email: &str| DraftRecipients {
+            addresses: vec![Address {
+                name: name.map(String::from),
+                email: email.into(),
+            }],
+            unfinished: Vec::new(),
+        };
+        let cases = [
+            named(&["gina"]),
+            named(&["frank@example.com"]),
+            named(&["\"Doe", "Jane\" <jane@example.com>"]),
+            named(&["gina <", "hal@example.com"]),
+            named(&["a@example.com; b@example.com"]),
+            named(&["ivy\\", "jo@example.com"]),
+            named(&["frank@example.com, gina"]),
+            named(&["Doe, Jane"]),
+            unsendable(Some("Carol"), "carol@"),
+            unsendable(Some("Doe, \"J\""), "doe@"),
+            unsendable(None, "a@example.com,b@example.com"),
+            unsendable(Some("K"), "k@example.com> <l@example.com"),
+            unsendable(Some("line\nbreak"), "m@"),
+        ];
+        for case in cases {
+            let (held, rest) = recipients(case.clone());
+            assert!(
+                held.iter().all(|a| a.email == "bob@example.com"),
+                "{case:?}"
+            );
+            assert!(!rest.is_empty(), "{case:?}");
+            for entry in &rest {
+                assert_eq!(split_addresses(entry).len(), 1, "{case:?}: {entry}");
+                assert!(parse_addresses(entry).is_err(), "{case:?}: {entry}");
+            }
+            // Between two addresses, each is still an entry of its own.
+            let field = format!("a@example.com, {}, z@example.com", rest.join(", "));
+            assert_eq!(
+                split_addresses(&field).len(),
+                rest.len() + 2,
+                "{case:?}: {field}"
+            );
+            assert!(parse_addresses(&field).is_err(), "{case:?}: {field}");
+        }
+
+        // A name that is an address isn't a recipient until the user says so.
+        assert_eq!(
+            recipients(named(&["frank@example.com"])).1,
+            ["frank@example.com <>"]
+        );
+        // A name of two is one entry: finishing its end doesn't make the start one.
+        let rest = recipients(named(&["frank@example.com, gina"])).1;
+        assert_eq!(rest, ["frank@example.com gina"]);
+        let finished = format!("carol@example.com, {}@example.org", rest[0]);
+        assert!(parse_addresses(&finished).is_err(), "{finished}");
+        // Nothing written is nothing.
+        assert!(recipients(named(&[" , ", "<>"])).1.is_empty());
     }
 
     #[test]
