@@ -1077,6 +1077,7 @@ mod tests {
                     subject: "s".into(),
                     envelope_from: "a@example.com".into(),
                     recipients: vec!["zhang@example.com".into()],
+                    scheduled_at: None,
                 },
                 10,
             )
@@ -1274,6 +1275,7 @@ mod tests {
             subject: "s".into(),
             envelope_from: "a@example.com".into(),
             recipients: vec!["zhang@example.com".into()],
+            scheduled_at: None,
         };
         store.write(|db| edit(db, id, &content("two"), 2)).unwrap();
         for (account, revision) in [(account, 0), (other, 1)] {

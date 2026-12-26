@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use catmail_core::{
     AccountId, Address, Draft, DraftBody, DraftChanges, DraftContent, DraftEditor, DraftId,
-    EditMark, Forwarding, Identity, IdentityId, MailClient, MessageId, Quote, QuoteHead,
-    parse_addresses,
+    EditMark, Forwarding, Identity, IdentityId, MailClient, MessageId, OutboxEntry, Quote,
+    QuoteHead, parse_addresses,
 };
 use futures_channel::oneshot;
 
@@ -32,6 +32,10 @@ use rich_text::Images;
 
 /// How long typing has to pause before the draft is saved.
 pub const SAVE_DELAY: Duration = Duration::from_millis(800);
+
+/// How long an immediate send can still be undone from the toast (and stays scheduled in
+/// the outbox before the SMTP attempt can start).
+pub const UNDO_SEND_SECONDS: i64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeFrom {
@@ -579,16 +583,22 @@ pub struct Steps {
 }
 
 impl Steps {
-    /// Executes the enabled finish steps on `editor`'s draft.
+    /// Executes the enabled finish steps on `editor`'s draft. When `send_at` is given for
+    /// a send, the message is queued for that Unix timestamp (seconds) so it can still be
+    /// undone from the outbox before it goes out; returns the queued outbox entry for a
+    /// send.
     pub async fn run(
         self,
         client: &MailClient,
         editor: &DraftEditor,
         written: Written,
-    ) -> catmail_core::Result<()> {
+        send_at: Option<i64>,
+    ) -> catmail_core::Result<Option<OutboxEntry>> {
         let draft = editor.draft();
+        let mut sent = None;
         if self.delete {
-            return client.delete_draft(draft).await;
+            client.delete_draft(draft).await?;
+            return Ok(None);
         }
         if self.save {
             editor.update(written.changes()).await?;
@@ -600,9 +610,13 @@ impl Steps {
             tracing::warn!(draft = %draft, "couldn't remove the images taken out of the text: {e}");
         }
         if self.send {
-            editor.send().await?;
+            let entry = match send_at {
+                Some(at) => editor.send_at(at).await?,
+                None => editor.send().await?,
+            };
+            sent = Some(entry);
         }
-        Ok(())
+        Ok(sent)
     }
 }
 

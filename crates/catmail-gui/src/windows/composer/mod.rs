@@ -24,8 +24,10 @@ use catmail_frontend::composer::recipients::{self, Suggestions};
 use catmail_frontend::composer::rich_text::link_href;
 use catmail_frontend::composer::{
     AfterAttachment, AfterSave, Closing, Field, FieldError, Fields, Finish, Lifecycle, Opening,
-    SAVE_DELAY, SaveStatus, Sender, Written, discard_confirm, error_text, senders, unsendable,
+    SAVE_DELAY, SaveStatus, Sender, UNDO_SEND_SECONDS, Written, discard_confirm, error_text,
+    senders, unsendable,
 };
+use catmail_frontend::format;
 use catmail_frontend::settings::MailTemplate;
 use futures_channel::mpsc;
 use nsh_base::rich_editor::view::RichEditorPastedFiles;
@@ -111,6 +113,11 @@ struct Shown {
     /// Field to focus automatically when the Cc and Bcc rows expand.
     cc_bcc_focus: Option<Field>,
 }
+
+/// When the pending Send should go out (Unix seconds), or `None` for immediate send with
+/// undo delay.
+#[derive(Clone, Copy, Default)]
+struct Scheduled(Option<i64>);
 
 /// Non-inline attachments shown in the attachment strip (excludes inline body images).
 #[derive(Clone, Default)]
@@ -252,10 +259,24 @@ fn save(w: Window) {
 }
 
 fn send(w: Window) {
+    send_when(w, None);
+}
+
+fn send_at(w: Window, at: i64) {
+    send_when(w, Some(at));
+}
+
+fn send_when(w: Window, at: Option<i64>) {
+    if untracked(move || ending(w)) {
+        return;
+    }
     let (written, problem) = written(w);
     match unsendable(&written, problem) {
         Some(problem) => show_field_error(w, problem),
-        None => finish(w, Finish::Send),
+        None => {
+            w.local::<Scheduled>().set(Scheduled(at));
+            finish(w, Finish::Send);
+        }
     }
 }
 
@@ -327,6 +348,18 @@ fn apply_template(w: Window, template: &MailTemplate) {
     changed(w);
 }
 
+/// Opens the send-later menu with preset times in the user's time zone.
+fn choose_send_later(w: Window) {
+    if untracked(move || ending(w)) {
+        return;
+    }
+    let items = format::send_later_options(&crate::clock::clock(w))
+        .into_iter()
+        .map(|(label, at)| MenuItem::new(i18n::text_now(&label)).on_select(move || send_at(w, at)))
+        .collect();
+    w.open_menu(items);
+}
+
 /// Handles a window close request, saving pending edits or flagging invalid addresses first.
 fn close_requested(w: Window) {
     let (_, problem) = written(w);
@@ -374,9 +407,27 @@ fn run_finish(w: Window) {
     sync(w);
     let editor = editor(w);
     w.spawn(async move {
-        let result = steps.run(&client(), &editor, written).await;
-        match with_life(w, |l| l.finish_ended(result.map_err(|e| e.to_string()))) {
-            Ok(()) => close_window(w),
+        let chosen = w.local::<Scheduled>().with_untracked(|s| s.0);
+        let send_at = steps.send.then(|| {
+            chosen.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64)
+                    + UNDO_SEND_SECONDS
+            })
+        });
+        let result = steps
+            .run(&client(), &editor, written, send_at)
+            .await
+            .map_err(|e| e.to_string());
+        let sent = result.as_ref().ok().and_then(Option::clone);
+        match with_life(w, |l| l.finish_ended(result.map(drop))) {
+            Ok(()) => {
+                if let Some(entry) = sent {
+                    shell::notify_sent(editor.draft(), entry.id, chosen.is_some());
+                }
+                close_window(w);
+            }
             Err(e) => {
                 shell::stop_closing_all();
                 w.local::<Shown>().update(|s| s.error = Some(e));

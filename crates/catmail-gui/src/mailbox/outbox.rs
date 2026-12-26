@@ -41,7 +41,17 @@ fn page(w: Window, entry: OutboxEntry) -> impl IntoElement {
             .flat_map(|a| a.identities.iter().cloned())
             .collect()
     });
-    let lines = facts(&entry, &identities, &clock(w))
+    let mut rows = facts(&entry, &identities, &clock(w)).to_vec();
+    if let Some(at) = entry
+        .scheduled_at
+        .filter(|_| entry.status == OutboxStatus::Queued)
+    {
+        rows.push((
+            catmail_frontend::i18n::Text::key("outbox.fact.scheduled"),
+            catmail_frontend::format::date(Some(at), &clock(w)).unwrap_or_default(),
+        ));
+    }
+    let lines = rows
         .into_iter()
         .map(|(name, value)| fact(name, value).into_element())
         .collect::<Vec<_>>();

@@ -116,6 +116,7 @@ pub(crate) async fn queue_draft(
     id: DraftId,
     editor: Option<DraftId>,
     previewed: Option<DraftRevision>,
+    scheduled_at: Option<i64>,
 ) -> Result<OutboxEntry> {
     let (snapshot, sender) = sending(engine, id).await?;
     let account_id = snapshot.draft.account_id;
@@ -155,6 +156,7 @@ pub(crate) async fn queue_draft(
         subject,
         envelope_from,
         recipients,
+        scheduled_at,
     };
     let entry = engine
         .write(move |db| {
@@ -573,6 +575,7 @@ async fn save_one(
             Ok(Some(OutboxEntry {
                 status: OutboxStatus::Done,
                 next_attempt_at: None,
+                scheduled_at: None,
                 last_error: None,
                 ..job.entry
             }))

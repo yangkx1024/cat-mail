@@ -50,10 +50,11 @@ pub use self::locals::{Scope, Window};
 /// Runs a future on the main thread's loop, from the main thread.
 pub use self::toolkit::spawn;
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
-use catmail_core::MailClient;
+use catmail_core::{DraftId, MailClient, OutboxId};
 use catmail_frontend::i18n::Text;
 use catmail_frontend::mailbox::{Ask, Asks, Destination, Place};
 use catmail_frontend::settings::mcp;
@@ -421,4 +422,48 @@ fn reset() {
     *lock(&ASKS) = Asks::new();
     *lock(&JOBS) = None;
     MCP_STATUS.set(mcp::Status::Off);
+}
+
+/// Presents a sent / scheduled undo notice in the main window.
+type SentNoticeHandler = fn(Window, DraftId, OutboxId, bool);
+
+thread_local! {
+    /// The main mailbox window while open, for toasts triggered from composer windows.
+    static MAIN_VIEW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    /// Sent notices waiting for the main window to open.
+    static PENDING_SENT: RefCell<Vec<(DraftId, OutboxId, bool)>> = const { RefCell::new(Vec::new()) };
+    /// Presents a sent / scheduled notice in the main window, provided by the mailbox.
+    static SENT_NOTICE: Cell<Option<SentNoticeHandler>> = const { Cell::new(None) };
+}
+
+/// Records the main window view for notices shown after a composer closes.
+pub(crate) fn set_main_view(view: Option<Window>) {
+    MAIN_VIEW.with(|v| *v.borrow_mut() = view);
+}
+
+/// Registers the mailbox's sent / scheduled toast handler when the main window opens.
+pub(crate) fn set_sent_notice_handler(handler: SentNoticeHandler) {
+    SENT_NOTICE.with(|h| h.set(Some(handler)));
+}
+
+/// Shows a "sent / scheduled" toast with Undo in the main window, restoring the draft if
+/// clicked before the SMTP attempt begins.
+pub fn notify_sent(draft: DraftId, outbox: OutboxId, scheduled: bool) {
+    let shown = MAIN_VIEW.with(|view| *view.borrow());
+    let handler = SENT_NOTICE.with(Cell::get);
+    match (shown, handler) {
+        (Some(w), Some(show)) => show(w, draft, outbox, scheduled),
+        _ => PENDING_SENT.with(|p| p.borrow_mut().push((draft, outbox, scheduled))),
+    }
+}
+
+/// Shows any sent notices queued while no main window was open.
+pub(crate) fn flush_sent_notices(w: Window) {
+    let Some(show) = SENT_NOTICE.with(Cell::get) else {
+        return;
+    };
+    let pending: Vec<_> = PENDING_SENT.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    for (draft, outbox, scheduled) in pending {
+        show(w, draft, outbox, scheduled);
+    }
 }

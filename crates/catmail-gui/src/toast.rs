@@ -90,7 +90,7 @@ fn manager(w: Window) -> Rc<RefCell<Manager>> {
 
 /// Displays a toast notification with `text` in the active UI language.
 pub fn notify(w: Window, level: Level, text: impl Into<Text>) {
-    show(w, level, text.into(), None);
+    show(w, level, text.into(), None, level.timeout());
 }
 
 /// Displays a toast notification with an action button `label` that invokes `press` and
@@ -102,14 +102,26 @@ pub fn notify_offering(
     label: impl Into<Text>,
     press: impl Fn() + 'static,
 ) {
+    notify_offering_for(w, level, text, label, level.timeout(), press);
+}
+
+/// Like [`notify_offering`] with an explicit toast lifetime (for timed undo actions).
+pub fn notify_offering_for(
+    w: Window,
+    level: Level,
+    text: impl Into<Text>,
+    label: impl Into<Text>,
+    timeout: Duration,
+    press: impl Fn() + 'static,
+) {
     let offer = Offer {
         label: i18n::text_now(&label.into()),
         press: Rc::new(press),
     };
-    show(w, level, text.into(), Some(offer));
+    show(w, level, text.into(), Some(offer), timeout);
 }
 
-fn show(w: Window, level: Level, text: Text, offer: Option<Offer>) {
+fn show(w: Window, level: Level, text: Text, offer: Option<Offer>, timeout: Duration) {
     let text = i18n::text_now(&text);
     let manager = manager(w);
     {
@@ -121,7 +133,7 @@ fn show(w: Window, level: Level, text: Text, offer: Option<Offer>) {
             .push(
                 id,
                 Note { level, text, offer },
-                ToastOptions::timeout(Some(level.timeout())),
+                ToastOptions::timeout(Some(timeout)),
                 now(),
             );
     }

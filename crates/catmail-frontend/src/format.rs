@@ -172,6 +172,33 @@ fn weekday(weekday: Weekday) -> &'static str {
     }
 }
 
+/// Returns preset send-later times as `(label, Unix timestamp)` pairs in the user's zone.
+pub fn send_later_options(clock: &Clock) -> Vec<(Text, i64)> {
+    use jiff::Span;
+    let now = ZonedDateTime::now().with_time_zone(clock.zone.clone());
+    let at = |t: ZonedDateTime| t.timestamp().as_second();
+    let mut options = Vec::new();
+    if let Ok(t) = now.checked_add(Span::new().hours(1)) {
+        options.push((Text::key("composer.send_later.one_hour"), at(t)));
+    }
+    if let Ok(t) = now.checked_add(Span::new().hours(3)) {
+        options.push((Text::key("composer.send_later.three_hours"), at(t)));
+    }
+    if let Some(t) = now.tomorrow().ok().and_then(|tomorrow| {
+        tomorrow
+            .date()
+            .at(9, 0, 0, 0)
+            .to_zoned_datetime(clock.zone.clone())
+            .ok()
+    }) {
+        options.push((Text::key("composer.send_later.tomorrow"), at(t)));
+    }
+    if let Ok(t) = now.checked_add(Span::new().days(7)) {
+        options.push((Text::key("composer.send_later.week"), at(t)));
+    }
+    options
+}
+
 /// Returns the duration until midnight in `zone`, when day headings need refreshing, or
 /// `None` if past jiff's maximum date.
 pub fn until_tomorrow(zone: &TimeZone) -> Option<Duration> {

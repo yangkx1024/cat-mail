@@ -135,6 +135,10 @@ pub struct OutboxEntry {
     pub attempts: u32,
     /// Next automatic retry time as a Unix timestamp in seconds.
     pub next_attempt_at: Option<i64>,
+    /// When the user scheduled this entry for later sending, as a Unix timestamp in
+    /// seconds; `None` for immediate sends and retries.
+    #[serde(default)]
+    pub scheduled_at: Option<i64>,
     pub last_error: Option<String>,
     /// Creation time as a Unix timestamp in seconds.
     pub created_at: i64,

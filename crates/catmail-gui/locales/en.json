@@ -612,5 +612,17 @@
   "update.failure.other": "Couldn't install the update: %{error}",
   "update.error.others_running": "Another copy of catmail is open. Quit it first: installing the update would close it without saving.",
   "update.error.no_newer": "There's no newer version to start here.",
-  "update.error.not_in_flatpak": "Not in the Flatpak: there's no version installed to start."
+  "update.error.not_in_flatpak": "Not in the Flatpak: there's no version installed to start.",
+
+  "common.undo": "Undo",
+  "composer.send_later": "Send later",
+  "composer.send_later.one_hour": "In 1 hour",
+  "composer.send_later.three_hours": "In 3 hours",
+  "composer.send_later.tomorrow": "Tomorrow morning",
+  "composer.send_later.week": "In a week",
+  "error.undo_send": "Couldn't undo send",
+  "outbox.status.scheduled": "Scheduled",
+  "outbox.fact.scheduled": "Scheduled",
+  "toast.message_sent": "Message sent",
+  "toast.message_scheduled": "Message scheduled"
 }

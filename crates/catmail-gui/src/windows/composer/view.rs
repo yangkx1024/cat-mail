@@ -26,7 +26,7 @@ use super::{
     Attachments, Composing, Formatting, From, LinkDialog, Shared, Shown, Typed, address_typed,
     ask_link, attach, changed, choose_highlighted, choose_sender, choose_suggestion,
     choose_template, close_link_dialog, close_requested, composing, discard, dropped, ending,
-    field_index, follow_identities, format, formatted, formatting_moved, insert_images, link_to,
+    field_index, follow_identities, formatted, formatting_moved, insert_images, link_to,
     load_address_book, pasted, remove_attachment, rich, send, show_cc_bcc, text_changed,
 };
 use crate::shell::theme::SelectableText as _;
@@ -494,6 +494,17 @@ fn footer(w: Window) -> impl IntoElement {
             move || !ending(w),
             move || send(w),
         ))
+        .child(when(
+            move || !ending(w),
+            move || {
+                crate::buttons::menu_button(
+                    Icon::Clock,
+                    i18n::key("composer.send_later"),
+                    Size::Bar,
+                    move || super::choose_send_later(w),
+                )
+            },
+        ))
         .child(icon_button(
             || Icon::PaperClip,
             i18n::key("composer.attach_files"),
@@ -621,7 +632,7 @@ fn format_button(
         },
         move || !ending(w),
         Size::Bar,
-        move || format(w, command),
+        move || super::format(w, command),
     )
     .bg(move || {
         if formatted(w, active) {

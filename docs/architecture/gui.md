@@ -555,6 +555,7 @@ web view、图片的应答、远程图片的下载在 `web/`，写信窗口的�
   拦下，交给视图决定，视图存好后请外壳销毁窗口。
 - Ctrl+Enter 发送；附件可选文件（Ctrl+Shift+A）或拖进窗口。
 - **模板**：底栏的 Templates 菜单（有模板时才显示）把正文插入光标处：只有一行时并入光标所在的段落，多行时各成一段。模板的主题只填入空的 Subject，回复的 “Re:” 和已输入的主题不会被换掉。模板在 Settings › Templates 管理，见[主题与设置](#主题与设置)。
+- **定时发送与撤销**：发送菜单有 Send later 预设（1 小时、3 小时、明天早上、一周后）；发送后主窗口通知带 Undo，立即发送会先安排 5 秒后的 outbox 条目，Undo 取消条目并重新打开草稿（见[发信](sending.md#outbox-快照)）。
 - **正文是富文本**：nsh 的 `RichEditor`（ProseMirror 的移植，`composer/rich.rs`），starter kit 去掉任务列表
   （邮件里显示不了勾选框）。底栏有加粗、斜体、下划线、项目列表、编号列表、链接，按钮按选区的状态高亮；其余格式
   （标题、引用、代码）用 starter kit 的快捷键和 Markdown 式输入规则。窗口的快捷键（Ctrl+Enter、Escape、Ctrl+K）
@@ -608,6 +609,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 所以总找得到。排队中可以 Send now（`flush_outbox`）或 Back to drafts
 （`cancel_outbox`）；被拒绝的可以改回草稿或重试；已发出但没存进 Sent 的可以重试保存或放弃；**发出后未确认
 （unknown）的从不自动重发**，由用户选 Mark as sent、Send again（先确认可能重复）或 Back to drafts。
+定时/撤销延迟中的 queued 条目同样可以 Send now 或 Back to drafts；详情显示 Scheduled 时间。
 
 ## 主题与设置
 

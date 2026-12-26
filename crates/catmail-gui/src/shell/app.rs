@@ -353,6 +353,7 @@ fn main_window() -> Option<WindowRef> {
         }
         tracing::info!("main window closed");
         set_main(None);
+        super::set_main_view(None);
         lock(&super::ASKS).closed();
         window_removed();
     };
@@ -366,7 +367,10 @@ fn main_window() -> Option<WindowRef> {
                 content(
                     MAIN_WINDOW,
                     || nsh_core::element::desktop::current_window().close(),
-                    |w| (parts().main_window)(w),
+                    |w| {
+                        super::set_main_view(Some(w));
+                        (parts().main_window)(w)
+                    },
                 )
             }),
     )

@@ -612,5 +612,17 @@
   "update.failure.other": "アップデートをインストールできませんでした：%{error}",
   "update.error.others_running": "別の catmail が起動しています。先に終了してください：アップデートをインストールすると保存せずに閉じられます。",
   "update.error.no_newer": "起動できる新しいバージョンがありません。",
-  "update.error.not_in_flatpak": "Flatpak 環境ではないため、起動できるインストール済みバージョンがありません。"
+  "update.error.not_in_flatpak": "Flatpak 環境ではないため、起動できるインストール済みバージョンがありません。",
+
+  "common.undo": "元に戻す",
+  "composer.send_later": "後で送信",
+  "composer.send_later.one_hour": "1 時間後",
+  "composer.send_later.three_hours": "3 時間後",
+  "composer.send_later.tomorrow": "明日の朝",
+  "composer.send_later.week": "1 週間後",
+  "error.undo_send": "送信を取り消せませんでした",
+  "outbox.status.scheduled": "送信予約",
+  "outbox.fact.scheduled": "送信予定",
+  "toast.message_sent": "メッセージを送信しました",
+  "toast.message_scheduled": "送信を予約しました"
 }

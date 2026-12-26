@@ -326,6 +326,7 @@ pub enum Severity {
 /// Returns the status label and optional severity for an outbox entry.
 pub fn outbox_status(entry: &OutboxEntry) -> (Text, Option<Severity>) {
     let text = Text::key(match entry.status {
+        OutboxStatus::Queued if entry.scheduled_at.is_some() => "outbox.status.scheduled",
         OutboxStatus::Queued if entry.attempts > 0 => "outbox.status.waiting_retry",
         OutboxStatus::Queued => "outbox.status.waiting_send",
         OutboxStatus::Sending => "outbox.status.sending",

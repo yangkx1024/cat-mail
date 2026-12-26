@@ -1216,7 +1216,14 @@ impl MailClient {
     /// otherwise call [`flush_outbox`](Self::flush_outbox). Fails with [`Error::Conflict`]
     /// while open in an editor ([`edit_draft`](Self::edit_draft)).
     pub async fn send_draft(&self, id: DraftId) -> Result<OutboxEntry> {
-        self.send_as(id, None, None).await
+        self.send_as(id, None, None, None).await
+    }
+
+    /// Queues draft `id` to be sent at `at` (a Unix timestamp in seconds), or immediately
+    /// when it is not in the future. The entry stays editable via [`MailClient::cancel_outbox`] until
+    /// the scheduled time arrives.
+    pub async fn send_draft_at(&self, id: DraftId, at: i64) -> Result<OutboxEntry> {
+        self.send_as(id, None, None, Some(at)).await
     }
 
     /// Queues `id` for sending, bypassing the edit lock for `editor` (see [`DraftEditor`]).
@@ -1225,11 +1232,14 @@ impl MailClient {
         id: DraftId,
         editor: Option<DraftId>,
         previewed: Option<DraftRevision>,
+        scheduled_at: Option<i64>,
     ) -> Result<OutboxEntry> {
         let engine = self.engine()?;
         self.shared
             .rt
-            .run(async move { send::queue_draft(&engine, id, editor, previewed).await })
+            .run(async move {
+                send::queue_draft(&engine, id, editor, previewed, scheduled_at).await
+            })
             .await
     }
 
@@ -1252,7 +1262,7 @@ impl MailClient {
         id: DraftId,
         revision: DraftRevision,
     ) -> Result<OutboxEntry> {
-        self.send_as(id, None, Some(revision)).await
+        self.send_as(id, None, Some(revision), None).await
     }
 
     /// Lists active outbox entries oldest first for `account` (or all accounts when `None`).
@@ -1523,7 +1533,16 @@ impl DraftEditor {
     /// Queues the draft for sending via [`MailClient::send_draft`] as the active editor.
     pub async fn send(&self) -> Result<OutboxEntry> {
         let draft = self.draft;
-        self.client.send_as(draft, Some(draft), None).await
+        self.client.send_as(draft, Some(draft), None, None).await
+    }
+
+    /// Queues the draft to be sent at `at` (Unix timestamp in seconds) as the active
+    /// editor; see [`MailClient::send_draft_at`].
+    pub async fn send_at(&self, at: i64) -> Result<OutboxEntry> {
+        let draft = self.draft;
+        self.client
+            .send_as(draft, Some(draft), None, Some(at))
+            .await
     }
 
     /// Removes attachment `id` via [`MailClient::remove_draft_attachment`] as the active

@@ -148,6 +148,42 @@ async fn sends_and_saves_to_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_send_waits_and_can_be_undone_before_it_is_due() {
+    let env = env_with(state(), SmtpState::new("alice", "pw"), true).await;
+    env.client.sync_account(env.account).await.unwrap();
+    let draft = env
+        .client
+        .create_draft(env.account, None, content("later"), Vec::new())
+        .await
+        .unwrap();
+    let due = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    let entry = env.client.send_draft_at(draft.id, due).await.unwrap();
+    assert_eq!(entry.status, OutboxStatus::Queued);
+    assert_eq!(entry.scheduled_at, Some(due));
+    assert_eq!(entry.next_attempt_at, Some(due));
+    // The background outbox worker does not send it before its scheduled time.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(env.delivered(), 0);
+    // Undo cancels the scheduled entry and makes the draft editable again.
+    let cancelled = env.client.cancel_outbox(entry.id).await.unwrap();
+    assert_eq!(cancelled.status, OutboxStatus::Queued);
+    assert_eq!(cancelled.draft_id, Some(draft.id));
+    assert!(env.client.get_draft(draft.id).await.unwrap().is_some());
+    assert!(
+        env.client
+            .list_outbox(Some(env.account))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(env.delivered(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lost_confirmation_is_never_resent_on_its_own() {
     let mut smtp = SmtpState::new("alice", "pw");
     smtp.faults.drop_after_data = 1;

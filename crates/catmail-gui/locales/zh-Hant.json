@@ -612,5 +612,17 @@
   "update.failure.other": "無法安裝更新：%{error}",
   "update.error.others_running": "另一個 catmail 正在執行中。請先將其結束：安裝更新會直接關閉它且不儲存內容。",
   "update.error.no_newer": "沒有可啟動的新版本。",
-  "update.error.not_in_flatpak": "目前未在 Flatpak 中執行，沒有已安裝的新版本可啟動。"
+  "update.error.not_in_flatpak": "目前未在 Flatpak 中執行，沒有已安裝的新版本可啟動。",
+
+  "common.undo": "復原",
+  "composer.send_later": "稍後傳送",
+  "composer.send_later.one_hour": "1 小時後",
+  "composer.send_later.three_hours": "3 小時後",
+  "composer.send_later.tomorrow": "明天早上",
+  "composer.send_later.week": "一週後",
+  "error.undo_send": "無法復原傳送",
+  "outbox.status.scheduled": "已排程傳送",
+  "outbox.fact.scheduled": "排程傳送",
+  "toast.message_sent": "郵件已傳送",
+  "toast.message_scheduled": "郵件已排程傳送"
 }

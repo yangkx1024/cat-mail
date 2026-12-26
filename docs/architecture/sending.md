@@ -254,6 +254,8 @@ outbox 里时，上传一份新的，再删除旧的：
 - 有 outbox 行的草稿被锁定：不能编辑、删除，不在草稿列表里。发完后随 outbox 行一起删除；取消没发
   出去的发送只删 outbox 行，草稿回到可编辑状态。
 
+- **定时发送与撤销**：`NewOutboxEntry::scheduled_at`（列 `outbox.scheduled_at`，迁移 `0004_send_later.sql`）非空且在未来时，入队写入 `next_attempt_at = scheduled_at`，后台 worker 在到期前不会开始 SMTP；`MailClient::send_draft_at` / `DraftEditor::send_at` 接受时间戳。立即发送由 GUI 传 `now + UNDO_SEND_SECONDS`（5 秒），窗口关闭后在主窗口显示 Undo 通知，撤销走 `cancel_outbox` 把草稿还给用户。定时条目在到期前仍可取消；`Outbox::bring_forward` 不调整 `scheduled_at IS NOT NULL` 的条目，失败重试的转换会清掉 `scheduled_at`，避免时钟修正或失败的定时发送被误认成未来计划。
+
 ## 状态机
 
 `crates/catmail-core/src/send.rs`，转换都是 `Outbox` repository 里的条件 UPDATE。

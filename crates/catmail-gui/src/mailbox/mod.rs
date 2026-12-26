@@ -22,8 +22,10 @@ mod update;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use catmail_core::{Event, RecvError};
+use catmail_core::{DraftId, Event, OutboxId, RecvError};
+use catmail_frontend::composer::{ComposeFrom, UNDO_SEND_SECONDS};
 use catmail_frontend::mailbox::refresh::{Refresh, Throttle};
 use catmail_frontend::mailbox::{Ask, REFRESH_INTERVAL, Source};
 use futures_util::StreamExt as _;
@@ -33,7 +35,9 @@ use nsh_core::prelude::*;
 use crate::accounts::{self, Accounts};
 use crate::engine::client;
 use crate::shell::Window;
+use crate::shell::i18n;
 use crate::shell::theme::SelectableText as _;
+use crate::toast::{self, Level};
 use crate::windows::login::{self, SignIn};
 use crate::{form, shell, shell::chrome, windows::settings};
 use catmail_frontend::mailbox::list::Listing;
@@ -119,7 +123,34 @@ fn failed(w: Window, failure: crate::engine::Failure) -> impl IntoElement {
         .children(restore)
 }
 
+/// Shows a sent / scheduled toast with Undo in the main window, restoring the draft if
+/// clicked before the SMTP attempt begins.
+fn show_sent_notice(w: Window, draft: DraftId, outbox: OutboxId, scheduled: bool) {
+    let key = if scheduled {
+        "toast.message_scheduled"
+    } else {
+        "toast.message_sent"
+    };
+    toast::notify_offering_for(
+        w,
+        Level::Info,
+        i18n::key(key),
+        i18n::key("common.undo"),
+        Duration::from_secs(UNDO_SEND_SECONDS as u64),
+        move || {
+            w.spawn(async move {
+                match client().cancel_outbox(outbox).await {
+                    Ok(_) => compose::open(w, ComposeFrom::Draft(draft)),
+                    Err(e) => toast::report(w, i18n::key("error.undo_send"), e),
+                }
+            });
+        },
+    );
+}
+
 fn mailbox(w: Window) -> impl IntoElement {
+    shell::set_sent_notice_handler(show_sent_notice);
+    shell::flush_sent_notices(w);
     sidebar::load(w);
     // Report any server-refused changes that settled while no window was open.
     commands::report_refused_changes(w);
