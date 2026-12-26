@@ -8,9 +8,12 @@
 # Signs with the Developer ID Application identity CATMAIL_SIGN_IDENTITY (a name or
 # SHA-1 in the keychain) of the team CATMAIL_TEAM_ID, and has Apple notarize the result
 # when CATMAIL_NOTARY_KEY (an App Store Connect API key file), CATMAIL_NOTARY_KEY_ID and
-# CATMAIL_NOTARY_ISSUER are set too. Without an identity it signs ad hoc: a package that
-# runs on this Mac only, enough to check the packaging. Needs Xcode (codesign,
-# notarytool) and the network (resvg from crates.io, Sparkle from its GitHub release).
+# CATMAIL_NOTARY_ISSUER are set too. Without a Developer ID identity it signs with the
+# persistent local identity made by packaging/macos/local-signing.sh when that exists
+# (so rebuilds keep access to the macOS keychain items they created), and otherwise
+# signs ad hoc: a package that runs on this Mac only, enough to check the packaging.
+# Needs Xcode (codesign, notarytool) and the network (resvg from crates.io, Sparkle from
+# its GitHub release).
 #
 # With CATMAIL_UPDATE_KEY too (a file holding Sparkle's private EdDSA key), a notarized
 # build also makes what Sparkle updates from, for the release to publish:
@@ -44,12 +47,17 @@ export MACOSX_DEPLOYMENT_TARGET=$min_macos
 sparkle_version=2.10.1
 sparkle_sha256=1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
 
-identity=${CATMAIL_SIGN_IDENTITY:-}
+dev_identity=${CATMAIL_SIGN_IDENTITY:-}
+identity=$dev_identity
 team=${CATMAIL_TEAM_ID:-}
 notary_key=${CATMAIL_NOTARY_KEY:-}
 update_key=${CATMAIL_UPDATE_KEY:-}
 delta_from=${CATMAIL_DELTA_FROM:-}
 release_notes=${CATMAIL_RELEASE_NOTES:-}
+local_signing_dir=${CATMAIL_LOCAL_SIGNING_DIR:-"$HOME/Library/Application Support/Catmail-Local-Signing"}
+local_keychain=$local_signing_dir/catmail-signing.keychain-db
+local_password_file=$local_signing_dir/keychain-password
+local_identity=0
 
 die() {
   echo "error: $*" >&2
@@ -57,9 +65,26 @@ die() {
 }
 
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "build on an Apple silicon Mac"
-[[ -z $identity || -n $team ]] || die "CATMAIL_SIGN_IDENTITY needs CATMAIL_TEAM_ID"
+if [[ -z $dev_identity && -f $local_keychain && -f $local_password_file ]]; then
+  local_password=$(<"$local_password_file")
+  security unlock-keychain -p "$local_password" "$local_keychain" >/dev/null
+  if security find-identity -p codesigning "$local_keychain" 2>/dev/null |
+    grep -q '"Catmail Local Signing"'; then
+    identity="Catmail Local Signing"
+    local_identity=1
+  fi
+fi
+[[ -z $identity || -n $team || $local_identity == 1 ]] ||
+  die "CATMAIL_SIGN_IDENTITY needs CATMAIL_TEAM_ID"
+# Locally signed builds keep account passwords in a private keychain outside
+# ~/Library/Keychains, avoiding partition_id ACLs tied to the per-build CDHash.
+if [[ $local_identity == 1 ]]; then
+  export CATMAIL_LOCAL_KEYCHAIN=1
+else
+  unset CATMAIL_LOCAL_KEYCHAIN
+fi
 if [[ -n $notary_key ]]; then
-  [[ -n $identity ]] || die "only a Developer ID signature can be notarized"
+  [[ -n $dev_identity ]] || die "only a Developer ID signature can be notarized"
   [[ -n ${CATMAIL_NOTARY_KEY_ID:-} && -n ${CATMAIL_NOTARY_ISSUER:-} ]] ||
     die "CATMAIL_NOTARY_KEY needs CATMAIL_NOTARY_KEY_ID and CATMAIL_NOTARY_ISSUER"
 fi
@@ -85,9 +110,11 @@ check_binary() {
 }
 
 # sign <codesign options> <path>: the hardened runtime notarization asks for. A secure
-# timestamp needs Apple's server, and an ad hoc signature can't have one.
+# timestamp needs Apple's server, and neither ad hoc nor local signatures can have one.
 sign() {
-  if [[ -n $identity ]]; then
+  if [[ $local_identity == 1 ]]; then
+    codesign --force --options runtime --keychain "$local_keychain" --sign "$identity" "$@"
+  elif [[ -n $identity ]]; then
     codesign --force --options runtime --timestamp --sign "$identity" "$@"
   else
     codesign --force --options runtime --sign - "$@"
@@ -98,8 +125,15 @@ sign() {
 check_signature() {
   codesign --verify --strict --deep "$1"
   if [[ -n $identity ]]; then
-    codesign --display --verbose=2 "$1" 2>&1 | grep -qx "TeamIdentifier=$team" ||
-      die "$(basename "$1") isn't signed by the team $team"
+    local info
+    info=$(codesign --display --verbose=2 "$1" 2>&1)
+    if [[ $local_identity == 1 ]]; then
+      grep -qx "Authority=$identity" <<<"$info" ||
+        die "$(basename "$1") isn't signed with the local identity $identity"
+    else
+      grep -qx "TeamIdentifier=$team" <<<"$info" ||
+        die "$(basename "$1") isn't signed by the team $team"
+    fi
   fi
 }
 
@@ -194,6 +228,11 @@ iconutil --convert icns --output "$app/Contents/Resources/catmail.icns" "$iconse
 
 # Inside out, without --deep, in the order Sparkle documents: its installer, its app, the
 # framework, then the app that holds them.
+# Without any identity the package still works on this Mac, but its ad hoc CDHash changes
+# on every build, so macOS asks for the keychain password again after each update.
+if [[ -z $identity ]]; then
+  echo "note: no signing identity found; using an ad hoc signature (run packaging/macos/local-signing.sh to keep keychain access across local rebuilds)" >&2
+fi
 sign "$framework/Versions/B/Autoupdate"
 sign "$framework/Versions/B/Updater.app"
 sign "$framework"
@@ -205,7 +244,13 @@ mkdir -p "$cli_dir"
 cp "$cli" "$cli_dir/catmail"
 # The CLI's identifier is the bundle's (APP_ID in catmail-core), with `.cli`.
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
-sign --identifier "$bundle_id.cli" "$cli_dir/catmail"
+# Local builds share the app's identifier so the CLI and app can read the same private
+# local keychain without an ACL prompt; release builds keep the CLI's own identifier.
+if [[ $local_identity == 1 ]]; then
+  sign --identifier "$bundle_id" "$cli_dir/catmail"
+else
+  sign --identifier "$bundle_id.cli" "$cli_dir/catmail"
+fi
 check_signature "$cli_dir/catmail"
 cp "$repo/LICENSE-MIT" "$repo/LICENSE-APACHE" "$cli_dir/"
 
@@ -236,7 +281,10 @@ for attempt in 1 2 3; do
   [[ $attempt -lt 3 ]] || die "hdiutil couldn't create the disk image"
   sleep 5
 done
-if [[ -n $identity ]]; then
+if [[ $local_identity == 1 ]]; then
+  codesign --force --keychain "$local_keychain" --sign "$identity" "$dmg"
+  check_signature "$dmg"
+elif [[ -n $identity ]]; then
   codesign --force --timestamp --sign "$identity" "$dmg"
   check_signature "$dmg"
 fi
