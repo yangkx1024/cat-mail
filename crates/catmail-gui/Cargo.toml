@@ -22,6 +22,7 @@ catmail-frontend.workspace = true
 anyhow.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true
+image = { workspace = true, features = ["png"] }
 pollster.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

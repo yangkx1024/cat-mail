@@ -9,6 +9,7 @@ mod backup;
 mod drafts;
 mod folders;
 mod reading;
+mod rows;
 mod rules;
 mod settings;
 mod sign_in;
@@ -22,7 +23,7 @@ use catmail_core::{
     AccountId, Config, DraftBody, DraftContent, DraftSummary, ListQuery, MailClient,
     MailClientBuilder, MemorySecrets, MessageId, OAuthProvider, SyncSchedule,
 };
-use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, ServerState, SmtpState};
+use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, Previews, ServerState, SmtpState};
 use mail_parser::{Message, MessageParser};
 use nsh_testing::Headless;
 
@@ -74,8 +75,22 @@ impl TestMail {
         Self::start_with(0, raw)
     }
 
+    /// Like [`start_with_messages`](Self::start_with_messages), enabling RFC 8970 previews so
+    /// synced rows carry message snippets.
+    pub fn start_with_previews(raw: &[&str]) -> Self {
+        Self::start_with_previews_and(0, raw)
+    }
+
     fn start_with(older: usize, raw: &[&str]) -> Self {
-        let mut mail = Self::without_account_with(older, raw, None);
+        Self::start_with_mode(older, raw, None)
+    }
+
+    fn start_with_previews_and(older: usize, raw: &[&str]) -> Self {
+        Self::start_with_mode(older, raw, Some(Previews::AtHand))
+    }
+
+    fn start_with_mode(older: usize, raw: &[&str], preview: Option<Previews>) -> Self {
+        let mut mail = Self::without_account_with(older, raw, None, preview);
         let mut new = local_account("alice", mail.imap.port(), mail.smtp.port());
         new.display_name = Some("Alice".into());
         let account = pollster::block_on(add_synced_account(&mail.client, new, "pw"));
@@ -85,15 +100,20 @@ impl TestMail {
 
     /// Starts the fake servers and an unconfigured client with no accounts.
     pub fn without_account() -> Self {
-        Self::without_account_with(0, &[], None)
+        Self::without_account_with(0, &[], None, None)
     }
 
     /// Like [`without_account`](Self::without_account), configuring fake OAuth and Graph endpoints for `provider`.
     pub fn signing_in_with(provider: OAuthProvider) -> Self {
-        Self::without_account_with(0, &[], Some(provider))
+        Self::without_account_with(0, &[], Some(provider), None)
     }
 
-    fn without_account_with(older: usize, raw: &[&str], oauth: Option<OAuthProvider>) -> Self {
+    fn without_account_with(
+        older: usize,
+        raw: &[&str],
+        oauth: Option<OAuthProvider>,
+        preview: Option<Previews>,
+    ) -> Self {
         let turn = Turn::take();
         let (mut state, smtp) = match oauth {
             Some(_) => (OAuthFakes::imap(), OAuthFakes::smtp()),
@@ -102,6 +122,7 @@ impl TestMail {
                 SmtpState::new("alice", "pw"),
             ),
         };
+        state.faults.preview = preview;
         for n in 0..older {
             let raw = format!(
                 "From: Bob <bob@example.com>\r\nTo: alice@example.com\r\nSubject: {}\r\n\

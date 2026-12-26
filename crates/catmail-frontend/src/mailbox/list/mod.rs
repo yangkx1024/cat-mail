@@ -265,17 +265,25 @@ pub fn recipients(message: &MessageSummary) -> Text {
 }
 
 pub fn draft_recipients(draft: &DraftSummary) -> Text {
-    let to = format::names(draft.recipients());
+    to_line(format::names(draft.recipients()))
+}
+
+/// Formats a message row's recipients (the name shown at the start of Sent and Drafts rows).
+pub fn message_recipients(message: &MessageSummary) -> Text {
+    to_line(format::names(message.to.iter().chain(&message.cc)))
+}
+
+fn to_line(to: Text) -> Text {
     if to.is_empty() {
         Text::key("list.no_recipients")
     } else {
-        Text::key("list.to_recipients").arg("recipients", to)
+        to
     }
 }
 
 /// Formats an outbox entry's recipients for display on its list row.
 pub fn outbox_recipients(entry: &OutboxEntry) -> Text {
-    Text::key("list.to_recipients").arg("recipients", Text::list(&entry.recipients))
+    Text::list(&entry.recipients)
 }
 
 /// Builds an accessible screen-reader summary for a message row.
@@ -283,6 +291,7 @@ pub fn message_label(
     message: &MessageSummary,
     labels: &[impl AsRef<str>],
     clock: &format::Clock,
+    recipients: bool,
 ) -> Text {
     let flags = row_flags(message);
     let unread = !flags.contains(Flags::SEEN);
@@ -294,8 +303,13 @@ pub fn message_label(
         let names = Text::list(labels.iter().map(AsRef::as_ref));
         Text::key("list.a11y.labels").arg("labels", names)
     };
+    let first = if recipients {
+        format::names(message.to.iter().chain(&message.cc))
+    } else {
+        format::sender(&message.from).into()
+    };
     Text::key("list.a11y.message")
-        .arg("sender", format::sender(&message.from))
+        .arg("sender", first)
         .arg("subject", format::subject(message.subject.as_deref()))
         .arg(
             "time",
@@ -378,6 +392,28 @@ pub fn initial(name: &str) -> String {
     name.chars().take(1).collect::<String>().to_uppercase()
 }
 
+/// Returns the lowercased domain of `address` used to look up a favicon, when its email
+/// has a plain hostname (no whitespace, paths, or non-ASCII characters).
+pub fn address_domain(address: &catmail_core::Address) -> Option<String> {
+    let (_, domain) = address.email.trim().rsplit_once('@')?;
+    let domain = domain.trim().trim_end_matches('.');
+    let domain = domain
+        .strip_prefix("www.")
+        .unwrap_or(domain)
+        .to_ascii_lowercase();
+    let valid = domain.contains('.')
+        && domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    valid.then_some(domain)
+}
+
+/// Returns the lowercased sender domain used to look up a favicon, when the first From
+/// address has a plain hostname (no whitespace, paths, or non-ASCII characters).
+pub fn sender_domain(message: &MessageSummary) -> Option<String> {
+    address_domain(message.from.first()?)
+}
+
 #[cfg(test)]
 mod tests {
     use catmail_core::Address;
@@ -409,8 +445,7 @@ mod tests {
         entry.recipients = vec!["a@example.com".into(), "b@example.com".into()];
         assert_eq!(
             outbox_recipients(&entry),
-            Text::key("list.to_recipients")
-                .arg("recipients", Text::list(["a@example.com", "b@example.com"]))
+            Text::list(["a@example.com", "b@example.com"])
         );
     }
 
@@ -419,6 +454,24 @@ mod tests {
             date,
             ..fixtures::message(id, 1, 1)
         }
+    }
+
+    #[test]
+    fn a_message_row_says_who_it_goes_to() {
+        let mut draft = summary(1, None);
+        draft.to = vec![Address {
+            name: Some("Alice".into()),
+            email: "alice@example.com".into(),
+        }];
+        assert_eq!(message_recipients(&draft), Text::list(["Alice"]));
+        draft.to.clear();
+        draft.cc = vec![Address {
+            name: Some("Bob".into()),
+            email: "bob@example.com".into(),
+        }];
+        assert_eq!(message_recipients(&draft), Text::list(["Bob"]));
+        draft.cc.clear();
+        assert_eq!(message_recipients(&draft), Text::key("list.no_recipients"));
     }
 
     fn message(id: i64, day: Option<&str>) -> Row {
@@ -487,5 +540,28 @@ mod tests {
         assert!(avatar_hue("someone@example.com") < 6);
         assert_eq!(initial("émile"), "É");
         assert_eq!(initial(""), "");
+    }
+
+    #[test]
+    fn sender_domain_is_the_plain_lowercase_host() {
+        let with_from = |email: &str| MessageSummary {
+            from: vec![Address {
+                name: Some("Sender".into()),
+                email: email.into(),
+            }],
+            ..fixtures::message(1, 1, 1)
+        };
+        assert_eq!(
+            sender_domain(&with_from("bob@Example.COM")),
+            Some("example.com".into())
+        );
+        assert_eq!(
+            sender_domain(&with_from("bob@www.example.com")),
+            Some("example.com".into())
+        );
+        assert_eq!(sender_domain(&with_from("bob@localhost")), None);
+        assert_eq!(sender_domain(&with_from("bob@example.com/path")), None);
+        assert_eq!(sender_domain(&with_from("bob@пре.example")), None);
+        assert_eq!(sender_domain(&fixtures::message(1, 1, 1)), None);
     }
 }

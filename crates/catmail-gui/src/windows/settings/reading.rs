@@ -1,7 +1,7 @@
-//! Settings › Reading section: read-on-open preference, always-visible reading pane, and
-//! remote image cache.
+//! Settings › Reading section: list preview lines, conversation grouping, always-visible
+//! reading pane, and remote image cache.
 
-use catmail_frontend::settings::image_cache_help;
+use catmail_frontend::settings::{PREVIEW_LINES, image_cache_help};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -46,11 +46,59 @@ pub fn reading(w: Window) -> impl IntoElement {
     view()
         .gap(px(16.0))
         .child(section_title(i18n::key("settings.nav.reading")))
-        .child(toggle(
-            i18n::key("settings.reading.mark_read_on_open"),
-            move || prefs(w, |s| s.mark_read_on_open),
-            |on| shell::update_settings(|s| s.mark_read_on_open = on),
-        ))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    text(|| i18n::t("settings.reading.preview_lines"))
+                        .flex_1()
+                        .text_sm()
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .children(PREVIEW_LINES.map(|lines| {
+                            let selected =
+                                move || prefs(w, |settings| settings.preview_line_count() == lines);
+                            view()
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .justify_center()
+                                .rounded(px(7.0))
+                                .bg(move || {
+                                    if selected() {
+                                        crate::shell::theme::tint(theme().primary)
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .label(move || {
+                                    SharedString::from(i18n::t(match lines {
+                                        1 => "settings.reading.preview_lines.1",
+                                        2 => "settings.reading.preview_lines.2",
+                                        _ => "settings.reading.preview_lines.3",
+                                    }))
+                                })
+                                .on_press(move || {
+                                    shell::update_settings(|settings| {
+                                        settings.preview_lines = lines;
+                                    });
+                                })
+                                .child(
+                                    text(move || lines.to_string())
+                                        .text_sm()
+                                        .text_color(move || theme().foreground),
+                                )
+                                .into_element()
+                        })),
+                ),
+        )
         .child(toggle(
             i18n::key("settings.reading.group_conversations"),
             move || prefs(w, |s| s.group_conversations),

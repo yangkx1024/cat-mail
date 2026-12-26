@@ -2,10 +2,12 @@
 //!
 //! - Data fetching, paging, and selection state live in `listing.rs` (backed by
 //!   `catmail_frontend::mailbox::list`).
-//! - Row rendering, single-line vs. two-line layout, and checkboxes live in `rows.rs`.
+//! - Row rendering (favicon circle, three text lines, trailing date/time, checkboxes) lives in
+//!   `rows.rs`; `favicons.rs` lazy-loads sender favicons into a per-window cache.
 //! - [`follow_selection`] coordinates pane transitions and scroll anchoring when opening or
 //!   closing the detail pane, or reveals an off-screen row when the pane is always shown.
 
+mod favicons;
 mod rows;
 
 use catmail_core::FlagFilter;
@@ -38,8 +40,15 @@ use crate::shell::chrome;
 use crate::shell::i18n;
 use crate::windows::settings;
 
+use favicons::favicon;
 use rows::{ROW_MARGIN_Y, Rows, item};
 pub use rows::{avatar_color, user_label_names};
+
+/// Overrides the favicon service endpoint in tests; `None` disables favicon fetches.
+#[cfg(test)]
+pub(crate) fn set_favicon_endpoint(endpoint: Option<String>) {
+    favicons::set_test_endpoint(endpoint);
+}
 
 /// Whether the list uses its narrow two-line column layout beside the detail pane. Updates before [`PaneOpen`] when opening, and after [`PaneOpen`] when closing ([`follow_selection`]).
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -179,7 +188,7 @@ pub fn list_column(w: Window) -> impl IntoElement {
                     .text_color(move || theme().muted_foreground),
                 ),
         )
-        .estimated_item_size(px(48.0))
+        .estimated_item_size(px(72.0))
         .element_ref(&list_ref)
         .test_id("list")
         .flex_1(),

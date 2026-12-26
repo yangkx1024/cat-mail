@@ -292,7 +292,7 @@ pub fn reveal(w: Window, id: MessageId) {
     }
 }
 
-/// Selects `row` and marks unread messages as read when `mark_read_on_open` is enabled.
+/// Selects `row` and marks an unread message as read when opened.
 pub fn open(w: Window, row: RowId) {
     // Clear any pending notification reveal once the user explicitly opens a row.
     state(w, |s| s.model.opened());
@@ -310,10 +310,9 @@ pub fn open(w: Window, row: RowId) {
     }
 }
 
-/// Marks `message`, which was just opened, as read if it isn't and `mark_read_on_open` is
-/// enabled.
+/// Marks `message`, which was just opened, as read if it isn't.
 pub fn mark_read_on_open(w: Window, message: &MessageSummary) {
-    if crate::shell::settings().mark_read_on_open && !message.flags.contains(Flags::SEEN) {
+    if !message.flags.contains(Flags::SEEN) {
         run_change(
             w,
             catmail_frontend::mailbox::commands::mark_read(message.id),

@@ -6,7 +6,7 @@
 //!   residency, notifications, and backup/restore (`crate::windows::backup`).
 //! - `appearance`: light/dark mode, built-in themes, terminal palette import, and text size.
 //! - `accounts`: connected accounts, sending identities, and default sender selection.
-//! - `reading`: mark-read behavior, always-visible reading pane, and remote image cache.
+//! - `reading`: list preview lines, conversation grouping, always-visible reading pane, and remote image cache.
 //! - `rules`: agent-proposed rule drafts, active sorting rules, and blocked senders.
 //! - `templates`: saved message templates.
 //! - `agents`: local MCP server toggle, port, bearer tokens, and client setup commands.

@@ -129,6 +129,27 @@ impl Calendar {
         zoned(timestamp, &self.tz).map(|t| t.date())
     }
 
+    /// Returns the short date shown in the trailing column of a list row: `Today` for
+    /// today's messages, otherwise the day and short month (with the year when it differs).
+    pub fn list_date(&self, timestamp: Option<i64>) -> Option<Text> {
+        let day = self.day(timestamp)?;
+        if day == self.today {
+            return Some(Text::key("format.today"));
+        }
+        let month = Text::key(SHORT_MONTHS[day.month() as usize - 1]);
+        let date = if day.year() == self.today.year() {
+            Text::key("format.day_short")
+        } else {
+            Text::key("format.day_short_other_year")
+        };
+        let date = date.arg("day", day.day()).arg("month", month);
+        Some(if day.year() == self.today.year() {
+            date
+        } else {
+            date.arg("year", day.year())
+        })
+    }
+
     /// Returns the day heading for a group of rows: `Today`, `Yesterday`,
     /// `Monday, October 12` (current year), `October 12, 2025` (other years), or `No date`.
     pub fn heading(&self, day: Option<Date>) -> Text {
@@ -158,6 +179,22 @@ impl Calendar {
 const MONTHS: [&str; 12] = [
     "month.1", "month.2", "month.3", "month.4", "month.5", "month.6", "month.7", "month.8",
     "month.9", "month.10", "month.11", "month.12",
+];
+
+/// Translation keys for short month names in list dates (`Dec`, `12月`).
+const SHORT_MONTHS: [&str; 12] = [
+    "month.short.1",
+    "month.short.2",
+    "month.short.3",
+    "month.short.4",
+    "month.short.5",
+    "month.short.6",
+    "month.short.7",
+    "month.short.8",
+    "month.short.9",
+    "month.short.10",
+    "month.short.11",
+    "month.short.12",
 ];
 
 fn weekday(weekday: Weekday) -> &'static str {
@@ -316,5 +353,37 @@ mod tests {
             until("2026-10-19T00:00:00-05:00[-05:00]"),
             Duration::from_secs(24 * 3600)
         );
+    }
+
+    #[test]
+    fn list_date_is_today_or_day_and_short_month() {
+        let ts: Timestamp = "2026-12-22T12:00:00+08:00".parse().unwrap();
+        let now = ts.to_zoned_datetime(TimeZone::fixed(
+            jiff::tz::Offset::from_seconds(8 * 3600).unwrap(),
+        ));
+        let calendar = Calendar::at(&now);
+        let at = |s: &str| Some(s.parse::<Timestamp>().unwrap().as_second());
+        assert_eq!(
+            calendar.list_date(at("2026-12-22T01:00:00+08:00")),
+            Some(Text::key("format.today"))
+        );
+        assert_eq!(
+            calendar.list_date(at("2026-12-20T01:00:00+08:00")),
+            Some(
+                Text::key("format.day_short")
+                    .arg("day", 20)
+                    .arg("month", Text::key("month.short.12"))
+            )
+        );
+        assert_eq!(
+            calendar.list_date(at("2025-01-05T01:00:00+08:00")),
+            Some(
+                Text::key("format.day_short_other_year")
+                    .arg("day", 5)
+                    .arg("month", Text::key("month.short.1"))
+                    .arg("year", 2025)
+            )
+        );
+        assert_eq!(calendar.list_date(None), None);
     }
 }
