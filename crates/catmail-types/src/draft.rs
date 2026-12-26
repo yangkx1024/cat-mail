@@ -68,7 +68,8 @@ pub struct Quote {
     pub text: String,
     /// Sanitized HTML of the original message (with any leading stylesheet), referencing
     /// inline images via `cid:` ([`DraftAttachment::content_id`]), or `None` for
-    /// plain-text originals.
+    /// plain-text originals. Under [`QuoteHead::Verbatim`] it is the quote as the other
+    /// client wrote it, attribution line and quote marks included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
 }
@@ -76,7 +77,8 @@ pub struct Quote {
 /// Metadata introducing a quoted message and defining how it renders.
 ///
 /// Replies render under an attribution line (`> ` in text, `<blockquote type="cite">`
-/// in HTML). Forwards render verbatim under a header table. Stored text values
+/// in HTML). Forwards render verbatim under a header table. A quote another client wrote
+/// ([`Verbatim`](Self::Verbatim)) renders as it is, with nothing put around it. Stored text values
 /// (formatted via [`Attribution`], [`ForwardField::label`], and [`FORWARD_SEPARATOR`])
 /// reflect the timestamp when the draft was created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +87,9 @@ pub enum QuoteHead {
     Reply(Attribution),
     /// Original headers present on the message, in display order.
     Forward(Vec<(ForwardField, String)>),
+    /// A quote another mail client wrote, in a draft taken from the Drafts folder: its
+    /// attribution line and quote marks are part of the quote, which renders as it is.
+    Verbatim,
 }
 
 /// Sender and timestamp for a reply's attribution line.
@@ -119,7 +124,8 @@ impl Quote {
     }
 
     /// Renders the quote as plain text: `> `-prefixed lines after an attribution for
-    /// replies, or header lines after the separator for forwards.
+    /// replies, header lines after the separator for forwards, or the text as it is for a
+    /// quote another client wrote.
     pub fn as_text(&self) -> String {
         let text = self.text.trim_end();
         let mut out = String::new();
@@ -147,6 +153,10 @@ impl Quote {
                     out.push('\n');
                 }
             }
+            QuoteHead::Verbatim => {
+                out.push_str(text);
+                out.push('\n');
+            }
         }
         out
     }
@@ -159,6 +169,7 @@ impl QuoteHead {
                 (Some(from.iter_mut().chain(date)), None)
             }
             QuoteHead::Forward(headers) => (None, Some(headers.iter_mut().map(|(_, v)| v))),
+            QuoteHead::Verbatim => (None, None),
         };
         attribution
             .into_iter()
@@ -515,6 +526,26 @@ mod tests {
             from: Some("A".into()),
             date: Some("2026-11-02 09:30".into()),
         }))
+    }
+
+    #[test]
+    fn a_verbatim_quote_is_its_text_as_written() {
+        let quote = Quote {
+            head: QuoteHead::Verbatim,
+            text: "On Monday A wrote:\n> earlier\n\n".into(),
+            html: None,
+        };
+        assert_eq!(quote.as_text(), "On Monday A wrote:\n> earlier\n");
+        assert_eq!(
+            quote.below("Thanks\n"),
+            "Thanks\n\nOn Monday A wrote:\n> earlier\n"
+        );
+        let json = serde_json::to_string(&quote.head).unwrap();
+        assert_eq!(json, "\"verbatim\"");
+        assert_eq!(
+            serde_json::from_str::<QuoteHead>(&json).unwrap(),
+            QuoteHead::Verbatim
+        );
     }
 
     #[test]

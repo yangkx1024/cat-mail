@@ -294,6 +294,7 @@
 
   "composer.new_message": "New message",
   "composer.forwarded_message": "Forwarded message",
+  "composer.quoted_text": "Quoted text",
   "composer.cc_bcc": "Cc, Bcc",
   "composer.message_body": "Message",
   "composer.send": "Send",

@@ -98,6 +98,7 @@ pub fn quote_to_html(quote: &Quote) -> String {
             }
             ("<p></p>", "")
         }
+        QuoteHead::Verbatim => ("", ""),
     };
     html.push_str(open);
     match &quote.html {
@@ -296,6 +297,9 @@ mod tests {
             "<p></p><p>---------- Forwarded message ---------</p>\
              <p><b>From:</b> A &lt;a@example.com&gt;</p><p></p><p><b>Hi</b></p>"
         );
+        // A quote another client wrote has its attribution in it.
+        quote.head = QuoteHead::Verbatim;
+        assert_eq!(quote_to_html(&quote), "<p></p><p><b>Hi</b></p>");
     }
 
     #[test]

@@ -258,7 +258,8 @@ fn html(message: &Outgoing<'_>) -> Option<String> {
 
 /// Appends the quote section as HTML to `out` and returns its scoped stylesheet for `<head>`.
 ///
-/// Wraps replies in `<blockquote type="cite">` (recognized as a quote by mail clients). Uses the
+/// Wraps replies in `<blockquote type="cite">` (recognized as a quote by mail clients); a
+/// quote another client wrote has its own and is written as it is. Uses the
 /// quoted message's HTML when present, or formats its plain text into paragraphs.
 fn quote_html(quote: &Quote, out: &mut String) -> String {
     out.push_str(r#"<div class="catmail-quote">"#);
@@ -285,6 +286,8 @@ fn quote_html(quote: &Quote, out: &mut String) -> String {
             out.push_str("<br>");
             ""
         }
+        // Its own attribution and quote marks are in it.
+        QuoteHead::Verbatim => "",
     };
     let sheet = match &quote.html {
         Some(html) => {
@@ -732,6 +735,32 @@ mod tests {
         let m = MessageParser::new().parse(raw).unwrap();
         let text = m.body_text(0).unwrap().replace("\r\n", "\n");
         (text, m.body_html(0).map(|h| h.into_owned()))
+    }
+
+    #[test]
+    fn a_verbatim_quote_goes_below_the_text_without_a_head_of_ours() {
+        let from = addr(None, "b@example.com");
+        let written = catmail_html::sanitize_html(
+            "<style>td{color:red}</style><div>On Monday A wrote:</div>\
+             <blockquote><table><tr><td>Old</td></tr></table></blockquote>",
+        );
+        let quote = Quote {
+            head: QuoteHead::Verbatim,
+            text: "On Monday A wrote:\n\nOld\n".into(),
+            html: Some(written),
+        };
+        let raw = build_message(&quoting(&from, "Thanks\n", None, &quote, Vec::new())).unwrap();
+        let (text, html) = parts(&raw);
+        assert_eq!(text, "Thanks\n\nOn Monday A wrote:\n\nOld\n");
+        let html = html.unwrap();
+        for expected in [
+            ".catmail-original td{color:red;}</style></head>",
+            &format!(
+                r#"<div class="catmail-quote">{CONTAINED}<div class="catmail-original"><div>On Monday A wrote:</div><blockquote><table><tbody><tr><td>Old</td></tr></tbody></table></blockquote></div></div></div>"#
+            ),
+        ] {
+            assert!(html.contains(expected), "{expected} in {html}");
+        }
     }
 
     #[test]

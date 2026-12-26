@@ -1424,6 +1424,10 @@ mod tests {
         ]);
         assert!(store.write(|db| edit(db, id, &forward, 2)).unwrap());
         assert_eq!(get().content, forward);
+        let mut verbatim = quoted.clone();
+        verbatim.quote.as_mut().unwrap().head = QuoteHead::Verbatim;
+        assert!(store.write(|db| edit(db, id, &verbatim, 2)).unwrap());
+        assert_eq!(get().content, verbatim);
         assert!(
             store
                 .write(|db| edit(db, id, &content("Re: hi"), 3))

@@ -294,6 +294,7 @@
 
   "composer.new_message": "新邮件",
   "composer.forwarded_message": "转发的邮件",
+  "composer.quoted_text": "引用的内容",
   "composer.cc_bcc": "抄送、密送",
   "composer.message_body": "正文",
   "composer.send": "发送",

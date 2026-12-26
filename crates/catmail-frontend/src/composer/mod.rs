@@ -236,6 +236,7 @@ pub fn quote_heading(quote: &Quote) -> Text {
     match &quote.head {
         QuoteHead::Reply(attribution) => attribution.to_string().into(),
         QuoteHead::Forward(_) => Text::key("composer.forwarded_message"),
+        QuoteHead::Verbatim => Text::key("composer.quoted_text"),
     }
 }
 
