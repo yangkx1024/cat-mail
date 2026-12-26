@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use catmail_types::{
-    AccountId, Address, FlagFilter, Flags, FolderId, FolderKind, FolderRole, ListFilter, ListQuery,
-    Message, MessageBody, MessageCursor, MessageId, MessageSummary, SearchQuery, ThreadId,
-    UnifiedPart,
+    AccountId, Address, ConversationRow, FlagFilter, Flags, FolderId, FolderKind, FolderRole,
+    ListFilter, ListQuery, Message, MessageBody, MessageCursor, MessageId, MessageSummary,
+    SearchQuery, ThreadId, UnifiedPart,
 };
 use rusqlite::{OptionalExtension, Row, named_params};
 
@@ -58,7 +58,7 @@ fn filter_params(filter: &ListFilter) -> (u32, u32, String) {
 struct Page {
     /// A row for each message.
     messages: Seek,
-    /// A row for each conversation ([`ListQuery::by_conversation`]).
+    /// A row for each conversation ([`Messages::list_conversations`]).
     conversations: Seek,
     /// The other messages the list holds of the conversations of the rows `:heads`, each
     /// with its row as `head`, newest first.
@@ -333,6 +333,47 @@ fn cursor_params(cursor: Option<MessageCursor>) -> (i64, i64) {
     }
 }
 
+/// What a list is read as: its messages, or a row for each conversation.
+trait Listed: Sized {
+    /// Reads a page of the list `list` pages, with `key`.
+    fn read(messages: &Messages<'_>, list: &Page, key: i64, query: &ListQuery)
+    -> Result<Vec<Self>>;
+
+    /// The message that orders the row and that a cursor points to.
+    fn message(&self) -> &MessageSummary;
+}
+
+impl Listed for MessageSummary {
+    fn read(
+        messages: &Messages<'_>,
+        list: &Page,
+        key: i64,
+        query: &ListQuery,
+    ) -> Result<Vec<Self>> {
+        messages.seek(&list.messages, key, query)
+    }
+
+    fn message(&self) -> &MessageSummary {
+        self
+    }
+}
+
+impl Listed for ConversationRow {
+    fn read(
+        messages: &Messages<'_>,
+        list: &Page,
+        key: i64,
+        query: &ListQuery,
+    ) -> Result<Vec<Self>> {
+        let heads = messages.seek(&list.conversations, key, query)?;
+        messages.rows(&list.others, key, heads)
+    }
+
+    fn message(&self) -> &MessageSummary {
+        &self.message
+    }
+}
+
 impl Messages<'_> {
     /// Returns unread message IDs in `ids` located in `inbox` with `uid >= from_uid` (the
     /// folder's `UIDNEXT` before they arrived).
@@ -401,6 +442,22 @@ impl Messages<'_> {
     /// Returns a page of messages in `folder` newest first (see [`MessageCursor`]). Gmail
     /// labels list matching messages in `All Mail`; `Starred` lists flagged messages in `All Mail`.
     pub fn list(&self, folder: FolderId, query: &ListQuery) -> Result<Vec<MessageSummary>> {
+        self.listed(folder, query)
+    }
+
+    /// Returns a page of what [`list`](Self::list) lists with a row for each conversation
+    /// instead of each message: the newest message of it that the list holds and the
+    /// filter lets through, standing for the others the list holds. Pages follow these
+    /// rows, and a cursor means what it does in a list of messages.
+    pub fn list_conversations(
+        &self,
+        folder: FolderId,
+        query: &ListQuery,
+    ) -> Result<Vec<ConversationRow>> {
+        self.listed(folder, query)
+    }
+
+    fn listed<T: Listed>(&self, folder: FolderId, query: &ListQuery) -> Result<Vec<T>> {
         let Some((account, kind, role)) = self
             .conn
             .prepare_cached("SELECT account_id, kind, role FROM folders WHERE id = ?1")?
@@ -425,7 +482,7 @@ impl Messages<'_> {
             (FolderKind::Label, _, FlagFilter::Flagged) => (&*FLAGGED_IN_LABEL, folder.0),
             (FolderKind::Label, _, _) => (&*LIST_LABEL, folder.0),
         };
-        self.page(sql, key, query)
+        T::read(self, sql, key, query)
     }
 
     /// Returns a page of what `part` lists, ordered like [`list`](Self::list).
@@ -434,17 +491,21 @@ impl Messages<'_> {
         part: UnifiedPart<'_>,
         query: &ListQuery,
     ) -> Result<Vec<MessageSummary>> {
+        self.part(part, query)
+    }
+
+    fn part<T: Listed>(&self, part: UnifiedPart<'_>, query: &ListQuery) -> Result<Vec<T>> {
         match part {
-            UnifiedPart::Folder(folder) => self.list(folder.id, query),
+            UnifiedPart::Folder(folder) => self.listed(folder.id, query),
             UnifiedPart::Archived(all_mail) => {
                 let sql = match query.filter.flags {
                     FlagFilter::Unread => &*UNREAD_ARCHIVED,
                     FlagFilter::Flagged => &*FLAGGED_ARCHIVED,
                     _ => &*LIST_ARCHIVED,
                 };
-                self.page(sql, all_mail.id.0, query)
+                T::read(self, sql, all_mail.id.0, query)
             }
-            UnifiedPart::Flagged(account) => self.page(&LIST_FLAGGED, account.0, query),
+            UnifiedPart::Flagged(account) => T::read(self, &LIST_FLAGGED, account.0, query),
         }
     }
 
@@ -461,14 +522,9 @@ impl Messages<'_> {
     }
 
     /// Runs the paging queries `sql` with `key`.
-    fn page(&self, list: &Page, key: i64, query: &ListQuery) -> Result<Vec<MessageSummary>> {
+    fn seek(&self, sql: &Seek, key: i64, query: &ListQuery) -> Result<Vec<MessageSummary>> {
         let (after_date, after_id) = cursor_params(query.after);
         let (mask, want, also) = filter_params(&query.filter);
-        let sql = if query.by_conversation {
-            &list.conversations
-        } else {
-            &list.messages
-        };
         let mut same_date = self.conn.prepare_cached(&sql.same_date)?;
         let mut page = same_date
             .query_map(
@@ -500,29 +556,33 @@ impl Messages<'_> {
             )?;
             page.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         }
-        if query.by_conversation {
-            self.others(&list.others, key, &mut page)?;
-        }
         Ok(page)
     }
 
-    /// Gives each of `rows`, read by conversation, the other messages it stands for.
-    fn others(&self, sql: &str, key: i64, rows: &mut [MessageSummary]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
+    /// Returns the rows of `heads`, read by conversation: each with the other messages it
+    /// stands for, which `sql` ([`Page::others`]) reads.
+    fn rows(
+        &self,
+        sql: &str,
+        key: i64,
+        heads: Vec<MessageSummary>,
+    ) -> Result<Vec<ConversationRow>> {
+        if heads.is_empty() {
+            return Ok(Vec::new());
         }
-        let heads: Vec<MessageId> = rows.iter().map(|m| m.id).collect();
+        let ids: Vec<MessageId> = heads.iter().map(|m| m.id).collect();
         let mut stmt = self.conn.prepare_cached(sql)?;
-        let mut found = stmt.query(named_params! {":key": key, ":heads": to_json(&heads)})?;
+        let mut found = stmt.query(named_params! {":key": key, ":heads": to_json(&ids)})?;
         let mut others: HashMap<MessageId, Vec<MessageSummary>> = HashMap::new();
         while let Some(row) = found.next()? {
             let head = MessageId(row.get("head")?);
             others.entry(head).or_default().push(summary_from_row(row)?);
         }
-        for row in rows {
-            row.others = others.remove(&row.id).unwrap_or_default();
-        }
-        Ok(())
+        let row = |message: MessageSummary| ConversationRow {
+            others: others.remove(&message.id).unwrap_or_default(),
+            message,
+        };
+        Ok(heads.into_iter().map(row).collect())
     }
 
     /// Merges pages across `parts`, deduplicating shared messages and keeping the top
@@ -532,14 +592,35 @@ impl Messages<'_> {
         parts: impl IntoIterator<Item = UnifiedPart<'a>>,
         query: &ListQuery,
     ) -> Result<Vec<MessageSummary>> {
+        self.merged(parts, query)
+    }
+
+    /// Merges pages across `parts` like [`list_merged`](Self::list_merged), each read by
+    /// conversation ([`list_conversations`](Self::list_conversations)): a row stands for
+    /// what its part holds of the conversation.
+    pub fn list_merged_conversations<'a>(
+        &self,
+        parts: impl IntoIterator<Item = UnifiedPart<'a>>,
+        query: &ListQuery,
+    ) -> Result<Vec<ConversationRow>> {
+        self.merged(parts, query)
+    }
+
+    fn merged<'a, T: Listed>(
+        &self,
+        parts: impl IntoIterator<Item = UnifiedPart<'a>>,
+        query: &ListQuery,
+    ) -> Result<Vec<T>> {
         let mut merged = Vec::new();
         for part in parts {
-            merged.extend(self.list_part(part, query)?);
+            merged.extend(self.part::<T>(part, query)?);
         }
         // Sort in `NEWEST_FIRST` order matching the cursor.
-        merged.sort_unstable_by_key(|m| std::cmp::Reverse(cursor_params(Some(m.cursor()))));
+        merged.sort_unstable_by_key(|row| {
+            std::cmp::Reverse(cursor_params(Some(row.message().cursor())))
+        });
         // Equal dates are sorted by ID, so messages listed in multiple parts deduplicate cleanly.
-        merged.dedup_by_key(|m| m.id);
+        merged.dedup_by_key(|row| row.message().id);
         merged.truncate(query.limit as usize);
         Ok(merged)
     }
@@ -727,7 +808,6 @@ pub(super) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary
                     .collect()
             })
             .unwrap_or_default(),
-        others: Vec::new(),
     })
 }
 
@@ -1009,7 +1089,6 @@ mod tests {
                 limit,
                 after,
                 filter: filter.clone(),
-                by_conversation: false,
             };
             store
                 .read(|db| db.messages().list(folder.id, &query))
@@ -1118,7 +1197,6 @@ mod tests {
                 limit,
                 after,
                 filter: filter.clone(),
-                by_conversation: false,
             };
             store.read(|db| db.messages().list(folder, &query)).unwrap()
         };
@@ -1335,7 +1413,6 @@ mod tests {
                     limit,
                     after,
                     filter: ListFilter::new(flags),
-                    by_conversation: false,
                 };
                 store
                     .read(|db| db.messages().list_part(part, &query))

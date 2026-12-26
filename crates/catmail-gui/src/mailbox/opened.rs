@@ -12,7 +12,6 @@ use catmail_core::{ConversationMessage, Event, MessageId, MessageSummary};
 use catmail_frontend::coalesce::Coalesce;
 use catmail_frontend::composer::ComposeFrom;
 use catmail_frontend::mailbox::conversation::{self, Conversation, Opened};
-use catmail_frontend::mailbox::list;
 use nsh_core::prelude::*;
 
 use crate::accounts::Accounts;
@@ -81,12 +80,13 @@ pub fn acted_on(w: Window) -> Vec<MessageSummary> {
     let Some(open) = message(w) else {
         return Vec::new();
     };
-    // The list's summary of the row's own message has the others it stands for.
-    if shows_row(w) {
-        list::stood_for(&open)
+    // A row of a search has the message alone, and the list may not have read the row yet.
+    let row = if shows_row(w) {
+        listing::selected_messages(w)
     } else {
-        vec![open]
-    }
+        Vec::new()
+    };
+    if row.is_empty() { vec![open] } else { row }
 }
 
 /// Returns the target messages for keyboard shortcuts: the checked rows, else what the

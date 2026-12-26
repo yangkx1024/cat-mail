@@ -1,6 +1,6 @@
 //! Virtual list cell rendering for day headings, message rows, draft rows, and outbox rows.
 
-use catmail_core::{Flags, MessageId, MessageSummary};
+use catmail_core::{ConversationRow, Flags, MessageId, MessageSummary};
 use catmail_frontend::format;
 use catmail_frontend::mailbox::list::{self, Line, Listing, ROW_LABELS, Row, RowId, Severity};
 use nsh_base::theme;
@@ -200,16 +200,18 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
     let w = rows.w;
     // Memoize `list_open` so changing selection does not rebuild row layouts.
     let list_open = computed(move || list_open(w));
-    let message = computed(move || {
+    let row = computed(move || {
         item.with(|item| match item {
-            Some(Line::Row(row)) => row.message().cloned(),
+            Some(Line::Row(row)) => row.conversation().cloned(),
             _ => None,
         })
     });
+    // The row's own message: what the row shows of who, what and when.
+    let message = computed(move || row.with(|row| row.as_ref().map(|row| row.message.clone())));
     let id = move || message.with(|m| m.as_ref().map(|m| m.id));
     let unread = move || {
-        let seen = |m: &MessageSummary| list::row_flags(m).contains(Flags::SEEN);
-        message.with(|m| m.as_ref().is_some_and(|m| !seen(m)))
+        let seen = |row: &ConversationRow| row.flags().contains(Flags::SEEN);
+        row.with(|row| row.as_ref().is_some_and(|row| !seen(row)))
     };
     let weight = move || {
         if unread() {
@@ -241,14 +243,14 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         .text_color(move || theme().muted_foreground)
     };
     let avatar = move || avatar(rows, message);
-    let marks = move || marks(rows, message);
+    let marks = move || marks(rows, row);
     crate::mailbox::drag::source(row_box(rows, item), w, id)
         .label(move || {
-            SharedString::from(message.with(|m| {
-                m.as_ref()
-                    .map(|m| i18n::text(&list::message_label(m, &rows.label_names(m), &clock(w))))
-                    .unwrap_or_default()
-            }))
+            let label = |row: &ConversationRow| {
+                let labels = rows.label_names(&row.message);
+                i18n::text(&list::message_label(row, &labels, &clock(w)))
+            };
+            SharedString::from(row.with(|row| row.as_ref().map(label).unwrap_or_default()))
         })
         .child(dynamic(move || {
             if list_open.get() {
@@ -324,8 +326,8 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
                             w,
                             // The row's conversation, where it stands for one.
                             move || {
-                                message
-                                    .with(|m| m.as_ref().map(list::stood_for).unwrap_or_default())
+                                let all = |row: &ConversationRow| row.messages().cloned().collect();
+                                row.with(|row| row.as_ref().map(all).unwrap_or_default())
                             },
                             Size::Row,
                         )
@@ -352,15 +354,16 @@ pub fn user_label_names(w: Window, message: &MessageSummary) -> Vec<String> {
 }
 
 /// Renders trailing row badges: user label pills, attachment clip, and flag icon.
-fn marks(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
+fn marks(rows: Rows, row: Memo<Option<ConversationRow>>) -> View {
     let labels = computed(move || {
-        message.with(|m| m.as_ref().map(|m| rows.label_names(m)).unwrap_or_default())
+        let names = |row: &ConversationRow| rows.label_names(&row.message);
+        row.with(|row| row.as_ref().map(names).unwrap_or_default())
     });
-    let has = move |flag: fn(&MessageSummary) -> bool| {
-        move || message.with(|m| m.as_ref().is_some_and(flag))
+    let has = move |mark: fn(&ConversationRow) -> bool| {
+        move || row.with(|row| row.as_ref().is_some_and(mark))
     };
     // How many messages the row stands for, when it is a conversation's.
-    let count = computed(move || message.with(|m| m.as_ref().and_then(list::row_count)));
+    let count = computed(move || row.with(|row| row.as_ref().and_then(ConversationRow::count)));
     view()
         .flex_row()
         .items_center()
@@ -403,11 +406,11 @@ fn marks(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
             .text_xs()
             .text_color(move || theme().muted_foreground),
         )
-        .child(when(has(|m| m.whole().any(|m| m.has_attachments)), || {
+        .child(when(has(ConversationRow::has_attachments), || {
             icon(|| Icon::PaperClip, 12.0).text_color(move || theme().muted_foreground)
         }))
         .child(when(
-            has(|m| list::row_flags(m).contains(Flags::FLAGGED)),
+            has(|row| row.flags().contains(Flags::FLAGGED)),
             || icon(|| Icon::FlagSolid, 12.0).text_color(crate::shell::theme::flag),
         ))
 }

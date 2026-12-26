@@ -227,10 +227,11 @@ mod tests {
     use crate::fixtures;
 
     fn message(id: i64) -> Row {
-        Row::Message(MessageSummary {
+        let message = MessageSummary {
             date: None,
             ..fixtures::message(id, 1, 1)
-        })
+        };
+        Row::Message(message.into())
     }
 
     #[test]

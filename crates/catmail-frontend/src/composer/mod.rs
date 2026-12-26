@@ -89,7 +89,7 @@ impl ComposeFrom {
     pub fn editing(row: &Row) -> Option<Self> {
         match row {
             Row::Draft(draft) => Some(Self::Draft(draft.id)),
-            Row::ServerDraft(message) => Some(Self::ServerDraft(message.id)),
+            Row::ServerDraft(draft) => Some(Self::ServerDraft(draft.message.id)),
             Row::Message(_) | Row::Outbox(_) => None,
         }
     }
@@ -1085,10 +1085,10 @@ mod tests {
         // The same message is a draft only where the list says another client left it.
         let message = fixtures::message(7, 1, 1);
         assert_eq!(
-            ComposeFrom::editing(&Row::ServerDraft(message.clone())),
+            ComposeFrom::editing(&Row::ServerDraft(message.clone().into())),
             Some(ComposeFrom::ServerDraft(MessageId(7)))
         );
-        assert_eq!(ComposeFrom::editing(&Row::Message(message)), None);
+        assert_eq!(ComposeFrom::editing(&Row::Message(message.into())), None);
         let queued = fixtures::outbox_entry(1, 1, OutboxStatus::Queued);
         assert_eq!(ComposeFrom::editing(&Row::Outbox(queued)), None);
     }

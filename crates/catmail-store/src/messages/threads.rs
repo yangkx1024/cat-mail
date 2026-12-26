@@ -166,7 +166,7 @@ impl Messages<'_> {
 
 #[cfg(test)]
 mod tests {
-    use catmail_types::{FolderRole, MessageSummary, ThreadId};
+    use catmail_types::{ConversationRow, FolderRole, MessageSummary, ThreadId};
 
     use super::super::fixtures::{copy, folders, inbox, inserted, setup};
     use super::*;
@@ -256,15 +256,16 @@ mod tests {
         inserted(&store, account, sent, &[mail(5, "b", &["a"])]);
 
         let list = |query: ListQuery| {
-            let rows = store.read(|db| db.messages().list(inbox, &query)).unwrap();
+            let rows = store
+                .read(|db| db.messages().list_conversations(inbox, &query))
+                .unwrap();
             let subject = |m: &MessageSummary| m.subject.clone().unwrap();
-            let row = |m: &MessageSummary| (subject(m), m.others.iter().map(subject).collect());
+            let row = |row: &ConversationRow| {
+                let others = row.others.iter().map(subject).collect();
+                (subject(&row.message), others)
+            };
             let rows: Vec<(String, Vec<String>)> = rows.iter().map(row).collect();
             rows
-        };
-        let by_conversation = |limit| ListQuery {
-            by_conversation: true,
-            ..ListQuery::new(limit)
         };
         let row = |head: &str, others: &[&str]| {
             let others = others.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -272,24 +273,28 @@ mod tests {
         };
         // What Sent holds of the conversation is not in this list.
         assert_eq!(
-            list(by_conversation(10)),
+            list(ListQuery::new(10)),
             [row("d", &["c", "a"]), row("other", &[])]
         );
-        assert_eq!(list(ListQuery::new(10)).len(), 4);
+        let messages = store.read(|db| db.messages().list(inbox, &ListQuery::new(10)));
+        assert_eq!(messages.unwrap().len(), 4);
 
         // Pages follow the rows: nothing of a conversation comes back as a row of its own.
         let first = store
-            .read(|db| db.messages().list(inbox, &by_conversation(1)))
+            .read(|db| db.messages().list_conversations(inbox, &ListQuery::new(1)))
             .unwrap();
         let after = |m: &MessageSummary| ListQuery {
             after: Some(m.cursor()),
-            ..by_conversation(1)
+            ..ListQuery::new(1)
         };
-        assert_eq!(list(after(&first[0])), [row("other", &[])]);
+        assert_eq!(list(after(&first[0].message)), [row("other", &[])]);
         let second = store
-            .read(|db| db.messages().list(inbox, &after(&first[0])))
+            .read(|db| {
+                db.messages()
+                    .list_conversations(inbox, &after(&first[0].message))
+            })
             .unwrap();
-        assert_eq!(list(after(&second[0])), []);
+        assert_eq!(list(after(&second[0].message)), []);
 
         // A row that is shown stays the row of its conversation on the next page: "d", kept
         // in view though it is read. Without that, "c" would follow as a row of its own.
@@ -299,9 +304,10 @@ mod tests {
                 ..ListFilter::new(FlagFilter::Unread)
             },
             after,
-            ..by_conversation(10)
+            ..ListQuery::new(10)
         };
-        let (shown, cursor) = (vec![first[0].id], Some(first[0].cursor()));
+        let first = &first[0].message;
+        let (shown, cursor) = (vec![first.id], Some(first.cursor()));
         assert_eq!(list(unread(shown, cursor)), [row("other", &[])]);
         assert_eq!(
             list(unread(Vec::new(), cursor)),
@@ -313,7 +319,7 @@ mod tests {
         for flags in [FlagFilter::Unread, FlagFilter::Unflagged] {
             let filtered = ListQuery {
                 filter: ListFilter::new(flags),
-                ..by_conversation(10)
+                ..ListQuery::new(10)
             };
             let all = if flags == FlagFilter::Unread {
                 [row("c", &["d", "a"]), row("other", &[])]
@@ -322,6 +328,26 @@ mod tests {
             };
             assert_eq!(list(filtered), all, "{flags:?}");
         }
+
+        // Merged with Sent, each folder has its own row for what it holds of "a".
+        let merged = store
+            .read(|db| {
+                let folders = [db.folders().get(inbox)?, db.folders().get(sent)?];
+                let parts = folders
+                    .iter()
+                    .flatten()
+                    .map(catmail_types::UnifiedPart::Folder);
+                db.messages()
+                    .list_merged_conversations(parts, &ListQuery::new(10))
+            })
+            .unwrap();
+        let mut rows: Vec<(String, usize)> = merged
+            .iter()
+            .map(|row| (row.message.subject.clone().unwrap(), row.others.len()))
+            .collect();
+        rows.sort();
+        let row = |head: &str, others| (head.to_owned(), others);
+        assert_eq!(rows, [row("b", 0), row("d", 2), row("other", 0)]);
     }
 
     #[test]

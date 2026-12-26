@@ -823,7 +823,6 @@ mod tests {
             flags: Flags::SEEN,
             has_attachments: false,
             labels: labels.iter().map(|&id| FolderId(id)).collect(),
-            others: Vec::new(),
         }
     }
 
