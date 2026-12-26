@@ -11,8 +11,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use catmail_core::{
-    DraftId, DraftSummary, FlagFilter, Flags, FolderId, ListFilter, ListQuery, MailClient,
-    MessageCursor, MessageId, MessageSummary, OutboxEntry, OutboxId, OutboxStatus, SearchQuery,
+    AccountId, DraftId, DraftSummary, FlagFilter, Flags, FolderId, ListQuery, MailClient,
+    MessageId, MessageSummary, OutboxEntry, OutboxId, OutboxStatus, SearchQuery,
 };
 use jiff::civil::Date;
 
@@ -20,6 +20,7 @@ use crate::format::{self, Calendar};
 use crate::i18n::Text;
 use crate::mailbox::commands::common_flags;
 use crate::mailbox::{Place, Source};
+use crate::settings::sidebar::SidebarSettings;
 
 pub use model::{Fetch, Line, LineKey, ListModel, Listing, Loaded, Rows, ServerSearch, Typed};
 pub use selection::Select;
@@ -88,33 +89,37 @@ impl Row {
     }
 }
 
-/// Fetches up to `limit` rows from `source` matching `filter` after `after`, along with
-/// whether more rows may exist. `found_on_server` supplies extra message IDs matched by
-/// server-side search (`MailClient::search_server`). Drafts and outbox ignore `filter`.
+/// Fetches a page of rows from `source` using `query`, along with whether more rows may
+/// exist. `found_on_server` supplies extra message IDs matched by server-side search
+/// (`MailClient::search_server`). Drafts and outbox ignore the query's filter.
 pub(crate) async fn fetch(
     client: &MailClient,
     source: &Source,
-    filter: ListFilter,
+    sidebar: &SidebarSettings,
+    query: ListQuery,
     found_on_server: &[MessageId],
-    limit: u32,
-    after: Option<MessageCursor>,
-    by_conversation: bool,
 ) -> catmail_core::Result<(Vec<Row>, bool)> {
+    let limit = query.limit;
     // Returning a full page indicates more rows may follow.
     let page = |messages: Vec<MessageSummary>| {
         let more = messages.len() == limit as usize;
         (messages.into_iter().map(Row::Message).collect(), more)
     };
-    let query = ListQuery {
-        limit,
-        after,
-        filter,
-        by_conversation,
-    };
     Ok(match source {
+        Source::Place(Place::Inboxes) => page(client.list_inboxes(None, query).await?),
         Source::Place(Place::Unified(folder)) => {
-            page(client.list_unified(folder.clone(), query).await?)
+            page(client.list_unified(folder.clone(), None, query).await?)
         }
+        Source::Place(Place::GroupInboxes(group)) => page(
+            client
+                .list_inboxes(Some(sidebar.accounts_of(*group)), query)
+                .await?,
+        ),
+        Source::Place(Place::GroupUnified { group, folder }) => page(
+            client
+                .list_unified(folder.clone(), Some(sidebar.accounts_of(*group)), query)
+                .await?,
+        ),
         Source::Place(Place::Folder(folder)) => page(client.list_messages(*folder, query).await?),
         Source::Search(text) => {
             let mut search = SearchQuery::paged(text.clone(), query);
@@ -122,14 +127,14 @@ pub(crate) async fn fetch(
             page(client.search(search).await?)
         }
         Source::Place(Place::Drafts(account)) => {
-            let drafts = client.list_drafts(*account).await?;
+            let drafts = client.list_drafts(Some(*account)).await?;
             let mut rows: Vec<Row> = drafts
                 .into_iter()
                 .map(|draft| Row::Draft(Rc::new(draft)))
                 .collect();
             rows.extend(
                 client
-                    .list_server_drafts(*account)
+                    .list_server_drafts(Some(*account))
                     .await?
                     .into_iter()
                     .map(Row::Message),
@@ -137,10 +142,66 @@ pub(crate) async fn fetch(
             rows.sort_by_key(|row| std::cmp::Reverse(row.date()));
             (rows, false)
         }
+        Source::Place(Place::UnifiedDrafts(group)) => {
+            let mut rows: Vec<Row> = Vec::new();
+            let accounts: Option<Vec<AccountId>> = group.map(|group| sidebar.accounts_of(group));
+            match accounts {
+                None => {
+                    rows.extend(
+                        client
+                            .list_drafts(None)
+                            .await?
+                            .into_iter()
+                            .map(|draft| Row::Draft(Rc::new(draft))),
+                    );
+                    rows.extend(
+                        client
+                            .list_server_drafts(None)
+                            .await?
+                            .into_iter()
+                            .map(Row::Message),
+                    );
+                }
+                Some(accounts) => {
+                    for account in accounts {
+                        rows.extend(
+                            client
+                                .list_drafts(Some(account))
+                                .await?
+                                .into_iter()
+                                .map(|draft| Row::Draft(Rc::new(draft))),
+                        );
+                        rows.extend(
+                            client
+                                .list_server_drafts(Some(account))
+                                .await?
+                                .into_iter()
+                                .map(Row::Message),
+                        );
+                    }
+                }
+            }
+            rows.sort_by_key(|row| std::cmp::Reverse(row.date()));
+            (rows, false)
+        }
         Source::Place(Place::Outbox(account)) => {
-            let entries = client.list_outbox(*account).await?;
+            let entries = client.list_outbox(Some(*account)).await?;
             // Display newest first to match message lists.
             (entries.into_iter().rev().map(Row::Outbox).collect(), false)
+        }
+        Source::Place(Place::UnifiedOutbox(group)) => {
+            let mut entries = Vec::new();
+            match group {
+                None => entries.extend(client.list_outbox(None).await?),
+                Some(group) => {
+                    for account in sidebar.accounts_of(*group) {
+                        entries.extend(client.list_outbox(Some(account)).await?);
+                    }
+                }
+            }
+            // Outbox ids grow with creation time; display newest first like message dates.
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.id));
+            (entries.into_iter().map(Row::Outbox).collect(), false)
         }
     })
 }
@@ -355,7 +416,13 @@ pub fn dragged_label(messages: &[MessageSummary]) -> Text {
 pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
     Text::key(match source {
         None => "list.empty.no_folder",
-        Some(Source::Place(Place::Unified(_) | Place::Folder(_))) => match filter {
+        Some(Source::Place(
+            Place::Inboxes
+            | Place::Unified(_)
+            | Place::GroupInboxes(_)
+            | Place::GroupUnified { .. }
+            | Place::Folder(_),
+        )) => match filter {
             FlagFilter::All => "list.empty.all",
             FlagFilter::Read => "list.empty.read",
             FlagFilter::Unread => "list.empty.unread",
@@ -363,8 +430,8 @@ pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
             FlagFilter::Unflagged => "list.empty.unflagged",
         },
         Some(Source::Search(_)) => "list.empty.search",
-        Some(Source::Place(Place::Drafts(_))) => "list.empty.drafts",
-        Some(Source::Place(Place::Outbox(_))) => "list.empty.outbox",
+        Some(Source::Place(Place::Drafts(_) | Place::UnifiedDrafts(_))) => "list.empty.drafts",
+        Some(Source::Place(Place::Outbox(_) | Place::UnifiedOutbox(_))) => "list.empty.outbox",
     })
 }
 

@@ -109,6 +109,7 @@ macro_rules! folder_icon {
             },
             FolderIcon::Label => hero!($style, "tag"),
             FolderIcon::Folder => hero!($style, "folder"),
+            FolderIcon::Inboxes => hero!($style, "inbox-stack"),
             FolderIcon::Outbox => hero!($style, "arrow-up-tray"),
         }
     };
@@ -228,7 +229,12 @@ mod tests {
         let roles = [
             Inbox, Sent, Archive, All, Important, Flagged, Junk, Trash, Drafts,
         ];
-        let others = [FolderIcon::Label, FolderIcon::Folder, FolderIcon::Outbox];
+        let others = [
+            FolderIcon::Label,
+            FolderIcon::Folder,
+            FolderIcon::Inboxes,
+            FolderIcon::Outbox,
+        ];
         let folders = roles.map(FolderIcon::Role).into_iter().chain(others);
         let settings = [
             Icon::Cog6Tooth,

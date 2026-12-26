@@ -1,12 +1,12 @@
 //! Settings › Accounts section: manages accounts, sending identities, and default senders.
 //!
-//! Dialog copy and formatting come from `catmail_frontend::settings::accounts`.
+//! Dialog copy and formatting come from `catmail_frontend::mailbox::accounts`.
 
 use std::rc::Rc;
 
 use catmail_core::{Account, AccountId, Identity, IdentityId};
 use catmail_frontend::login::PasswordOf;
-use catmail_frontend::settings::accounts;
+use catmail_frontend::mailbox::accounts;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

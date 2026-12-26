@@ -3,6 +3,7 @@
 use catmail_core::{Event, FolderId};
 
 use crate::mailbox::{Place, Source};
+use crate::settings::sidebar::SidebarSettings;
 
 /// Panes and datasets that need to reload after an engine event.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -28,34 +29,66 @@ impl Refresh {
     ///
     /// `shown` is the current list source and `folders` are its displayed folder IDs.
     /// Pass `None` for `event` when events were missed, which reloads everything.
-    pub fn after(event: Option<&Event>, shown: Option<&Source>, folders: &[FolderId]) -> Self {
+    pub fn after(
+        event: Option<&Event>,
+        shown: Option<&Source>,
+        folders: &[FolderId],
+        sidebar: &SidebarSettings,
+    ) -> Self {
         let Some(event) = event else {
             return Self::ALL;
         };
-        let sidebar = |list| Self {
+        let with_sidebar = |list| Self {
             sidebar: true,
             list,
             ..Self::default()
         };
-        let any_folder = shown.is_some_and(Source::spans_folders);
+        // Search results and unified Flagged labels span every folder and account, so any
+        // folder's change can alter their rows.
+        let all_folders = shown.is_some_and(Source::spans_folders);
+        // These views span more than one account or folder list and adapt as accounts and
+        // folders change.
+        let spans_accounts = shown.is_some_and(Source::spans_accounts);
         match *event {
             // What is listed may include a removed account or folder, or miss a new one.
             Event::AccountAdded { .. }
             | Event::AccountRemoved { .. }
-            | Event::FoldersChanged { .. } => sidebar(shown.is_some_and(Source::spans_accounts)),
+            | Event::FoldersChanged { .. } => with_sidebar(spans_accounts),
             // Reloaded with accounts for Settings.
-            Event::AccountChanged { .. } => sidebar(false),
+            Event::AccountChanged { .. } => with_sidebar(false),
             // Reload the sidebar too because unread and total counts may have changed.
-            Event::MessagesChanged { folder, .. } => sidebar(any_folder || folders.contains(&folder)),
+            Event::MessagesChanged { folder, .. } => {
+                with_sidebar(all_folders || folders.contains(&folder))
+            }
             // Only refresh the draft count (via `Mailbox::count_drafts`) because typing
             // saves drafts frequently.
             Event::DraftsChanged { account } => Self {
-                list: matches!(shown, Some(Source::Place(Place::Drafts(of))) if of.is_none_or(|a| a == account)),
+                list: matches!(
+                    shown,
+                    Some(Source::Place(Place::Drafts(of))) if *of == account
+                ) || matches!(
+                    shown,
+                    Some(Source::Place(Place::UnifiedDrafts(None)))
+                ) || matches!(
+                    shown,
+                    Some(Source::Place(Place::UnifiedDrafts(Some(group))))
+                        if sidebar.includes(*group, account)
+                ),
                 ..Self::default()
             },
-            Event::OutboxChanged { account } => sidebar(
-                matches!(shown, Some(Source::Place(Place::Outbox(of))) if of.is_none_or(|a| a == account)),
-            ),
+            Event::OutboxChanged { account } => with_sidebar({
+                matches!(
+                    shown,
+                    Some(Source::Place(Place::Outbox(of))) if *of == account
+                ) || matches!(
+                    shown,
+                    Some(Source::Place(Place::UnifiedOutbox(None)))
+                ) || matches!(
+                    shown,
+                    Some(Source::Place(Place::UnifiedOutbox(Some(group))))
+                        if sidebar.includes(*group, account)
+                )
+            }),
             // Reload rules regardless of cause (user edit, folder/account deletion, or hits).
             Event::RulesChanged { .. } => Self {
                 rules: true,
@@ -161,6 +194,24 @@ mod tests {
         let messages = Event::MessagesChanged { account, folder };
         let search = Source::Search("lunch".into());
         let unified = Source::Place(Place::Unified(UnifiedFolder::Role(FolderRole::Sent)));
+        let flagged = Source::Place(Place::Unified(UnifiedFolder::Role(FolderRole::Flagged)));
+        let mut sidebar = SidebarSettings::default();
+        let group = sidebar.create_group("Work".into());
+        sidebar.toggle_account(group, account);
+        let group_inboxes = Source::Place(Place::GroupInboxes(group));
+        let group_unified = Source::Place(Place::GroupUnified {
+            group,
+            folder: UnifiedFolder::Path {
+                under: None,
+                path: vec!["Projects".into()],
+            },
+        });
+        let group_flagged = Source::Place(Place::GroupUnified {
+            group,
+            folder: UnifiedFolder::Role(FolderRole::Flagged),
+        });
+        let group_drafts = Source::Place(Place::UnifiedDrafts(Some(group)));
+        let group_outbox = Source::Place(Place::UnifiedOutbox(Some(group)));
         #[rustfmt::skip]
         let cases = [
             (None, None, Refresh::ALL),
@@ -173,10 +224,12 @@ mod tests {
             (Some(Event::FoldersChanged { account }), Some(search.clone()), BOTH),
             (Some(messages.clone()), Some(Source::Place(Place::Folder(folder))), BOTH),
             (Some(messages.clone()), Some(Source::Place(Place::Folder(elsewhere))), SIDEBAR),
-            // Drafts other clients left on the server are listed with the local ones.
-            (Some(messages.clone()), Some(Source::Place(Place::Drafts(Some(account)))), BOTH),
-            (Some(messages.clone()), Some(Source::Place(Place::Drafts(None))), BOTH),
-            (Some(Event::MessagesChanged { account, folder: elsewhere }), Some(Source::Place(Place::Drafts(Some(account)))), SIDEBAR),
+            // Server drafts live in the account's Drafts folder, so its changes refresh the list.
+            (Some(messages.clone()), Some(Source::Place(Place::Drafts(account))), BOTH),
+            (Some(messages.clone()), Some(Source::Place(Place::UnifiedDrafts(None))), BOTH),
+            (Some(messages.clone()), Some(group_drafts.clone()), BOTH),
+            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(Source::Place(Place::Drafts(account))), SIDEBAR),
+            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(group_drafts.clone()), SIDEBAR),
             (Some(messages.clone()), None, SIDEBAR),
             // Search results include every account.
             (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(search.clone()), BOTH),
@@ -188,17 +241,33 @@ mod tests {
             (Some(Event::FoldersChanged { account }), Some(unified.clone()), BOTH),
             (Some(Event::DraftsChanged { account }), Some(unified.clone()), NOTHING),
             // Flagged messages may be in any folder.
-            (Some(Event::MessagesChanged { account, folder: elsewhere }), Some(Source::Place(Place::Unified(UnifiedFolder::FLAGGED))), BOTH),
+            (Some(messages.clone()), Some(flagged.clone()), BOTH),
+            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(flagged.clone()), BOTH),
+            (Some(Event::AccountRemoved { account }), Some(flagged.clone()), BOTH),
+            // Group-scoped views refresh like their global counterparts.
+            (Some(messages.clone()), Some(group_inboxes.clone()), BOTH),
+            (Some(Event::MessagesChanged { account: other, folder: inbox }), Some(group_inboxes.clone()), BOTH),
+            (Some(Event::AccountAdded { account: other }), Some(group_inboxes.clone()), BOTH),
+            (Some(messages.clone()), Some(group_unified.clone()), BOTH),
+            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(group_unified.clone()), SIDEBAR),
+            (Some(Event::FoldersChanged { account }), Some(group_unified.clone()), BOTH),
+            (Some(Event::MessagesChanged { account: other, folder: elsewhere }), Some(group_flagged), BOTH),
             // Draft count is fetched independently of the full sidebar reload.
-            (Some(Event::DraftsChanged { account }), Some(Source::Place(Place::Drafts(Some(account)))), LIST),
-            (Some(Event::DraftsChanged { account }), Some(Source::Place(Place::Drafts(Some(other)))), NOTHING),
-            (Some(Event::DraftsChanged { account }), Some(Source::Place(Place::Drafts(None))), LIST),
-            (Some(Event::AccountRemoved { account }), Some(Source::Place(Place::Drafts(None))), BOTH),
-            (Some(Event::AccountRemoved { account }), Some(Source::Place(Place::Drafts(Some(other)))), SIDEBAR),
+            (Some(Event::DraftsChanged { account }), Some(Source::Place(Place::Drafts(account))), LIST),
+            (Some(Event::DraftsChanged { account }), Some(Source::Place(Place::Drafts(other))), NOTHING),
+            (Some(Event::DraftsChanged { account }), Some(Source::Place(Place::UnifiedDrafts(None))), LIST),
+            (Some(Event::DraftsChanged { account }), Some(group_drafts.clone()), LIST),
+            (Some(Event::DraftsChanged { account: other }), Some(group_drafts.clone()), NOTHING),
+            (Some(Event::AccountRemoved { account }), Some(Source::Place(Place::UnifiedDrafts(None))), BOTH),
+            (Some(Event::AccountRemoved { account }), Some(Source::Place(Place::Drafts(other))), BOTH),
             (Some(Event::DraftsChanged { account }), Some(search.clone()), NOTHING),
-            (Some(Event::OutboxChanged { account }), Some(Source::Place(Place::Outbox(Some(account)))), BOTH),
-            (Some(Event::OutboxChanged { account }), Some(Source::Place(Place::Outbox(Some(other)))), SIDEBAR),
-            (Some(Event::OutboxChanged { account }), Some(Source::Place(Place::Outbox(None))), BOTH),
+            (Some(Event::OutboxChanged { account }), Some(Source::Place(Place::Outbox(account))), BOTH),
+            (Some(Event::OutboxChanged { account }), Some(Source::Place(Place::Outbox(other))), SIDEBAR),
+            (Some(Event::OutboxChanged { account }), Some(Source::Place(Place::UnifiedOutbox(None))), BOTH),
+            (Some(Event::OutboxChanged { account }), Some(group_outbox.clone()), BOTH),
+            (Some(Event::OutboxChanged { account: other }), Some(group_outbox.clone()), SIDEBAR),
+            (Some(Event::AccountAdded { account: other }), Some(Source::Place(Place::Outbox(account))), BOTH),
+            (Some(Event::FoldersChanged { account }), Some(Source::Place(Place::Outbox(account))), BOTH),
             (Some(Event::AccountStatusChanged { account }), Some(Source::Place(Place::Folder(folder))), NOTHING),
             (Some(Event::PendingOpsChanged { account }), Some(search.clone()), NOTHING),
             (Some(Event::ChangesRefused { account }), Some(search.clone()), NOTHING),
@@ -208,14 +277,17 @@ mod tests {
             (Some(Event::FoldersChanged { account }), None, SIDEBAR),
         ];
         for (event, shown, expected) in cases {
-            let folders = match shown {
-                Some(Source::Place(Place::Folder(id))) => vec![id],
+            let folders = match shown.as_ref() {
+                Some(Source::Place(Place::Folder(id))) => vec![*id],
                 Some(Source::Place(Place::Unified(_))) => vec![folder, inbox],
-                Some(Source::Place(Place::Drafts(_))) => vec![folder],
+                Some(Source::Place(Place::GroupInboxes(_) | Place::GroupUnified { .. })) => {
+                    vec![folder, inbox]
+                }
+                Some(Source::Place(Place::Drafts(_) | Place::UnifiedDrafts(_))) => vec![folder],
                 _ => Vec::new(),
             };
             assert_eq!(
-                Refresh::after(event.as_ref(), shown.as_ref(), &folders),
+                Refresh::after(event.as_ref(), shown.as_ref(), &folders, &sidebar),
                 expected,
                 "{event:?} {shown:?}"
             );

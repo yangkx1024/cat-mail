@@ -57,8 +57,8 @@ src/
   mailbox/         主窗口
     mod.rs         引擎打开前留空、失败的原因、登录页或三栏、引擎事件的刷新
     panes.rs       三栏和拖宽度的把手，右栏按选中的是邮件、草稿还是发件箱条目（始终显示时清空选择立即撤掉草稿 / 发件箱面板）；右栏共用的关闭按钮、字段行
-    sidebar.rs     侧栏：统一文件夹、账户与文件夹、标签、连接说明
-    folder_commands.rs  文件夹的右键菜单：新建、改名、删除
+    sidebar.rs     侧栏：统一文件夹、账户分组、账户与文件夹、标签、连接说明
+    folder_commands.rs  文件夹、账户与账户分组的右键菜单：新建、改名、删除、Mark All as Read、Empty Trash、加入分组
     listing.rs     列表显示什么：发起读取并交给 frontend 的 ListModel、选中、勾选、视图过滤、搜索、侧栏选中的地方；
                    对邮件的改动（run_change），之后选中跟着移
     opened.rs      读信区打开的是哪封（选中的那封，或从读信区打开的同会话的另一封）、它的会话；
@@ -208,14 +208,18 @@ src/
 
 `mailbox/sidebar.rs` 只负责把模型结果写入 nsh 的 signal 并渲染出来。各账户的分组子树通过 `Rc` 共享：每当账户变化时只构建一次，向各视图层传递时无需整棵复制。
 
-有多个账户时最上面一组是**统一文件夹**（只有一个账户时不列），账户分组在它下面，默认折叠。统一的一组依次是：
+侧栏的账户分组和根顺序存在 `settings.json` 的 `sidebar`（`catmail_frontend::settings::sidebar::SidebarSettings`：`groups`、`all_inboxes_before`、`all_inboxes_open`、`accounts_open`、`collapsed_groups`），不进引擎数据库。`root_order` 决定根分组顺序，`dropped` 计算拖动后的新顺序；自定义分组（`AccountGroup`）只含账户 id，同一账户可以属于多个组。每个根分组渲染一个带折叠按钮的可选中根行：All Inboxes（`RootSection::AllInboxes`，多个账户时才列出，选中 `Place::Inboxes`，`all_inboxes_open` 默认展开）跨所有账户，自定义分组（`RootSection::Group`，选中 `Place::GroupInboxes`）只跨组内账户；根行下面是合并/组内文件夹子树（`Place::Unified`、`GroupUnified`、`UnifiedDrafts`、`UnifiedOutbox`）。组内列表通过 `Place::folders(accounts, sidebar)` 与 `MailClient::list_unified` 的账户过滤分页；分组为空或者被删除时，`SidebarModel`/窗口根据 `Place::is_in` 回退到默认起点，侧栏刷新时 `retain_accounts` 清掉已删除账户的成员关系。All Inboxes 和自定义组分别显示合并的 Drafts 和 Outbox（`Place::UnifiedDrafts` / `UnifiedOutbox`），`Source::spans_accounts` 和 `Refresh::after` 据此决定账户/文件夹变化时是否重读列表。
 
-- **角色文件夹**：和账户里的顺序一样（见下），每行是所有账户的对应文件夹（`Place::Unified`），Inbox、Drafts 和
-  Flagged 总在，其余没有账户有时不列。Drafts（`Place::Drafts(None)`）和账户里的 Drafts 一样，合并本机草稿和其他客户端写的草稿，
-  只是列所有账户的；Outbox（`Place::Outbox(None)`）有待发的邮件时才出现。子文件夹挂在角色文件夹下面，
-  默认收起。
-- **Folders** 和 **Labels**：没有角色的文件夹、Gmail 用户标签各收在一行下面，按层级嵌套，默认收起。这两行本身不能
-  选中，点一下就展开或收起；跳到其中某一项时（`Folds::reveal`）展开它所在的行。
+`SidebarSettings` 也随 `ListModel::show_with` / `refresh_with` / `more_with` 保存进 `Fetch`，因为分组范围的查询在异步读取时要按发起时的组内账户解析。账户固定在可重排根分组下方；最后是带折叠箭头的 Accounts 小节标题（`accounts_open` 记住折叠状态），标题下每个账户先列有角色的文件夹，再列其余文件夹和标签。
+
+统一文件夹（根行下的子树）依次是：
+
+- **角色文件夹**：和账户里的顺序一样（见下），每行是所有账户的对应文件夹（`Place::Unified` / `GroupUnified`），
+  显式列出 Inbox（`Place::Unified(UnifiedFolder::INBOX)`），Drafts（`Place::UnifiedDrafts`）和 Flagged 总在，其余没有
+  账户有时不列。Drafts 和账户里的 Drafts 一样，合并本机草稿和其他客户端写的草稿，只是列所有账户或组内账户的；
+  Outbox（`Place::UnifiedOutbox`）有待发的邮件时才出现。子文件夹挂在角色文件夹下面，默认展开，可逐项收起。
+- **普通文件夹和 Gmail 标签**：没有角色的文件夹、用户标签直接列在角色文件夹之后（不再包在 Folders / Labels 两行里），
+  按规范化路径直接嵌套，默认展开；跳到其中某一项时（`Folds::reveal`）展开实际存在的中间父行。
 
 有两样不是（或不全是）整个文件夹，由 `UnifiedPart` 表示，查询在 `Messages::list_part`：
 
@@ -239,10 +243,10 @@ src/
 服务器上的 `INBOX.Projects` 和别的账户的 `Projects` 合在一起。身份要看整个账户的文件夹才能定，引擎和侧栏都用
 `UnifiedFolder::each`；侧栏一次分好组再算计数，不为每个统一文件夹重新扫描。
 
-`MailClient::list_unified` 按与单个文件夹相同的顺序和游标分页。选中时同步、移动时的 `shown_in` 和刷新都用
+`MailClient::list_unified` 按与单个文件夹相同的顺序和游标分页（可选只合并组内账户）。选中时同步、移动时的 `shown_in` 和刷新都用
 `Place::folders`（Flagged 除外，见上）：在统一的 Inbox 里移动 Gmail 的邮件，看作是在它账户的 INBOX 里看的，移到
 别的标签会去掉 INBOX。打开窗口时默认选中统一的 Inbox，原来的位置不在了时也回到这里。统一文件夹不归某个账户，所以
-没有右键菜单，也不能作为拖动目标。
+不能改名、删除或作为拖动目标；统一 Junk/Trash 文件夹提供上下文菜单操作。
 
 每个账户先列有角色的文件夹，顺序固定（Inbox、Drafts、Outbox、Sent、Archive、All Mail、Important、Flagged、Junk、Trash），
 名字用角色名（`FolderRole::label`）而不是服务器上的名字；不论嵌套在哪（Dovecot 的 `INBOX.Sent`）都提到这一层，
@@ -256,8 +260,10 @@ src/
   `Place::folders` 对 Drafts 返回这个文件夹，所以和其他文件夹一样，选中时同步、有变化时重读列表。`Source::shown_in`
   也是它：Gmail 上从这里移到别的标签会去掉草稿标签，移走后就是普通邮件。
 - **Outbox 只在有待发邮件时出现**，有被拒绝或未确认的条目时带警告图标。
-- Sent、Junk、Trash 不显示未读数。
-- **折叠**：只有一个账户时默认展开，多个时默认折叠，选中某处时展开它的账户；有子文件夹的行可以收起。
+- **未读数**：邮件文件夹行（`Item::always_count` 为 true，包括账户文件夹以及统一/分组文件夹）只要未读数大于 0 就
+  始终显示；未读为 0 不显示。Drafts/Outbox 的草稿数和待发条目数只在选中或悬停时显示；组标题和账户标题不显示计数。
+- **折叠**：只有一个账户时默认展开，多个时默认折叠，选中某处时展开它的账户；有子文件夹的行、
+  自定义账户组和 Accounts 小节都可以收起（`SidebarSettings::collapsed_groups` / `accounts_open`）。
   账户标题和文件夹行尾都是同一个折叠按钮（`buttons::fold_button`，同一列），它向读屏报出展开与否。点账户标题整行就折叠（它没有别的
   事可做），但标题不是键盘焦点的一站（`focusable(false)`），Tab 只停在折叠按钮上；文件夹行单击是选中，双击才同时折叠，单击折叠只能点按钮。
   收起和展开有动画：账户的地点、文件夹的子文件夹放在 nsh-base 的 `Collapsible`（`reveal`）里，裁剪区域的高度
@@ -265,7 +271,10 @@ src/
   折叠的账户和文件夹也带着它们的地点和子文件夹（`Heading::open`、`Item::open` 说是否显示），视图收拢完才移除。
   减弱动态效果时立即收起、展开。
 - **右键菜单**新建、重命名、删除文件夹和标签，F2 重命名选中的（见[文件夹与标签的管理](folders.md#界面)）。
-  菜单是原生的 `popup_menu`，删除确认是应用的确认对话框（`form::confirmed`）。
+  文件夹/统一文件夹菜单还提供 **Mark All as Read**（只对服务器文件夹，按地点解析出的文件夹批量标记已读），
+  Trash 和 Junk 角色文件夹另有 **Empty Trash** / **Erase Junk**（共享 `EraseFolder`：确认后永久删除其中邮件，不删文件夹）。账户标题右键的 **Add to group**
+  子菜单可切换账户在哪些分组中；分组根行右键可新建、改名、删除分组（删除只移除分组，账户不变），根分组可拖动排序。
+  菜单是原生的 `popup_menu`，删除和清空确认是应用的确认对话框（`form::confirmed`）。
 - 顶部是 Compose（Ctrl+N），底部是 Settings 和一行连接问题（登录被拒、超出下载限额、连不上、发不出去；
   发不出去时列出每个发不出的地址），截断时悬停显示全文；Flatpak 或 Windows 版有更新时，这一行最后是更新的按钮
   （见[后台运行](background.md#更新flatpak)、[Windows](background.md#更新windows)）。
@@ -611,7 +620,8 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 
 ## 主题与设置
 
-- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、打开即已读、始终显示读信区、邮件模板、远程图片缓存、MCP 服务）是这个
+- **设置**（界面语言、关窗后常驻、新邮件通知、外观、浅色 / 深色各自的主题、打开即已读、始终显示读信区、邮件模板、远程图片缓存、MCP 服务，以及
+  `sidebar` 下的账户分组/顺序/折叠）是这个
   前端的偏好，存在配置目录的 `settings.json`（`CATMAIL_CONFIG_DIR` 可换），不进引擎的数据库。读写在
   `catmail_frontend::settings`：写入经临时文件替换（rename 前 fsync），在后台按顺序进行，晚到的写不会把旧设置写回去。
   读的时候逐个值解析，解析不了的值（手改的、更新的版本写的）取默认，其余保留；这样的文件在被覆盖前先复制成
@@ -658,7 +668,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
 - **Accounts**：账户列表、Add account；发件身份的默认、改名、删除、"Server saves to Sent"、Add sending address。
   密码账户和有自己登录的发件身份（`Identity::own_login`）多一个钥匙按钮（Change password），打开重新输入密码的
   对话框（见[登录页](#登录页)）。
-  确认文案在 `catmail_frontend::settings::accounts`。
+  确认文案在 `catmail_frontend::mailbox::accounts`。
 - **About**：应用图标（各系统显示的浅色版，`catmail_frontend::system::APP_ICON`）、名字、版本和构建时的 commit
   （`catmail_core::commit`，开发构建不问 git，只显示版本）、网站和仓库地址（`Cargo.toml` 的 `homepage` 和
   `repository`，上下各占一行，点了在浏览器里打开），最下面一行版权（年份同 `LICENSE-MIT`，作者是 `Cargo.toml` 的 `authors`，

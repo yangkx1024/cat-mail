@@ -72,8 +72,9 @@ fn change(w: Window, value: &DragValue, folder: Option<FolderId>) -> Option<Chan
     let folder = folder?;
     let messages = carried(w, value.downcast_ref::<Dragged>()?.0);
     let source = listing::source(w);
+    let sidebar = crate::shell::settings().sidebar;
     let change = with_accounts(w, |a| {
-        commands::movable(&messages, a, source.as_ref(), folder)
+        commands::movable(&messages, a, source.as_ref(), folder, &sidebar)
     });
     Some(change).filter(|change| !change.is_empty())
 }

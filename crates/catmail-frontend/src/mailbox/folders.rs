@@ -14,6 +14,7 @@ pub enum FolderIcon {
     Role(FolderRole),
     Label,
     Folder,
+    Inboxes,
     Outbox,
 }
 
@@ -259,15 +260,23 @@ impl AccountFolders {
             .filter_map(UnifiedPart::folder)
     }
 
-    /// Pairs the unified folders the account has something in ([`UnifiedFolder::each`]) with the
-    /// unread count of each part.
+    /// Pairs the unified folders the account has something in ([`UnifiedFolder::each`]) with
+    /// the sidebar unread count of each part, which includes Sent, Junk, and Trash unread mail.
     pub(crate) fn unified(&self) -> impl Iterator<Item = (UnifiedFolder, u32)> {
-        UnifiedFolder::each(&self.folders).map(|(unified, part)| (unified, self.part_unread(part)))
+        UnifiedFolder::each(&self.folders).map(|(unified, part)| (unified, self.part_count(part)))
     }
 
     fn part_unread(&self, part: UnifiedPart<'_>) -> u32 {
         match part {
             UnifiedPart::Folder(folder) => unread([folder]),
+            UnifiedPart::Archived(_) => self.gathered_unread.archived,
+            UnifiedPart::Flagged(_) => self.gathered_unread.flagged,
+        }
+    }
+
+    fn part_count(&self, part: UnifiedPart<'_>) -> u32 {
+        match part {
+            UnifiedPart::Folder(folder) => folder.unread_count,
             UnifiedPart::Archived(_) => self.gathered_unread.archived,
             UnifiedPart::Flagged(_) => self.gathered_unread.flagged,
         }

@@ -505,7 +505,7 @@ fn at(path: &[&str]) -> UnifiedFolder {
 #[tokio::test(flavor = "multi_thread")]
 async fn unified_list_merges_matching_folders_across_accounts() {
     let env = synced_env(server("alice", '/')).await;
-    let (_fake, _bob) = env
+    let (_fake, bob) = env
         .add_fake_account(server("bob", '.'), "bob@example.com")
         .await;
 
@@ -529,4 +529,15 @@ async fn unified_list_merges_matching_folders_across_accounts() {
     // Role folders merge by role, not by their server path.
     assert!(env.unified_subjects(at(&["Sent"])).await.is_empty());
     assert!(env.unified_subjects(at(&["Missing"])).await.is_empty());
+    // A scoped list only spans the requested accounts.
+    assert_eq!(
+        env.unified_subjects_in(at(&["Projects"]), Some(vec![bob]))
+            .await,
+        ["bob projects"]
+    );
+    assert!(
+        env.unified_subjects_in(at(&["Projects"]), Some(vec![]))
+            .await
+            .is_empty()
+    );
 }

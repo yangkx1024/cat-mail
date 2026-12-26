@@ -253,9 +253,12 @@ fn picker_dialog(w: Window, picker: Picker) -> impl IntoElement {
 /// Moves eligible `messages` in the account to folder `to`.
 fn move_to(w: Window, messages: &[MessageSummary], to: FolderId) {
     let source = listing::source(w);
+    let sidebar = crate::shell::settings().sidebar;
     listing::run_change(
         w,
-        with_accounts(w, |a| commands::movable(messages, a, source.as_ref(), to)),
+        with_accounts(w, |a| {
+            commands::movable(messages, a, source.as_ref(), to, &sidebar)
+        }),
     );
 }
 

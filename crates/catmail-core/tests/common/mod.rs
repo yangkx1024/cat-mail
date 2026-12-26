@@ -404,7 +404,20 @@ impl Env {
     /// Subjects a unified folder lists, sorted.
     #[allow(dead_code)]
     pub async fn unified_subjects(&self, folder: UnifiedFolder) -> Vec<String> {
-        let page = self.client.list_unified(folder, ListQuery::new(50)).await;
+        self.unified_subjects_in(folder, None).await
+    }
+
+    /// Subjects a unified folder lists among `accounts` (or all accounts when `None`), sorted.
+    #[allow(dead_code)]
+    pub async fn unified_subjects_in(
+        &self,
+        folder: UnifiedFolder,
+        accounts: Option<Vec<AccountId>>,
+    ) -> Vec<String> {
+        let page = self
+            .client
+            .list_unified(folder, accounts, ListQuery::new(50))
+            .await;
         let mut subjects: Vec<_> = (page.unwrap().into_iter())
             .filter_map(|m| m.subject)
             .collect();

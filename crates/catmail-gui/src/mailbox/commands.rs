@@ -59,7 +59,10 @@ fn delete(w: Window, messages: &[MessageSummary]) {
 /// Opens the folder picker for moving `messages` within their account.
 fn move_to_folder(w: Window, messages: Vec<MessageSummary>) {
     let source = listing::source(w);
-    let folders = with_accounts(w, |a| commands::move_targets(&messages, a, source.as_ref()));
+    let sidebar = crate::shell::settings().sidebar;
+    let folders = with_accounts(w, |a| {
+        commands::move_targets(&messages, a, source.as_ref(), &sidebar)
+    });
     let Some(folders) = folders else {
         return;
     };

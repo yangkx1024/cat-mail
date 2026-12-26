@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use catmail_core::{
-    FlagFilter, ListFilter, MailClient, MessageCursor, MessageId, MessageSummary, SearchQuery,
+    FlagFilter, ListFilter, ListQuery, MailClient, MessageCursor, MessageId, MessageSummary,
+    SearchQuery,
 };
 use jiff::civil::Date;
 
@@ -16,7 +17,8 @@ use super::{Days, PAGE, Row, RowId, fetch, stood_for};
 use crate::coalesce::Coalesce;
 use crate::format::Calendar;
 use crate::i18n::Text;
-use crate::mailbox::{Place, Source};
+use crate::mailbox::Source;
+use crate::settings::sidebar::SidebarSettings;
 
 /// Current list state: filtered rows grouped by day and flattened into layout lines.
 /// Lines index into `rows` and `days` so appending a page only appends lines.
@@ -206,6 +208,7 @@ impl Listing {
 #[derive(Debug, Clone)]
 pub struct Fetch {
     source: Source,
+    sidebar: SidebarSettings,
     filter: ListFilter,
     found_on_server: Rc<[MessageId]>,
     limit: u32,
@@ -220,15 +223,18 @@ pub struct Fetch {
 impl Fetch {
     /// Executes the fetch and returns `(rows, has_more)`.
     pub async fn run(&self, client: &MailClient) -> catmail_core::Result<(Vec<Row>, bool)> {
-        let (source, found) = (&self.source, &self.found_on_server);
+        let query = ListQuery {
+            limit: self.limit,
+            after: self.after,
+            filter: self.filter.clone(),
+            by_conversation: self.by_conversation,
+        };
         fetch(
             client,
-            source,
-            self.filter.clone(),
-            found,
-            self.limit,
-            self.after,
-            self.by_conversation,
+            &self.source,
+            &self.sidebar,
+            query,
+            &self.found_on_server,
         )
         .await
     }
@@ -310,6 +316,16 @@ impl ListModel {
     /// Switches to `source` with `filter`, returning a fresh [`Listing`] and its initial
     /// fetch. Clears any pending removal or reveal state from the previous source.
     pub fn show(&mut self, source: Option<Source>, filter: FlagFilter) -> (Listing, Option<Fetch>) {
+        self.show_with(source, filter, &SidebarSettings::default())
+    }
+
+    /// Like [`show`](Self::show), resolving sidebar group scopes from `sidebar`.
+    pub fn show_with(
+        &mut self,
+        source: Option<Source>,
+        filter: FlagFilter,
+        sidebar: &SidebarSettings,
+    ) -> (Listing, Option<Fetch>) {
         self.generation += 1;
         self.reading = Coalesce::default();
         self.found_on_server = Rc::new([]);
@@ -319,7 +335,7 @@ impl ListModel {
             filter,
             ..Listing::new(source)
         };
-        let fetch = self.start(&listing, PAGE, None);
+        let fetch = self.start(&listing, PAGE, None, sidebar);
         (listing, fetch)
     }
 
@@ -338,19 +354,29 @@ impl ListModel {
     /// arrived messages do not push the bottom rows out; [`loaded`](Self::loaded) trims the
     /// excess). Coalesces rapid sync events into a single follow-up read ([`Loaded::again`]).
     pub fn refresh(&mut self, listing: &Listing) -> Option<Fetch> {
+        self.refresh_with(listing, &SidebarSettings::default())
+    }
+
+    /// Like [`refresh`](Self::refresh), resolving sidebar group scopes from `sidebar`.
+    pub fn refresh_with(&mut self, listing: &Listing, sidebar: &SidebarSettings) -> Option<Fetch> {
         let shown = u32::try_from(listing.rows.len()).unwrap_or(u32::MAX);
-        self.start(listing, shown.max(PAGE).saturating_add(PAGE), None)
+        self.start(listing, shown.max(PAGE).saturating_add(PAGE), None, sidebar)
     }
 
     /// Fetches the next page when scrolled to the bottom.
     /// Returns `None` if no more rows exist, a read is already running, or the source is
     /// not paginated (drafts/outbox).
     pub fn more(&mut self, listing: &Listing) -> Option<Fetch> {
+        self.more_with(listing, &SidebarSettings::default())
+    }
+
+    /// Like [`more`](Self::more), resolving sidebar group scopes from `sidebar`.
+    pub fn more_with(&mut self, listing: &Listing, sidebar: &SidebarSettings) -> Option<Fetch> {
         if !listing.has_more || self.reading.is_running() {
             return None;
         }
         let after = listing.rows.last()?.message()?.cursor();
-        self.start(listing, PAGE, Some(after))
+        self.start(listing, PAGE, Some(after), sidebar)
     }
 
     /// Records a search field edit and returns a token for [`paused`](Self::paused).
@@ -365,7 +391,7 @@ impl ListModel {
         &self,
         typed: Typed,
         text: &str,
-        place: Option<Place>,
+        restored: Option<Source>,
         listing: &Listing,
     ) -> Option<Option<Source>> {
         if typed.0 != self.typed {
@@ -373,7 +399,7 @@ impl ListModel {
         }
         let text = text.trim();
         let source = if text.is_empty() {
-            place.map(Source::Place)
+            restored
         } else {
             Some(Source::Search(text.to_owned()))
         };
@@ -418,6 +444,7 @@ impl ListModel {
         listing: &Listing,
         limit: u32,
         after: Option<MessageCursor>,
+        sidebar: &SidebarSettings,
     ) -> Option<Fetch> {
         let source = listing.source.clone()?;
         if !self.reading.start() {
@@ -439,6 +466,7 @@ impl ListModel {
         }
         Some(Fetch {
             source,
+            sidebar: sidebar.clone(),
             filter,
             found_on_server: self.found_on_server.clone(),
             limit,
@@ -568,6 +596,7 @@ mod tests {
 
     use super::*;
     use crate::fixtures::{message, midday, outbox_entry};
+    use crate::mailbox::Place;
 
     fn utc() -> Calendar {
         Calendar::now(&jiff::tz::TimeZone::UTC)
@@ -886,9 +915,9 @@ mod tests {
     fn the_outbox_keeps_every_row_past_a_page() {
         let mut model = ListModel::default();
         let (mut listing, fetch) = model.show(
-            Some(Source::Place(Place::Outbox(Some(catmail_core::AccountId(
-                1,
-            ))))),
+            Some(Source::Place(crate::mailbox::Place::Outbox(
+                catmail_core::AccountId(1),
+            ))),
             FlagFilter::All,
         );
         let fetch = fetch.unwrap();
@@ -1074,22 +1103,28 @@ mod tests {
     fn a_pause_in_typing_searches_or_goes_back_to_the_place() {
         let mut model = ListModel::default();
         let (listing, _) = model.show(Some(FOLDER), FlagFilter::All);
-        let place = Some(Place::Folder(FolderId(1)));
+        let restored = Some(FOLDER);
         let search = |text: &str| Some(Some(Source::Search(text.into())));
         let first = model.typed();
         let second = model.typed();
         // Superseded debounce tokens are ignored once newer typing happens.
-        assert_eq!(model.paused(first, "lun", place.clone(), &listing), None);
+        assert_eq!(model.paused(first, "lun", restored.clone(), &listing), None);
         assert_eq!(
-            model.paused(second, " lunch ", place.clone(), &listing),
+            model.paused(second, " lunch ", restored.clone(), &listing),
             search("lunch")
         );
-        // Blank search text restores `place`, returning `None` if already showing `place`.
-        assert_eq!(model.paused(second, "  ", place.clone(), &listing), None);
+        // Blank search text restores the place, returning `None` if already showing it.
+        assert_eq!(model.paused(second, "  ", restored.clone(), &listing), None);
         let (results, _) = model.show(Some(Source::Search("lunch".into())), FlagFilter::All);
         let typed = model.typed();
-        assert_eq!(model.paused(typed, "lunch", place.clone(), &results), None);
-        assert_eq!(model.paused(typed, "", place, &results), Some(Some(FOLDER)));
+        assert_eq!(
+            model.paused(typed, "lunch", restored.clone(), &results),
+            None
+        );
+        assert_eq!(
+            model.paused(typed, "", restored, &results),
+            Some(Some(FOLDER))
+        );
         assert_eq!(model.paused(typed, "", None, &results), Some(None));
     }
 

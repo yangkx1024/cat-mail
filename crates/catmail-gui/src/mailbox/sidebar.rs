@@ -1,7 +1,8 @@
 //! Left sidebar pane displaying accounts, folders, labels, connection status, and update controls.
 //!
 //! - Group ordering, folding state, and refresh diffs live in `catmail_frontend::mailbox::sidebar`.
-//! - Folder context-menu actions (create, rename, delete) live in `folder_commands.rs`.
+//! - Folder, account, and account-group context-menu actions (create, rename, delete, mark
+//!   all read, empty trash, membership) live in `folder_commands.rs`.
 //! - Bottom bar hosts Settings, AI-proposed rule draft badges, connection error remedies, and
 //!   the app update button.
 
@@ -15,9 +16,10 @@ use catmail_frontend::mailbox::sidebar::{
 use catmail_frontend::mailbox::{
     self, AccountEntry, ConnectionNote, Destination, Place, Remedy, SYNC_ON_OPEN_AFTER, Source,
 };
+use catmail_frontend::settings::sidebar::RootSection;
 use nsh_base::theme;
-use nsh_core::ContextMenuEvent;
 use nsh_core::prelude::*;
+use nsh_core::{ContextMenuEvent, DragEvent, DragValue};
 
 use crate::accounts::{Accounts, has_accounts, with_accounts};
 use crate::buttons::{
@@ -28,12 +30,13 @@ use crate::engine::client;
 use crate::icons::{Icon, icon};
 use crate::mailbox::compose;
 use crate::mailbox::drag;
-use crate::mailbox::folder_commands::{folder_menu, rename_selected};
+use crate::mailbox::folder_commands::group_menu;
+use crate::mailbox::folder_commands::{folder_menu, rename_selected, unified_menu};
 use crate::mailbox::listing::{self, SelectedPlace};
 use crate::mailbox::update::update_button;
 use crate::motion;
-use crate::shell::Window;
 use crate::shell::i18n::{self, Label};
+use crate::shell::{self, Window};
 use crate::toast::report;
 use crate::windows::login;
 use crate::{form, shell::chrome, windows::settings};
@@ -41,6 +44,18 @@ use crate::{form, shell::chrome, windows::settings};
 /// Non-reactive wrapper around [`SidebarModel`] tracking sidebar reload generation state.
 #[derive(Clone, Default)]
 struct Reads(Rc<RefCell<SidebarModel>>);
+
+/// Value carried while dragging a root section (a custom account group) to reorder it.
+#[derive(Clone, Copy)]
+struct RootDrag(RootSection);
+
+/// Root section currently under a reorder drag and whether the drop line is below it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct RootGap(Option<(RootSection, bool)>);
+
+/// Sidebar item key under the pointer, so non-unread counts show for the hovered row only.
+#[derive(Clone, Default)]
+struct HoveredItem(Option<String>);
 
 fn reads(w: Window) -> Rc<RefCell<SidebarModel>> {
     w.local::<Reads>().with_untracked(|r| r.0.clone())
@@ -61,9 +76,10 @@ pub fn load(w: Window) {
                 let loaded = w.local::<Accounts>().with_untracked(|shown| {
                     let status = |id| client().account_status(id);
                     let shown = shown.0.as_deref();
+                    let sidebar = shell::settings().sidebar;
                     reads
                         .borrow_mut()
-                        .loaded(read, overviews, status, shown, place)
+                        .loaded(read, overviews, status, shown, place, &sidebar)
                 });
                 if let Some(loaded) = loaded {
                     show(w, loaded);
@@ -78,6 +94,16 @@ pub fn load(w: Window) {
 }
 
 fn show(w: Window, loaded: Loaded) {
+    // Drop accounts that no longer exist from user groups.
+    let known: Vec<AccountId> = loaded
+        .accounts
+        .iter()
+        .map(|entry| entry.account.id)
+        .collect();
+    let mut sidebar = shell::settings().sidebar;
+    if sidebar.retain_accounts(&known) {
+        shell::update_settings(|settings| settings.sidebar = sidebar);
+    }
     w.local::<Accounts>().set(Accounts(Some(loaded.accounts)));
     listing::set_labels(w);
     match loaded.selection {
@@ -95,7 +121,9 @@ fn show(w: Window, loaded: Loaded) {
 
 /// Navigates to `to` (restoring the previous window place or opening a notified message) once accounts are loaded.
 pub fn go_to(w: Window, to: Destination) {
-    let Some((place, message)) = with_accounts(w, |a| reads(w).borrow_mut().go_to(to, a)) else {
+    let sidebar = shell::settings().sidebar;
+    let Some((place, message)) = with_accounts(w, |a| reads(w).borrow_mut().go_to(to, a, &sidebar))
+    else {
         return;
     };
     select(w, Some(place));
@@ -162,10 +190,10 @@ fn update_account(w: Window, account: AccountId, change: impl FnOnce(&mut Accoun
     });
 }
 
-/// Selects `place`, expands its owning account or unified row, and syncs what it lists if that is stale.
+/// Selects `place`, expands what it is in, and syncs what it lists if that is stale.
 pub fn select(w: Window, place: Option<Place>) {
     let selected = w.local::<SelectedPlace>();
-    if place.is_some() && selected.with_untracked(|p| p.0 == place) {
+    if place.is_some() && selected.with_untracked(|p| p.0.clone()) == place {
         // Re-clicking the already selected place during a search clears the search and restores that place.
         if matches!(listing::source(w), Some(Source::Search(_))) {
             listing::clear_search(w);
@@ -208,17 +236,26 @@ pub fn shown_folders(w: Window) -> Vec<FolderId> {
     let Some(place) = listing::selected_place(w) else {
         return Vec::new();
     };
+    let sidebar = shell::settings().sidebar;
     with_accounts(w, |accounts| {
-        place.folders(accounts).iter().map(|f| f.id).collect()
+        place
+            .folders(accounts, &sidebar)
+            .iter()
+            .map(|f| f.id)
+            .collect()
     })
 }
 
-/// Expands or collapses `item` if it has subfolders.
-fn toggle_folder(w: Window, item: ReadSignal<Item>) {
-    let (key, open) = item.with_untracked(|i| (i.key.clone(), i.open));
-    if let Some(open) = open {
-        w.local::<Folds>()
-            .update(|f| f.set_folder_open(&key, !open));
+/// Expands or collapses `item`, storing root sections in settings and folders in [`Folds`].
+fn toggle_item(w: Window, key: &str, place: Option<&Place>, open: bool) {
+    match place {
+        Some(Place::Inboxes) => shell::update_settings(|settings| {
+            settings.sidebar.all_inboxes_open = !open;
+        }),
+        Some(Place::GroupInboxes(group)) => shell::update_settings(|settings| {
+            settings.sidebar.set_group_open(*group, !open);
+        }),
+        _ => w.local::<Folds>().update(|f| f.set_folder_open(key, !open)),
     }
 }
 
@@ -228,10 +265,30 @@ pub fn sidebar(w: Window) -> impl IntoElement {
         w.local::<Folds>().update(Folds::unfold_all);
     }
     let groups = computed(move || {
-        w.local::<Folds>().with(|folds| {
-            w.local::<Accounts>()
-                .with(|a| sidebar_groups(a.list(), folds))
+        w.local::<settings::Prefs>().with(|prefs| {
+            w.local::<Folds>().with(|folds| {
+                w.local::<Accounts>()
+                    .with(|a| sidebar_groups(a.list(), folds, &prefs.0.sidebar))
+            })
         })
+    });
+    let roots = computed(move || {
+        groups
+            .get()
+            .into_iter()
+            .filter(|group| group.heading.is_none())
+            .collect::<Vec<_>>()
+    });
+    let accounts = computed(move || {
+        groups
+            .get()
+            .into_iter()
+            .filter(|group| group.heading.is_some())
+            .collect::<Vec<_>>()
+    });
+    let accounts_open = computed(move || {
+        w.local::<settings::Prefs>()
+            .with(|prefs| prefs.0.sidebar.accounts_open)
     });
     let note = computed(move || {
         w.local::<Accounts>()
@@ -270,11 +327,30 @@ pub fn sidebar(w: Window) -> impl IntoElement {
         .child(
             scroll()
                 .flex_1()
-                .child(view().px(px(12.0)).py(px(12.0)).child(each(
-                    move || groups.get(),
-                    |group| group.key.clone(),
-                    move |g, _| group(w, g),
-                ))),
+                .test_id("sidebar-scroll")
+                .on_context_menu(move |_: &ContextMenuEvent| group_menu(w, None))
+                .child(
+                    view()
+                        .px(px(12.0))
+                        .py(px(12.0))
+                        .child(each(
+                            move || roots.get(),
+                            |group| group.key.clone(),
+                            move |g, _| root_group(w, g),
+                        ))
+                        .child(when(
+                            move || !accounts.get().is_empty(),
+                            move || {
+                                motion::fold(move || accounts_open.get())
+                                    .child(accounts_header(w))
+                                    .content(view().pl(px(12.0)).child(each(
+                                        move || accounts.get(),
+                                        |group| group.key.clone(),
+                                        move |g, _| sidebar_group(w, g),
+                                    )))
+                            },
+                        )),
+                ),
         )
         .child(
             view()
@@ -328,8 +404,14 @@ pub fn sidebar(w: Window) -> impl IntoElement {
         )
 }
 
-/// Renders a sidebar group (the unified folders or an account), adding 8 px vertical spacing around account headings and collapsing its folders smoothly.
-fn group(w: Window, group: ReadSignal<Group>) -> AnyElement {
+/// Renders a root section (All Inboxes or a custom account group).
+fn root_group(w: Window, group: ReadSignal<Group>) -> AnyElement {
+    view().child(sidebar_group(w, group)).into_element()
+}
+
+/// Renders a sidebar group (the unified folders, a custom account group, or an account),
+/// collapsing its content smoothly.
+fn sidebar_group(w: Window, group: ReadSignal<Group>) -> AnyElement {
     let headed = group.with_untracked(|g| g.heading.is_some());
     let open = move || group.with(|g| g.heading.as_ref().is_none_or(|h| h.open));
     let places = view()
@@ -363,6 +445,45 @@ fn title(label: impl Label) -> View {
             .text_xs()
             .text_color(move || theme().sidebar_foreground.opacity(0.7)),
     )
+}
+
+/// Header of the Accounts section with a fold button that hides or shows every account.
+fn accounts_header(w: Window) -> View {
+    let open = move || {
+        w.local::<settings::Prefs>()
+            .with(|prefs| prefs.0.sidebar.accounts_open)
+    };
+    let toggle = move || {
+        shell::update_settings(|settings| {
+            settings.sidebar.accounts_open = !settings.sidebar.accounts_open;
+        });
+    };
+    view()
+        .mt(px(8.0))
+        .h(px(32.0))
+        .px(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(6.0))
+        .hover(|s| s.bg(menu_item_background(|| false, true)))
+        .on_press(toggle)
+        .focusable(false)
+        .child(
+            text(|| i18n::t("sidebar.accounts"))
+                .flex_1()
+                .text_xs()
+                .text_color(move || theme().sidebar_foreground.opacity(0.7)),
+        )
+        .child(
+            fold_button(
+                open,
+                move || fold_label(open(), &i18n::t("sidebar.accounts")),
+                Size::Row,
+                toggle,
+            )
+            .mr(px(-4.0)),
+        )
 }
 
 fn menu(w: Window, items: impl Fn() -> Vec<Item> + 'static) -> View {
@@ -400,7 +521,6 @@ fn heading(w: Window, group: ReadSignal<Group>) -> View {
     };
     view()
         .pt(move || px(if first() { 0.0 } else { 8.0 }))
-        .child(when(first, || title(i18n::key("sidebar.accounts"))))
         .child(
             view()
                 .h(px(32.0))
@@ -468,17 +588,144 @@ fn menu_entry(w: Window, item: ReadSignal<Item>) -> AnyElement {
                 ))
         },
     );
+    let root = item.with_untracked(|i| root_section(i.place.as_ref()));
+    let row = place_row(w, item);
+    let row = match root {
+        Some(root) => orderable_root(row, w, root, item),
+        None => row,
+    };
     motion::fold(move || item.with(|i| i.open == Some(true)))
-        .child(place_row(w, item))
+        .child(row)
         .content(subfolders)
         .into_element()
+}
+
+fn root_section(place: Option<&Place>) -> Option<RootSection> {
+    match place? {
+        Place::Inboxes => Some(RootSection::AllInboxes),
+        Place::GroupInboxes(group) => Some(RootSection::Group(*group)),
+        _ => None,
+    }
+}
+
+/// Makes a root row (a custom account group) draggable and a drop target that reorders the
+/// reorderable sidebar roots.
+fn orderable_root(row: View, w: Window, root: RootSection, item: ReadSignal<Item>) -> View {
+    let gap = w.local::<RootGap>();
+    let leave = move || {
+        if gap.with_untracked(|g| g.0.is_some_and(|(at, _)| at == root)) {
+            gap.set(RootGap(None));
+        }
+    };
+    let line = move |after: bool| {
+        when(
+            move || gap.with(|g| g.0 == Some((root, after))),
+            move || insertion_line(after),
+        )
+    };
+    row.relative()
+        .drag_value(move || DragValue::new(RootDrag(root)))
+        .drag_preview(root_preview(item))
+        .can_drop(move |value: &DragValue| {
+            let Some(dragged) = value.downcast_ref::<RootDrag>() else {
+                return false;
+            };
+            let sidebar = shell::settings().sidebar;
+            [false, true]
+                .into_iter()
+                .any(|after| sidebar.dropped(dragged.0, root, after).is_some())
+        })
+        .on_drag_over(move |over: &DragEvent| {
+            let Some(dragged) = over.value.downcast_ref::<RootDrag>() else {
+                gap.set(RootGap(None));
+                return;
+            };
+            let after = lower_half(over);
+            let sidebar = shell::settings().sidebar;
+            let to = sidebar.dropped(dragged.0, root, after).is_some();
+            gap.set(RootGap(to.then_some((root, after))));
+        })
+        .on_drag_leave(move |_: &DragEvent| leave())
+        .on_drop(move |drop: &DragEvent| {
+            leave();
+            drop_root(w, &drop.value, root, lower_half(drop));
+        })
+        .child(line(false))
+        .child(line(true))
+}
+
+/// Applies a dropped root drag onto `onto` at the pointer's half.
+fn drop_root(_w: Window, value: &DragValue, onto: RootSection, after: bool) {
+    let Some(dragged) = value.downcast_ref::<RootDrag>() else {
+        return;
+    };
+    let dragged = dragged.0;
+    shell::update_settings(|settings| {
+        if let Some(next) = settings.sidebar.dropped(dragged, onto, after) {
+            settings.sidebar = next;
+        }
+    });
+}
+
+/// Whether the pointer is in the lower half of the row it is over.
+fn lower_half(event: &DragEvent) -> bool {
+    event.position.y.0 >= event.size.height.0 / 2.0
+}
+
+/// Line across a root row's edge showing where the dragged section would land.
+fn insertion_line(after: bool) -> View {
+    let line = view()
+        .test_id("group-gap")
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(2.0))
+        .rounded(px(1.0))
+        .bg(move || theme().primary);
+    match after {
+        true => line.bottom(px(-1.0)),
+        false => line.top(px(-1.0)),
+    }
+}
+
+/// What follows the pointer while dragging a root section.
+fn root_preview(item: ReadSignal<Item>) -> impl IntoElement {
+    view().pl(px(12.0)).pt(px(12.0)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(28.0))
+            .max_w(px(280.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().popover)
+            .shadow_lg()
+            .child(
+                icon(move || item.with(|i| i.icon).into(), 14.0)
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                text(move || item.with(|i| i18n::text(&i.label)))
+                    .number_of_lines(1)
+                    .text_sm()
+                    .text_color(move || theme().popover_foreground),
+            ),
+    )
 }
 
 fn place_row(w: Window, item: ReadSignal<Item>) -> View {
     let place = move || item.with(|i| i.place.clone());
     let selected = move || {
         let place = place();
-        place.is_some() && w.local::<SelectedPlace>().with(|p| p.0 == place)
+        place.is_some() && w.local::<SelectedPlace>().with(|p| p.0.clone()) == place
+    };
+    let hovered = move || {
+        let key = item.with(|i| i.key.clone());
+        w.local::<HoveredItem>()
+            .with(|h| h.0.as_deref() == Some(key.as_str()))
     };
     let open = move || item.with(|i| i.open == Some(true));
     let folder = move || item.with_untracked(|i| i.folder);
@@ -489,37 +736,60 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
         move || item.with(|i| i18n::text(&i.label)),
         lit,
     )
-    // Single-click selects the place; double-click also toggles its subfolder disclosure. A row
-    // that only holds others has nothing to select, so any click toggles it.
+    .on_mouse_enter(move |_: &MouseEvent| {
+        let key = item.with_untracked(|i| i.key.clone());
+        w.local::<HoveredItem>().set(HoveredItem(Some(key)));
+    })
+    .on_mouse_leave(move |_: &MouseEvent| {
+        let key = item.with_untracked(|i| i.key.clone());
+        let hovered = w.local::<HoveredItem>();
+        if hovered.with_untracked(|h| h.0.as_deref() == Some(key.as_str())) {
+            hovered.set(HoveredItem(None));
+        }
+    })
+    // Single-click selects the place; a row that only holds others toggles on any click, and
+    // double-click also toggles a place's disclosure.
     .on_press(move |press: &PressEvent| {
         let place = place();
         let toggles = place.is_none() || press.clicks == 2;
-        if place.is_some() {
-            select(w, place);
+        if let Some(place) = place {
+            select(w, Some(place));
         }
-        if toggles {
-            toggle_folder(w, item);
+        if toggles && item.with_untracked(|i| i.open.is_some()) {
+            let (key, place, open) =
+                item.with_untracked(|i| (i.key.clone(), i.place.clone(), i.open == Some(true)));
+            toggle_item(w, &key, place.as_ref(), open);
         }
     })
     .on_context_menu(move |_: &ContextMenuEvent| {
-        let (account, folder) = item.with(|i| (i.account, i.folder));
-        // Virtual places (unified folders, Drafts, Outbox) have no folder context menu.
-        if let (Some(account), Some(folder)) = (account, folder) {
-            folder_menu(w, account, Some(folder));
+        let (account, folder, place) = item.with(|i| (i.account, i.folder, i.place.clone()));
+        match place {
+            Some(Place::Inboxes) => group_menu(w, None),
+            Some(Place::GroupInboxes(group)) => group_menu(w, Some(group)),
+            Some(Place::Folder(_)) => {
+                if let (Some(account), Some(folder)) = (account, folder) {
+                    folder_menu(w, account, Some(folder));
+                }
+            }
+            Some(place @ (Place::Unified(_) | Place::GroupUnified { .. })) => {
+                unified_menu(w, place);
+            }
+            _ => {}
         }
     })
     .child(when(
         move || item.with(|i| i.attention),
         || icon(|| Icon::ExclamationTriangle, 12.0).text_color(crate::shell::theme::warning),
     ))
-    .child(
-        text(move || match item.with(|i| i.count) {
-            0 => String::new(),
-            n => n.to_string(),
-        })
-        .text_xs()
-        .text_color(move || theme().muted_foreground),
-    )
+    .child(when(
+        move || item.with(|i| i.count > 0 && (i.always_count || selected() || hovered())),
+        move || {
+            text(move || item.with(|i| i.count).to_string())
+                .test_id("item-count")
+                .text_xs()
+                .text_color(move || theme().muted_foreground)
+        },
+    ))
     // Handle disclosure toggle independently from row selection (nsh dispatches press only to the innermost target).
     .child(when(
         move || item.with(|i| i.open.is_some()),
@@ -528,7 +798,11 @@ fn place_row(w: Window, item: ReadSignal<Item>) -> View {
                 open,
                 move || fold_label(open(), &item.with(|i| i18n::text(&i.label))),
                 Size::Row,
-                move || toggle_folder(w, item),
+                move || {
+                    let (key, place, open) = item
+                        .with_untracked(|i| (i.key.clone(), i.place.clone(), i.open == Some(true)));
+                    toggle_item(w, &key, place.as_ref(), open);
+                },
             )
             .mr(px(-4.0))
         },

@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn where_a_notification_asks_to_go_comes_before_where_the_last_was() {
         let mut asks = Asks::new();
-        asks.left_at(Some(Place::Drafts(None)));
+        asks.left_at(Some(Place::UnifiedDrafts(None)));
         asks.ask(Ask::Compose);
         asks.ask(Ask::GoTo(INBOX));
         assert_eq!(asks.follow().0, [Ask::Compose, Ask::GoTo(INBOX)]);

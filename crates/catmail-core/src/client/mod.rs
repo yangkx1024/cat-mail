@@ -642,19 +642,26 @@ impl MailClient {
         .await
     }
 
-    /// Lists a merged page of what `folder` lists of every account
-    /// ([`UnifiedFolder::parts_in`]), paged like [`list_messages`](Self::list_messages).
+    /// Lists a merged page of what `folder` lists of every account (or only `accounts` when
+    /// given) ([`UnifiedFolder::parts_in`]), paged like [`list_messages`](Self::list_messages).
     pub async fn list_unified(
         &self,
         folder: UnifiedFolder,
+        accounts: Option<Vec<AccountId>>,
         query: ListQuery,
     ) -> Result<Vec<MessageSummary>> {
         self.read(move |db| {
-            let mut accounts = Vec::new();
+            let mut folders = Vec::new();
             for account in db.accounts().list()? {
-                accounts.push(db.folders().list(account.id)?);
+                if accounts
+                    .as_ref()
+                    .is_some_and(|only| !only.contains(&account.id))
+                {
+                    continue;
+                }
+                folders.push(db.folders().list(account.id)?);
             }
-            let listed = accounts.iter().flat_map(|folders| folder.parts_in(folders));
+            let listed = folders.iter().flat_map(|folders| folder.parts_in(folders));
             db.messages().list_merged(listed, &query)
         })
         .await

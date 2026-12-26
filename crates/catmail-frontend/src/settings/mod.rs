@@ -5,15 +5,15 @@
 //!
 //! Submodules:
 //! - [`theme`]: built-in themes, terminal color scheme import, and theme files
-//! - [`accounts`]: Settings › Accounts prompts and defaults
 //! - [`backup`]: backup and restore dialogs
 //! - [`mcp`]: embedded MCP server host and Settings › Agents helpers
+//! - [`sidebar`]: user-defined account groups and sidebar root order
 //! - [`templates`]: saved message templates
 //! - [`watched`]: thread-safe observable state for UI views
 
-pub mod accounts;
 pub mod backup;
 pub mod mcp;
+pub mod sidebar;
 pub mod templates;
 pub mod theme;
 pub mod watched;
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::i18n::{Language, Text};
+use sidebar::SidebarSettings;
 pub use templates::MailTemplate;
 use theme::{DEFAULT_DARK, DEFAULT_LIGHT};
 
@@ -95,6 +96,8 @@ pub struct Settings {
     pub notify_new_mail: bool,
     /// Embedded MCP server configuration.
     pub mcp: McpSettings,
+    /// User-defined account groups and sidebar root ordering.
+    pub sidebar: SidebarSettings,
     /// Saved message templates ([`templates`]).
     #[serde(deserialize_with = "templates::numbered")]
     pub templates: Vec<MailTemplate>,
@@ -133,6 +136,7 @@ impl Default for Settings {
             keep_running: true,
             notify_new_mail: true,
             mcp: McpSettings::default(),
+            sidebar: SidebarSettings::default(),
             templates: Vec::new(),
         }
     }
@@ -410,6 +414,17 @@ mod tests {
                 enabled: true,
                 port: 9000,
             },
+            sidebar: sidebar::SidebarSettings {
+                groups: vec![sidebar::AccountGroup {
+                    id: sidebar::GroupId(1),
+                    name: "Work".into(),
+                    accounts: vec![catmail_core::AccountId(1)],
+                }],
+                all_inboxes_before: 0,
+                accounts_open: false,
+                collapsed_groups: vec![sidebar::GroupId(1)],
+                ..sidebar::SidebarSettings::default()
+            },
             ..Settings::default()
         };
         file.save(&settings).unwrap();
@@ -433,6 +448,7 @@ mod tests {
         assert!(!loaded.always_show_reading_pane);
         assert!(loaded.keep_running);
         assert_eq!(loaded.mcp, McpSettings::default());
+        assert_eq!(loaded.sidebar, sidebar::SidebarSettings::default());
         std::fs::write(file.path(), r#"{"mcp":{"enabled":true}}"#).unwrap();
         let loaded = file.load().mcp;
         assert!(loaded.enabled);
@@ -449,6 +465,7 @@ mod tests {
             "keep_running": null,
             "notify_new_mail": false,
             "mcp": {"enabled": true, "port": 70000},
+            "sidebar": {"groups": [{"id": 1, "name": "Work", "accounts": [1]}], "accounts_open": false},
             "added_later": 1
         }"#;
         std::fs::write(file.path(), text).unwrap();
@@ -463,6 +480,15 @@ mod tests {
                 mcp: McpSettings {
                     enabled: true,
                     ..McpSettings::default()
+                },
+                sidebar: sidebar::SidebarSettings {
+                    groups: vec![sidebar::AccountGroup {
+                        id: sidebar::GroupId(1),
+                        name: "Work".into(),
+                        accounts: vec![catmail_core::AccountId(1)],
+                    }],
+                    accounts_open: false,
+                    ..sidebar::SidebarSettings::default()
                 },
                 ..Settings::default()
             }

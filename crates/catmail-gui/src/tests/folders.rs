@@ -1,8 +1,9 @@
 //! Headless tests for creating, renaming, deleting, and folding folders in the sidebar.
 
+use catmail_core::{FolderRole, ListQuery};
 use catmail_testkit::{FakeMailbox, ServerState};
 
-use super::{QUESTION, TestMail, WAIT, answer, wait_until};
+use super::{QUESTION, TestMail, WAIT, answer, asked, wait_until};
 use crate::shell;
 
 #[test]
@@ -74,29 +75,31 @@ fn unified_folders_lead_the_sidebar_and_fold() {
     let (mut desktop, _main) = mail.open();
     let app = &mut desktop.app;
 
-    // The role folders lead; the others wait in a collapsed row, as the accounts do.
-    app.wait_for_within("label:Expand Folders", WAIT).unwrap();
+    // The role folders lead, then custom folders directly under All Inboxes.
+    app.wait_for_within("label:Collapse All Inboxes", WAIT)
+        .unwrap();
     app.wait_for_within("label:Expand alice@example.com", WAIT)
         .unwrap();
     app.wait_for_within("label:Expand bob@example.com", WAIT)
         .unwrap();
-    for name in ["Inbox", "Drafts", "Trash"] {
+    for name in ["Inbox", "Drafts", "Trash", "Projects"] {
         assert!(app.screen().shows(name), "{name}");
     }
-    assert!(!app.screen().shows("Projects"));
     app.wait_for_within("Bob inbox", WAIT).unwrap();
-
-    // A click anywhere on the row expands it.
-    app.press("Folders").unwrap();
-    app.wait_for_within("Projects", WAIT).unwrap();
 
     // The unified folder lists matching folders of both accounts.
     app.press("Projects").unwrap();
     app.wait_for_within("Alice plan", WAIT).unwrap();
     app.wait_for_within("Bob plan", WAIT).unwrap();
 
-    app.press("label:Collapse Folders").unwrap();
-    app.wait_for_within("label:Expand Folders", WAIT).unwrap();
+    app.press("label:Collapse All Inboxes").unwrap();
+    app.wait_for_gone("id:sidebar-scroll >> text:Projects", WAIT)
+        .unwrap();
+    app.wait_for_within("label:Expand All Inboxes", WAIT)
+        .unwrap();
+    app.press("label:Expand All Inboxes").unwrap();
+    app.wait_for_within("id:sidebar-scroll >> text:Projects", WAIT)
+        .unwrap();
 }
 
 #[test]
@@ -212,4 +215,111 @@ fn the_sidebar_has_no_empty_note() {
     let mail = TestMail::start();
     let (desktop, _main) = mail.open();
     assert_eq!(desktop.app.screen().count("id:sidebar-note"), Ok(0));
+}
+
+#[test]
+fn accounts_section_folds_with_its_header_arrow_and_remembers_it() {
+    let mail = TestMail::start();
+    let (mut desktop, main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+    app.wait_for_within("label:Collapse Accounts", WAIT)
+        .unwrap();
+    let left = |app: &nsh_testing::Headless, selector: &str| {
+        app.screen()
+            .layout(selector)
+            .unwrap()
+            .unwrap()
+            .bounds
+            .origin
+            .x
+            .0
+    };
+    let header_left = left(app, "id:sidebar-scroll >> text:Accounts");
+    assert_eq!(
+        left(app, "id:sidebar-scroll >> text:alice@example.com") - header_left,
+        12.0
+    );
+
+    app.press("label:Collapse Accounts").unwrap();
+    app.wait_for_within("label:Expand Accounts", WAIT).unwrap();
+    app.wait_for_gone("text:alice@example.com", WAIT).unwrap();
+    wait_until("Accounts stays collapsed", || {
+        !shell::settings().sidebar.accounts_open
+    });
+
+    desktop.close(&main);
+    desktop.wait_closed(&main);
+    shell::show_at(None);
+    let reopened = desktop.window(shell::APP_NAME);
+    let app = &mut desktop.app;
+    app.wait_for_within(&reopened.at("label:Expand Accounts"), WAIT)
+        .unwrap();
+    assert!(!app.screen().shows("alice@example.com"));
+    app.press("label:Expand Accounts").unwrap();
+    app.wait_for_within(&reopened.at("text:alice@example.com"), WAIT)
+        .unwrap();
+    wait_until("Accounts is expanded again", || {
+        shell::settings().sidebar.accounts_open
+    });
+}
+
+#[test]
+fn unread_counts_stay_visible_for_all_folder_rows() {
+    let mail = TestMail::start();
+    let account = mail.account.expect("an account");
+    mail.imap
+        .state()
+        .mailbox_mut("Trash")
+        .append_simple("Unread in Trash");
+    pollster::block_on(mail.client.sync_account(account)).unwrap();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+    wait_until("Inbox and Trash counters stay visible", || {
+        app.screen()
+            .count("id:sidebar-scroll >> id:item-count")
+            .unwrap()
+            == 2
+    });
+    app.wait_for_within("id:sidebar-scroll >> text:1", WAIT)
+        .unwrap();
+}
+
+#[test]
+fn empty_trash_permanently_deletes_the_trash_messages() {
+    let mail = TestMail::start();
+    let account = mail.account.expect("an account");
+    mail.imap
+        .state()
+        .mailbox_mut("Trash")
+        .append_simple("Old trash one");
+    mail.imap
+        .state()
+        .mailbox_mut("Trash")
+        .append_simple("Old trash two");
+    pollster::block_on(mail.client.sync_account(account)).unwrap();
+    let trash = pollster::block_on(mail.client.list_folders(account))
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.role == Some(FolderRole::Trash))
+        .expect("the Trash folder");
+
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    app.wait_for("3 unread").unwrap();
+    app.right_click("id:sidebar-scroll >> text:Trash").unwrap();
+    app.choose_menu_item("Empty Trash").unwrap();
+    let question = asked(app);
+    assert!(question.contains("Empty Trash"), "{question}");
+    answer(app, "Empty Trash");
+    wait_until("the server Trash is empty", || {
+        mail.on_server("Trash").is_empty()
+    });
+    wait_until("local Trash is empty", || {
+        pollster::block_on(mail.client.list_messages(trash.id, ListQuery::new(100)))
+            .unwrap()
+            .is_empty()
+    });
+    assert!(mail.has_folder("Trash"));
 }

@@ -219,7 +219,15 @@ async fn watch_events(w: Window) {
 
 fn on_event(w: Window, event: Option<&Event>) {
     let shown = w.local::<Listing>().with_untracked(|l| l.source().cloned());
-    let refresh = Refresh::after(event, shown.as_ref(), &sidebar::shown_folders(w));
+    let sidebar_settings = w
+        .local::<settings::Prefs>()
+        .with_untracked(|p| p.0.sidebar.clone());
+    let refresh = Refresh::after(
+        event,
+        shown.as_ref(),
+        &sidebar::shown_folders(w),
+        &sidebar_settings,
+    );
     let refresh = throttle(w).borrow_mut().ask(refresh);
     read_again(w, refresh);
     opened::on_event(w, event);

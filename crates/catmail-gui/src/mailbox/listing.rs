@@ -86,7 +86,10 @@ pub struct ListRef(pub Option<ElementRef>);
 
 /// Replaces the list with `source` starting at the top, or clears it when `None`.
 pub fn show(w: Window, source: Option<Source>) {
-    let (listing, fetch) = state(w, |s| s.model.show(source, FlagFilter::All));
+    let sidebar = w
+        .local::<crate::windows::settings::Prefs>()
+        .with_untracked(|p| p.0.sidebar.clone());
+    let (listing, fetch) = state(w, |s| s.model.show_with(source, FlagFilter::All, &sidebar));
     shown(w, listing, fetch);
 }
 
@@ -101,8 +104,11 @@ pub fn group_conversations(w: Window, on: bool) {
 
 /// Reloads the current source from the top, keeping only messages matching `filter`.
 pub fn filter(w: Window, filter: FlagFilter) {
+    let sidebar = w
+        .local::<crate::windows::settings::Prefs>()
+        .with_untracked(|p| p.0.sidebar.clone());
     let (listing, fetch) = reads(w, |model, listing| {
-        model.show(listing.source().cloned(), filter)
+        model.show_with(listing.source().cloned(), filter, &sidebar)
     });
     shown(w, listing, fetch);
 }
@@ -148,12 +154,18 @@ fn search_server(w: Window, search: ServerSearch) {
 
 /// Reloads the visible rows after an engine event while preserving selection (`ListModel::refresh`).
 pub fn refresh(w: Window) {
-    let fetch = reads(w, |model, listing| model.refresh(listing));
+    let sidebar = w
+        .local::<crate::windows::settings::Prefs>()
+        .with_untracked(|p| p.0.sidebar.clone());
+    let fetch = reads(w, |model, listing| model.refresh_with(listing, &sidebar));
     read(w, fetch);
 }
 
 pub fn load_more(w: Window) {
-    let fetch = reads(w, |model, listing| model.more(listing));
+    let sidebar = w
+        .local::<crate::windows::settings::Prefs>()
+        .with_untracked(|p| p.0.sidebar.clone());
+    let fetch = reads(w, |model, listing| model.more_with(listing, &sidebar));
     read(w, fetch);
 }
 
@@ -444,8 +456,11 @@ pub struct ShownIn(pub HashMap<AccountId, FolderId>);
 
 fn set_shown_in(w: Window) {
     let source = source(w);
+    let sidebar = w
+        .local::<crate::windows::settings::Prefs>()
+        .with_untracked(|p| p.0.sidebar.clone());
     let shown_in = match source {
-        Some(source) => with_accounts(w, |a| source.shown_in_each(a)),
+        Some(source) => with_accounts(w, |a| source.shown_in_each(a, &sidebar)),
         None => HashMap::new(),
     };
     if w.local::<ShownIn>().with_untracked(|s| s.0 != shown_in) {
@@ -465,7 +480,7 @@ pub fn typed(w: Window, text: String) {
 
 /// Applies `text` if no newer keystroke arrived since `typed` (`ListModel::paused`).
 pub fn settle(w: Window, typed: Typed, text: &str) {
-    let place = selected_place(w);
+    let place = selected_place(w).map(Source::Place);
     if let Some(source) = reads(w, |model, listing| {
         model.paused(typed, text, place, listing)
     }) {

@@ -49,7 +49,14 @@ pub fn start() {
                 Err(RecvError::Closed) => break,
             };
             // Reuse sidebar refresh rules because the tray displays the same unread count.
-            if Refresh::after(event.as_ref(), None, &[]).sidebar {
+            if Refresh::after(
+                event.as_ref(),
+                None,
+                &[],
+                &catmail_frontend::settings::sidebar::SidebarSettings::default(),
+            )
+            .sidebar
+            {
                 count(unread);
             }
         }

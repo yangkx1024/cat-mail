@@ -14,6 +14,7 @@ use crate::confirm::Confirm;
 use crate::format;
 use crate::i18n::Text;
 use crate::mailbox::{AccountEntry, Source};
+use crate::settings::sidebar::SidebarSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageCommand {
@@ -255,11 +256,12 @@ fn moving<'a>(
     messages: &[MessageSummary],
     accounts: &'a [AccountEntry],
     source: Option<&Source>,
+    sidebar: &SidebarSettings,
 ) -> Option<(&'a AccountEntry, Option<FolderId>)> {
     let entry = AccountEntry::find(accounts, one_account(messages)?)?;
     let there = |m: &MessageSummary, folder| m.folder_id == folder || m.labels.contains(&folder);
     let shown_in = source
-        .and_then(|s| s.shown_in(entry))
+        .and_then(|s| s.shown_in(entry, sidebar))
         .filter(|&folder| messages.iter().all(|m| there(m, folder)));
     Some((entry, shown_in))
 }
@@ -271,8 +273,9 @@ pub fn movable(
     accounts: &[AccountEntry],
     source: Option<&Source>,
     to: FolderId,
+    sidebar: &SidebarSettings,
 ) -> Change {
-    let (ids, shown_in) = match moving(messages, accounts, source) {
+    let (ids, shown_in) = match moving(messages, accounts, source, sidebar) {
         Some((entry, shown_in)) => {
             let moved = messages
                 .iter()
@@ -294,8 +297,9 @@ pub fn move_targets(
     messages: &[MessageSummary],
     accounts: &[AccountEntry],
     source: Option<&Source>,
+    sidebar: &SidebarSettings,
 ) -> Option<Vec<(FolderId, Text)>> {
-    let (entry, shown_in) = moving(messages, accounts, source)?;
+    let (entry, shown_in) = moving(messages, accounts, source, sidebar)?;
     let folders = &entry.folders;
     // Deduplicate source folders so "Select all" only checks each unique folder once.
     let from: HashSet<FolderId> = messages.iter().map(|m| m.folder_id).collect();
@@ -483,7 +487,13 @@ mod tests {
         let (inbox, work) = (FolderId(31), FolderId(34));
         // Viewed in Work, moved to INBOX: removes Work; in All Mail it only adds INBOX.
         let listed = Source::Place(Place::Folder(work));
-        let change = movable(&messages, &accounts, Some(&listed), inbox);
+        let change = movable(
+            &messages,
+            &accounts,
+            Some(&listed),
+            inbox,
+            &SidebarSettings::default(),
+        );
         assert_eq!(
             (ids(&change), change.failure()),
             (vec![1], Text::key("error.move_message"))
@@ -497,27 +507,52 @@ mod tests {
             }
         );
         assert!(change.unchecks() && change.may_remove());
-        let targets = move_targets(&messages, &accounts, Some(&listed)).unwrap();
+        let targets = move_targets(
+            &messages,
+            &accounts,
+            Some(&listed),
+            &SidebarSettings::default(),
+        )
+        .unwrap();
         assert!(targets.iter().any(|(id, _)| *id == inbox));
         assert!(!targets.iter().any(|(id, _)| *id == work), "it is there");
         // Opened from a conversation read in INBOX, it isn't in INBOX itself: it can be
         // moved there, and no label comes off.
         let read_in = Source::Place(Place::Folder(inbox));
-        let targets = move_targets(&messages, &accounts, Some(&read_in)).unwrap();
+        let sidebar = SidebarSettings::default();
+        let targets = move_targets(&messages, &accounts, Some(&read_in), &sidebar).unwrap();
         assert!(targets.iter().any(|(id, _)| *id == inbox));
-        let change = movable(&messages, &accounts, Some(&read_in), inbox);
+        let change = movable(&messages, &accounts, Some(&read_in), inbox, &sidebar);
         assert_eq!(
             (ids(&change), &change.op),
             (vec![1], &Op::Move { shown_in: None, to })
         );
         // Search results span all folders, so no source label is removed.
         let search = Source::Search("lunch".into());
-        let change = movable(&messages, &accounts, Some(&search), inbox);
+        let change = movable(
+            &messages,
+            &accounts,
+            Some(&search),
+            inbox,
+            &SidebarSettings::default(),
+        );
         assert_eq!(change.op, Op::Move { shown_in: None, to });
         // Messages from multiple accounts have no common move targets.
         let two = [message(1, 1, 11), message(2, 2, 21)];
-        assert_eq!(move_targets(&two, &accounts, None), None);
-        assert!(movable(&two, &accounts, None, FolderId(12)).is_empty());
+        assert_eq!(
+            move_targets(&two, &accounts, None, &SidebarSettings::default()),
+            None
+        );
+        assert!(
+            movable(
+                &two,
+                &accounts,
+                None,
+                FolderId(12),
+                &SidebarSettings::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -527,8 +562,14 @@ mod tests {
         let mut draft = message(1, 3, 32);
         draft.labels = vec![drafts];
         let messages = [draft];
-        let listed = Source::Place(Place::Drafts(Some(AccountId(3))));
-        let change = movable(&messages, &accounts, Some(&listed), work);
+        let listed = Source::Place(Place::Drafts(AccountId(3)));
+        let change = movable(
+            &messages,
+            &accounts,
+            Some(&listed),
+            work,
+            &SidebarSettings::default(),
+        );
         assert_eq!(
             change.op,
             Op::Move {
@@ -536,7 +577,13 @@ mod tests {
                 to: work
             }
         );
-        let targets = move_targets(&messages, &accounts, Some(&listed)).unwrap();
+        let targets = move_targets(
+            &messages,
+            &accounts,
+            Some(&listed),
+            &SidebarSettings::default(),
+        )
+        .unwrap();
         let offered = |to| targets.iter().any(|(id, _)| *id == to);
         assert!(offered(all_mail), "takes Drafts off");
         assert!(!offered(drafts), "it is there");
@@ -554,13 +601,14 @@ mod tests {
             // Folder belongs to a different account.
             (Source::Place(Place::Folder(FolderId(12))), gmail, None),
             (Source::Search("lunch".into()), one, None),
-            (Source::Place(Place::Drafts(Some(gmail.account.id))), gmail, Some(35)),
-            (Source::Place(Place::Drafts(Some(one.account.id))), gmail, None),
-            (Source::Place(Place::Drafts(None)), gmail, Some(35)),
-            (Source::Place(Place::Outbox(Some(gmail.account.id))), gmail, None),
+            (Source::Place(Place::Drafts(gmail.account.id)), gmail, Some(35)),
+            (Source::Place(Place::Drafts(one.account.id)), gmail, None),
+            (Source::Place(Place::UnifiedDrafts(None)), gmail, Some(35)),
+            (Source::Place(Place::Outbox(gmail.account.id)), gmail, None),
         ];
+        let sidebar = SidebarSettings::default();
         for (source, entry, expected) in cases {
-            let shown_in = source.shown_in(entry);
+            let shown_in = source.shown_in(entry, &sidebar);
             assert_eq!(
                 shown_in,
                 expected.map(FolderId),
@@ -569,12 +617,13 @@ mod tests {
             );
         }
         let inbox = gmail.folders.with_role(FolderRole::Inbox).unwrap();
-        let each = Source::Place(Place::Unified(UnifiedFolder::INBOX)).shown_in_each(&accounts);
+        let each =
+            Source::Place(Place::Unified(UnifiedFolder::INBOX)).shown_in_each(&accounts, &sidebar);
         assert_eq!(each.get(&AccountId(3)), Some(&inbox.id));
         assert_eq!(each.len(), 3);
         assert!(
             Source::Search("lunch".into())
-                .shown_in_each(&accounts)
+                .shown_in_each(&accounts, &sidebar)
                 .is_empty()
         );
     }
