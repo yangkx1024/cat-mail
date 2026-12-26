@@ -4,6 +4,9 @@
 //! - Right: detail pane for messages (`reader`), drafts (`draft`), or outbox entries (`outbox`)
 
 use catmail_frontend::mailbox::list::RowId;
+use catmail_frontend::settings::layout::{
+    LIST_WIDTHS, PaneWidths as SavedPaneWidths, SIDEBAR_WIDTHS,
+};
 use nsh_base::{HandleEdge, resize_handle, theme};
 use nsh_core::prelude::*;
 
@@ -13,7 +16,7 @@ use crate::mailbox::listing::Selected;
 use crate::mailbox::picker::picker;
 use crate::mailbox::sidebar;
 use crate::motion;
-use crate::shell::Window;
+use crate::shell::{self, Window};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
@@ -31,22 +34,34 @@ struct PaneWidths {
 
 impl Default for PaneWidths {
     fn default() -> Self {
+        Self::from(shell::settings().panes.clamped())
+    }
+}
+
+impl From<SavedPaneWidths> for PaneWidths {
+    fn from(saved: SavedPaneWidths) -> Self {
         Self {
-            sidebar: 240.0,
-            list: 368.0,
+            sidebar: saved.sidebar,
+            list: saved.list,
         }
     }
 }
 
-/// Allowed width bounds in points: sidebar 192–384 pt (12–24 rem), list 256–640 pt (16–40 rem).
-const SIDEBAR_WIDTHS: (f32, f32) = (192.0, 384.0);
-const LIST_WIDTHS: (f32, f32) = (256.0, 640.0);
+impl From<PaneWidths> for SavedPaneWidths {
+    fn from(widths: PaneWidths) -> Self {
+        Self {
+            sidebar: widths.sidebar,
+            list: widths.list,
+        }
+    }
+}
 
 /// Builds a trailing-edge resize handle that updates `field` within `range`, anchoring each drag to the initial width so interrupted drags stay clean.
 fn edge_handle(
     w: Window,
     field: fn(&mut PaneWidths) -> &mut f32,
     range: (f32, f32),
+    test_id: &'static str,
 ) -> impl IntoElement {
     let widths = w.local::<PaneWidths>();
     let from = stored(0.0_f32);
@@ -57,6 +72,14 @@ fn edge_handle(
             "h-5 w-[3px] rounded-full bg-muted-foreground opacity-0 \
              group-hover:opacity-35 group-active:h-11 group-active:opacity-90 transition",
         )
+        // A pointer-transparent marker gives tests a stable selector for the band.
+        .child(
+            view()
+                .test_id(test_id)
+                .w(px(1.0))
+                .h_full()
+                .pointer_events(PointerEvents::None),
+        )
         .on_drag_start(move || {
             from.replace(*field(&mut widths.get_untracked()));
         })
@@ -65,6 +88,12 @@ fn edge_handle(
             *field(&mut next) = (from.get() + by.0).clamp(range.0, range.1);
             // `set` ignores equal values so clamping at a bound avoids extra restyles.
             widths.set(next);
+        })
+        .on_drag_end(move |_by: &Points| {
+            let saved = SavedPaneWidths::from(widths.get_untracked());
+            if shell::settings().panes != saved {
+                shell::update_settings(|settings| settings.panes = saved);
+            }
         })
 }
 
@@ -166,17 +195,24 @@ pub fn panes(w: Window) -> impl IntoElement {
         .child(
             view()
                 .relative()
+                .test_id("sidebar-pane")
                 .w(move || px(sidebar_width()))
                 .flex_shrink_0()
                 .border_r_1()
                 .border_color(move || theme().border)
                 .child(sidebar::sidebar(w))
-                .child(edge_handle(w, |w| &mut w.sidebar, SIDEBAR_WIDTHS)),
+                .child(edge_handle(
+                    w,
+                    |w| &mut w.sidebar,
+                    SIDEBAR_WIDTHS,
+                    "sidebar-resize",
+                )),
         )
         // Expand the list to fill remaining width when closed; use `list_width` when open.
         .child(
             view()
                 .relative()
+                .test_id("list-pane")
                 .flex_row()
                 .w(move || {
                     if list_open() {
@@ -193,7 +229,7 @@ pub fn panes(w: Window) -> impl IntoElement {
                 })
                 .child(list::list_column(w))
                 .child(when(list_open, move || {
-                    edge_handle(w, |w| &mut w.list, LIST_WIDTHS)
+                    edge_handle(w, |w| &mut w.list, LIST_WIDTHS, "list-resize")
                 })),
         )
         .child(picker(w))

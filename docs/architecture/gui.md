@@ -617,6 +617,11 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   读的时候逐个值解析，解析不了的值（手改的、更新的版本写的）取默认，其余保留；这样的文件在被覆盖前先复制成
   `settings.json.bad`。文件读不了（或者复制不了）的这次运行不写回。写回时把设置合并进读到的那个对象，
   不认识的键（更新的版本加的设置，包括嵌套在 `mcp` 里的）原样留着。
+- **三栏宽度**（`panes.sidebar` / `panes.list`）也记在 `settings.json`，由 `catmail_frontend::settings::layout` 的
+  `PaneWidths` 表示，不让 frontend 依赖 nsh 的几何类型。使用时把越界的栏宽夹到范围内（侧栏 192–384 pt、列表
+  256–640 pt），非有限值退回默认。拖动手柄只改窗口内的 signal，`on_drag_end` 写回设置；重开窗口时按保存值初始化栏宽。
+- **主窗口位置**不记进设置：主窗口用 nsh 的 `Window::restore_bounds(true)`，nsh 把它的大小、位置和模式记在自己的
+  应用存储里，并在重开时按当前显示器调整；应用不再保留自定义 placement 类型或窗口变化监听。
 - 配置目录（设置文件所在的目录）只由外壳持有（它的 `SettingsFile`）。别的部分要在里面放东西时（MCP 的 token、
   主题、Flatpak 开机启动记下的答复、Windows 上应用的图标），外壳把目录作为参数交给它们（`shell::config_dir`、
   `tokens`、`themes_dir`）。`catmail-frontend` 不再存一份全局变量，所以只有这一种取法。

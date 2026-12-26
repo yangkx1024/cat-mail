@@ -7,12 +7,14 @@
 //! - [`theme`]: built-in themes, terminal color scheme import, and theme files
 //! - [`accounts`]: Settings › Accounts prompts and defaults
 //! - [`backup`]: backup and restore dialogs
+//! - [`layout`]: persisted mailbox pane widths
 //! - [`mcp`]: embedded MCP server host and Settings › Agents helpers
 //! - [`templates`]: saved message templates
 //! - [`watched`]: thread-safe observable state for UI views
 
 pub mod accounts;
 pub mod backup;
+pub mod layout;
 pub mod mcp;
 pub mod templates;
 pub mod theme;
@@ -26,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::i18n::{Language, Text};
+use layout::PaneWidths;
 pub use templates::MailTemplate;
 use theme::{DEFAULT_DARK, DEFAULT_LIGHT};
 
@@ -98,6 +101,8 @@ pub struct Settings {
     /// Saved message templates ([`templates`]).
     #[serde(deserialize_with = "templates::numbered")]
     pub templates: Vec<MailTemplate>,
+    /// User-adjusted mailbox pane widths.
+    pub panes: PaneWidths,
 }
 
 /// Settings for the app-hosted MCP server ([`mcp`]); `catmail serve` uses CLI flags
@@ -134,6 +139,7 @@ impl Default for Settings {
             notify_new_mail: true,
             mcp: McpSettings::default(),
             templates: Vec::new(),
+            panes: PaneWidths::default(),
         }
     }
 }
@@ -410,6 +416,10 @@ mod tests {
                 enabled: true,
                 port: 9000,
             },
+            panes: layout::PaneWidths {
+                sidebar: 300.,
+                list: 500.,
+            },
             ..Settings::default()
         };
         file.save(&settings).unwrap();
@@ -433,6 +443,7 @@ mod tests {
         assert!(!loaded.always_show_reading_pane);
         assert!(loaded.keep_running);
         assert_eq!(loaded.mcp, McpSettings::default());
+        assert_eq!(loaded.panes, layout::PaneWidths::default());
         std::fs::write(file.path(), r#"{"mcp":{"enabled":true}}"#).unwrap();
         let loaded = file.load().mcp;
         assert!(loaded.enabled);
@@ -449,6 +460,7 @@ mod tests {
             "keep_running": null,
             "notify_new_mail": false,
             "mcp": {"enabled": true, "port": 70000},
+            "panes": {"sidebar": 280, "list": "wide"},
             "added_later": 1
         }"#;
         std::fs::write(file.path(), text).unwrap();
@@ -463,6 +475,10 @@ mod tests {
                 mcp: McpSettings {
                     enabled: true,
                     ..McpSettings::default()
+                },
+                panes: layout::PaneWidths {
+                    sidebar: 280.,
+                    ..layout::PaneWidths::default()
                 },
                 ..Settings::default()
             }

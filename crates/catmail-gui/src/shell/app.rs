@@ -359,6 +359,9 @@ fn main_window() -> Option<WindowRef> {
     open_window(
         window()
             .id(MAIN_WINDOW)
+            // nsh keeps the main window's placement in its app storage and fits it on
+            // the displays when it opens again, with no app-side resize watchers.
+            .restore_bounds(true)
             .title(APP_NAME)
             .default_size(size(px(1280.0), px(800.0)))
             .on_open_change(closed)
