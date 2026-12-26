@@ -511,7 +511,13 @@ pub fn split_trailing_quote(html: &str) -> Option<(String, String)> {
         return None;
     }
     let mut written = [&html[..from], &html[to..]].concat();
-    if !has_visible(&text(&written)) && !written.contains("<img") {
+    // Text the sheet or a style attribute hides is still something written, and kept.
+    let outside = |node: &Node| node.start >= sheet.len() && (node.end <= from || node.start >= to);
+    let wrote = outline
+        .nodes
+        .iter()
+        .any(|node| matches!(&node.kind, Kind::Text(text) if has_visible(text)) && outside(node));
+    if !wrote && !written.contains("<img") {
         written.clear();
     }
     let tags: Vec<_> = within.iter().map(|&id| outline.tags(html, id)).collect();
@@ -661,6 +667,13 @@ mod tests {
         );
         let (written, _) = split_trailing_quote(&hidden).unwrap();
         assert_eq!(text(&written).trim(), "Reply");
+        // And is kept when it is all there is: it isn't an empty body.
+        let only_hidden = sanitize_html(
+            r#"<style>.h{display:none}</style><div class="h">Private</div><div>On 2026-11-02, A wrote:</div><blockquote>Old</blockquote>"#,
+        );
+        let (written, _) = split_trailing_quote(&only_hidden).unwrap();
+        assert!(written.contains("Private"), "{written}");
+        assert_eq!(text(&written).trim(), "");
 
         // An image below the quote would end up above it.
         let image_below = sanitize_html(
