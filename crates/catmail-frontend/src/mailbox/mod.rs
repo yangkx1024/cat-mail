@@ -10,7 +10,8 @@
 //! - [`rules`]: rule editor forms, review diffs, and block-list formatting
 //! - [`refresh`]: mapping engine events to UI refreshes and throttling
 
-mod asks;
+pub mod asks;
+pub mod attachments;
 pub mod commands;
 pub mod conversation;
 pub mod folders;

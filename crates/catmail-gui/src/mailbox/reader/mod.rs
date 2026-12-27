@@ -10,21 +10,24 @@
 mod view;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use catmail_core::html::Image;
-use catmail_core::{Attachment, MessageId, safe_filename};
+use catmail_core::{Attachment, AttachmentId, MessageId, safe_filename};
 use catmail_frontend::html::{RemoteImages, browser_page};
+use catmail_frontend::mailbox::attachments::{self, DragState};
 use catmail_frontend::mailbox::reader::{self, Header};
 use nsh_core::element::{ElementRef, Spawned, file_dialog, open_path};
 use nsh_core::prelude::*;
 
 use crate::engine::client;
 use crate::mailbox::opened;
-use crate::shell::Window;
 use crate::shell::i18n;
 use crate::shell::tasks::off_thread;
+use crate::shell::{self, Window};
 use crate::toast::{Level, notify, report};
 use crate::web;
 
@@ -391,4 +394,259 @@ fn open_in_browser(w: Window) {
             }
         }
     });
+}
+
+/// Window-local attachment drag gesture and already prepared handoff files.
+#[derive(Clone, Default)]
+pub(super) struct AttachmentDrag {
+    state: DragState,
+    ready: HashMap<AttachmentId, PathBuf>,
+}
+
+/// Returns whether a click after a drag should be suppressed, clearing the flag.
+pub(super) fn take_suppressed_click(w: Window) -> bool {
+    let mut flag = false;
+    w.local::<AttachmentDrag>()
+        .update(|s| flag = s.state.take_suppressed_click());
+    flag
+}
+
+/// Returns the last prepared handoff path for `id`, if any.
+fn cached_path(w: Window, id: AttachmentId) -> Option<PathBuf> {
+    w.local::<AttachmentDrag>()
+        .with_untracked(|s| s.ready.get(&id).cloned())
+}
+
+/// Returns the prepared handoff path for `id` if it still exists on disk.
+fn ready_path(w: Window, id: AttachmentId) -> Option<PathBuf> {
+    cached_path(w, id).filter(|path| path.is_file())
+}
+
+/// Like [`ready_path`], checking existence off the async task's thread.
+async fn existing_path(w: Window, id: AttachmentId) -> Option<PathBuf> {
+    let path = cached_path(w, id)?;
+    let check = path.clone();
+    off_thread(move || check.is_file())
+        .await
+        .unwrap_or(false)
+        .then_some(path)
+}
+
+/// Prepares (or reuses) the named handoff file once for preview or drag-out.
+async fn prepare_handoff(w: Window, attachment: Attachment) -> catmail_core::Result<PathBuf> {
+    if let Some(path) = existing_path(w, attachment.id).await {
+        return Ok(path);
+    }
+    let name = safe_filename(attachment.filename.as_deref(), "attachment");
+    let bytes = client().attachment_content(attachment.id).await?;
+    let path = client().hand_off_as(&name, bytes).await?;
+    w.local::<AttachmentDrag>().update(|s| {
+        s.ready.insert(attachment.id, path.clone());
+    });
+    Ok(path)
+}
+
+/// Opens `path` in the OS previewer (Quick Look on macOS, default app elsewhere).
+async fn show_preview(w: Window, path: PathBuf) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        use std::process::{Command, Stdio};
+        match Command::new("qlmanage")
+            .arg("-p")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                // Reap the preview process when the panel closes instead of leaving a zombie.
+                let _ = std::thread::Builder::new()
+                    .name("catmail-qlmanage".into())
+                    .spawn(move || {
+                        let _ = child.wait();
+                    });
+                return;
+            }
+            Err(e) => tracing::warn!(error = %e, "qlmanage didn't start; opening the attachment"),
+        }
+    }
+    if let Err(e) = open_path(path).await {
+        notify(
+            w,
+            Level::Error,
+            i18n::key("error.preview_attachment").arg("error", e),
+        );
+    }
+}
+
+/// Opens an attachment in the OS preview when its type is safe; other types go to Save.
+pub(super) fn preview_attachment(w: Window, attachment: Attachment) {
+    if take_suppressed_click(w) {
+        return;
+    }
+    if !attachments::can_preview(&attachment.mime_type) {
+        save_attachment(w, attachment);
+        return;
+    }
+    w.spawn(async move {
+        let path = match prepare_handoff(w, attachment).await {
+            Ok(path) => path,
+            Err(e) => {
+                notify(
+                    w,
+                    Level::Error,
+                    i18n::key("error.preview_attachment").arg("error", e.to_string()),
+                );
+                return;
+            }
+        };
+        show_preview(w, path).await;
+    });
+}
+
+/// Prompts for a destination folder and saves all file attachments there.
+pub(super) fn save_all_attachments(w: Window) {
+    let attachments = w
+        .local::<Reading>()
+        .with_untracked(|r| r.attachments.clone());
+    if attachments.is_empty() {
+        return;
+    }
+    let picked = file_dialog()
+        .directory(reader::download_dir())
+        .button_label(i18n::t_now("reader.save_all_choose"))
+        .open_folder();
+    w.spawn(async move {
+        let folder = match picked.await {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(e) => {
+                report(w, i18n::key("error.save_attachments"), e);
+                return;
+            }
+        };
+        let mut saved = 0usize;
+        for attachment in attachments {
+            let name = safe_filename(attachment.filename.as_deref(), "attachment");
+            let bytes = match client().attachment_content(attachment.id).await {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    notify(
+                        w,
+                        Level::Error,
+                        i18n::key("error.save_attachment").arg("name", name.to_string()),
+                    );
+                    tracing::warn!(attachment = %attachment.id, error = %e,
+                        "couldn't read an attachment to save");
+                    continue;
+                }
+            };
+            let dest = attachments::unique_path(&folder, &name);
+            let to = dest.clone();
+            let written = off_thread(move || std::fs::write(&to, bytes))
+                .await
+                .unwrap_or_else(|| Err(std::io::Error::other("the writer went away")));
+            match written {
+                Ok(()) => saved += 1,
+                Err(e) => {
+                    tracing::warn!(path = %dest.display(), error = %e, "couldn't save an attachment");
+                    crate::toast::notify(
+                        w,
+                        Level::Error,
+                        i18n::key("error.write_file")
+                            .arg("path", dest.display().to_string())
+                            .arg("error", e.to_string()),
+                    );
+                }
+            }
+        }
+        if saved > 0 {
+            notify(
+                w,
+                Level::Info,
+                i18n::key("reader.saved_attachments").arg("count", saved),
+            );
+        }
+    });
+}
+
+/// Starts a native drag for a prepared gesture, clearing it if the button was released.
+fn launch_drag(w: Window, id: AttachmentId, generation: u64, path: &Path) -> bool {
+    if !w
+        .local::<AttachmentDrag>()
+        .with_untracked(|s| s.state.is_armed(id, generation))
+    {
+        return false;
+    }
+    let started = shell::drag_file(path);
+    w.local::<AttachmentDrag>().update(|s| {
+        if started {
+            s.state.finish_drag();
+        } else {
+            s.state.release();
+        }
+    });
+    started
+}
+
+/// Starts tracking a pointer press on an attachment for drag-out without downloading yet.
+pub(super) fn drag_pressed(w: Window, attachment: Attachment, event: &PressEvent) {
+    if !shell::supports_file_drag() {
+        return;
+    }
+    let id = attachment.id;
+    let (x, y) = (event.page_position.x.0, event.page_position.y.0);
+    w.local::<AttachmentDrag>()
+        .update(|s| s.state.press(id, x, y));
+}
+
+/// Tracks pointer motion while an attachment press is held; prepares the file once past
+/// the drag threshold and starts the native drag when ready.
+pub(super) fn drag_moved(w: Window, event: &MouseEvent) {
+    if !shell::supports_file_drag() {
+        return;
+    }
+    if event.pressed_button.is_none() {
+        drag_released(w);
+        return;
+    }
+    if event.pressed_button != Some(MouseButton::Left) {
+        return;
+    }
+    let (x, y) = (event.page_position.x.0, event.page_position.y.0);
+    let mut triggered = None;
+    w.local::<AttachmentDrag>()
+        .update(|s| triggered = s.state.moved(x, y));
+    let Some((id, generation)) = triggered else {
+        return;
+    };
+    if let Some(path) = ready_path(w, id) {
+        launch_drag(w, id, generation, &path);
+        return;
+    }
+    let Some(attachment) = w
+        .local::<Reading>()
+        .with_untracked(|r| r.attachments.iter().find(|a| a.id == id).cloned())
+    else {
+        w.local::<AttachmentDrag>().update(|s| s.state.release());
+        return;
+    };
+    w.spawn(async move {
+        let path = match prepare_handoff(w, attachment).await {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::warn!(attachment = %id, error = %e,
+                    "couldn't prepare an attachment to drag");
+                w.local::<AttachmentDrag>().update(|s| s.state.release());
+                return;
+            }
+        };
+        launch_drag(w, id, generation, &path);
+    });
+}
+
+/// Clears pending attachment drag state when the pointer button is released.
+pub(super) fn drag_released(w: Window) {
+    w.local::<AttachmentDrag>().update(|s| s.state.release());
 }

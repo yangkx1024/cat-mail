@@ -581,6 +581,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn named_handoffs_keep_names_and_clean_old_subdirectories() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = open_client(dir.path(), Arc::new(MemorySecrets::default()));
+        let first = client
+            .hand_off_as("Report.txt", b"one".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(first.file_name().unwrap(), "Report.txt");
+        let root = client.config().handoff_dir().join("attachments");
+        assert_eq!(first.parent().unwrap().parent(), Some(root.as_path()));
+        assert_eq!(fs::read(&first).unwrap(), b"one");
+
+        let stale = root.join("file-old");
+        fs::create_dir(&stale).unwrap();
+        fs::write(stale.join("old.txt"), b"old").unwrap();
+        #[cfg(unix)]
+        fs::File::open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - KEEP_HANDED_OFF - Duration::from_secs(60))
+            .unwrap();
+        let second = client
+            .hand_off_as("Other.txt", b"two".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&second).unwrap(), b"two");
+        assert!(first.exists(), "recent files stay");
+        #[cfg(unix)]
+        assert!(!stale.exists(), "old handoff directories are cleaned");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn handed_off_files_last_until_the_next_engine_opens() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(MemorySecrets::default());
