@@ -359,6 +359,10 @@ fn main_window() -> Option<WindowRef> {
     open_window(
         window()
             .id(MAIN_WINDOW)
+            // nsh keeps the main window's placement in its app storage (under the root's
+            // app id) and fits it on the displays when it opens again, with no app-side
+            // resize watchers.
+            .restore_bounds(true)
             .title(APP_NAME)
             .default_size(size(px(1280.0), px(800.0)))
             .on_open_change(closed)
@@ -712,14 +716,23 @@ pub(super) fn launch_for_test(parts: Parts) {
 
 /// Builds the nsh [`Root`] configured with the app's translation catalogs.
 pub(super) fn root() -> Root {
-    Root::of::<Catmail>().translations(crate::shell::i18n::translations())
+    Root::of::<Catmail>()
+        // Names the directory nsh keeps the app's storage in (the main window's
+        // placement): without an id it is `default`, which nsh apps would share.
+        .app_id(APP_ID)
+        .translations(crate::shell::i18n::translations())
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::closes_within;
+    use super::{APP_ID, closes_within, root};
+
+    #[test]
+    fn nsh_keeps_the_apps_storage_under_its_id() {
+        assert_eq!(root().app_id_ref(), Some(APP_ID));
+    }
 
     #[test]
     fn an_engine_that_closes_is_waited_for() {
