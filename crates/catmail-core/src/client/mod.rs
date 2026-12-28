@@ -903,6 +903,20 @@ impl MailClient {
             .await
     }
 
+    /// Permanently deletes every message in `folders`, each of which must be a Junk or
+    /// Trash folder, in a single operation across accounts. The folders themselves stay.
+    ///
+    /// Which messages go is decided inside the change, not by the caller beforehand: one
+    /// that arrived while the user was being asked goes too. Messages the server holds
+    /// that haven't been synced yet stay. Queues server replay as in
+    /// [`set_flags`](Self::set_flags).
+    pub async fn empty_folders(&self, folders: Vec<FolderId>) -> Result<ChangeReport> {
+        self.shared
+            .rt
+            .run(ops::empty_folders(self.engine()?, folders))
+            .await
+    }
+
     /// Replays `account`'s queued operations and uploads modified drafts without syncing.
     ///
     /// Waits for any active sync of `account` first. Mid-replay errors (unreachable server

@@ -86,6 +86,13 @@ pub(crate) async fn delete_messages(
     .await
 }
 
+pub(crate) async fn empty_folders(
+    engine: Arc<Engine>,
+    folders: Vec<FolderId>,
+) -> Result<ChangeReport> {
+    change(&engine, move |db| db.ops().empty_folders(&folders, now())).await
+}
+
 /// Applies a local change atomically and emits events for affected accounts.
 ///
 /// Rejects mutations to messages in folders undergoing deletion, as well as adding or

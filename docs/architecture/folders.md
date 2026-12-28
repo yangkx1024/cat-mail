@@ -66,6 +66,7 @@
 - **GUI**：右键点击侧栏弹出原生右键菜单（`sidebar.rs` 的 `popup_menu`），菜单打开时才根据当前文件夹列表生成选项（`AccountEntry::folder_menu_entries`）：
   - **新建位置**：New folder（Gmail 上为 New label）总是建在右键点击的位置下——点在账户地址上则建在最上层，点在文件夹上则建在它里面；若 `can_create_in` 不允许，则不显示这一项。菜单里不另设“新建子文件夹”，以免同一菜单出现两个新建入口造成歧义。
   - **重命名与删除**：`can_change_folder` 允许修改的文件夹才显示 Rename 和 Delete。一项操作都不支持的文件夹（INBOX、已发送，以及服务器未列出的层级节点）不弹出右键菜单。
+  - **清空 Junk 和 Trash**：Junk 的菜单里有 Erase Junk mail，Trash 的有 Empty Trash，里面有邮件时才有这一项。确认框写明要删多少封，例如“Its 12 messages are removed from the server and can't be brought back.”。在统一的 Junk、Trash 上点，清空的是每个账户的，确认框说“in all your accounts”。确认后其中的邮件全部永久删除，文件夹本身留着。删哪些由引擎在一次写事务里决定，所以确认期间刚到的也会删掉；服务器上还没同步下来的不会。只有 Junk 和 Trash 能这样清空，别的文件夹引擎拒绝。菜单项和确认文案来自 `Place::emptying`，删除是 `MailClient::empty_folders`（见[操作队列](op-queue.md)）。
   - **交互与确认**：按 F2 可直接重命名侧栏选中的文件夹。命名对话框（`form.rs` 中共用的单输入框对话框，与发件身份改名相同）在引擎完成操作前保持打开，失败时直接在对话框内提示原因；删除前先弹出确认对话框（`form::confirmed`），写明邮件的去向。
 - **CLI**：提供 `catmail folder add <名字> [--parent <文件夹>]`、`folder rename <文件夹> <新名字>` 与 `folder rm <文件夹>`；`--json` 输出 `{"folder": …}`（删除命令输出删除前的文件夹信息）。详见 [CLI](cli.md)。
 

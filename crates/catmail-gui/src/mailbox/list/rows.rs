@@ -4,6 +4,7 @@ use catmail_core::{ConversationRow, Flags, MessageId, MessageSummary};
 use catmail_frontend::format;
 use catmail_frontend::mailbox::list::{self, Line, Listing, ROW_LABELS, Row, RowId, Severity};
 use nsh_base::theme;
+use nsh_core::keymap::Modifiers;
 use nsh_core::prelude::*;
 
 use crate::buttons::Size;
@@ -13,7 +14,9 @@ use crate::mailbox::commands;
 use crate::shell::i18n;
 
 use super::{AnchorRef, Anchored, edit_selected_draft, list_open};
-use crate::mailbox::listing::{Checked, LabelNames, Selected, ShownIn, open, toggle_checked};
+use crate::mailbox::listing::{
+    Checked, LabelNames, Selected, ShownIn, open, select_range_to, toggle_checked,
+};
 use crate::shell::Window;
 
 /// Shared window signals and hover state captured once for all virtual list cells.
@@ -83,7 +86,7 @@ impl Rows {
     }
 
     fn checked(self, id: MessageId) -> bool {
-        self.checked.with(|c| c.0.contains(&id))
+        self.checked.with(|c| c.0.ids().contains(&id))
     }
 
     /// Returns display names for `message`'s user labels, excluding the folder currently viewed ([`ShownIn`]).
@@ -188,6 +191,18 @@ fn row_box(rows: Rows, item: Memo<Option<Line>>) -> View {
         .on_mouse_leave(move |_: &MouseEvent| rows.leave(id()))
         .on_press(move |press: &PressEvent| {
             if let Some(id) = id() {
+                // As in any list: Shift runs a range to the row, Ctrl (Command on macOS)
+                // checks or unchecks it alone, and neither opens it.
+                if let RowId::Message(message) = id {
+                    if press.modifiers.shift {
+                        select_range_to(w, message);
+                        return;
+                    }
+                    if holds_mod(&press.modifiers) {
+                        toggle_checked(w, message);
+                        return;
+                    }
+                }
                 open(w, id);
                 if press.clicks == 2 {
                     edit_selected_draft(w);
@@ -347,6 +362,16 @@ fn message_row(rows: Rows, item: Memo<Option<Line>>) -> impl IntoElement {
         }))
 }
 
+/// Whether the platform's command modifier is held: Command on macOS, Control elsewhere
+/// (nsh's `mod`).
+fn holds_mod(modifiers: &Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.cmd
+    } else {
+        modifiers.ctrl
+    }
+}
+
 /// Returns all user label display names for `message` (used by the reading pane).
 pub fn user_label_names(w: Window, message: &MessageSummary) -> Vec<String> {
     w.local::<LabelNames>()
@@ -450,9 +475,13 @@ fn avatar(rows: Rows, message: Memo<Option<MessageSummary>>) -> View {
             }
         })
         .label(|| i18n::t("list.select"))
-        .on_press(move || {
+        .on_press(move |press: &PressEvent| {
             if let Some(id) = id() {
-                toggle_checked(w, id);
+                if press.modifiers.shift {
+                    select_range_to(w, id);
+                } else {
+                    toggle_checked(w, id);
+                }
             }
         })
         .child(dynamic(move || {

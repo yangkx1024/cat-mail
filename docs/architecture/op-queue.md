@@ -21,6 +21,7 @@
   - 不在 Trash 中的邮件移入账户的 Trash；已在 Trash 中或要求永久删除的邮件，回放时标 `\Deleted` 并执行 `UID EXPUNGE`。
   - 如果服务器不支持 `UIDPLUS`，只能退回全局 `EXPUNGE`——但全局 `EXPUNGE` 会一并清除其他客户端标了 `\Deleted` 的邮件。因此回放前会先发 `UID SEARCH UID` 确认目标邮件是否仍在服务器上：如果一封都不在，就什么都不发，避免把别人标删的邮件误清掉。
   - 对于没有 Trash 文件夹的账户，只能执行永久删除：调用方传 `ToTrash` 会拒绝整批操作，不会悄悄升级为永久删除；传 `ByOutcome` 会永久删除这些邮件（用于 GUI 已向用户二次确认的场景）；传 `Permanent` 则全部永久删除。
+  - 清空 Junk、Trash（`MailClient::empty_folders`）是对其中每一封的永久删除。删哪些在同一次写事务里读出来，调用方不必先列出再删，两步之间到的邮件不会漏掉。文件夹不是 Junk 或 Trash 就整批拒绝。
 - **标签**（Gmail）：本地立即改 `message_labels`（Gmail 移进已删除、垃圾邮件时自己去掉的标签也是，
   见[位置与标签](labels.md#操作队列)），每封邮件、每个标签一条 op（`label`，
   `target_folder_id` 是标签，`label_add` 是加还是去），只记实际改变的，回放用 `UID STORE

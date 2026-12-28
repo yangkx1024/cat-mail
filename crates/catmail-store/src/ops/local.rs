@@ -3,8 +3,8 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use catmail_types::{
-    AccountId, DeleteMode, DeleteOutcome, Flags, Folder, FolderId, FolderKind, MessageId, MovePlan,
-    OpKind, PendingOpId, Unmovable,
+    AccountId, DeleteMode, DeleteOutcome, Flags, Folder, FolderId, FolderKind, FolderRole,
+    MessageId, MovePlan, OpKind, PendingOpId, Unmovable,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -297,6 +297,27 @@ impl PendingOps<'_> {
                 .execute([id.0])?;
         }
         Ok(touched)
+    }
+
+    /// Permanently deletes every message located in `folders`, each of which must be a Junk
+    /// or Trash folder: emptying any other folder would lose mail nobody threw away. The
+    /// messages are read here, inside the caller's transaction, so none that arrived
+    /// meanwhile is left behind.
+    pub fn empty_folders(&self, folders: &[FolderId], now: i64) -> Result<Touched> {
+        let mut messages = Vec::new();
+        for &folder in folders {
+            let role = Folders::new(self.conn).get(folder)?.and_then(|f| f.role);
+            if !matches!(role, Some(FolderRole::Junk | FolderRole::Trash)) {
+                return Err(Error::Invalid("only Junk and Trash can be emptied".into()));
+            }
+            let mut ids = self
+                .conn
+                .prepare_cached("SELECT id FROM messages WHERE folder_id = ?1 ORDER BY id")?;
+            for id in ids.query_map([folder.0], |r| r.get(0).map(MessageId))? {
+                messages.push(id?);
+            }
+        }
+        self.delete_messages(&messages, DeleteMode::Permanent, now)
     }
 
     /// Permanently deletes `(folder, uidvalidity, uid)` on the server, whether or not a
@@ -714,6 +735,39 @@ mod tests {
             Err(Error::Invalid(_))
         ));
         assert!(f.row(m1).is_some());
+    }
+
+    #[test]
+    fn emptying_deletes_all_of_trash_and_refuses_other_folders() {
+        let f = setup();
+        let (m1, m2, m3) = (
+            f.message(f.inbox, 1),
+            f.message(f.inbox, 2),
+            f.message(f.inbox, 3),
+        );
+        f.write(|db| db.ops().delete_messages(&[m1, m2], DeleteMode::ToTrash, 0));
+        let touched = f.write(|db| db.ops().empty_folders(&[f.trash], 1));
+        assert!(touched.folders.contains(&(f.account, f.trash)));
+        assert_eq!((f.row(m1), f.row(m2)), (None, None));
+        assert_eq!(f.counts(f.trash), (0, 0));
+        // The moves never reached the server, so both are deleted where they still are.
+        let kinds: Vec<(u32, OpKind)> = f
+            .pending(f.inbox)
+            .iter()
+            .map(|op| (op.uid, op.kind.op_kind()))
+            .collect();
+        assert_eq!(kinds, [(1, OpKind::Delete), (2, OpKind::Delete)]);
+
+        assert!(
+            f.write(|db| db.ops().empty_folders(&[f.trash], 2))
+                .is_empty()
+        );
+        assert!(matches!(
+            f.store
+                .write(|db| db.ops().empty_folders(&[f.trash, f.inbox], 2)),
+            Err(Error::Invalid(_))
+        ));
+        assert!(f.row(m3).is_some());
     }
 
     #[test]

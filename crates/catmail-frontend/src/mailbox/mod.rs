@@ -122,6 +122,50 @@ impl Place {
         }
     }
 
+    /// Returns how to empty this place, if it is the Junk or the Trash of an account (or of
+    /// every account) and holds messages.
+    pub fn emptying(&self, accounts: &[AccountEntry]) -> Option<Emptying> {
+        let folders = self.folders(accounts);
+        let role = match self {
+            Place::Unified(UnifiedFolder::Role(role)) => *role,
+            Place::Folder(_) => folders.first()?.role?,
+            _ => return None,
+        };
+        let (label, title, failure) = match role {
+            FolderRole::Junk => (
+                "folder.menu.erase_junk",
+                "folder.erase_junk_title",
+                "error.erase_junk",
+            ),
+            FolderRole::Trash => (
+                "folder.menu.empty_trash",
+                "folder.empty_trash_title",
+                "error.empty_trash",
+            ),
+            _ => return None,
+        };
+        let count: u32 = folders.iter().map(|f| f.total_count).sum();
+        // By account, not by folder: one account can have two folders of the role.
+        let several = folders
+            .iter()
+            .any(|f| f.account_id != folders[0].account_id);
+        let description = match (count, several) {
+            (0, _) => return None,
+            (1, _) => Text::key("folder.empty_one_desc"),
+            (_, false) => Text::key("folder.empty_many_desc").arg("count", count),
+            (_, true) => Text::key("folder.empty_accounts_desc").arg("count", count),
+        };
+        Some(Emptying {
+            folders: folders.iter().map(|f| f.id).collect(),
+            confirm: Confirm {
+                title: Text::key(title),
+                description,
+                action: Text::key(label),
+            },
+            failure: Text::key(failure),
+        })
+    }
+
     /// Returns whether this place lists messages of any folder, so that bringing it up to
     /// date takes a full sync rather than one of [`folders`](Self::folders).
     pub fn spans_folders(&self) -> bool {
@@ -422,6 +466,17 @@ pub struct FolderDeletion {
     pub failure: Text,
 }
 
+/// Emptying a Junk or Trash ([`Place::emptying`]): every message in it is deleted for good.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Emptying {
+    /// The folders to empty: one, or every account's when the place is a unified folder.
+    pub folders: Vec<FolderId>,
+    /// Confirmation prompt saying how many messages go; its action is the menu item's label.
+    pub confirm: Confirm,
+    /// Error summary shown if emptying fails (for example, "Couldn't empty Trash").
+    pub failure: Text,
+}
+
 /// Single-line connection error summary for the first account that cannot sync or send.
 /// Active sync progress is shown by the Sync button rather than this note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -527,6 +582,80 @@ mod tests {
             since: 0,
             failures: 1,
         }
+    }
+
+    #[test]
+    fn junk_and_trash_can_be_emptied_and_say_how_much_goes() {
+        let holding = |id: i64, account: i64, name: &str, total_count: u32| Folder {
+            total_count,
+            ..folder(id, account, name)
+        };
+        let accounts = [
+            account(
+                1,
+                vec![
+                    holding(11, 1, "INBOX", 9),
+                    holding(14, 1, "Trash", 2),
+                    holding(15, 1, "Spam", 1),
+                ],
+            ),
+            account(
+                2,
+                vec![holding(21, 2, "INBOX", 9), holding(24, 2, "Trash", 3)],
+            ),
+        ];
+        let folder = |id| Place::Folder(FolderId(id)).emptying(&accounts);
+        let unified = |role| Place::Unified(UnifiedFolder::Role(role)).emptying(&accounts);
+
+        let trash = folder(14).unwrap();
+        assert_eq!(trash.folders, [FolderId(14)]);
+        assert_eq!(trash.confirm.title, Text::key("folder.empty_trash_title"));
+        assert_eq!(trash.confirm.action, Text::key("folder.menu.empty_trash"));
+        assert_eq!(
+            trash.confirm.description,
+            Text::key("folder.empty_many_desc").arg("count", 2u32)
+        );
+        assert_eq!(trash.failure, Text::key("error.empty_trash"));
+
+        let junk = folder(15).unwrap();
+        assert_eq!(junk.confirm.title, Text::key("folder.erase_junk_title"));
+        assert_eq!(junk.confirm.description, Text::key("folder.empty_one_desc"));
+
+        // Every account's Trash at once, and the question says so.
+        let all = unified(FolderRole::Trash).unwrap();
+        assert_eq!(all.folders, [FolderId(14), FolderId(24)]);
+        assert_eq!(
+            all.confirm.description,
+            Text::key("folder.empty_accounts_desc").arg("count", 5u32)
+        );
+        // Only one account has a Junk, so its messages aren't "in all your accounts".
+        assert_eq!(
+            unified(FolderRole::Junk).unwrap().confirm.description,
+            Text::key("folder.empty_one_desc")
+        );
+
+        // Two Trash folders in the only account that has one are still one account's.
+        let twice = [
+            account(
+                1,
+                vec![holding(14, 1, "Trash", 2), holding(16, 1, "Old/Trash", 3)],
+            ),
+            account(2, vec![holding(21, 2, "INBOX", 9)]),
+        ];
+        let both = Place::Unified(UnifiedFolder::Role(FolderRole::Trash))
+            .emptying(&twice)
+            .unwrap();
+        assert_eq!(both.folders, [FolderId(14), FolderId(16)]);
+        assert_eq!(
+            both.confirm.description,
+            Text::key("folder.empty_many_desc").arg("count", 5u32)
+        );
+
+        assert_eq!(folder(11), None, "not a folder to empty");
+        assert_eq!(unified(FolderRole::Inbox), None);
+        assert_eq!(Place::Drafts(None).emptying(&accounts), None);
+        let empty = [account(1, vec![holding(14, 1, "Trash", 0)])];
+        assert_eq!(Place::Folder(FolderId(14)).emptying(&empty), None);
     }
 
     #[test]

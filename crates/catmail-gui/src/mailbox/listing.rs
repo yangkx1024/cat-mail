@@ -6,7 +6,7 @@
 //! - [`run_change`]: executes message commands and advances selection when the active item leaves
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use catmail_core::{
@@ -16,8 +16,8 @@ use catmail_frontend::composer::ComposeFrom;
 use catmail_frontend::mailbox::commands::Change;
 use catmail_frontend::mailbox::conversation::Opened;
 use catmail_frontend::mailbox::list::{
-    Fetch, ListModel, Listing, Loaded, Row, RowId, Rows, SEARCH_DELAY, SERVER_SEARCH_DELAY, Select,
-    ServerSearch, Typed,
+    Checks, Fetch, ListModel, Listing, Loaded, Row, RowId, Rows, SEARCH_DELAY, SERVER_SEARCH_DELAY,
+    Select, ServerSearch, Typed,
 };
 use catmail_frontend::mailbox::{Place, Source};
 use nsh_core::element::ElementRef;
@@ -46,7 +46,7 @@ pub struct FromReader(pub Option<Opened>);
 
 /// Message IDs checked for bulk commands, independent of [`Selected`]. Always a subset of visible rows.
 #[derive(Clone, Default)]
-pub struct Checked(pub HashSet<MessageId>);
+pub struct Checked(pub Checks);
 
 /// Whether a list fetch is currently in flight (stored separately so [`Listing`] does not re-emit).
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -172,7 +172,7 @@ fn read(w: Window, fetch: Option<Fetch>) {
         let selected = w.local::<Selected>().with_untracked(|s| s.0);
         let loaded = w.local::<Checked>().with_untracked(|checked| {
             reads(w, |model, listing| {
-                model.loaded(&fetch, rows, listing, selected, &checked.0)
+                model.loaded(&fetch, rows, listing, selected, checked.0.ids())
             })
         });
         // Discard stale results because the active source changed while fetching.
@@ -196,7 +196,7 @@ fn show_loading(w: Window) {
 
 fn show_loaded(w: Window, loaded: Loaded) {
     if let Some(checked) = loaded.checked {
-        w.local::<Checked>().set(Checked(checked));
+        w.local::<Checked>().update(|c| c.0.drop_unlisted(&checked));
     }
     let replaced = matches!(loaded.rows, Some(Rows::Replace(..)));
     if let Some(rows) = loaded.rows {
@@ -372,7 +372,7 @@ fn selected_row<T>(w: Window, pick: impl FnOnce(&Row) -> Option<T>) -> Option<T>
 /// Returns checked messages in list order (reactive).
 pub fn checked_messages(w: Window) -> Vec<MessageSummary> {
     w.local::<Checked>()
-        .with(|c| w.local::<Listing>().with(|l| l.checked(&c.0)))
+        .with(|c| w.local::<Listing>().with(|l| l.checked(c.0.ids())))
 }
 
 /// Returns the messages a drag of the row `id` carries: the checked messages when it is one
@@ -380,14 +380,14 @@ pub fn checked_messages(w: Window) -> Vec<MessageSummary> {
 pub fn dragged(w: Window, id: MessageId) -> Vec<MessageSummary> {
     // Tracked: what follows the pointer names them, and follows the checks.
     w.local::<Checked>()
-        .with(|c| w.local::<Listing>().with(|l| l.dragged(id, &c.0)))
+        .with(|c| w.local::<Listing>().with(|l| l.dragged(id, c.0.ids())))
 }
 
 /// Removes `ids` from [`Checked`] after move or delete actions (important on Gmail where moved messages may remain in All Mail).
 fn uncheck(w: Window, ids: &[MessageId]) {
     let checked = w.local::<Checked>();
-    if checked.with_untracked(|c| ids.iter().any(|id| c.0.contains(id))) {
-        checked.update(|c| c.0.retain(|id| !ids.contains(id)));
+    if checked.with_untracked(|c| ids.iter().any(|id| c.0.ids().contains(id))) {
+        checked.update(|c| c.0.remove(ids));
     }
 }
 
@@ -493,10 +493,26 @@ pub fn clear_search(w: Window) -> Typed {
     typed
 }
 
+/// Checks `id`, or unchecks it; a Shift-click range then starts there.
 pub fn toggle_checked(w: Window, id: MessageId) {
-    w.local::<Checked>().update(|c| {
-        if !c.0.remove(&id) {
-            c.0.insert(id);
-        }
-    });
+    w.local::<Checked>().update(|c| c.0.toggle(id));
+}
+
+/// Checks every listed message, as the heading's checkbox does.
+pub fn select_all_messages(w: Window) {
+    w.local::<Checked>().set(Checked(Checks::all(listed(w))));
+}
+
+/// Checks the listed messages from where the range starts through `target`
+/// ([`Checks::range_to`]).
+pub fn select_range_to(w: Window, target: MessageId) {
+    let listed = listed(w);
+    w.local::<Checked>()
+        .update(|c| c.0.range_to(listed, target));
+}
+
+/// Returns the ids of the listed messages, from the top.
+fn listed(w: Window) -> Vec<MessageId> {
+    w.local::<Listing>()
+        .with_untracked(|l| l.messages().map(|m| m.id).collect())
 }

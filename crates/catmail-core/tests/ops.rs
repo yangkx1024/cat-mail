@@ -322,6 +322,34 @@ async fn deleting_goes_through_trash() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn emptying_trash_deletes_all_of_it_on_the_server_and_keeps_the_folder() {
+    let mut state = state();
+    for subject in ["old", "older"] {
+        state.mailbox_mut("Trash").append_simple(subject);
+    }
+    let env = synced_env(state).await;
+    // One moved in just now, its move not on the server yet, goes as well.
+    let one = env.id_of("INBOX", "one").await;
+    env.client
+        .delete_messages(vec![one], DeleteMode::ToTrash)
+        .await
+        .unwrap();
+    let trash = env.folder("Trash").await;
+    env.client.empty_folders(vec![trash.id]).await.unwrap();
+    assert!(env.local("Trash").await.is_empty());
+    env.client.sync_account(env.account).await.unwrap();
+    assert!(env.remote("Trash").is_empty());
+    assert_eq!(names(&env.remote("INBOX")), ["three", "two"]);
+    assert!(env.local("Trash").await.is_empty());
+    assert_eq!(env.folder("Trash").await.id, trash.id);
+
+    let inbox = env.folder("INBOX").await;
+    let refused = env.client.empty_folders(vec![inbox.id]).await;
+    assert!(refused.is_err(), "only Junk and Trash can be emptied");
+    assert_eq!(subjects(&env.local("INBOX").await), ["three", "two"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn refused_changes_are_undone() {
     let env = synced_env(state()).await;
     let (one, two) = (

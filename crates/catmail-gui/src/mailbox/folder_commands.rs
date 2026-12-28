@@ -1,4 +1,5 @@
-//! Sidebar context-menu commands for creating, renaming, and deleting folders.
+//! Sidebar context-menu commands for creating, renaming, and deleting folders, and for
+//! emptying Junk and Trash.
 
 use std::rc::Rc;
 
@@ -6,7 +7,7 @@ use catmail_core::{AccountId, FolderId};
 use catmail_frontend::mailbox::{AccountEntry, FolderMenuEntry, Place};
 use nsh_core::element::desktop::MenuItem;
 
-use crate::accounts::{self, Accounts, with_account};
+use crate::accounts::{self, Accounts, with_account, with_accounts};
 use crate::engine::client;
 use crate::form::{NameRequest, ask_name, asking_name, confirmed};
 use crate::mailbox::listing;
@@ -16,7 +17,7 @@ use crate::toast::report;
 
 /// Opens the context menu for `folder` (or the `account` heading when `None`) using [`AccountEntry::folder_menu_entries`]; does nothing if empty.
 pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
-    let items = with_account(w, account, |entry| {
+    let mut items = with_account(w, account, |entry| {
         let mut items = Vec::new();
         for menu_entry in entry.folder_menu_entries(folder) {
             // Omit a leading separator if Rename is the first menu item.
@@ -29,8 +30,15 @@ pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
             );
         }
         items
-    });
-    if let Some(items) = items.filter(|items| !items.is_empty()) {
+    })
+    .unwrap_or_default();
+    if let Some(item) = folder.and_then(|folder| empty_item(w, Place::Folder(folder))) {
+        if !items.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        items.push(item);
+    }
+    if !items.is_empty() {
         // Close it if a sync finds the folder (or the account) deleted meanwhile.
         let present = move || {
             accounts::with_entry(w, account, |entry| {
@@ -39,6 +47,43 @@ pub fn folder_menu(w: Window, account: AccountId, folder: Option<FolderId>) {
         };
         w.open_menu_while(present, items);
     }
+}
+
+/// Opens the context menu of a unified folder: only Junk and Trash have one, to empty them
+/// in every account.
+pub fn unified_menu(w: Window, place: Place) {
+    let Some(item) = empty_item(w, place.clone()) else {
+        return;
+    };
+    // Close it if the unified folder goes (down to one account) meanwhile.
+    let present = move || w.local::<Accounts>().with(|a| place.is_in(a.list()));
+    w.open_menu_while(present, vec![item]);
+}
+
+/// Returns the menu item that empties `place`, if it is a Junk or Trash holding messages
+/// ([`Place::emptying`]).
+fn empty_item(w: Window, place: Place) -> Option<MenuItem> {
+    let label = with_accounts(w, |accounts| place.emptying(accounts))?
+        .confirm
+        .action;
+    Some(MenuItem::new(i18n::text_now(&label)).on_select(move || empty(w, &place)))
+}
+
+/// Asks, then deletes every message in `place`'s folders for good. What is asked is worked
+/// out again here: the menu may have been open while mail arrived.
+fn empty(w: Window, place: &Place) {
+    let Some(emptying) = with_accounts(w, |accounts| place.emptying(accounts)) else {
+        return;
+    };
+    let answer = confirmed(w, emptying.confirm);
+    w.spawn(async move {
+        if !answer.await {
+            return;
+        }
+        if let Err(e) = client().empty_folders(emptying.folders).await {
+            report(w, emptying.failure, e);
+        }
+    });
 }
 
 fn run(w: Window, account: AccountId, entry: FolderMenuEntry) {

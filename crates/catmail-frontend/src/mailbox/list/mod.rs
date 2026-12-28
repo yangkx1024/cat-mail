@@ -1,7 +1,9 @@
 //! Message list data, paging, day grouping, and row formatting:
 //! - [`ListModel`] and [`Listing`]: row fetching, pagination, and day-grouped layout
+//! - [`Checks`]: the checked messages and Shift-click ranges
 //! - `selection`: selection preservation across reloads and pending removals or reveals
 
+mod checks;
 mod model;
 mod selection;
 
@@ -21,6 +23,7 @@ use crate::format::{self, Calendar};
 use crate::i18n::Text;
 use crate::mailbox::{Place, Source};
 
+pub use checks::Checks;
 pub use model::{Fetch, Line, LineKey, ListModel, Listing, Loaded, Rows, ServerSearch, Typed};
 pub use selection::Select;
 

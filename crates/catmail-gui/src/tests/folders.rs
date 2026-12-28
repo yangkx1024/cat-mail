@@ -2,7 +2,7 @@
 
 use catmail_testkit::{FakeMailbox, ServerState};
 
-use super::{QUESTION, TestMail, WAIT, answer, wait_until};
+use super::{QUESTION, TestMail, WAIT, answer, asked, wait_until};
 use crate::shell;
 
 #[test]
@@ -160,6 +160,90 @@ fn a_folder_menu_closes_when_its_folder_is_deleted() {
         app.menu().is_none(),
         "the menu of a deleted folder stayed open"
     );
+}
+
+/// A Junk or Trash to empty: its name, the menu item that empties it and what is asked.
+const EMPTIED: [(&str, &str, &str); 2] = [
+    ("Junk", "Erase Junk mail", "Erase Junk mail?"),
+    ("Trash", "Empty Trash", "Empty Trash?"),
+];
+
+/// The fake mailbox `name` with its special-use attribute, holding one message per subject.
+fn special_use(name: &str, subjects: &[&str]) -> FakeMailbox {
+    let mut mailbox = FakeMailbox::new(name).with_attribute(&format!("\\{name}"));
+    for subject in subjects {
+        mailbox.append_simple(subject);
+    }
+    mailbox
+}
+
+/// Chooses `item` from the menu of the first sidebar row named `name` and agrees to what
+/// is asked, which is returned.
+fn empty_from_the_menu(app: &mut nsh_testing::Headless, name: &str, item: &str) -> String {
+    app.right_click(name).unwrap();
+    app.choose_menu_item(item).unwrap();
+    let question = asked(app);
+    answer(app, item);
+    question
+}
+
+#[test]
+fn emptying_junk_or_trash_deletes_its_messages_for_good_and_keeps_the_folder() {
+    for (name, item, title) in EMPTIED {
+        let mail = TestMail::start();
+        let account = mail.account.expect("an account");
+        {
+            let mut state = mail.imap.state();
+            state.mailboxes.retain(|mailbox| mailbox.name != name);
+            state.mailboxes.push(special_use(name, &["one", "two"]));
+        }
+        pollster::block_on(mail.client.sync_account(account)).unwrap();
+
+        let (mut desktop, _main) = mail.open();
+        let app = &mut desktop.app;
+        app.wait_for("3 unread").unwrap();
+        let question = empty_from_the_menu(app, name, item);
+        assert!(question.contains(title), "{question}");
+        assert!(
+            question.contains("Its 2 messages are removed"),
+            "{question}"
+        );
+        wait_until("the folder is empty on the server", || {
+            mail.on_server(name).is_empty()
+        });
+        assert!(mail.has_folder(name));
+    }
+}
+
+#[test]
+fn emptying_a_unified_junk_or_trash_empties_every_accounts() {
+    for (name, item, title) in EMPTIED {
+        let mail = TestMail::start();
+        let alice = mail.account.expect("an account");
+        {
+            let mut state = mail.imap.state();
+            state.mailboxes.retain(|mailbox| mailbox.name != name);
+            state.mailboxes.push(special_use(name, &["Alice's"]));
+        }
+        pollster::block_on(mail.client.sync_account(alice)).unwrap();
+        let mut bob = ServerState::new("bob", "pw");
+        bob.inbox().append_simple("Bob inbox");
+        bob.mailboxes.retain(|mailbox| mailbox.name != name);
+        bob.mailboxes.push(special_use(name, &["Bob's"]));
+        let (bob_server, _bob_account) = mail.add_account(bob);
+
+        let (mut desktop, _main) = mail.open();
+        let app = &mut desktop.app;
+        app.wait_for("4 unread").unwrap();
+        // The first row of that name is the unified one, above the accounts.
+        let question = empty_from_the_menu(app, name, item);
+        assert!(question.contains(title), "{question}");
+        assert!(question.contains("in all your accounts"), "{question}");
+        wait_until("every account's is empty on the server", || {
+            mail.on_server(name).is_empty()
+                && bob_server.state().mailbox_mut(name).messages.is_empty()
+        });
+    }
 }
 
 #[test]

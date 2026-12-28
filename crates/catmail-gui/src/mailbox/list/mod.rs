@@ -27,7 +27,7 @@ use crate::icons::{Icon, icon};
 use crate::mailbox::commands;
 use crate::mailbox::listing::{
     Checked, ListRef, Loading, SearchText, Selected, SelectedPlace, checked_messages, clear_search,
-    edits_selected, filter, load_more, settle, toggle_checked, typed,
+    edits_selected, filter, load_more, select_all_messages, settle, toggle_checked, typed,
 };
 use crate::mailbox::opened;
 use crate::mailbox::rules;
@@ -142,6 +142,7 @@ pub fn list_column(w: Window) -> impl IntoElement {
     let list_ref = element_ref();
     w.kept::<ListRef>().replace(ListRef(Some(list_ref)));
     form::keys_without_dialog(w, move || {
+        on_key("mod+a", move |_| select_all_messages(w));
         on_key("x", move |_| toggle_selected(w));
         on_key("enter", move |_| edit_selected_draft(w));
         bind_command_keys(w);
@@ -499,14 +500,14 @@ fn search_field(w: Window, search: ElementRef) -> impl IntoElement {
 }
 
 fn has_checked(w: Window) -> bool {
-    w.local::<Checked>().with(|c| !c.0.is_empty())
+    w.local::<Checked>().with(|c| !c.0.ids().is_empty())
 }
 
 /// Builds the select-all checkbox and the flag-filter menu beside it.
 fn check_all(w: Window) -> impl IntoElement {
     let counts = computed(move || {
         let listed = w.local::<Listing>().with(|l| l.messages().count());
-        let checked = w.local::<Checked>().with(|c| c.0.len());
+        let checked = w.local::<Checked>().with(|c| c.0.ids().len());
         (listed, checked)
     });
     let all = move || counts.with(|&(listed, checked)| checked > 0 && checked == listed);
@@ -544,11 +545,7 @@ fn check_all(w: Window) -> impl IntoElement {
                     if all() {
                         w.local::<Checked>().set(Checked::default());
                     } else {
-                        // Select all currently loaded messages matching the active filter.
-                        let listed = w
-                            .local::<Listing>()
-                            .with_untracked(|l| l.messages().map(|m| m.id).collect());
-                        w.local::<Checked>().set(Checked(listed));
+                        select_all_messages(w);
                     }
                 })
                 .child(when(all, || {
