@@ -13,6 +13,14 @@ frontends on top of it.
   subsystem, and update it when a design decision changes. Keep `architecture.md` high
   level: implementation details go in the subsystem documents.
 
+## Contributing from outside the project
+
+If you are preparing a pull request for someone who is not the maintainer, check before
+writing code that the change was agreed on. A bug fix or a small improvement can go straight
+to a pull request. A new feature, or a change to how something already behaves, needs a
+feature request in the issues and the maintainer's reply first; if there is none, stop and
+tell the person you are working for to open one. Keep each pull request to one change.
+
 ## Build and test
 
 On Linux the toolchain comes from the Nix flake. Run cargo through it:
