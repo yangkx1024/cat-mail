@@ -4,6 +4,18 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+- Messages in a thread are now grouped into conversations by default (turn this off in **Settings › Reading** with **Group messages by conversation**). Each conversation takes one row in the list with its message count, and actions on that row apply to all its messages in the folder. In the reader, earlier and later messages in the conversation (including your replies in Sent) appear alongside the open message so you can switch between them.
+- Replies fold trailing quoted text in the reader behind **Show quoted text**.
+- Drafts written in other mail apps can now be edited in catmail via **Edit** in **Drafts**, keeping their attachments, quoted replies, and unfinished recipients. Closing a draft without making changes leaves the original untouched on the server.
+- Create reusable templates and quick replies in **Settings › Templates** and insert them from the **Templates** menu in the composer. Inserting a template fills the subject only when it is empty, so replies keep their subject.
+- Turn on **Always show the reading pane** in **Settings › Reading** to keep the three-pane layout visible when no message is selected.
+- The main window now remembers its position, size, and sidebar and message-list widths when reopened.
+- Check messages faster in the message list: `Ctrl+A` (`Cmd+A` on macOS) checks all loaded messages, `Ctrl+click` (`Cmd+click`) toggles one row without opening it, and `Shift+click` checks or unchecks a range.
+- Right-click **Junk** or **Trash** in the sidebar (either an account's folder or the unified one) to **Erase Junk mail** or **Empty Trash** at once, after a confirmation showing how many messages will be permanently removed.
+- The combined top section of the sidebar is now labeled **Unified Folders**, keeps **All Mail** and **Important** inside their own accounts, and shows which accounts each merged folder or label belongs to on hover.
+- On Linux, opening a very long message no longer breaks the reading pane until restart: pages past the height limit stop with an **Open in browser** button to view the rest.
+- Fixed the app icon in **Settings › About** drawing without its mask.
+
 ## 0.1.7 - 2026-12-24
 
 - With several accounts, the top of the sidebar now combines all their folders, not just inboxes: Drafts, Sent, Archive, Flagged, and the rest, with other folders and Gmail labels under **Folders** and **Labels**.

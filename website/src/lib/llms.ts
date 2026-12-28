@@ -181,6 +181,7 @@ export async function buildLlmsTxt(site: URL): Promise<string> {
 		'- Written in Rust; native UI toolkits (no Electron, no bundled browser engine); system WebView for sanitized message bodies',
 		'- Local-first SQLite storage with offline reading, organizing, and full-text search (including CJK)',
 		'- Standard IMAP/SMTP with password or app password, plus OAuth 2.0 for Google (Gmail / Google Workspace) and Microsoft (Outlook.com / Microsoft 365); native Gmail labels',
+		'- Unified folders across accounts, conversation threading with quote folding, optional always-visible three-pane layout, reusable message templates, editing server-side drafts, local filtering rules, and sender blocking',
 		'- Built-in local MCP server on `127.0.0.1` (off by default) with per-token account scoping, 5 permission tiers (`read`, `organize`, `draft`, `send`, `send_unasked`), and confirmation before sending by default',
 		'- Privacy-first: no catmail servers, no telemetry, no remote images or scripts in mail by default, passwords kept in the OS keyring',
 		`- License: dual-licensed under MIT or Apache-2.0`,

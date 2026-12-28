@@ -62,10 +62,17 @@ More details: [QQ Mail Help Center](https://service.mail.qq.com/).
 
 More details: [NetEase Mail Help Center](https://help.mail.163.com/).
 
+## Finding your way around
+
+- **Unified Folders**: When you have more than one account, **Unified Folders** at the top of the sidebar combines Inbox, Drafts, Sent, Archive, Flagged, Junk, and Trash across your accounts, with merged custom folders and Gmail labels under **Folders** and **Labels**. Hover a merged folder or label to see which accounts it belongs to. Gmail's **All Mail** and **Important** stay inside their own accounts.
+- **Conversations and reading**: Messages in a thread are grouped into conversations by default. Each conversation appears as one row with its message count, and the reader lists earlier and later messages (including your replies in Sent) alongside the open message while folding trailing quoted text behind **Show quoted text**. Turn conversation grouping off or enable **Always show the reading pane** in **Settings › Reading**. The main window remembers its position, size, and sidebar and message-list widths when reopened.
+- **Organizing mail**: Drag messages from the list onto a folder or Gmail label in the sidebar to move or label them (dragging a checked message moves all checked messages together). Check multiple messages with `Ctrl+A`, `Ctrl+click`, and `Shift+click` (`Cmd` on a Mac), and right-click **Junk** or **Trash** in the sidebar to **Erase Junk mail** or **Empty Trash**.
+- **Writing and drafts**: The composer suggests addresses from your mail as you type in **To**, **Cc**, or **Bcc** (listing people you've written to first), and lets you insert reusable **Templates**. **Drafts** also lists drafts written in other mail apps, which you can read, **Edit**, move, or delete.
+
 ## Settings
 
-Accounts, sender addresses, reading preferences, rules, themes, and AI agent access are all in **Settings** (`Ctrl+,`, or `Cmd+,` on a Mac).
+Accounts, sender addresses, reading preferences, rules, templates, themes, and AI agent access are all in **Settings** (`Ctrl+,`, or `Cmd+,` and **Settings…** in the app menu on a Mac).
 
 ## Background sync
 
-Close the window and catmail stays quietly in the background to keep your mail up to date, showing your unread count in the system tray (or the menu bar and Dock on a Mac). You can also have it start when you log in.
+Close the window and catmail stays quietly in the background to keep your mail up to date, showing your unread count in the system tray and on the taskbar or dock (macOS Dock, Windows taskbar, and Linux docks that support it). You can also have it start when you log in.

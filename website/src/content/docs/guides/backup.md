@@ -10,7 +10,7 @@ A backup is one file (`.catmailbackup`) with what no mail server keeps for you:
 - your accounts and the addresses they send as;
 - rules and blocked senders;
 - drafts and the outbox, with their attachments;
-- settings, imported themes and MCP tokens.
+- settings (including templates), imported themes and MCP tokens.
 
 By default, a backup contains **no mail**. Your messages stay on your mail servers and return when you
 sync, unless you choose to [include downloaded mail](#including-downloaded-mail).
