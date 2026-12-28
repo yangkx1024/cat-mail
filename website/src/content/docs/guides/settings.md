@@ -5,8 +5,8 @@ sidebar:
   order: 2
 ---
 
-Open the settings with `Ctrl+,` (`Cmd+,` on a Mac) or the gear at the bottom of the sidebar.
-Every change takes effect at once, in every open window.
+Open the settings with `Ctrl+,` (`Cmd+,` or **Settings…** in the app menu on a Mac) or the gear at
+the bottom of the sidebar. Every change takes effect at once, in every open window.
 
 ## General
 
@@ -17,10 +17,10 @@ Every change takes effect at once, in every open window.
   or menu bar, keeps your mail in sync and sends what's in the outbox. Quit it from the tray
   menu or with `Ctrl+Q`. When this is off, closing the last window quits catmail.
 - **Notify about new mail** (on by default).
-- **Backup**: **Back up** saves your accounts, rules, drafts and settings to a file, and **Restore**
-  restores your data from a backup file; see [Back up and restore](/guides/backup/). **Back up** asks
-  whether to include downloaded mail and passwords. If you include passwords, the backup is encrypted
-  with a passphrase you enter.
+- **Backup**: **Back up** saves your accounts, rules, drafts, templates and settings to a file, and
+  **Restore** restores your data from a backup file; see [Back up and restore](/guides/backup/).
+  **Back up** asks whether to include downloaded mail and passwords. If you include passwords, the
+  backup is encrypted with a passphrase you enter.
 
 ## Appearance
 
@@ -47,6 +47,12 @@ written with.
 
 ## Reading
 
+- **Always show the reading pane** (off by default): keeps the three-pane layout visible even when no
+  message is selected. When off, the reading pane opens when you select a message and closes when you
+  clear the selection.
+- **Group messages by conversation** (on by default): groups messages in a thread into a single row
+  with its message count, and applies actions on that row to all its messages in the folder. In the
+  reader, earlier and later messages in the conversation appear alongside the open message.
 - **Mark messages as read when opened** (on by default).
 - **Remote images**: messages open without loading anything from the internet. To see a
   message's images, choose **Show remote images** in it. The images you chose to show are kept on
@@ -58,6 +64,17 @@ written with.
 Automatically sort arriving mail, review rules drafted by AI agents, and manage blocked senders.
 See [Rules and blocked senders](/guides/rules/).
 
+## Templates
+
+Create, edit and delete reusable message templates and quick replies with a name, default subject and
+body text. Once you have at least one template, a **Templates** menu appears in the composer to
+insert the text at the cursor; the template's subject fills the subject line only when it is empty,
+so replies keep their subject. Templates are saved with your settings and included in backups.
+
 ## Agents
 
 Lets AI agents use your mail over MCP. See [AI agents (MCP)](/guides/ai-agents/).
+
+## About
+
+Shows the installed version, build commit, and links to the project.

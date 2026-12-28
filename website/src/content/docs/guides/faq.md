@@ -31,6 +31,15 @@ Yes. All synced mail is stored locally in SQLite so you can read, search, and or
 internet connection, including full-text search across English, Chinese, Japanese, and Korean.
 Changes made offline are queued locally and synced once you reconnect.
 
+## Does catmail support conversation view, unified folders, and a three-pane layout?
+
+Yes. Messages in a thread are grouped into conversations by default (which can be turned off in
+**Settings › Reading**), with earlier and later messages shown in the reader and trailing quoted text
+folded automatically. When you add multiple accounts, **Unified Folders** combines their folders and
+labels at the top of the sidebar. The reading pane is collapsible by default, or you can turn on
+**Always show the reading pane** in **Settings › Reading** for a permanent three-pane layout; the
+window remembers its size, position, and pane widths.
+
 ## Does catmail include a calendar, contacts manager, or PGP encryption?
 
 No. catmail focuses on fast, local-first email with a desktop app, a
