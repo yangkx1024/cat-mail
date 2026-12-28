@@ -4,6 +4,8 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+## 0.1.8 - 2026-12-28
+
 - Messages in a thread are now grouped into conversations by default (turn this off in **Settings › Reading** with **Group messages by conversation**). Each conversation takes one row in the list with its message count, and actions on that row apply to all its messages in the folder. In the reader, earlier and later messages in the conversation (including your replies in Sent) appear alongside the open message so you can switch between them.
 - Replies fold trailing quoted text in the reader behind **Show quoted text**.
 - Drafts written in other mail apps can now be edited in catmail via **Edit** in **Drafts**, keeping their attachments, quoted replies, and unfinished recipients. Closing a draft without making changes leaves the original untouched on the server.
