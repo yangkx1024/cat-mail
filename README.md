@@ -90,7 +90,13 @@ nix develop .#testenv -c testenv/dovecot/run.sh   # run the printed export comma
 cargo test -p catmail-core --test dovecot --test submission
 ```
 
-Contributors (including AI agents) should read [AGENTS.md](AGENTS.md) first.
+## Contributing
+
+Contributions are welcome. Contributors (including AI agents) should read [AGENTS.md](AGENTS.md) first.
+
+- **Bug fixes and small improvements**: open a pull request directly.
+- **New features and changes to existing behavior**: please open a feature request in the [issues](https://github.com/yangkx1024/cat-mail/issues) first and wait for a reply before writing the code. A few lines on what you'd like and why are enough. Not every feature fits catmail, and agreeing on the design first saves both of us the work of a pull request that can't be merged.
+- **One change per pull request**: unrelated changes are easier to review, and to accept, on their own.
 
 ## Architecture
 

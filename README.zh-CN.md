@@ -90,7 +90,13 @@ nix develop .#testenv -c testenv/dovecot/run.sh   # 在另一个终端执行它�
 cargo test -p catmail-core --test dovecot --test submission
 ```
 
-参与开发（包括 AI agent）请先阅读 [AGENTS.md](AGENTS.md)。
+## 参与贡献
+
+欢迎贡献。参与开发（包括 AI agent）请先阅读 [AGENTS.md](AGENTS.md)。
+
+- **修 bug 和小改进**：直接提 pull request。
+- **新功能和对现有行为的改动**：请先在 [issues](https://github.com/yangkx1024/cat-mail/issues) 里开一个 feature request，等到回复后再动手写代码。写几行想要什么、为什么就够了。不是每个功能都适合 catmail，先商量好设计，可以避免双方在一个合不进去的 pull request 上白费功夫。
+- **一个 pull request 只做一件事**：互不相关的改动分开提，更容易审，也更容易被接受。
 
 ## 架构
 
