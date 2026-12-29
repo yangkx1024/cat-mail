@@ -653,19 +653,17 @@ fn the_reader_shows_the_conversation_around_the_open_message() {
     let app = &mut desktop.app;
 
     open_message(app, "RE: Re: Where to?");
-    // The earlier ones wait behind one line: the open message starts where it would alone.
-    let earlier = "id:reader-earlier >> text:2 earlier messages";
-    app.wait_for_within(earlier, WAIT).unwrap();
-    assert!(!app.screen().matches("id:reader >> text:Alice").unwrap());
-    assert!(!app.screen().matches("id:reader-later").unwrap());
-    app.press(earlier).unwrap();
+    // The earlier ones are listed above it under their title, both of them.
     app.wait_for_within("id:reader-earlier >> text:Alice", WAIT)
         .unwrap();
+    let screen = app.screen();
     assert!(
-        app.screen()
-            .matches("id:reader-earlier >> text:Hide earlier messages")
+        screen
+            .matches("id:reader-earlier >> text:Earlier messages")
             .unwrap()
     );
+    assert!(screen.matches("id:reader-earlier >> text:Bob").unwrap());
+    assert!(!screen.matches("id:reader-later").unwrap());
 
     // The answer is in Sent: it opens in the reader, and the list keeps its row.
     app.press("id:reader-earlier >> text:Alice").unwrap();
@@ -673,27 +671,109 @@ fn the_reader_shows_the_conversation_around_the_open_message() {
         .unwrap();
     app.wait_for_within("id:reader >> text:To Bob", WAIT)
         .unwrap();
-    app.wait_for_within("id:reader-earlier >> text:1 earlier message", WAIT)
+    app.wait_for_within("id:reader-earlier >> text:Bob", WAIT)
         .unwrap();
     app.wait_for_within("id:reader-later >> text:Bob", WAIT)
         .unwrap();
+    let screen = app.screen();
     assert!(
-        app.screen()
-            .matches("id:list >> text:RE: Re: Where to?")
+        screen
+            .matches("id:reader-later >> text:Newer messages")
             .unwrap()
     );
+    assert!(!screen.matches("id:reader-earlier >> text:Alice").unwrap());
+    assert!(screen.matches("id:list >> text:RE: Re: Where to?").unwrap());
 
     // The row that is selected already opens its own message again.
     app.press("id:list >> text:RE: Re: Where to?").unwrap();
     app.wait_for_within("id:reader >> text:To Alice", WAIT)
         .unwrap();
-    app.wait_for_within("id:reader-earlier >> text:2 earlier messages", WAIT)
+    app.wait_for_within("id:reader-earlier >> text:Alice", WAIT)
         .unwrap();
 
     // Another row opens that row's message, alone in its conversation.
     open_message(app, "Lunch on Friday");
     app.wait_for_gone("id:reader-earlier", WAIT).unwrap();
     assert!(!app.screen().matches("id:reader-later").unwrap());
+}
+
+/// Who the messages of [`mail_with_a_long_conversation`] are from, oldest first.
+const NAMES: [&str; 9] = [
+    "Ada", "Ben", "Cal", "Dee", "Eve", "Fay", "Gus", "Hal", "Ivy",
+];
+
+/// Nine messages of one conversation in INBOX, a minute apart, each from someone else.
+fn mail_with_a_long_conversation() -> TestMail {
+    let messages: Vec<String> = (NAMES.iter().enumerate())
+        .map(|(at, name)| {
+            let from = format!("{name} <{}@example.com>", name.to_lowercase());
+            let (id, subject) = (format!("m{at}@x"), ["Plan", "Re: Plan"][at.min(1)]);
+            let answering: &[&str] = if at == 0 { &[] } else { &["m0@x"] };
+            in_conversation(
+                subject,
+                &from,
+                "Alice <alice@example.com>",
+                (&id, answering),
+                10 + u32::try_from(at).unwrap(),
+                "Fine by me.",
+            )
+        })
+        .collect();
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    TestMail::start_with_messages(&messages)
+}
+
+#[test]
+fn each_side_of_a_long_conversation_lists_three_messages_and_three_more_when_asked() {
+    let mail = mail_with_a_long_conversation();
+    let (mut desktop, _main) = mail.open();
+    let app = &mut desktop.app;
+    let shows = |app: &mut Headless, side: &str, names: &[&str]| {
+        let screen = app.screen();
+        let listed = |name: &&str| {
+            screen
+                .matches(&format!("id:{side} >> text:{name}"))
+                .unwrap()
+        };
+        let shown: Vec<&str> = NAMES.into_iter().filter(|name| listed(name)).collect();
+        assert_eq!(shown, names, "in {side}");
+    };
+
+    // Ivy's is the newest: of the eight before it, the three nearest are listed.
+    open_message(app, "Re: Plan");
+    app.wait_for_within("id:reader-earlier >> text:5 more messages", WAIT)
+        .unwrap();
+    shows(app, "reader-earlier", &["Fay", "Gus", "Hal"]);
+    app.press("id:reader-earlier >> text:5 more messages")
+        .unwrap();
+    app.wait_for_within("id:reader-earlier >> text:2 more messages", WAIT)
+        .unwrap();
+    shows(
+        app,
+        "reader-earlier",
+        &["Cal", "Dee", "Eve", "Fay", "Gus", "Hal"],
+    );
+    app.press("id:reader-earlier >> text:2 more messages")
+        .unwrap();
+    app.wait_for_within("id:reader-earlier >> text:Ada", WAIT)
+        .unwrap();
+    assert!(!app.screen().matches("text:2 more messages").unwrap());
+
+    // From the oldest, the same below it; what was listed for Ivy's is not kept.
+    app.press("id:reader-earlier >> text:Ada").unwrap();
+    app.wait_for_within("id:reader-later >> text:5 more messages", WAIT)
+        .unwrap();
+    assert!(!app.screen().matches("id:reader-earlier").unwrap());
+    shows(app, "reader-later", &["Ben", "Cal", "Dee"]);
+    app.press("id:reader-later >> text:5 more messages")
+        .unwrap();
+    app.wait_for_within("id:reader-later >> text:2 more messages", WAIT)
+        .unwrap();
+    shows(
+        app,
+        "reader-later",
+        &["Ben", "Cal", "Dee", "Eve", "Fay", "Gus"],
+    );
 }
 
 #[test]
@@ -707,7 +787,7 @@ fn a_row_stands_for_its_conversation_in_the_folder() {
         .unwrap();
     app.wait_for_within("id:list >> id:row-count", WAIT)
         .unwrap();
-    assert!(app.screen().matches("id:list >> text:2").unwrap());
+    assert!(app.screen().matches("id:list >> text:2 messages").unwrap());
     assert!(!app.screen().matches("id:list >> text:Where to?").unwrap());
 
     // What is done to the row is done to both, and not to the answer.
@@ -747,7 +827,7 @@ fn a_new_message_of_the_open_conversation_takes_its_row_and_leaves_the_reader() 
             .matches("id:list >> text:RE: Re: Where to?")
             .unwrap()
     );
-    assert!(app.screen().matches("id:list >> text:3").unwrap());
+    assert!(app.screen().matches("id:list >> text:3 messages").unwrap());
     app.wait_for_within("id:reader-later >> text:Bob", WAIT)
         .unwrap();
     assert!(
@@ -783,7 +863,7 @@ fn the_list_has_a_row_for_each_message_once_grouping_is_off() {
 
     // The row's message alone is acted on; the reader still shows its conversation.
     open_message(app, "RE: Re: Where to?");
-    app.wait_for_within("id:reader-earlier >> text:2 earlier messages", WAIT)
+    app.wait_for_within("id:reader-earlier >> text:Alice", WAIT)
         .unwrap();
     app.press_key("delete").unwrap();
     wait_until("the server has it in Trash", || {
@@ -802,8 +882,6 @@ fn shortcuts_act_on_the_open_message_of_a_conversation() {
     let app = &mut desktop.app;
 
     open_message(app, "RE: Re: Where to?");
-    app.press("id:reader-earlier >> text:2 earlier messages")
-        .unwrap();
     app.press("id:reader-earlier >> text:Alice").unwrap();
     app.wait_for_within("id:reader >> text:Re: Where to?", WAIT)
         .unwrap();
@@ -826,6 +904,11 @@ fn shortcuts_act_on_the_open_message_of_a_conversation() {
     assert_eq!(mail.on_server("INBOX").len(), 5);
     app.wait_for_within("id:reader >> text:RE: Re: Where to?", WAIT)
         .unwrap();
-    app.wait_for_within("id:reader-earlier >> text:1 earlier message", WAIT)
+    app.wait_for_gone("id:reader-earlier >> text:Alice", WAIT)
         .unwrap();
+    assert!(
+        app.screen()
+            .matches("id:reader-earlier >> text:Bob")
+            .unwrap()
+    );
 }

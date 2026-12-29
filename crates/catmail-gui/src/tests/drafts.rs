@@ -215,8 +215,6 @@ fn edit_is_offered_while_the_reader_shows_the_draft() {
     let (mut desktop, main) = mail.open();
     open_server_draft(&mut desktop, &main, "Re: Where to?");
     let app = &mut desktop.app;
-    app.press("id:reader-earlier >> text:1 earlier message")
-        .unwrap();
     app.wait_for_within("id:reader-earlier >> text:Bob", WAIT)
         .unwrap();
     app.press("id:reader-earlier >> text:Bob").unwrap();

@@ -78,13 +78,50 @@ impl Conversation {
     }
 
     /// The messages before the open one, oldest first.
-    pub fn earlier(&self) -> &[MessageSummary] {
+    fn earlier(&self) -> &[MessageSummary] {
         &self.messages[..self.open]
     }
 
     /// The messages after the open one, oldest first.
-    pub fn later(&self) -> &[MessageSummary] {
+    fn later(&self) -> &[MessageSummary] {
         &self.messages[self.open + 1..]
+    }
+
+    /// The messages listed on one side of the open one (after it if `later`, else before
+    /// it), oldest first, once more were asked for `presses` times: those nearest to the
+    /// open message, three at first and three more for each press.
+    pub fn side(&self, later: bool, presses: usize) -> Side {
+        let listed = LISTED_AT_ONCE.saturating_mul(presses.saturating_add(1));
+        let all = if later { self.later() } else { self.earlier() };
+        let more = all.len().saturating_sub(listed);
+        let lines = if later {
+            &all[..all.len() - more]
+        } else {
+            &all[more..]
+        };
+        Side::of(lines, more)
+    }
+}
+
+/// How many messages are listed before the open one and after it, and how many more each
+/// press of what [`more_label`] says lists: a long conversation doesn't push the open
+/// message out of sight.
+const LISTED_AT_ONCE: usize = 3;
+
+/// The messages listed on one side of the open one, oldest first, and how many on that
+/// side are not listed yet (those further from the open message).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Side {
+    pub lines: Vec<Line>,
+    pub more: usize,
+}
+
+impl Side {
+    fn of(messages: &[MessageSummary], more: usize) -> Self {
+        Self {
+            lines: messages.iter().map(Line::of).collect(),
+            more,
+        }
     }
 }
 
@@ -169,13 +206,11 @@ impl Line {
     }
 }
 
-/// What the one line standing for `count` earlier messages says: how many there are, or,
-/// while they are `shown`, that pressing it hides them.
-pub fn earlier_label(count: usize, shown: bool) -> Text {
-    match (shown, count) {
-        (true, _) => Text::key("reader.hide_earlier_messages"),
-        (false, 1) => Text::key("reader.one_earlier_message"),
-        (false, _) => Text::key("reader.earlier_messages").arg("count", count),
+/// What the control standing for the `count` messages a [`Side`] doesn't list says.
+pub fn more_label(count: usize) -> Text {
+    match count {
+        1 => Text::key("reader.one_more_message"),
+        _ => Text::key("reader.more_messages").arg("count", count),
     }
 }
 
@@ -233,6 +268,33 @@ mod tests {
         assert_eq!(shown(&all, 2, &accounts), Some((vec![1], 2, vec![3, 4])));
         assert_eq!(shown(&all, 9, &accounts), None);
         assert_eq!(shown(&[], 1, &accounts), None);
+    }
+
+    #[test]
+    fn each_side_lists_the_messages_nearest_to_the_open_one() {
+        let accounts = [standard(1)];
+        let all: Vec<_> = (1..=9).map(|id| row(id, 11, None)).collect();
+        let sides = |open: i64, presses: usize| {
+            let conversation = Conversation::of(&all, MessageId(open), &accounts).unwrap();
+            let ids = |later: bool| {
+                let side = conversation.side(later, presses);
+                let ids: Vec<i64> = side.lines.iter().map(|l| l.id.0).collect();
+                (ids, side.more)
+            };
+            (ids(false), ids(true))
+        };
+        assert_eq!(sides(5, 0), ((vec![2, 3, 4], 1), (vec![6, 7, 8], 1)));
+        assert_eq!(sides(9, 0), ((vec![6, 7, 8], 5), (vec![], 0)));
+        assert_eq!(sides(1, 0), ((vec![], 0), (vec![2, 3, 4], 5)));
+        assert_eq!(sides(2, 0), ((vec![1], 0), (vec![3, 4, 5], 4)));
+        // Each press lists three more, the oldest last before the open message and the
+        // newest last after it, until all are.
+        assert_eq!(sides(9, 1), ((vec![3, 4, 5, 6, 7, 8], 2), (vec![], 0)));
+        assert_eq!(
+            sides(9, 2),
+            ((vec![1, 2, 3, 4, 5, 6, 7, 8], 0), (vec![], 0))
+        );
+        assert_eq!(sides(1, 1), ((vec![], 0), (vec![2, 3, 4, 5, 6, 7], 2)));
     }
 
     #[test]
