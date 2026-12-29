@@ -6,7 +6,7 @@
     # Checks module structure (`korsai check`), with the nightly compiler it is built
     # against. The release CI runs (`structure` in ci.yml): the baseline follows it.
     korsai = {
-      url = "github:PfauLabs/korsai/v0.19.0";
+      url = "github:PfauLabs/korsai/v0.23.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

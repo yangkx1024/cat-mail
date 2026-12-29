@@ -27,16 +27,16 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1798081158,
-        "narHash": "sha256-8Fs44yNyWLxtyBSj3ATCD8rQQ5owT9VbUwOEejENtPg=",
+        "lastModified": 1798450517,
+        "narHash": "sha256-0MYY7tJaj15wTMNDh5MREihNsR3+VqAm02X5QSbh3oM=",
         "owner": "PfauLabs",
         "repo": "korsai",
-        "rev": "39db85c2a5926f2f3711d02a7ffd2a1649baaaa8",
+        "rev": "b98fb84706c20c71ffb5f1b26cc3568f1c30dccc",
         "type": "github"
       },
       "original": {
         "owner": "PfauLabs",
-        "ref": "v0.19.0",
+        "ref": "v0.23.0",
         "repo": "korsai",
         "type": "github"
       }
@@ -86,11 +86,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797427257,
-        "narHash": "sha256-aJDw22pKz/G37ccUC6a38gSKImWBa9qIQmrRWjXcmmI=",
+        "lastModified": 1798188568,
+        "narHash": "sha256-zR9G53h4TAvsmN52sMBS+rL/vtlmomckxqg9Fj0D1aY=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "5c68049ceaec8a437a9b51c325e2f6fd40dedd94",
+        "rev": "cd348bd66904e06aa4b086710f02488146d47b65",
         "type": "github"
       },
       "original": {
