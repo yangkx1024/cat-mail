@@ -66,6 +66,14 @@
               export XDG_DATA_DIRS=${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
             '';
           };
+          # What testenv/dovecot/run.sh runs.
+          servers = with pkgs; [
+            dovecot
+            mailpit
+            openssl
+            # Opens the backups catmail encrypts, and encrypts some for it to open.
+            age
+          ];
         in
         {
           inherit default;
@@ -73,16 +81,14 @@
           # The default shell plus the real servers for testenv/dovecot/run.sh.
           testenv = pkgs.mkShell {
             inputsFrom = [ default ];
-            packages = [
-              pkgs.dovecot
-              pkgs.mailpit
-              pkgs.openssl
-              # Opens the backups catmail encrypts, and encrypts some for it to open.
-              pkgs.age
-            ];
+            packages = servers;
             inherit (default) RUST_SRC_PATH LD_LIBRARY_PATH;
             env = linkWithMold;
           };
+
+          # The servers alone, for CI's test job: it builds with its own toolchain, and
+          # the default shell's korsai, built from source, would not be ready in time.
+          servers = pkgs.mkShell { packages = servers; };
 
           # The project website (website/): Node for Astro and wrangler. Its own shell, as
           # it shares nothing with the Rust build. The version website.yml sets up.

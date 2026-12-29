@@ -140,7 +140,7 @@ jobs:
   #
   # On Linux the tests also run against real servers: Dovecot for IMAP and SMTP
   # submission, relaying to mailpit (the fake servers cover faults on every OS). Only the
-  # servers come from the flake's `testenv` dev shell; cargo stays on this job's toolchain
+  # servers come from the flake, its `servers` dev shell; cargo stays on this job's toolchain
   # so the real-server tests reuse its cached build instead of compiling from scratch.
   check:
     name: ${{ matrix.os == 'macos-latest' && 'Test' || 'Clippy & Test' }} (${{ matrix.os }})
@@ -167,7 +167,7 @@ jobs:
       # In the background, so fetching the dev shell overlaps the cache restore and clippy.
       - name: Start the real servers
         if: runner.os == 'Linux'
-        run: nix develop .#testenv -c testenv/dovecot/run.sh > dovecot.log 2>&1 &
+        run: nix develop .#servers -c testenv/dovecot/run.sh > dovecot.log 2>&1 &
 
       - uses: dtolnay/rust-toolchain@stable
         with:
