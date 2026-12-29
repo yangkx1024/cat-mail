@@ -148,13 +148,17 @@ catmail.app/Contents/
 - **签名**：Developer ID Application 证书，开 hardened runtime（公证的要求），带安全时间戳。由里往外签，
   不用 `--deep`（Sparkle 文档的顺序）：Sparkle 的 `Autoupdate`、`Updater.app`、framework，最后是 app。不需要任何
   entitlement：没有 JIT、不进沙盒，钥匙串用的是不要 entitlement 的 generic password（`keyring`）。钥匙串
-  条目只信任创建它的程序的签名要求（团队 ID 加 bundle id），之后同一张证书签的新版本直接能读；未签名的
-  开发构建、CLI 读 GUI 存的密码时，系统会问一次是否允许。CLI 的签名标识是 bundle id 加 `.cli`。
+  条目只信任创建它的程序的签名要求（团队 ID 加 bundle id）；有 team ID 的 Developer ID 签名的后续构建直接能读，
+  未签名的开发构建、CLI 读 GUI 存的密码时，系统会问一次是否允许。CLI 的签名标识通常是 bundle id 加 `.cli`。
+  本地构建见下面两条：本地证书让签名要求固定，但 login keychain 的 `partition_id` 仍随 CDHash 变化，所以改用
+  私有钥匙串。
 - **公证**两轮，用 App Store Connect API key（`notarytool`，以 Apple 的结论为准，不是退出码；不通过时
   打印公证日志）。第一轮把 app 和 CLI 打成一个 zip 提交，通过后把票据钉在 app 上，这样从磁盘映像拷出来的
   app 离线也能打开；单个可执行文件钉不了票据，CLI 由 Gatekeeper 联网查。第二轮提交签好名的磁盘映像，
   钉上票据，最后用 `spctl` 按 Gatekeeper 对下载文件的规则检查磁盘映像和 app。
-- 没有签名身份时一律 ad hoc 签名、不公证：只能在构建的那台 Mac 上运行，PR 用它检查打包能跑通。
+- **本地固定签名**：ad hoc 签名的 designated requirement 是二进制的 CDHash，每次重新编译都会变，macOS 的钥匙串 ACL（记录允许访问条目的程序签名要求）因而在每次本地更新后都重新询问每个账户的钥匙串密码。`packaging/macos/local-signing.sh` 在 `$HOME/Library/Application Support/Catmail-Local-Signing/` 的私有钥匙串（路径里不要带多余空格：`security` 对带空格路径的解锁会失败）里生成一张自签名的代码签名证书 `Catmail Local Signing`；`build-dmg.sh` 在没有 `CATMAIL_SIGN_IDENTITY` 时自动发现并使用它（`--keychain` 指向该钥匙串），不参与公证和 Sparkle 更新签名。签名要求因此固定为 `identifier "net.yangkx.catmail" and certificate root = H"…"`，同一证书签名的后续本地构建的签名要求不变；但 login keychain 条目还带每次构建都变化的 `partition_id` ACL（见下一条），不能只靠这张证书避免再次询问。没有本地证书时脚本仍 ad hoc 签名并提示可以运行该脚本。
+- **本地构建的密码库**：`$HOME/Library/Keychains` 里的条目会被 macOS 加上 `partition_id` ACL（Developer ID 为 team ID；自签名或本地证书退化为每次构建都变化的 CDHash），因此即使签名要求固定，本地重建仍会在每个账户上重新弹密码，并行读取时更会堆出一串窗口。`build-dmg.sh` 在选中 `Catmail Local Signing` 时给构建环境设 `CATMAIL_LOCAL_KEYCHAIN=1`，`catmail-core` 的 `LocalKeychainSecrets` 便把密码存进 `$HOME/Library/Application Support/Catmail-Local-Build/accounts.keychain-db`：该文件不在 `~/Library/Keychains` 内，不生成 `partition_id` ACL；同一私有目录的 `accounts-keychain-password`（`0600`）保存随机生成的钥匙串密码。条目的 ACL requirement 是当前本地证书根加 identifier `net.yangkx.catmail`，同一证书签名的后续本地构建直接能读；本地构建的 CLI 也用同一个 identifier 签名，以便与 app 共用这个本地钥匙串。读取期间禁用钥匙串交互；本地钥匙串打不开或删除失败都直接报错，不回退到 login keychain，也不弹窗。由 login keychain 迁入时，用旧构建导出带密码的加密完整备份，再由新构建恢复写入本地钥匙串。发布构建不带 `CATMAIL_LOCAL_KEYCHAIN`，仍用 login keychain。
+- 没有签名身份时（或没有本地证书）一律 ad hoc 签名、不公证：只能在构建的那台 Mac 上运行，PR 用它检查打包能跑通。
 - **自动更新**用 Sparkle 2（[#402](https://github.com/yangkx1024/cat-mail/issues/402)），支持增量更新。
   - GUI 启动时（`shell/appkit/updater.rs`，在建菜单之前）加载 bundle 里的 framework，起一个
     `SPUStandardUpdaterController`。不在 bundle 里（`cargo run`）时不起；bundle 没有 Sparkle 或没写更新源时也不起，记一行警告。应用

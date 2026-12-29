@@ -132,6 +132,8 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 # Parses IMAP responses only; catmail-proto encodes commands and drives the connection.
 imap-proto = "0.18.0"
 keyring = "4.2"
+# Direct macOS Keychain access for local builds' private keychain (`catmail-core`).
+security-framework = "3.7"
 # glibc's malloc_trim, which hands what the windows freed back to the system.
 libc = "0.2.191"
 # Builds outgoing messages; the same family as mail-parser. Without `gethostname`:

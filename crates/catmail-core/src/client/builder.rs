@@ -18,6 +18,8 @@ use crate::client::backup::{self, StagedRestore};
 use crate::engine::Engine;
 use crate::engine::oauth::OAuthSetup;
 use crate::engine::runtime::Runtime;
+#[cfg(target_os = "macos")]
+use crate::engine::secrets::LocalKeychainSecrets;
 use crate::engine::secrets::{KeyringSecrets, SecretStore};
 use crate::engine::settings::{EngineSettings, EngineTuning, SyncSchedule};
 use crate::engine::storage::Storage;
@@ -219,7 +221,10 @@ impl MailClientBuilder {
         job: &backup::Job,
     ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
-        let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        let secrets = match self.secrets.take() {
+            Some(secrets) => secrets,
+            None => default_secrets()?,
+        };
         let staged = self.stage(file, key, job, &*secrets)?;
         backup::swap_in(&self.config, &*secrets)?;
         Ok(staged)
@@ -238,7 +243,10 @@ impl MailClientBuilder {
         job: &backup::Job,
     ) -> Result<StagedRestore> {
         let _lock = self.take_lock()?;
-        let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        let secrets = match self.secrets.take() {
+            Some(secrets) => secrets,
+            None => default_secrets()?,
+        };
         self.stage(file, key, job, &*secrets)
     }
 
@@ -272,7 +280,10 @@ impl MailClientBuilder {
     /// Opens the storage and builds the engine (blocking).
     fn open_engine(mut self) -> Result<Opened> {
         let data_dir_lock = self.take_lock()?;
-        let secrets = self.secrets.take().unwrap_or_else(default_secrets);
+        let secrets = match self.secrets.take() {
+            Some(secrets) => secrets,
+            None => default_secrets()?,
+        };
         // Swap in any staged backup before opening the database.
         let restored = backup::swap_in(&self.config, &*secrets)?;
         clear_dir(&self.config.backup_work_dir());
@@ -394,8 +405,12 @@ impl MailClient {
 /// not accumulate copies after the external program reads them.
 pub(super) const KEEP_HANDED_OFF: Duration = Duration::from_secs(10 * 60);
 
-fn default_secrets() -> Arc<dyn SecretStore> {
-    Arc::new(KeyringSecrets::default())
+fn default_secrets() -> Result<Arc<dyn SecretStore>> {
+    #[cfg(target_os = "macos")]
+    if option_env!("CATMAIL_LOCAL_KEYCHAIN").is_some_and(|v| !v.is_empty()) {
+        return Ok(Arc::new(LocalKeychainSecrets::open_default("catmail")?));
+    }
+    Ok(Arc::new(KeyringSecrets::default()))
 }
 
 /// Returns keyring entries referenced by the existing database so restore can preserve

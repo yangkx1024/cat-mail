@@ -42,6 +42,9 @@ test-support = ["dep:catmail-testkit"]
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
 [dev-dependencies]
 catmail-core = { workspace = true, features = ["test-support"] }
 catmail-testkit.workspace = true
