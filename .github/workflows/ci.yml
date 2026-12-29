@@ -66,13 +66,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev
 
-      - uses: PfauLabs/korsai@39db85c2a5926f2f3711d02a7ffd2a1649baaaa8 # v0.19.0
+      - uses: PfauLabs/korsai@b98fb84706c20c71ffb5f1b26cc3568f1c30dccc # v0.23.0
         with:
           baseline: .korsai-baseline.json
 
   # The macOS half of `structure` and of `check`'s lints, cross-compiled on a Linux runner:
   # macOS runners are slow to come, and neither needs to run what it compiles. Only the
-  # tests wait for one (`check`). macos-cross-action stages Apple's macOS SDK (downloaded
+  # tests wait for one (`check`). apple-cross-action stages Apple's macOS SDK (downloaded
   # from Apple, under the Xcode and Apple SDKs Agreement) and points cargo's build scripts
   # at a clang that targets it. Nothing here is signed and no secret is used.
   #
@@ -83,12 +83,12 @@ jobs:
     name: Module structure (macOS, from Linux)
     runs-on: ubuntu-latest
     env:
-      KORSAI_VERSION: 0.19.0
-      KORSAI_SHA256: cfc1621bce962799b97ca9f9d278f55997b0140141fb85605133224698a10ddd
+      KORSAI_VERSION: 0.23.0
+      KORSAI_SHA256: bdbb9b4663b792ce39ddbca75bad256f3ae52d3c18cdb03e63b9aad09679ca42
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ShintoKosei/macos-cross-action/actions/setup@9d7f6deea0c14e351fa452d31274741a79d7600a # v1.1.0
+      - uses: ShintoKosei/apple-cross-action/actions/setup@28b9257b7a1e3605aae98864d1dd5141203909a5 # v1.7.1
         with:
           accept-apple-sdk-license: "true"
           install-codesign-shim: "false"
@@ -121,7 +121,7 @@ jobs:
           components: clippy
           targets: aarch64-apple-darwin
 
-      - uses: ShintoKosei/macos-cross-action/actions/setup@9d7f6deea0c14e351fa452d31274741a79d7600a # v1.1.0
+      - uses: ShintoKosei/apple-cross-action/actions/setup@28b9257b7a1e3605aae98864d1dd5141203909a5 # v1.7.1
         with:
           accept-apple-sdk-license: "true"
           install-codesign-shim: "false"
@@ -140,7 +140,7 @@ jobs:
   #
   # On Linux the tests also run against real servers: Dovecot for IMAP and SMTP
   # submission, relaying to mailpit (the fake servers cover faults on every OS). Only the
-  # servers come from the flake's `testenv` dev shell; cargo stays on this job's toolchain
+  # servers come from the flake, its `servers` dev shell; cargo stays on this job's toolchain
   # so the real-server tests reuse its cached build instead of compiling from scratch.
   check:
     name: ${{ matrix.os == 'macos-latest' && 'Test' || 'Clippy & Test' }} (${{ matrix.os }})
@@ -167,7 +167,7 @@ jobs:
       # In the background, so fetching the dev shell overlaps the cache restore and clippy.
       - name: Start the real servers
         if: runner.os == 'Linux'
-        run: nix develop .#testenv -c testenv/dovecot/run.sh > dovecot.log 2>&1 &
+        run: nix develop .#servers -c testenv/dovecot/run.sh > dovecot.log 2>&1 &
 
       - uses: dtolnay/rust-toolchain@stable
         with:
