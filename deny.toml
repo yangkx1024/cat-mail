@@ -26,10 +26,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant, via zbus" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, via zbus" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, via zbus" },
-    # zbus stopped reading from the bus at a header field it doesn't know. Fixed in zbus
-    # 5.19.1, which we use, but the advisory only names 6.9.0 as patched so far
-    # (rustsec/advisory-db#3841). Goes once it lists 5.19.1 (#582).
-    { id = "RUSTSEC-2026-0724", reason = "fixed in zbus 5.19.1, which the advisory doesn't list yet" },
     # Unmaintained, no known vulnerability, no release without it: through nsh-base, at
     # its latest (rmcp has moved to jiff). It goes when nsh does.
     { id = "RUSTSEC-2026-0543", reason = "chrono, via nsh-base" },
