@@ -348,6 +348,11 @@ pub fn dragged_label(messages: &[MessageSummary]) -> Text {
     }
 }
 
+/// What the row of a conversation says of the `count` messages it stands for.
+pub fn count_label(count: usize) -> Text {
+    Text::key("list.conversation_count").arg("count", count)
+}
+
 /// Returns the empty-state message when `source` yields no rows under `filter`.
 pub fn empty_text(source: Option<&Source>, filter: FlagFilter) -> Text {
     Text::key(match source {

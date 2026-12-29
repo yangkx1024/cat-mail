@@ -397,14 +397,17 @@ fn marks(rows: Rows, row: Memo<Option<ConversationRow>>) -> View {
         .child(when(
             move || count.get().is_some(),
             move || {
-                text(move || count.get().map(|n| n.to_string()).unwrap_or_default())
-                    .px(px(6.0))
-                    .rounded(px(4.0))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .bg(move || theme().muted)
-                    .text_color(move || theme().muted_foreground)
-                    .test_id("row-count")
+                text(move || {
+                    let label = count.get().map(|n| i18n::text(&list::count_label(n)));
+                    label.unwrap_or_default()
+                })
+                .px(px(6.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .bg(move || theme().muted)
+                .text_color(move || theme().muted_foreground)
+                .test_id("row-count")
             },
         ))
         .child(each(

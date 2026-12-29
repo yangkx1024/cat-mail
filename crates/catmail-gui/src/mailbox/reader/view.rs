@@ -2,7 +2,7 @@
 
 use catmail_frontend::format;
 use catmail_frontend::mailbox::commands::MessageCommand;
-use catmail_frontend::mailbox::conversation::{Line, earlier_label};
+use catmail_frontend::mailbox::conversation::{Line, more_label};
 use catmail_frontend::mailbox::list as rows;
 use catmail_frontend::mailbox::reader::{self, Header};
 use nsh_base::theme;
@@ -302,54 +302,71 @@ fn message(w: Window) -> impl IntoElement {
     });
     let details = move || expanded.get();
     let muted = move || theme().muted_foreground;
-    // The conversation's other messages: the earlier ones behind one line until asked for,
-    // so that the open message starts where a message alone would; the later ones below it.
+    // The conversation's other messages, under a title on each side of the open one: the
+    // earlier ones above it, the later ones below. Each side lists the few nearest to the
+    // open message, so that a long conversation doesn't push it out of sight, and more
+    // when asked.
     let conversation = computed(move || opened::conversation(w));
     let beside = move |later: bool| {
-        conversation.with(|c| {
-            let Some(c) = c else {
-                return Vec::new();
-            };
-            let messages = if later { c.later() } else { c.earlier() };
-            messages.iter().map(Line::of).collect::<Vec<_>>()
-        })
+        // How many times more were asked for; none again once another message is open.
+        let presses = linked_signal(move || {
+            open.get();
+            0_usize
+        });
+        let side = computed(move || {
+            let side = conversation.with(|c| c.as_ref().map(|c| c.side(later, presses.get())));
+            side.unwrap_or_default()
+        });
+        let title = if later {
+            "reader.later_messages"
+        } else {
+            "reader.earlier_messages"
+        };
+        let more = move || {
+            when(
+                move || side.with(|s| s.more > 0),
+                move || {
+                    view().flex_row().mx(px(-6.0)).child(toggle(
+                        move || i18n::text(&more_label(side.with(|s| s.more))),
+                        move || presses.update(|n| *n += 1),
+                    ))
+                },
+            )
+        };
+        when(
+            move || side.with(|s| !s.lines.is_empty()),
+            move || {
+                let title = text(move || i18n::t(title))
+                    .role(AccessibilityRole::Header)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(muted);
+                let listed = lines(w, move || side.with(|s| s.lines.clone()));
+                let section = view()
+                    .gap(px(8.0))
+                    .border_color(move || theme().border)
+                    .child(title);
+                // The messages not listed are those further from the open one, so what
+                // lists more of them is at that end; a line parts each side from the
+                // open message.
+                if later {
+                    section
+                        .child(view().gap(px(2.0)).child(listed).child(more()))
+                        .pt(px(16.0))
+                        .border_t_1()
+                        .test_id("reader-later")
+                } else {
+                    section
+                        .child(view().gap(px(2.0)).child(more()).child(listed))
+                        .pb(px(16.0))
+                        .border_b_1()
+                        .test_id("reader-earlier")
+                }
+            },
+        )
     };
-    let earlier_count =
-        computed(move || conversation.with(|c| c.as_ref().map_or(0, |c| c.earlier().len())));
-    let earlier_shown = linked_signal(move || {
-        open.get();
-        false
-    });
-    let earlier = when(
-        move || earlier_count.get() > 0,
-        move || {
-            view()
-                .gap(px(2.0))
-                .test_id("reader-earlier")
-                .child(view().flex_row().child(toggle(
-                    move || {
-                        let label = earlier_label(earlier_count.get(), earlier_shown.get());
-                        i18n::text(&label)
-                    },
-                    move || earlier_shown.update(|on| *on = !*on),
-                )))
-                .child(when(
-                    move || earlier_shown.get(),
-                    move || lines(w, move || beside(false)),
-                ))
-        },
-    );
-    let later = when(
-        move || conversation.with(|c| c.as_ref().is_some_and(|c| !c.later().is_empty())),
-        move || {
-            view()
-                .pt(px(16.0))
-                .border_t_1()
-                .border_color(move || theme().border)
-                .test_id("reader-later")
-                .child(lines(w, move || beside(true)))
-        },
-    );
+    let earlier = beside(false);
+    let later = beside(true);
     let title = view()
         .gap(px(8.0))
         .child(
