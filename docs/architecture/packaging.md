@@ -38,7 +38,7 @@ WebKit 的沙箱照常工作：网页进程由 `flatpak-spawn --sandbox` 起在�
 
 **权限**（`net.yangkx.catmail.yml` 的 `finish-args`）：声明网络、Wayland（X11 兜底）与 `/dev/dri` 访问权限；D-Bus 方面，会话总线上额外允许访问两个名称，系统总线上允许访问两个名称：
 
-- `org.freedesktop.secrets`：`keyring` 直接说 Secret Service（zbus），不走 portal。
+- `org.freedesktop.secrets`：凭据直接走 Secret Service（zbus），不走 portal。
 - `org.kde.StatusNotifierWatcher`：托盘。沙箱里 nsh 另开一条会话总线连接，用它的唯一名向 watcher 注册托盘项，不占
   `org.kde.StatusNotifierItem-<pid>-<n>`（沙箱里每个应用的 pid 都是同一个小数字，会撞名；longbridge/nsh#3681），
   所以不要 `--own-name`。
@@ -147,7 +147,7 @@ catmail.app/Contents/
 - **图标**：通过 `resvg` 将 `catmail-light.svg` 渲染成位图（与 Windows 共用 `packaging/resvg.sh` 从 crates.io 固定安装的版本；CI 按版本缓存已安装的 `resvg`——由于 PR 分支写入的缓存仅自身可见，最终发布构建只会命中 `main` 分支安装并缓存的版本）。原图标底板在 512 尺寸中占 480，直接导出会比 macOS 系统图标大一圈，因此脚本会调整 `viewBox`，让底板落入 Apple 图标网格的 `824/1024` 区域以留出四周标准边距，再由 `iconutil` 生成 16 到 1024 像素的 `.icns`。
 - **签名**：Developer ID Application 证书，开 hardened runtime（公证的要求），带安全时间戳。由里往外签，
   不用 `--deep`（Sparkle 文档的顺序）：Sparkle 的 `Autoupdate`、`Updater.app`、framework，最后是 app。不需要任何
-  entitlement：没有 JIT、不进沙盒，钥匙串用的是不要 entitlement 的 generic password（`keyring`）。钥匙串
+  entitlement：没有 JIT、不进沙盒，钥匙串用的是不要 entitlement 的 generic password（`apple-native-keyring-store` 的 `keychain`）。钥匙串
   条目只信任创建它的程序的签名要求（团队 ID 加 bundle id），之后同一张证书签的新版本直接能读；未签名的
   开发构建、CLI 读 GUI 存的密码时，系统会问一次是否允许。CLI 的签名标识是 bundle id 加 `.cli`。
 - **公证**两轮，用 App Store Connect API key（`notarytool`，以 Apple 的结论为准，不是退出码；不通过时

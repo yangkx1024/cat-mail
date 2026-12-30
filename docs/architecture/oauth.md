@@ -167,7 +167,7 @@ XOAUTH2 认证使用登录名，而邮件 `From` 头使用发件地址，数据�
 - **`accounts.auth`**：存储登录方式列 `TEXT NOT NULL DEFAULT 'password'`，取值为 `password` | `microsoft` | `google`。该列在 `0.1.0` 发布前已写入 `0001_init.sql`（`0.1.0` 发布后迁移文件只增不改）。Rust 侧对应 `catmail_types::AccountAuth { Password, OAuth(OAuthProvider) }`，`Account` 结构体新增 `auth` 字段。
 - **keyring 只存 refresh token**：继续存放在账户现有的 `secret_key` 下（`SecretStore` 为字符串 KV，无需修改）。access token 仅保存在内存中，引擎每次启动后做一次刷新。这样设计有两个原因：
   - 避免每小时向系统密钥环写入一次；
-  - Windows 凭据管理器单条记录上限为 2560 字节，`keyring` 按 UTF-16 编码存储后最多只能存约 1280 个字符，而 Microsoft 的 access token 经常超出这一限制（个人账户实测 1420 个字符）。refresh token 短得多（Microsoft 个人账户实测 481 个字符，Google 127 个字符、access token 253 个字符），单条即可容纳。工作 / 学校账户的 token 长度尚待实测；如确实超限，再按 `<key>`、`<key>.1` 分段存储。
+  - Windows 凭据管理器单条记录上限为 2560 字节，`windows-native-keyring-store` 按 UTF-16 编码存储后最多只能存约 1280 个字符，而 Microsoft 的 access token 经常超出这一限制（个人账户实测 1420 个字符）。refresh token 短得多（Microsoft 个人账户实测 481 个字符，Google 127 个字符、access token 253 个字符），单条即可容纳。工作 / 学校账户的 token 长度尚待实测；如确实超限，再按 `<key>`、`<key>.1` 分段存储。
 - **发件身份**：账户自动创建的首个发件身份 `secret_key` 为 NULL，本就语义为"使用账户的登录凭据"，对 OAuth 账户即复用账户 token，无需改动。后续额外添加的发件身份（如 Resend）仍使用各自独立的密码。
 - **`catmail_proto::Credentials`**：改为 `{ username, secret: Secret }`，其中 `enum Secret { Password(SecretString), Bearer(SecretString) }`。这是协议层对登录凭据的抽象，不区分具体 OAuth 服务商。`connection.rs` 中合并共享同一 SMTP 登录的发件身份逻辑，从比较密码改为比较 `secret`，语义不变。
 

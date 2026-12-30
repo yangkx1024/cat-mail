@@ -71,8 +71,8 @@ impl Bus {
         }
     }
 
-    pub fn connection(&self) -> zbus::blocking::connection::Builder<'_> {
-        zbus::blocking::connection::Builder::address(self.address.as_str()).unwrap()
+    pub fn connection(&self) -> zbus::connection::Builder<'_> {
+        zbus::connection::Builder::address(self.address.as_str())
     }
 }
 
