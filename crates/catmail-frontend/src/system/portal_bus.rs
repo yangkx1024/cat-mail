@@ -28,9 +28,9 @@ pub async fn proxy<'a>(
     interface: &'a str,
 ) -> zbus::Result<Proxy<'a>> {
     Builder::new(bus)
-        .destination(destination)?
-        .path(path)?
-        .interface(interface)?
+        .destination(destination)
+        .path(path)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await

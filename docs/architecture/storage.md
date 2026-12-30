@@ -298,8 +298,9 @@ mtime。宽限期要远大于任何写事务的时长；`put` 遇到已存在的
 
 ## 凭据
 
-`SecretStore` trait，默认 `KeyringSecrets`（`keyring` 4：Linux Secret Service / macOS Keychain /
-Windows Credential Manager），service 为 `catmail`，键为 `account:{email}:{随机 uuid}`，存在
+`SecretStore` trait，默认 `KeyringSecrets`（`keyring-core` 加每个平台自己的 store：Linux Secret Service /
+macOS Keychain / Windows Credential Manager；不用打包好它们的 `keyring`，它的稳定版还停在 zbus 5）。store 在第一次
+读写时打开，打不开不记住：密钥服务比应用晚启动时，下一次读写就能用上。service 为 `catmail`，键为 `account:{email}:{随机 uuid}`，存在
 `accounts.secret_key` 列。随机键保证不同数据目录的凭据互不覆盖。条目里存的是密码，或 OAuth 账户的 refresh
 token，看 `accounts.auth`（`password`，或服务商 `microsoft` | `google`，见 [OAuth 登录](oauth.md)）。之后添加的发件身份（`identities`，见
 [发信](sending.md#发件身份)）各有自己的密码，键为 `identity:{email}:{随机 uuid}`，规则相同；随账户建出的

@@ -24,7 +24,6 @@ tracing.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 futures-util.workspace = true
-pollster.workspace = true
 zbus.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -57,6 +56,10 @@ catmail-testkit.workspace = true
 ring.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time"] }
 ureq.workspace = true
+
+# The portals' stand-ins in the tests serve interfaces.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
+zbus = { workspace = true, features = ["service"] }
 
 # Packages and feeds for Velopack, in the Windows updates' tests.
 [target.'cfg(windows)'.dev-dependencies]

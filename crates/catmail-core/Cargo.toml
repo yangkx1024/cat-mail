@@ -19,7 +19,7 @@ flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 jiff.workspace = true
-keyring.workspace = true
+keyring-core.workspace = true
 mime_guess.workspace = true
 ring.workspace = true
 scrypt.workspace = true
@@ -41,6 +41,15 @@ test-support = ["dep:catmail-testkit"]
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
 
 [dev-dependencies]
 catmail-core = { workspace = true, features = ["test-support"] }
