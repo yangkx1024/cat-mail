@@ -4,6 +4,8 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+## 0.1.9 - 2026-12-30
+
 - In the reader, other messages in a conversation now appear in labeled **Earlier messages** and **Newer messages** sections separated from the open message, showing up to three nearby messages on each side with a button to reveal three more at a time.
 - Conversation rows in the message list now label their message count (for example, "2 messages" instead of "2").
 
