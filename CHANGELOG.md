@@ -4,6 +4,9 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+- In the reader, other messages in a conversation now appear in labeled **Earlier messages** and **Newer messages** sections separated from the open message, showing up to three nearby messages on each side with a button to reveal three more at a time.
+- Conversation rows in the message list now label their message count (for example, "2 messages" instead of "2").
+
 ## 0.1.8 - 2026-12-28
 
 - Messages in a thread are now grouped into conversations by default (turn this off in **Settings › Reading** with **Group messages by conversation**). Each conversation takes one row in the list with its message count, and actions on that row apply to all its messages in the folder. In the reader, earlier and later messages in the conversation (including your replies in Sent) appear alongside the open message so you can switch between them.
