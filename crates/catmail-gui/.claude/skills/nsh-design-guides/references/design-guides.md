@@ -635,6 +635,8 @@ first row take its place:
   sidebar and content each carry their own color up to the window's top edge, with no full-width strip above them;
 - reserve the native window controls' room with `titleBar()` / `title_bar()` (`left` for macOS's traffic lights,
   `right` for the Windows and Linux buttons) instead of hard-coded padding, and keep the bar's height from that API;
+- keep panels over the window clear of those buttons too: a side sheet starts below the title bar on the side that has
+  them ([Sheet](../elements/sheet.md#the-window-buttons)), so its close button never lies under the window's;
 - put real content in it: the sidebar's brand or navigation toggle, the page title, search, primary actions — not a
   second, empty header under the bar;
 - mark the bar's background `.window_drag(true)` and give interactive children `.window_drag(false)`; keep the
@@ -1576,7 +1578,8 @@ apply to visible UI copy.
 
 Copy must survive expansion, CJK typography, right-to-left scripts, and different shortcut notation. Do not size a
 control from one English label. Keep text out of raster assets, avoid concatenating translated fragments, and let
-labels wrap or truncate only where the product defines a recovery path such as a tooltip.
+labels wrap or truncate only where the product defines a recovery path. With a pointer, a truncated `Text` shows its
+full text by itself; on phones, give the full text a place of its own.
 
 Respect platform differences that carry meaning: Command versus Control, native window decorations, system
 appearance, scrollbar behavior, menus, notification capabilities, and on phones the system header, back gesture, and
@@ -1595,8 +1598,8 @@ NSH apps run on phones, tablets, desktops, and the web, and often inside a host 
   above the software keyboard (`env(keyboard-inset-height)`) ([Device and environment](./device-and-environment.md)).
 - **Appearance, text size, and motion.** Every surface works in light and dark (`dark:`, `colorScheme()`), at the
   user's text size, and with reduced motion (`motion-reduce:`, `reduceMotion()`).
-- **Right to left.** The layout direction follows the locale, and the `direction` style sets it for a view and its
-  subtree; start and end properties mirror ([Right to left](./layout.md#right-to-left)).
+- **Right to left.** The layout direction follows the language the app shows, and the `direction` style sets it for a
+  view and its subtree; start and end properties mirror ([Right to left](./layout.md#right-to-left)).
 - **Touch and pointer.** Touch targets are at least 44 × 44 points; hover and tooltips exist only with a pointer.
 
 ```tsx tabs

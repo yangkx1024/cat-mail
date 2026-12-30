@@ -154,7 +154,7 @@ pub(super) fn Catmail() -> impl IntoElement {
     // notifications use GLib actions instead.
     spawn(async {
         loop {
-            let id = next_notification_press().await;
+            let id = next_notification_press().await.id;
             if !toolkit::notification_pressed(&id) {
                 (parts().notification_pressed)(&id);
             }

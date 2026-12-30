@@ -93,8 +93,13 @@ pub struct Rich {
 impl Rich {
     /// Creates a rich-text editor initialized from `body` and inline attachment `images`.
     pub fn new(body: &DraftBody, images: Images) -> Self {
-        // Disable task-list checkboxes because email clients do not render them reliably.
-        let kit = starter_kit().configure(json!({ "taskList": false, "taskItem": false }));
+        // Disable task-list checkboxes because email clients do not render them reliably. Keep
+        // images in the text: as blocks they split the paragraph they are in and lose their link.
+        let kit = starter_kit().configure(json!({
+            "taskList": false,
+            "taskItem": false,
+            "image": { "inline": true },
+        }));
         let manager = ExtensionManager::with_core(vec![kit]).expect("the starter kit is valid");
         let schema = manager.schema().clone();
         let html = match &body.html {
@@ -666,6 +671,27 @@ mod tests {
         assert_eq!(text, "* Hello world\n");
         assert!(
             html.contains("<ul><li><p><strong>Hello</strong> world</p></li></ul>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn an_image_in_a_sentence_stays_there_with_its_link() {
+        let body = concat!(
+            r#"<p>Hi <a href="https://example.com"><img src="cid:a@catmail" alt="Logo"></a>"#,
+            " there</p>"
+        );
+        let rich = Rich::new(&formatted(body), Images::default());
+        rich.touch();
+        let (text, html) = written(&rich);
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(html.matches("<p>").count(), 1, "{html}");
+        let link = html
+            .split_once(r#"<a href="https://example.com""#)
+            .unwrap()
+            .1;
+        assert!(
+            link.split_once("</a>").unwrap().0.contains("<img"),
             "{html}"
         );
     }
