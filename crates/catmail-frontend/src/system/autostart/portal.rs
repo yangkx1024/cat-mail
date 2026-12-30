@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
-use zbus::blocking::Connection;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{Error, State};
 use crate::system::portal_bus;
@@ -41,7 +40,7 @@ pub(super) fn set(config: Option<&Path>, on: bool) -> (State, Result<(), Error>)
         let why = Error("There's no configuration folder to keep the setting in.".into());
         return (State::Off, Err(why));
     };
-    let answer = Connection::session().and_then(|bus| request(&bus, on));
+    let answer = zbus::block_on(async { request(&Connection::session().await?, on).await });
     settle(&record, on, answer)
 }
 
@@ -103,13 +102,9 @@ fn request_path(sender: &str, token: &str) -> String {
 }
 
 /// Asks the Background portal to enable (`on`) or disable autostart.
-/// Blocks until the portal responds (which may wait on user input) or exits the bus.
+/// Waits until the portal responds (which may wait on user input) or exits the bus.
 /// Returns `None` if the user dismisses the portal dialog.
-fn request(bus: &Connection, on: bool) -> zbus::Result<Option<bool>> {
-    pollster::block_on(request_on(bus.inner(), on))
-}
-
-async fn request_on(bus: &zbus::Connection, on: bool) -> zbus::Result<Option<bool>> {
+async fn request(bus: &Connection, on: bool) -> zbus::Result<Option<bool>> {
     // Subscribe to `Response` before calling `RequestBackground` so an immediate signal is never missed.
     let path = request_path(&portal_bus::unique_name(bus)?, TOKEN);
     let mut answers = portal_bus::proxy(bus, DESKTOP, &path, "org.freedesktop.portal.Request")
@@ -124,14 +119,14 @@ async fn request_on(bus: &zbus::Connection, on: bool) -> zbus::Result<Option<boo
     )
     .await?;
     let options = HashMap::from([
-        ("handle_token", Value::from(TOKEN)),
-        ("reason", Value::from(REASON)),
-        ("autostart", Value::from(on)),
+        ("handle_token", Variant::from(TOKEN)),
+        ("reason", Variant::from(REASON)),
+        ("autostart", Variant::from(on)),
         (
             "commandline",
-            Value::from(vec!["catmail-gui", "--background"]),
+            Variant::from(vec!["catmail-gui", "--background"]),
         ),
-        ("dbus-activatable", Value::from(false)),
+        ("dbus-activatable", Variant::from(false)),
     ]);
     // Pass an empty parent window ID because the portal dialog displays independently.
     let reply = portal
@@ -154,7 +149,7 @@ async fn request_on(bus: &zbus::Connection, on: bool) -> zbus::Result<Option<boo
             ));
         }
     };
-    let (response, results): (u32, HashMap<String, OwnedValue>) = answer.body().deserialize()?;
+    let (response, results): (u32, HashMap<String, OwnedVariant>) = answer.body().deserialize()?;
     match response {
         ANSWERED => Ok(Some(
             results
@@ -191,7 +186,7 @@ mod tests {
 
     struct Portal {
         says: Says,
-        asked: Arc<Mutex<Vec<HashMap<String, OwnedValue>>>>,
+        asked: Arc<Mutex<Vec<HashMap<String, OwnedVariant>>>>,
     }
 
     #[zbus::interface(name = "org.freedesktop.portal.Background")]
@@ -201,7 +196,7 @@ mod tests {
             #[zbus(header)] header: zbus::message::Header<'_>,
             #[zbus(connection)] bus: &zbus::Connection,
             _parent_window: &str,
-            options: HashMap<String, OwnedValue>,
+            options: HashMap<String, OwnedVariant>,
         ) -> zbus::fdo::Result<OwnedObjectPath> {
             let failed = |e: &dyn std::fmt::Display| zbus::fdo::Error::Failed(e.to_string());
             let caller = header.sender().ok_or_else(|| failed(&"no sender"))?;
@@ -223,8 +218,8 @@ mod tests {
                 }
             };
             let results = HashMap::from([
-                ("background", Value::from(entry)),
-                ("autostart", Value::from(entry)),
+                ("background", Variant::from(entry)),
+                ("autostart", Variant::from(entry)),
             ]);
             let answer = {
                 let (bus, caller, path) = (bus.clone(), caller.to_owned(), path.clone());
@@ -239,7 +234,7 @@ mod tests {
                 // Spawn outside zbus's executor so the response arrives after the method returns.
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(200));
-                    pollster::block_on(answer).unwrap();
+                    zbus::block_on(answer).unwrap();
                 });
             } else {
                 // Emit the signal before returning to verify callers subscribe before sending the request.
@@ -255,22 +250,20 @@ mod tests {
         says: Says,
         record: &Path,
         on: bool,
-    ) -> (State, Result<(), Error>, HashMap<String, OwnedValue>) {
+    ) -> (State, Result<(), Error>, HashMap<String, OwnedVariant>) {
         let bus = Bus::start();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let portal = Portal {
             says,
             asked: asked.clone(),
         };
-        let _portal = bus
+        let portal = bus
             .connection()
             .name(DESKTOP)
-            .unwrap()
             .serve_at(DESKTOP_PATH, portal)
-            .unwrap()
-            .build()
-            .unwrap();
-        let (state, done) = settle(record, on, request(&bus.connection().build().unwrap(), on));
+            .build();
+        let _portal = zbus::block_on(portal).unwrap();
+        let (state, done) = settle(record, on, request_over(&bus, on));
         let options = asked.lock().unwrap().pop().expect("the portal was asked");
         (state, done, options)
     }
@@ -319,6 +312,11 @@ mod tests {
         done.unwrap();
     }
 
+    /// Asks the portal on `bus`, from a connection of its own.
+    fn request_over(bus: &Bus, on: bool) -> zbus::Result<Option<bool>> {
+        zbus::block_on(async { request(&bus.connection().build().await?, on).await })
+    }
+
     /// Runs a D-Bus-activated mock portal until the session bus closes.
     fn serve(says: Says) {
         let address = std::env::var("DBUS_STARTER_ADDRESS").unwrap();
@@ -326,19 +324,16 @@ mod tests {
             says,
             asked: Arc::default(),
         };
-        let bus = zbus::blocking::connection::Builder::address(address.as_str())
-            .unwrap()
-            .name(DESKTOP)
-            .unwrap()
-            .serve_at(DESKTOP_PATH, portal)
-            .unwrap()
-            .build()
-            .unwrap();
-        for message in zbus::blocking::MessageIterator::from(&bus) {
-            if message.is_err() {
-                break;
-            }
-        }
+        zbus::block_on(async {
+            let bus = zbus::connection::Builder::address(address.as_str())
+                .name(DESKTOP)
+                .serve_at(DESKTOP_PATH, portal)
+                .build()
+                .await
+                .unwrap();
+            let mut messages = zbus::MessageStream::from(&bus);
+            while let Some(Ok(_)) = messages.next().await {}
+        });
     }
 
     #[test]
@@ -356,11 +351,7 @@ mod tests {
     /// Enables autostart against an on-demand mock portal service.
     fn ask_started(portal: &str, record: &Path) -> (State, Result<(), Error>) {
         let bus = Bus::serving(DESKTOP, module_path!(), portal);
-        settle(
-            record,
-            true,
-            request(&bus.connection().build().unwrap(), true),
-        )
+        settle(record, true, request_over(&bus, true))
     }
 
     #[test]

@@ -17,7 +17,7 @@ finish-args:
   - --socket=fallback-x11
   # WebKit's and GTK's GL renderers.
   - --device=dri
-  # Account passwords: the keyring crate speaks Secret Service over D-Bus.
+  # Account passwords: catmail speaks Secret Service over D-Bus.
   - --talk-name=org.freedesktop.secrets
   # The tray icon (StatusNotifierItem): in a sandbox nsh registers it with the watcher by
   # its own connection's unique name, which needs no name of its own.

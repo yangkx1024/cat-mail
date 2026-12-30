@@ -21,11 +21,6 @@ all-features = true
 unmaintained = "all"
 unsound = "all"
 ignore = [
-    # zbus_names, zvariant and zvariant_derive were merged into zbus 6; we use zbus 5
-    # (the portals) as keyring's Secret Service store does, until it moves to zbus 6.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant, via zbus" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names, via zbus" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, via zbus" },
     # Unmaintained, no known vulnerability, no release without it: through nsh-base, at
     # its latest (rmcp has moved to jiff). It goes when nsh does.
     { id = "RUSTSEC-2026-0543", reason = "chrono, via nsh-base" },

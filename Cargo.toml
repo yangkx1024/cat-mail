@@ -131,7 +131,13 @@ hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 # Parses IMAP responses only; catmail-proto encodes commands and drives the connection.
 imap-proto = "0.18.0"
-keyring = "4.2"
+# Passwords in the OS's credential store (`catmail-core`): keyring's API, and the store of
+# each OS that `keyring` itself would pick. Without `keyring`, whose stable release holds
+# the Secret Service store, and so the tree, on zbus 5.
+keyring-core = "1.1.1"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+windows-native-keyring-store = "1.1.0"
+zbus-secret-service-keyring-store = { version = "2.1.0", features = ["crypto-rust"] }
 # glibc's malloc_trim, which hands what the windows freed back to the system.
 libc = "0.2.191"
 # Builds outgoing messages; the same family as mail-parser. Without `gethostname`:
@@ -278,8 +284,8 @@ windows = { version = "0.62", features = [
 # with, without compression.
 zip = { version = "9", default-features = false }
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
-# (notifications, the keyring), its blocking calls on async-io.
-zbus = { version = "5.19.1", default-features = false, features = ["async-io", "blocking-api"] }
+# (the keyring), on its own runtime.
+zbus = { version = "6.11.1", default-features = false, features = ["default-rt", "proxy", "tracing"] }
 
 # Dependencies a little optimized in dev builds and tests (our crates stay at 0, for
 # quick rebuilds and debugging). Unoptimized, catmail-gui's unwind tables outgrew what

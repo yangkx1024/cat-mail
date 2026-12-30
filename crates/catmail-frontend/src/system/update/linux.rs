@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use futures_channel::mpsc;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::tracker::{Commits, Progress, Tracker};
 use super::{Error, Update};
@@ -55,13 +55,9 @@ pub fn watch(said: impl Fn(Option<Update>) + Send + 'static) -> Option<Updates> 
     let (installs, asked) = mpsc::unbounded();
     let started = std::thread::Builder::new()
         .name("catmail-updates".into())
-        .spawn(move || {
-            pollster::block_on(async {
-                match zbus::Connection::session().await {
-                    Ok(bus) => follow(&bus, &said, asked, AGAIN).await,
-                    Err(e) => tracing::warn!(error = %e, "no session bus; no updates"),
-                }
-            });
+        .spawn(move || match zbus::block_on(zbus::Connection::session()) {
+            Ok(bus) => follow(&bus, &said, asked, AGAIN),
+            Err(e) => tracing::warn!(error = %e, "no session bus; no updates"),
         });
     if let Err(e) = started {
         tracing::warn!(error = %e, "couldn't start watching for updates");
@@ -77,8 +73,9 @@ pub fn restart() -> Result<(), Error> {
     if !crate::in_flatpak() {
         return Err(Error::NotInFlatpak);
     }
-    let started = zbus::blocking::Connection::session().and_then(|bus| {
-        pollster::block_on(spawn_latest(bus.inner(), carried(std::env::vars_os())))
+    let started = zbus::block_on(async {
+        let bus = zbus::Connection::session().await?;
+        spawn_latest(&bus, carried(std::env::vars_os())).await
     });
     match started {
         Ok(pid) => {
@@ -91,7 +88,7 @@ pub fn restart() -> Result<(), Error> {
 
 /// Maintains an update monitor, recreating it after `again` when the portal leaves the bus.
 /// Exits if creating the monitor fails.
-async fn follow(
+fn follow(
     bus: &zbus::Connection,
     said: &impl Fn(Option<Update>),
     mut asked: mpsc::UnboundedReceiver<()>,
@@ -99,7 +96,7 @@ async fn follow(
 ) {
     let mut tracker = Tracker::default();
     loop {
-        if let Err(e) = monitor(bus, said, &mut asked, &mut tracker).await {
+        if let Err(e) = zbus::block_on(monitor(bus, said, &mut asked, &mut tracker)) {
             tracing::warn!(error = %e, "couldn't watch for updates; no updates");
             return;
         }
@@ -110,7 +107,6 @@ async fn follow(
         if let Some(failed) = tracker.portal_left() {
             said(Some(failed));
         }
-        // korsai-ignore[blocking-in-async]: this thread runs no other tasks
         std::thread::sleep(again);
     }
 }
@@ -136,7 +132,7 @@ async fn monitor(
     let available = monitor.receive_signal("UpdateAvailable").await?;
     let progress = monitor.receive_signal("Progress").await?;
     let portal = portal_bus::proxy(bus, PORTAL, PORTAL_PATH, PORTAL).await?;
-    let options = HashMap::from([("handle_token", Value::from(TOKEN))]);
+    let options = HashMap::from([("handle_token", Variant::from(TOKEN))]);
     let reply = portal
         .call_method("CreateUpdateMonitor", &(options,))
         .await?;
@@ -184,7 +180,7 @@ async fn monitor(
                 said(Some(tracker.install()));
                 tracing::info!("installing the update");
                 // `Update` returns immediately while installation continues asynchronously.
-                let none = HashMap::<&str, Value>::new();
+                let none = HashMap::<&str, Variant>::new();
                 match monitor.call_method("Update", &("", none)).await {
                     Ok(_) => continue,
                     Err(e) => {
@@ -207,7 +203,7 @@ fn monitor_path(sender: &str, token: &str) -> String {
 
 /// Parses commit hashes from an `UpdateAvailable` signal.
 fn commits(signal: &zbus::Message) -> zbus::Result<Commits> {
-    let info: HashMap<String, OwnedValue> = signal.body().deserialize()?;
+    let info: HashMap<String, OwnedVariant> = signal.body().deserialize()?;
     let commit = |key| text(&info, key);
     Ok(Commits {
         running: commit("running-commit"),
@@ -218,7 +214,7 @@ fn commits(signal: &zbus::Message) -> zbus::Result<Commits> {
 
 /// Parses installation progress from a `Progress` signal.
 fn progress_of(signal: &zbus::Message) -> zbus::Result<Progress> {
-    let info: HashMap<String, OwnedValue> = signal.body().deserialize()?;
+    let info: HashMap<String, OwnedVariant> = signal.body().deserialize()?;
     let number = |key| {
         info.get(key)
             .and_then(|value| value.downcast_ref::<u32>().ok())
@@ -239,7 +235,7 @@ fn progress_of(signal: &zbus::Message) -> zbus::Result<Progress> {
     })
 }
 
-fn text(info: &HashMap<String, OwnedValue>, key: &str) -> String {
+fn text(info: &HashMap<String, OwnedVariant>, key: &str) -> String {
     info.get(key)
         .and_then(|value| value.downcast_ref::<&str>().ok())
         .unwrap_or_default()
@@ -260,8 +256,8 @@ async fn spawn_latest(bus: &zbus::Connection, envs: HashMap<String, String>) -> 
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let cwd = nul_ended(cwd.as_os_str().as_encoded_bytes());
     let argv = vec![nul_ended(COMMAND.as_bytes())];
-    let fds = HashMap::<u32, zbus::zvariant::Fd<'_>>::new();
-    let options = HashMap::<&str, Value>::new();
+    let fds = HashMap::<u32, zbus::Fd<'_>>::new();
+    let options = HashMap::<&str, Variant>::new();
     let portal = portal_bus::proxy(bus, PORTAL, PORTAL_PATH, PORTAL).await?;
     let reply = portal
         .call_method("Spawn", &(cwd, argv, fds, envs, LATEST_VERSION, options))
@@ -302,7 +298,7 @@ mod tests {
             &self,
             #[zbus(header)] header: zbus::message::Header<'_>,
             #[zbus(object_server)] server: &zbus::ObjectServer,
-            options: HashMap<String, OwnedValue>,
+            options: HashMap<String, OwnedVariant>,
         ) -> zbus::fdo::Result<OwnedObjectPath> {
             let failed = |e: &dyn std::fmt::Display| zbus::fdo::Error::Failed(e.to_string());
             let caller = header.sender().ok_or_else(|| failed(&"no sender"))?;
@@ -324,10 +320,10 @@ mod tests {
             &self,
             _cwd: Vec<u8>,
             argv: Vec<Vec<u8>>,
-            _fds: HashMap<u32, zbus::zvariant::OwnedFd>,
+            _fds: HashMap<u32, zbus::OwnedFd>,
             envs: HashMap<String, String>,
             flags: u32,
-            _options: HashMap<String, OwnedValue>,
+            _options: HashMap<String, OwnedVariant>,
         ) -> u32 {
             let _ = self.0.send(Asked::Spawn { argv, envs, flags });
             42
@@ -338,23 +334,20 @@ mod tests {
 
     #[zbus::interface(name = "org.freedesktop.portal.Flatpak.UpdateMonitor")]
     impl Monitor {
-        async fn update(&self, _parent_window: &str, _options: HashMap<String, OwnedValue>) {
+        async fn update(&self, _parent_window: &str, _options: HashMap<String, OwnedVariant>) {
             let _ = self.0.send(Asked::Update);
         }
     }
 
     /// Registers the mock Flatpak portal on `bus` and returns its connection and recorded calls.
-    fn portal(bus: &Bus) -> (zbus::blocking::Connection, std_mpsc::Receiver<Asked>) {
+    fn portal(bus: &Bus) -> (zbus::Connection, std_mpsc::Receiver<Asked>) {
         let (asked, asks) = std_mpsc::channel();
         let portal = bus
             .connection()
             .name(PORTAL)
-            .unwrap()
             .serve_at(PORTAL_PATH, Portal(asked))
-            .unwrap()
-            .build()
-            .unwrap();
-        (portal, asks)
+            .build();
+        (zbus::block_on(portal).unwrap(), asks)
     }
 
     /// Spawns `follow` against `bus` and returns the install trigger sender and observed updates.
@@ -365,35 +358,34 @@ mod tests {
         mpsc::UnboundedSender<()>,
         std_mpsc::Receiver<Option<Update>>,
     ) {
-        let app: zbus::Connection = bus.connection().build().unwrap().into();
+        let app = zbus::block_on(bus.connection().build()).unwrap();
         let (installs, asked) = mpsc::unbounded();
         let (says, said) = std_mpsc::channel();
         std::thread::spawn(move || {
             let said = move |update| {
                 let _ = says.send(update);
             };
-            pollster::block_on(follow(&app, &said, asked, again));
+            follow(&app, &said, asked, again);
         });
         (installs, said)
     }
 
     /// Emits signal `name` with `info` on the mock monitor `(caller, path)`.
     fn signal(
-        portal: &zbus::blocking::Connection,
+        portal: &zbus::Connection,
         (caller, path): &(String, String),
         name: &str,
-        info: &[(&str, Value<'_>)],
+        info: &[(&str, Variant<'_>)],
     ) {
-        let info: HashMap<&str, &Value<'_>> = info.iter().map(|(k, v)| (*k, v)).collect();
-        portal
-            .emit_signal(
-                Some(caller.as_str()),
-                path.as_str(),
-                MONITOR,
-                name,
-                &(info,),
-            )
-            .unwrap();
+        let info: HashMap<&str, &Variant<'_>> = info.iter().map(|(k, v)| (*k, v)).collect();
+        zbus::block_on(portal.emit_signal(
+            Some(caller.as_str()),
+            path.as_str(),
+            MONITOR,
+            name,
+            &(info,),
+        ))
+        .unwrap();
     }
 
     fn monitor_made(asks: &std_mpsc::Receiver<Asked>) -> (String, String) {
@@ -403,11 +395,15 @@ mod tests {
         }
     }
 
-    fn available(running: &str, local: &str, remote: &str) -> [(&'static str, Value<'static>); 3] {
+    fn available(
+        running: &str,
+        local: &str,
+        remote: &str,
+    ) -> [(&'static str, Variant<'static>); 3] {
         [
-            ("running-commit", Value::from(running.to_owned())),
-            ("local-commit", Value::from(local.to_owned())),
-            ("remote-commit", Value::from(remote.to_owned())),
+            ("running-commit", Variant::from(running.to_owned())),
+            ("local-commit", Variant::from(local.to_owned())),
+            ("remote-commit", Variant::from(remote.to_owned())),
         ]
     }
 
@@ -431,10 +427,10 @@ mod tests {
         assert_eq!(next(), Some(Update::Installing(None)));
         assert_eq!(asks.recv_timeout(PATIENCE).unwrap(), Asked::Update);
         let running = [
-            ("status", Value::from(0_u32)),
-            ("op", Value::from(0_u32)),
-            ("n_ops", Value::from(1_u32)),
-            ("progress", Value::from(40_u32)),
+            ("status", Variant::from(0_u32)),
+            ("op", Variant::from(0_u32)),
+            ("n_ops", Variant::from(1_u32)),
+            ("progress", Variant::from(40_u32)),
         ];
         signal(&portal, &monitor, "Progress", &running);
         assert_eq!(next(), Some(Update::Installing(Some(40))));
@@ -442,7 +438,7 @@ mod tests {
             &portal,
             &monitor,
             "Progress",
-            &[("status", Value::from(2_u32))],
+            &[("status", Variant::from(2_u32))],
         );
         assert_eq!(next(), Some(Update::Ready));
     }
@@ -465,11 +461,11 @@ mod tests {
         installs.unbounded_send(()).unwrap();
         assert_eq!(next(), Some(Update::Installing(None)));
         let failed = [
-            ("status", Value::from(3_u32)),
-            ("error", Value::from(ACCESS_DENIED)),
+            ("status", Variant::from(3_u32)),
+            ("error", Variant::from(ACCESS_DENIED)),
             (
                 "error_message",
-                Value::from("Application update not allowed"),
+                Variant::from("Application update not allowed"),
             ),
         ];
         signal(&portal, &monitor, "Progress", &failed);
@@ -499,7 +495,7 @@ mod tests {
     fn restarting_starts_the_latest_version_with_the_apps_variables() {
         let bus = Bus::start();
         let (_portal, asks) = portal(&bus);
-        let app: zbus::Connection = bus.connection().build().unwrap().into();
+        let app = zbus::block_on(bus.connection().build()).unwrap();
         let envs = carried(
             [
                 ("CATMAIL_DATA_DIR", "/data"),
@@ -509,7 +505,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.into(), v.into())),
         );
-        assert_eq!(pollster::block_on(spawn_latest(&app, envs)).unwrap(), 42);
+        assert_eq!(zbus::block_on(spawn_latest(&app, envs)).unwrap(), 42);
         let Asked::Spawn { argv, envs, flags } = asks.recv_timeout(PATIENCE).unwrap() else {
             panic!("not spawned");
         };
