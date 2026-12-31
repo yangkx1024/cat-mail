@@ -53,6 +53,8 @@ zbus-secret-service-keyring-store.workspace = true
 
 [dev-dependencies]
 catmail-core = { workspace = true, features = ["test-support"] }
+# Every IMAP response in these tests also checks our own parser against imap-proto (#598).
+catmail-proto = { workspace = true, features = ["parser-check"] }
 catmail-testkit.workspace = true
 mail-parser.workspace = true
 pollster.workspace = true

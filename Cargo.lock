@@ -615,6 +615,7 @@ version = "0.1.9"
 dependencies = [
  "base64",
  "catmail-html",
+ "catmail-proto",
  "catmail-testkit",
  "catmail-types",
  "encoding_rs",
