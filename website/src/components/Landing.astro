@@ -149,7 +149,6 @@ const { features, modes, get } = landing;
 	}
 
 	.cm-section-head {
-		max-width: 42rem;
 		margin-bottom: 2.25rem;
 	}
 
@@ -171,9 +170,12 @@ const { features, modes, get } = landing;
 		font-weight: 700 !important;
 		letter-spacing: -0.028em;
 		color: var(--sl-color-white);
+		/* Where a narrow screen does wrap it, no last line of one or two characters. */
+		text-wrap: balance;
 	}
 
 	.cm-section-desc {
+		max-width: 42rem;
 		margin: 0.85rem 0 0 !important;
 		font-size: 1rem;
 		line-height: 1.65;
@@ -250,7 +252,8 @@ const { features, modes, get } = landing;
 
 	@media (max-width: 54rem) {
 		.cm-dual-grid {
-			grid-template-columns: 1fr;
+			/* Not 1fr, which would widen to the terminal's longest line: that scrolls. */
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 
@@ -448,9 +451,10 @@ const { features, modes, get } = landing;
 
 	.cm-cta-top p {
 		margin: 0.6rem auto 0 !important;
-		max-width: 48ch;
+		max-width: 42rem;
 		font-size: 0.975rem;
 		color: var(--cm-ink-muted);
+		text-wrap: balance;
 	}
 
 	.cm-platform-grid {
