@@ -113,9 +113,12 @@ fn list<'a>(
         }
         out.extend(string(name));
         out.push(b' ');
-        match as_written(header, name).filter(|_| value.contains(char::REPLACEMENT_CHARACTER)) {
-            Some(bytes) => out.extend(literal(bytes)),
-            None => out.extend(string(value)),
+        if value.contains(char::REPLACEMENT_CHARACTER)
+            && let Some(bytes) = as_written(header, name)
+        {
+            out.extend(literal(bytes));
+        } else {
+            out.extend(string(value));
         }
     }
     out.push(b')');
@@ -125,11 +128,12 @@ fn list<'a>(
 /// Returns the quoted value of the parameter `name` as `header` has it. `mail-parser` hands
 /// out text, with what isn't UTF-8 replaced; a server passes the bytes on (Dovecot does).
 fn as_written<'a>(header: &'a [u8], name: &str) -> Option<&'a [u8]> {
-    let opening = format!("{name}=\"");
-    let start = header
-        .windows(opening.len())
-        .position(|window| window.eq_ignore_ascii_case(opening.as_bytes()))?
-        + opening.len();
+    // From the separator on, so that `name` isn't found at the end of `filename`.
+    let opening = format!(" {name}=\"");
+    let start = header.windows(opening.len()).position(|window| {
+        (window[0] == b';' || window[0].is_ascii_whitespace())
+            && window[1..].eq_ignore_ascii_case(&opening.as_bytes()[1..])
+    })? + opening.len();
     let length = header[start..].iter().position(|&b| b == b'"')?;
     Some(&header[start..start + length])
 }
@@ -164,10 +168,16 @@ mod tests {
 
     #[test]
     fn a_name_in_raw_bytes_is_passed_on_as_written() {
-        let raw = b"Content-Type: application/pdf; name=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\r\nx";
+        // The disposition comes first: its `filename` must not be taken for the `name`.
+        let raw = b"Content-Disposition: attachment; filename=\"\xb8\xe6.pdf\"\r\n\
+            Content-Type: application/pdf;\r\n\tname=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\r\nx";
         let structure = body_structure(raw);
-        let name = b"\"name\" {8}\r\n\xb1\xa8\xb8\xe6.pdf";
-        assert!(structure.windows(name.len()).any(|w| w == name));
+        for written in [
+            &b"\"name\" {8}\r\n\xb1\xa8\xb8\xe6.pdf"[..],
+            b"\"filename\" {6}\r\n\xb8\xe6.pdf",
+        ] {
+            assert!(structure.windows(written.len()).any(|w| w == written));
+        }
     }
 
     #[test]

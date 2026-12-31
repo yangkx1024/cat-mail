@@ -171,7 +171,7 @@ pub(super) fn extract(
                 transfer_encoding: part
                     .content_transfer_encoding()
                     .map(|e| e.trim().to_ascii_lowercase()),
-                filename: filename(&part, part.raw_headers(), &text_charsets),
+                filename: filename(&part, &text_charsets),
                 // Updated below once HTML CIDs are known.
                 inline: false,
                 mime_type,
@@ -213,9 +213,10 @@ fn is_listed(part: &MessagePart<'_>) -> bool {
 
 /// Extracts the part's filename, recovering raw 8-bit names using charset hints.
 ///
-/// `mail-parser` replaces non-UTF-8 raw bytes with U+FFFD, so when that occurs we reparse
-/// `header` using the part's charset or the message's `text_charsets` (see [`transcode_fields`]).
-fn filename(part: &MessagePart<'_>, header: &[u8], text_charsets: &[&str]) -> Option<String> {
+/// `mail-parser` replaces non-UTF-8 raw bytes with U+FFFD, so when that occurs we reparse the
+/// part's raw headers using its charset or the message's `text_charsets` (see
+/// [`transcode_fields`]).
+fn filename(part: &MessagePart<'_>, text_charsets: &[&str]) -> Option<String> {
     fn name_of<'a>(part: &'a MessagePart<'_>) -> Option<&'a str> {
         part.attachment_name()
             .map(str::trim)
@@ -228,7 +229,7 @@ fn filename(part: &MessagePart<'_>, header: &[u8], text_charsets: &[&str]) -> Op
             .into_iter()
             .chain(text_charsets.iter().copied())
             .collect();
-        if let Cow::Owned(fields) = transcode_fields(header, &hints)
+        if let Cow::Owned(fields) = transcode_fields(part.raw_headers(), &hints)
             && let Some(message) = MessageParser::new().parse_headers(&fields)
             && let Some(found) = name_of(&message.root_part())
         {

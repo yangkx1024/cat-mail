@@ -582,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn names_in_raw_bytes_are_read_in_the_charset_of_the_text() {
+    fn names_in_raw_bytes_are_read_from_the_structure() {
         // "报告" in raw GBK bytes, as the server has it in its `BODYSTRUCTURE`, and as a
         // server gives it that has replaced what isn't UTF-8 itself.
         let raw: &[u8] = b"\xb1\xa8\xb8\xe6.pdf";

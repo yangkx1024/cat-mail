@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::corpus::RESPONSES;
 use super::fetch::SectionKind;
 use super::*;
@@ -439,48 +441,41 @@ fn damaged_responses_never_panic() {
 /// `BODYSTRUCTURE` (seen 2026-12-31). The name is read from the structure alone.
 #[test]
 fn a_name_in_raw_bytes_as_servers_hand_it_back() {
-    let name = |raw: &[u8]| {
-        let content = structure(raw).content(&std::collections::HashMap::new());
+    let responses = [
+        // Dovecot and 163: the bytes, in a literal.
+        (
+            &b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"gbk\") NIL NIL \"7BIT\" 7 1 NIL NIL NIL)(\"application\" \"pdf\" (\"name\" {8}\r\n\xb1\xa8\xb8\xe6.pdf) NIL NIL \"base64\" 14 NIL (\"attachment\" (\"filename\" {8}\r\n\xb1\xa8\xb8\xe6.pdf)) NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL))\r\n"[..],
+            "报告.pdf",
+        ),
+        // QQ: the bytes between quotes in one place, an encoded word of its own in the other.
+        (
+            &b"* 1 FETCH (BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"charset\" \"gbk\") NIL NIL NIL 7 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"name\" \"=?utf-8?B?5oql5ZGKLnBkZg==?=\") NIL NIL \"BASE64\" 12 NIL (\"attachment\" (\"filename\" \"\xb1\xa8\xb8\xe6.pdf\")) NIL) \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL))\r\n"[..],
+            "报告.pdf",
+        ),
+        // Gmail: an encoded word of its own, in UTF-8.
+        (
+            &b"* 1 FETCH (BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"gbk\") NIL NIL \"7BIT\" 5 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"=?UTF-8?Q?=E6=8A=A5=E5=91=8A.pdf?=\") NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"=?UTF-8?Q?=E6=8A=A5=E5=91=8A.pdf?=\")) NIL) \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL))\r\n"[..],
+            "报告.pdf",
+        ),
+        // Outlook: an encoded word of its own, in the text's charset.
+        (
+            &b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"gbk\") NIL NIL \"7BIT\" 5 0 NIL NIL NIL NIL)(\"application\" \"pdf\" (\"name\" \"=?gb2312?B?sai45i5wZGY=?=\") NIL NIL \"base64\" 14 NIL (\"attachment\" (\"filename\" \"=?gb2312?B?sai45i5wZGY=?=\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL) UID 18)\r\n"[..],
+            "报告.pdf",
+        ),
+        // iCloud: each byte read as Latin-1 and sent as UTF-8. The name comes out wrong, and
+        // nothing in the structure says so (#605).
+        (
+            &b"* 1 FETCH (UID 3 BODYSTRUCTURE ((\"text\" \"plain\" (\"CHARSET\" \"gbk\") NIL NIL NIL 5 1 NIL NIL NIL NIL)(\"application\" \"pdf\" (\"NAME\" \"\xc2\xb1\xc2\xa8\xc2\xb8\xc3\xa6.pdf\") NIL NIL \"base64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"\xc2\xb1\xc2\xa8\xc2\xb8\xc3\xa6.pdf\")) NIL NIL) \"mixed\" (\"BOUNDARY\" \"b\") NIL NIL NIL))\r\n"[..],
+            "\u{b1}\u{a8}\u{b8}\u{e6}.pdf",
+        ),
+    ];
+    for (raw, read) in responses {
+        let content = structure(raw).content(&HashMap::new());
         let pdf = content
             .parts
             .iter()
             .find(|p| p.mime_type == "application/pdf");
-        pdf.and_then(|p| p.filename.clone())
-    };
-    let read = Some("报告.pdf".to_owned());
-    // Dovecot and 163: the bytes, in a literal.
-    assert_eq!(
-        name(
-            b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"gbk\") NIL NIL \"7BIT\" 7 1 NIL NIL NIL)(\"application\" \"pdf\" (\"name\" {8}\r\n\xb1\xa8\xb8\xe6.pdf) NIL NIL \"base64\" 14 NIL (\"attachment\" (\"filename\" {8}\r\n\xb1\xa8\xb8\xe6.pdf)) NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL))\r\n"
-        ),
-        read
-    );
-    // QQ: the bytes between quotes in one place, an encoded word of its own in the other.
-    assert_eq!(
-        name(
-            b"* 1 FETCH (BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"charset\" \"gbk\") NIL NIL NIL 7 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"name\" \"=?utf-8?B?5oql5ZGKLnBkZg==?=\") NIL NIL \"BASE64\" 12 NIL (\"attachment\" (\"filename\" \"\xb1\xa8\xb8\xe6.pdf\")) NIL) \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL))\r\n"
-        ),
-        read
-    );
-    // Gmail and Outlook: encoded words of their own, in UTF-8 and in the text's charset.
-    assert_eq!(
-        name(
-            b"* 1 FETCH (BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"gbk\") NIL NIL \"7BIT\" 5 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"=?UTF-8?Q?=E6=8A=A5=E5=91=8A.pdf?=\") NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"=?UTF-8?Q?=E6=8A=A5=E5=91=8A.pdf?=\")) NIL) \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL))\r\n"
-        ),
-        read
-    );
-    assert_eq!(
-        name(
-            b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"gbk\") NIL NIL \"7BIT\" 5 0 NIL NIL NIL NIL)(\"application\" \"pdf\" (\"name\" \"=?gb2312?B?sai45i5wZGY=?=\") NIL NIL \"base64\" 14 NIL (\"attachment\" (\"filename\" \"=?gb2312?B?sai45i5wZGY=?=\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL) UID 18)\r\n"
-        ),
-        read
-    );
-    // iCloud reads each byte as Latin-1 and sends that as UTF-8: the name comes out wrong,
-    // and nothing in the structure says so.
-    assert_eq!(
-        name(
-            b"* 1 FETCH (UID 3 BODYSTRUCTURE ((\"text\" \"plain\" (\"CHARSET\" \"gbk\") NIL NIL NIL 5 1 NIL NIL NIL NIL)(\"application\" \"pdf\" (\"NAME\" \"\xc2\xb1\xc2\xa8\xc2\xb8\xc3\xa6.pdf\") NIL NIL \"base64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"\xc2\xb1\xc2\xa8\xc2\xb8\xc3\xa6.pdf\")) NIL NIL) \"mixed\" (\"BOUNDARY\" \"b\") NIL NIL NIL))\r\n"
-        ),
-        Some("\u{b1}\u{a8}\u{b8}\u{e6}.pdf".to_owned())
-    );
+        let name = pdf.and_then(|p| p.filename.as_deref());
+        assert_eq!(name, Some(read), "{:?}", String::from_utf8_lossy(raw));
+    }
 }
