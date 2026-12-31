@@ -781,7 +781,8 @@ impl Session {
         };
         let search = Command::new("UID SEARCH").raw("UID").raw(&set);
         let found = self.uid_search(search).await?;
-        if found.iter().any(|uid| !uids.contains(uid)) {
+        let wanted: HashSet<u32> = uids.iter().copied().collect();
+        if found.iter().any(|uid| !wanted.contains(uid)) {
             return Err(INCOMPLETE_SEARCH);
         }
         Ok(found)
