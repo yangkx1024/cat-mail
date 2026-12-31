@@ -19,6 +19,6 @@
 
 ## Implementation
 
-- `catmail-proto` 的 `mime/structure.rs`：`bytes_read_as_latin1` 做上面的判断；`write_params` 写替身邮件的头时，对 `name` 和 `filename` 用还原出的字节。之后和 Dovecot 发原始字节的情形走同一条路（`mime::transcode_fields`）。写替身邮件要带的东西多了一样（正文的字符集），收进了 `StandIn`。
+- `catmail-proto` 的 `mime/structure.rs`：`written_name` 做上面的判断，返回解码出来的名字；`write_params` 写替身邮件的头时，`name` 和 `filename` 写的是这个名字。头里已经是读对了的 UTF-8，后面不用再按字符集重读一遍。写替身邮件要带的东西多了一样（正文的字符集），收进了 `StandIn`。
 - 测试：`a_name_the_server_read_as_latin1_is_read_in_the_charset_of_the_text`、`a_name_in_latin1_characters_is_kept_when_it_reads_no_other_way`；解析器测试 `a_name_in_raw_bytes_as_servers_hand_it_back` 里 iCloud 实际发回的那条 BODYSTRUCTURE 现在读出 `报告.pdf`。
 - 文档：`docs/architecture/bodies.md` 的“原始字节的邮件头”。
