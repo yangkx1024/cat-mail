@@ -50,7 +50,7 @@ imap-proto 已经整个去掉（依赖、`[patch.crates-io]`、`deny.toml` 的 `
   只在 release 构建脱敏的凭据，以及 imap-codec 漏开的 `nom/alloc`。它负责的连接部分我们大多已经自己写了。
 - 不用 async-imap：它是持有连接的会话层，又会回到在别人的状态机外面打补丁。
 
-附件文件名现在还是另取各部分的 `BODY.PEEK[<section>.MIME]` 重新读（见[正文与附件](bodies.md#原始字节的邮件头)）；解析器已经保留了原始字节，去掉这次往返是 #598 的后续。
+BODYSTRUCTURE 里的字符串保留原始字节，所以不是 UTF-8 的附件文件名直接从结构里读，不再另取各部分的 `BODY.PEEK[<section>.MIME]`（见[正文与附件](bodies.md#原始字节的邮件头)）。
 
 ## 连接层
 

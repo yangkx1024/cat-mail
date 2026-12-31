@@ -105,16 +105,11 @@ impl MimeNode {
     /// Extracts [`Content`] from `BODYSTRUCTURE` and transfer-encoded `fetched` parts by section.
     ///
     /// Unfetched parts have `data: None`; oversized text parts omitted from `fetched` appear in
-    /// `parts` so callers can download them separately. `headers` maps
-    /// [`garbled_sections`](Self::garbled_sections) to their raw MIME headers.
+    /// `parts` so callers can download them separately.
     ///
     /// Builds a stand-in RFC 5322 message containing the fetched parts and empty placeholders for
     /// unfetched ones, then runs the standard parser so both fetch paths use identical logic.
-    pub fn content(
-        &self,
-        fetched: &HashMap<String, Vec<u8>>,
-        headers: &HashMap<String, Vec<u8>>,
-    ) -> Content {
+    pub fn content(&self, fetched: &HashMap<String, Vec<u8>>) -> Content {
         let raw = self.stand_in(fetched);
         let Some(message) = MessageParser::new().parse(&raw) else {
             return Content::default();
@@ -126,7 +121,7 @@ impl MimeNode {
             .filter(|(_, section, _)| !fetched.contains_key(section))
             .map(|(id, _, _)| id)
             .collect();
-        let mut content = extract(&message, &sections, &unfetched, headers);
+        let mut content = extract(&message, &sections, &unfetched);
         for part in &mut content.parts {
             let Some(leaf) = leaves.get(&part.section) else {
                 // Stand-in structure did not align with the parser output; treat this part as unfetched.
@@ -142,23 +137,6 @@ impl MimeNode {
             }
         }
         content
-    }
-
-    /// Returns sections whose parameter values (typically filenames) contain U+FFFD from raw
-    /// 8-bit non-UTF-8 server strings.
-    ///
-    /// Fetching their `.MIME` headers lets [`content`](Self::content) decode them just like a
-    /// full message.
-    pub fn garbled_sections(&self) -> Vec<String> {
-        self.leaves_in_order()
-            .into_iter()
-            .filter(|(_, leaf)| {
-                leaf.all_params().any(|(_, value)| {
-                    String::from_utf8_lossy(value).contains(char::REPLACEMENT_CHARACTER)
-                })
-            })
-            .map(|(section, _)| section)
-            .collect()
     }
 
     fn stand_in(&self, fetched: &HashMap<String, Vec<u8>>) -> Vec<u8> {
@@ -454,7 +432,7 @@ mod tests {
                 b"<p>=E8=AF=B7=E6=9F=A5=E6=94=B6</p><img src=3D\"cid:logo@x\">".to_vec(),
             ),
         ]);
-        let content = tree().content(&fetched, &HashMap::new());
+        let content = tree().content(&fetched);
         assert_eq!(content.text.as_deref(), Some("请查收"));
         assert!(content.html.unwrap().contains("<p>请查收</p>"));
 
@@ -542,7 +520,7 @@ mod tests {
         };
         assert_eq!(alternative.text_sections(1_000), ["1"]);
         let fetched = HashMap::from([("1".to_owned(), b"Hi".to_vec())]);
-        let content = alternative.content(&fetched, &HashMap::new());
+        let content = alternative.content(&fetched);
         assert_eq!(content.text.as_deref(), Some("Hi"));
         assert_eq!(content.html, None);
         assert_eq!(
@@ -561,7 +539,7 @@ mod tests {
             ],
         };
         assert!(mixed.text_sections(1_000).is_empty());
-        let content = mixed.content(&HashMap::new(), &HashMap::new());
+        let content = mixed.content(&HashMap::new());
         assert_eq!((&content.text, &content.snippet), (&None, &None));
         assert_eq!(
             parts(&content),
@@ -598,20 +576,20 @@ mod tests {
             ("2".to_owned(), b"UEsDBA==".to_vec()),
         ]);
         let whole = parse_message(raw);
-        let rebuilt = tree.content(&fetched, &HashMap::new());
+        let rebuilt = tree.content(&fetched);
         assert_eq!(rebuilt, whole);
         assert_eq!(whole.parts[0].filename.as_deref(), Some("a \"b\".zip"));
     }
 
     #[test]
-    fn names_in_raw_bytes_are_read_with_or_without_their_mime_headers() {
+    fn names_in_raw_bytes_are_read_in_the_charset_of_the_text() {
         // "报告" in raw GBK bytes, as the server has it in its `BODYSTRUCTURE`, and as a
         // server gives it that has replaced what isn't UTF-8 itself.
         let raw: &[u8] = b"\xb1\xa8\xb8\xe6.pdf";
         let lost = "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}.pdf";
-        // The third part has no `.MIME` header fetched. The bytes in the structure can still
-        // be read in the text's charset; what the server replaced is gone.
-        for (name, without_header) in [(raw, "报告.pdf"), (lost.as_bytes(), lost)] {
+        // The bytes in the structure are read in the text's charset; what the server replaced
+        // is gone.
+        for (name, read) in [(raw, "报告.pdf"), (lost.as_bytes(), lost)] {
             let mut text = leaf("text", "plain", "7bit", 2);
             text.params = params(&[("charset", b"gbk")]);
             let mut pdf = leaf("application", "pdf", "base64", 12);
@@ -626,24 +604,15 @@ mod tests {
                     MimeNode::Leaf(doc),
                 ],
             };
-            assert_eq!(structure.garbled_sections(), ["2", "3"]);
-
             let fetched = HashMap::from([("1".to_owned(), b"hi".to_vec())]);
-            let headers = HashMap::from([(
-                "2".to_owned(),
-                b"Content-Type: application/pdf; name=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\
-                    Content-Transfer-Encoding: base64\r\n\r\n"
-                    .to_vec(),
-            )]);
-            let content = structure.content(&fetched, &headers);
+            let content = structure.content(&fetched);
             let names: Vec<_> = content
                 .parts
                 .iter()
                 .map(|p| p.filename.as_deref())
                 .collect();
-            assert_eq!(names, [Some("报告.pdf"), Some(without_header)]);
+            assert_eq!(names, [Some(read), Some(read)]);
         }
-        assert!(tree().garbled_sections().is_empty());
     }
 
     #[test]
@@ -652,13 +621,13 @@ mod tests {
         evil.params = params(&[("charset", b"utf-8\"\r\n\r\nInjected body")]);
         evil.content_id = Some(b"<x>\r\nContent-Type: text/html".to_vec());
         let fetched = HashMap::from([("1".to_owned(), b"body!".to_vec())]);
-        let content = MimeNode::Leaf(evil).content(&fetched, &HashMap::new());
+        let content = MimeNode::Leaf(evil).content(&fetched);
         assert_eq!(content.text.as_deref(), Some("body!"));
         assert_eq!(content.html, None);
 
         // Invalid token bytes are stripped rather than injecting headers.
         let garbage = MimeNode::Leaf(leaf("text\r\nX-Evil: 1", "plain", "7bit", 5));
-        let content = garbage.content(&fetched, &HashMap::new());
+        let content = garbage.content(&fetched);
         assert_eq!(content.text, None);
         assert_eq!(content.parts[0].mime_type, "textx-evil1/plain");
     }
@@ -679,7 +648,7 @@ mod tests {
             ],
         };
         let fetched = HashMap::from([("1".to_owned(), b"hi".to_vec())]);
-        let content = tree.content(&fetched, &HashMap::new());
+        let content = tree.content(&fetched);
         let parts: Vec<_> = content
             .parts
             .iter()

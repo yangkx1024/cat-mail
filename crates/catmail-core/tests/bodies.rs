@@ -441,8 +441,13 @@ async fn names_in_raw_bytes_read_the_same_whole_or_in_parts() {
 
         let message = env.client.download_message(env.id(0).await).await.unwrap();
         let commands = env.commands_since(start);
-        let in_parts = commands.iter().any(|c| c.contains("BODY.PEEK[2.MIME]"));
+        let in_parts = commands.iter().any(|c| c.contains("BODY.PEEK[1]"));
         assert_eq!(in_parts, limit == 64, "{commands:?}");
+        // The name comes with the structure: nothing more is asked for.
+        assert!(
+            !commands.iter().any(|c| c.contains(".MIME")),
+            "{commands:?}"
+        );
         let b = body(&message);
         assert_eq!(b.text.as_deref(), Some("请查收"));
         assert_eq!(b.attachments[0].filename.as_deref(), Some("报告.pdf"));

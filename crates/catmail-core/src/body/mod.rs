@@ -588,12 +588,7 @@ async fn fetch(
                 };
                 // Fall back to whole fetch if the server omitted any requested text part.
                 if sections.iter().all(|s| parts.contains_key(s)) {
-                    let Some(headers) = mime_headers(session, uid, &structure).await? else {
-                        return Ok(None);
-                    };
-                    return Ok(Some(Fetched::Parts(Box::new(Parts::new(
-                        structure, parts, headers,
-                    )))));
+                    return Ok(Some(Fetched::Parts(Box::new(Parts::new(structure, parts)))));
                 }
                 tracing::warn!(
                     uid,
@@ -609,31 +604,6 @@ async fn fetch(
         }
     }
     Ok(session.fetch_raw(uid).await?.map(Fetched::Whole))
-}
-
-/// Fetches raw MIME headers for parts whose filenames were truncated in `BODYSTRUCTURE`
-/// (see [`garbled_sections`](mime::MimeNode::garbled_sections)), returning `None` if
-/// expunged.
-async fn mime_headers(
-    session: &mut Session,
-    uid: u32,
-    structure: &mime::MimeNode,
-) -> Result<Option<HashMap<String, Vec<u8>>>> {
-    match session
-        .fetch_mime_headers(uid, &structure.garbled_sections())
-        .await
-    {
-        Ok(headers) => Ok(headers),
-        // Keep the `BODYSTRUCTURE` names if the server returns malformed MIME headers.
-        Err(imap::Error::Incomplete(_)) => {
-            tracing::warn!(
-                uid,
-                "unparsable MIME headers; keeping the names from BODYSTRUCTURE"
-            );
-            Ok(Some(HashMap::new()))
-        }
-        Err(e) => Err(e.into()),
-    }
 }
 
 /// Ensures `location`'s folder is examined with matching `UIDVALIDITY`.
