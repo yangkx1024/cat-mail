@@ -61,7 +61,8 @@ fn node(part: MessagePart<'_>) -> Vec<u8> {
     out.push(b' ');
     out.extend(string(&sub));
     out.push(b' ');
-    out.extend(list(part.content_type().map(|ct| ct.attributes())));
+    let header = part.raw_headers();
+    out.extend(list(part.content_type().map(|ct| ct.attributes()), header));
     out.push(b' ');
     out.extend(nstring(
         part.content_id().map(|id| format!("<{id}>")).as_deref(),
@@ -85,7 +86,7 @@ fn node(part: MessagePart<'_>) -> Vec<u8> {
             out.push(b'(');
             out.extend(string(d.ctype()));
             out.push(b' ');
-            out.extend(list(Some(d.attributes())));
+            out.extend(list(Some(d.attributes()), header));
             out.push(b')');
         }
         None => out.extend(b"NIL"),
@@ -98,7 +99,10 @@ fn subtype(part: &MessagePart<'_>) -> Option<String> {
     part.content_type()?.subtype().map(str::to_owned)
 }
 
-fn list<'a>(attributes: Option<impl ExactSizeIterator<Item = (&'a str, &'a str)>>) -> Vec<u8> {
+fn list<'a>(
+    attributes: Option<impl ExactSizeIterator<Item = (&'a str, &'a str)>>,
+    header: &[u8],
+) -> Vec<u8> {
     let Some(attributes) = attributes.filter(|a| a.len() > 0) else {
         return b"NIL".to_vec();
     };
@@ -109,10 +113,29 @@ fn list<'a>(attributes: Option<impl ExactSizeIterator<Item = (&'a str, &'a str)>
         }
         out.extend(string(name));
         out.push(b' ');
-        out.extend(string(value));
+        if value.contains(char::REPLACEMENT_CHARACTER)
+            && let Some(bytes) = as_written(header, name)
+        {
+            out.extend(literal(bytes));
+        } else {
+            out.extend(string(value));
+        }
     }
     out.push(b')');
     out
+}
+
+/// Returns the quoted value of the parameter `name` as `header` has it. `mail-parser` hands
+/// out text, with what isn't UTF-8 replaced; a server passes the bytes on (Dovecot does).
+fn as_written<'a>(header: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    // From the separator on, so that `name` isn't found at the end of `filename`.
+    let opening = format!(" {name}=\"");
+    let start = header.windows(opening.len()).position(|window| {
+        (window[0] == b';' || window[0].is_ascii_whitespace())
+            && window[1..].eq_ignore_ascii_case(&opening.as_bytes()[1..])
+    })? + opening.len();
+    let length = header[start..].iter().position(|&b| b == b'"')?;
+    Some(&header[start..start + length])
 }
 
 fn nstring(s: Option<&str>) -> Vec<u8> {
@@ -142,6 +165,20 @@ mod tests {
         Content-Transfer-Encoding: base64\r\n\r\n\
         JVBERi0xLjQK\r\n\
         --m--\r\n";
+
+    #[test]
+    fn a_name_in_raw_bytes_is_passed_on_as_written() {
+        // The disposition comes first: its `filename` must not be taken for the `name`.
+        let raw = b"Content-Disposition: attachment; filename=\"\xb8\xe6.pdf\"\r\n\
+            Content-Type: application/pdf;\r\n\tname=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\r\nx";
+        let structure = body_structure(raw);
+        for written in [
+            &b"\"name\" {8}\r\n\xb1\xa8\xb8\xe6.pdf"[..],
+            b"\"filename\" {6}\r\n\xb8\xe6.pdf",
+        ] {
+            assert!(structure.windows(written.len()).any(|w| w == written));
+        }
+    }
 
     #[test]
     fn describes_and_cuts_sections() {

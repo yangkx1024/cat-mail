@@ -20,7 +20,7 @@ use std::ops::RangeInclusive;
 
 use bytes::Bytes;
 
-pub(crate) use fetch::{Item, Section, SectionKind};
+pub(crate) use fetch::{Item, Section};
 use reader::{Malformed, Parsed, Reader};
 
 /// One server response.

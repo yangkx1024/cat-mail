@@ -23,35 +23,20 @@ impl Fetched {
     pub fn len(&self) -> u64 {
         match self {
             Self::Whole(raw) => raw.len() as u64,
-            Self::Parts(parts) => parts
-                .text
-                .values()
-                .chain(parts.headers.values())
-                .map(|data| data.len() as u64)
-                .sum(),
+            Self::Parts(parts) => parts.text.values().map(|data| data.len() as u64).sum(),
         }
     }
 }
 
-/// Large message fetched piecemeal by MIME section, including headers for parts whose
-/// filenames were truncated in `BODYSTRUCTURE`.
+/// Large message fetched piecemeal by MIME section.
 pub(crate) struct Parts {
     structure: mime::MimeNode,
     text: HashMap<String, Vec<u8>>,
-    headers: HashMap<String, Vec<u8>>,
 }
 
 impl Parts {
-    pub fn new(
-        structure: mime::MimeNode,
-        text: HashMap<String, Vec<u8>>,
-        headers: HashMap<String, Vec<u8>>,
-    ) -> Self {
-        Self {
-            structure,
-            text,
-            headers,
-        }
+    pub fn new(structure: mime::MimeNode, text: HashMap<String, Vec<u8>>) -> Self {
+        Self { structure, text }
     }
 }
 
@@ -60,7 +45,7 @@ impl Parts {
 pub(crate) fn parse(storage: &Storage, fetched: Fetched) -> Result<NewBody> {
     let (content, raw) = match fetched {
         Fetched::Whole(raw) => (mime::parse_message(&raw), Some(raw)),
-        Fetched::Parts(parts) => (parts.structure.content(&parts.text, &parts.headers), None),
+        Fetched::Parts(parts) => (parts.structure.content(&parts.text), None),
     };
     new_body(storage, content, raw.as_deref())
 }

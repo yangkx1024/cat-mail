@@ -9,7 +9,7 @@ use secrecy::ExposeSecret;
 
 use super::command::{Command, Literals};
 use super::connection::{Connection, Response};
-use super::parse::{Code, Item, Line, Listed, Section, SectionKind, Status};
+use super::parse::{Code, Item, Line, Listed, Section, Status};
 use super::{
     Capabilities, ChangedFlags, Error, FetchedMessage, Items, ListedMailbox, MailboxStatus, Result,
     UidStatus, utf7,
@@ -1061,38 +1061,13 @@ impl Session {
         uid: u32,
         sections: &[String],
     ) -> Result<Option<HashMap<String, Vec<u8>>>> {
-        self.fetch_parts(uid, sections, false).await
-    }
-
-    /// Fetches raw MIME headers by section (`BODY.PEEK[1.2.MIME]`) for `uid`, or `None` if no
-    /// such message exists.
-    ///
-    /// Omits sections that return no data.
-    pub async fn fetch_mime_headers(
-        &mut self,
-        uid: u32,
-        sections: &[String],
-    ) -> Result<Option<HashMap<String, Vec<u8>>>> {
-        self.fetch_parts(uid, sections, true).await
-    }
-
-    /// Fetches `BODY.PEEK[<section>]` (or `BODY.PEEK[<section>.MIME]` when `mime` is `true`)
-    /// for each section in `sections`.
-    async fn fetch_parts(
-        &mut self,
-        uid: u32,
-        sections: &[String],
-        mime: bool,
-    ) -> Result<Option<HashMap<String, Vec<u8>>>> {
         // IMAP FETCH requires a non-empty item list.
         if sections.is_empty() {
             return Ok(Some(HashMap::new()));
         }
-        let suffix = if mime { ".MIME" } else { "" };
-        let kind = mime.then_some(SectionKind::Mime);
         let items = sections
             .iter()
-            .map(|section| Ok(format!("BODY.PEEK[{}{suffix}]", part(section)?)))
+            .map(|section| Ok(format!("BODY.PEEK[{}]", part(section)?)))
             .collect::<Result<Vec<_>>>()?
             .join(" ");
         let Some(fetched) = self.fetch_one(uid, &items).await? else {
@@ -1101,10 +1076,9 @@ impl Session {
         let mut found = HashMap::new();
         for item in fetched {
             if let Item::Body {
-                section: Section { part, kind: got },
+                section: Section { part, kind: None },
                 data,
             } = item
-                && got == kind
             {
                 let section = part
                     .iter()

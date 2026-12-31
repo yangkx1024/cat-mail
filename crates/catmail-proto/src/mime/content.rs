@@ -62,7 +62,7 @@ pub struct Part {
 /// Extracts [`Content`] from a raw message; returns an empty [`Content`] if parsing fails.
 pub fn parse_message(raw: &[u8]) -> Content {
     match MessageParser::new().parse(raw) {
-        Some(message) => extract(&message, &sections(&message), &[], &HashMap::new()),
+        Some(message) => extract(&message, &sections(&message), &[]),
         None => Content::default(),
     }
 }
@@ -85,7 +85,7 @@ pub struct ParsedDraft {
 /// ([`DraftRecipients::unfinished`]).
 pub fn parse_draft(raw: &[u8]) -> Option<ParsedDraft> {
     let message = MessageParser::new().parse(raw)?;
-    let content = extract(&message, &sections(&message), &[], &HashMap::new());
+    let content = extract(&message, &sections(&message), &[]);
     let [to, cc, bcc] = parse_draft_recipients(raw)?;
     Some(ParsedDraft {
         // Only read to choose who it is sent as: one that isn't written out is no one.
@@ -127,14 +127,11 @@ pub fn decode_transfer(encoding: Option<&str>, data: &[u8]) -> Vec<u8> {
 /// Extracts display content from a parsed `message` using its IMAP `sections` map ([`sections`]).
 ///
 /// Decodes each part's transfer encoding while leaving text bytes in their original charset. Parts
-/// whose IDs appear in `also_listed` are included in `parts` even if they belong to the body. Uses
-/// raw MIME headers from `headers` by section (from `BODY[<section>.MIME]`) when available,
-/// falling back to the headers inside `message`.
+/// whose IDs appear in `also_listed` are included in `parts` even if they belong to the body.
 pub(super) fn extract(
     message: &Message<'_>,
     sections: &HashMap<u32, String>,
     also_listed: &[u32],
-    headers: &HashMap<String, Vec<u8>>,
 ) -> Content {
     let root = message.root();
     let has_html = root
@@ -159,9 +156,6 @@ pub(super) fn extract(
         .filter_map(|id| {
             let part = message.part(id)?;
             let section = sections.get(&id)?;
-            let header = headers
-                .get(section)
-                .map_or_else(|| part.raw_headers(), Vec::as_slice);
             let data = part.decoded().into_owned();
             let content_id = part.content_id().map(str::trim).filter(|id| !id.is_empty());
             let mime_type = part
@@ -177,7 +171,7 @@ pub(super) fn extract(
                 transfer_encoding: part
                     .content_transfer_encoding()
                     .map(|e| e.trim().to_ascii_lowercase()),
-                filename: filename(&part, header, &text_charsets),
+                filename: filename(&part, &text_charsets),
                 // Updated below once HTML CIDs are known.
                 inline: false,
                 mime_type,
@@ -219,9 +213,10 @@ fn is_listed(part: &MessagePart<'_>) -> bool {
 
 /// Extracts the part's filename, recovering raw 8-bit names using charset hints.
 ///
-/// `mail-parser` replaces non-UTF-8 raw bytes with U+FFFD, so when that occurs we reparse
-/// `header` using the part's charset or the message's `text_charsets` (see [`transcode_fields`]).
-fn filename(part: &MessagePart<'_>, header: &[u8], text_charsets: &[&str]) -> Option<String> {
+/// `mail-parser` replaces non-UTF-8 raw bytes with U+FFFD, so when that occurs we reparse the
+/// part's raw headers using its charset or the message's `text_charsets` (see
+/// [`transcode_fields`]).
+fn filename(part: &MessagePart<'_>, text_charsets: &[&str]) -> Option<String> {
     fn name_of<'a>(part: &'a MessagePart<'_>) -> Option<&'a str> {
         part.attachment_name()
             .map(str::trim)
@@ -234,7 +229,7 @@ fn filename(part: &MessagePart<'_>, header: &[u8], text_charsets: &[&str]) -> Op
             .into_iter()
             .chain(text_charsets.iter().copied())
             .collect();
-        if let Cow::Owned(fields) = transcode_fields(header, &hints)
+        if let Cow::Owned(fields) = transcode_fields(part.raw_headers(), &hints)
             && let Some(message) = MessageParser::new().parse_headers(&fields)
             && let Some(found) = name_of(&message.root_part())
         {
