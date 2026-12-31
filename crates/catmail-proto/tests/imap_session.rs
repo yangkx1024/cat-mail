@@ -1854,6 +1854,19 @@ async fn a_server_refusing_utf_8_refuses_only_the_search() {
     );
 }
 
+/// Asserts that a search failed for want of a whole answer, leaving the connection usable.
+#[track_caller]
+fn incomplete_search<T: std::fmt::Debug>(result: Result<T, Error>) {
+    let err = result.unwrap_err();
+    assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
+    assert!(!err.is_fatal(), "the connection is still usable");
+}
+
+/// Makes the server leave out the next `SEARCH` response.
+fn omit_search(fake: &FakeImap) {
+    fake.state().faults.omit = Some("* SEARCH".into());
+}
+
 /// `OK` alone doesn't say that nothing was found: a server says so with a `SEARCH`
 /// response that names nothing.
 #[tokio::test]
@@ -1861,28 +1874,18 @@ async fn a_search_without_its_answer_found_nothing_we_know_of() {
     let fake = FakeImap::start(sample_state()).await;
     let mut session = login(&fake).await;
     session.examine("INBOX").await.unwrap();
-    let incomplete = |result: Result<Vec<u32>, Error>| {
-        let err = result.unwrap_err();
-        assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
-    };
-    let omit = || fake.state().faults.omit = Some("* SEARCH".into());
+    let omit = || omit_search(&fake);
 
     omit();
-    incomplete(session.uid_search_all().await);
+    incomplete_search(session.uid_search_all().await);
     omit();
-    incomplete(session.uid_search_from(9).await);
+    incomplete_search(session.uid_search_from(9).await);
     omit();
-    incomplete(
-        session
-            .last_uid()
-            .await
-            .map(|uid| uid.into_iter().collect()),
-    );
+    incomplete_search(session.last_uid().await);
     omit();
-    incomplete(session.uid_search_uids(&[1]).await);
+    incomplete_search(session.uid_search_uids(&[1]).await);
     omit();
-    incomplete(session.uid_search_message_id("<none@example.com>").await);
-    fake.state().faults.omit = None;
+    incomplete_search(session.uid_search_message_id("<none@example.com>").await);
 
     // Answered, they say what is there and what isn't.
     assert_eq!(session.uid_search_all().await.unwrap(), [1, 2]);
@@ -1900,25 +1903,16 @@ async fn an_answer_that_cant_be_right_is_not_taken() {
     let fake = FakeImap::start(sample_state()).await;
     let mut session = login(&fake).await;
     session.examine("INBOX").await.unwrap();
-    let incomplete = |result: Result<Vec<u32>, Error>| {
-        let err = result.unwrap_err();
-        assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
-    };
 
     // A message left out of the answer, or one too many: not as many as the mailbox has.
     fake.state().faults.search_hides = vec![1];
-    incomplete(session.uid_search_all().await);
+    incomplete_search(session.uid_search_all().await);
     fake.state().faults.search_hides.clear();
     fake.state().faults.search_adds = vec![9];
-    incomplete(session.uid_search_all().await);
+    incomplete_search(session.uid_search_all().await);
     // More than one highest message, and a message that wasn't asked about.
-    incomplete(
-        session
-            .last_uid()
-            .await
-            .map(|uid| uid.into_iter().collect()),
-    );
-    incomplete(session.uid_search_uids(&[1]).await);
+    incomplete_search(session.last_uid().await);
+    incomplete_search(session.uid_search_uids(&[1]).await);
     fake.state().faults.search_adds.clear();
 
     // A message that arrives is announced with the answer that names it.
@@ -1926,7 +1920,7 @@ async fn an_answer_that_cant_be_right_is_not_taken() {
     assert_eq!(session.uid_search_all().await.unwrap(), [1, 2, 3]);
     // One that goes isn't, while searching: the count is off until the server says so.
     fake.state().inbox().expunge(1);
-    incomplete(session.uid_search_all().await);
+    incomplete_search(session.uid_search_all().await);
     session.noop().await.unwrap();
     assert_eq!(session.uid_search_all().await.unwrap(), [2, 3]);
 }
@@ -1941,18 +1935,10 @@ async fn a_lost_page_of_a_search_is_noticed() {
         let mut session = login(&fake).await;
         session.examine("INBOX").await.unwrap();
         fake.state().faults.omit = Some(page.into());
-        let err = session.uid_search_all().await.unwrap_err();
-        assert!(
-            matches!(err, Error::Incomplete("UID SEARCH")),
-            "{page}: {err:?}"
-        );
+        incomplete_search(session.uid_search_all().await);
         // A search that looks for something, too: the count wouldn't give it away.
         fake.state().faults.omit = Some(page.into());
-        let err = session.uid_search_uids(&every).await.unwrap_err();
-        assert!(
-            matches!(err, Error::Incomplete("UID SEARCH")),
-            "{page}: {err:?}"
-        );
+        incomplete_search(session.uid_search_uids(&every).await);
     }
 }
 
@@ -1981,7 +1967,6 @@ async fn a_server_silent_on_empty_searches_is_taken_at_its_word() {
     assert_eq!(controls, 1, "asked once");
 
     // What says the mailbox's contents still has to add up on such a server.
-    fake.state().faults.omit = Some("* SEARCH".into());
-    let err = session.uid_search_all().await.unwrap_err();
-    assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
+    omit_search(&fake);
+    incomplete_search(session.uid_search_all().await);
 }

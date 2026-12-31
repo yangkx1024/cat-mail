@@ -387,16 +387,8 @@ async fn a_lost_search_does_not_pass_for_no_new_mail() {
     }
     let start = env.fake.state().log.len();
     let lost = env.client.sync_folder(work.id, Duration::ZERO).await;
-    let searched = env.commands_since(start);
-    assert!(
-        searched.iter().any(|c| c.contains("SEARCH")),
-        "{searched:?}"
-    );
-    assert!(
-        lost.as_ref()
-            .map_or(true, |r| r.as_ref().is_some_and(|r| r.error.is_some())),
-        "{lost:?}"
-    );
+    assert!(!env.searches(start).is_empty());
+    assert!(lost.unwrap().unwrap().error.is_some());
     assert_eq!(env.subjects("Work").await, ["one"]);
 
     let report = env

@@ -42,8 +42,8 @@
 
 ## Implementation
 
-- `crates/catmail-proto/src/imap/session.rs`：`execute_below` 的 `lossy: bool` 换成 `Answer`（`Lossy` / `Whole` / `Search`），每一页合并前按它检查；`uid_search` 用 `Answer::Search`。`uid_search_all`、`last_uid`、`uid_search_uids` 各自核对结果（`answered`）。
-- `Session::says_nothing_found`：对照搜索，结论存在 `silent_when_none`。
+- `crates/catmail-proto/src/imap/session.rs`：`execute_below` 的 `lossy: bool` 换成 `Answer`（`Lossy` / `Whole` / `Search`），每一页合并前按它检查；`uid_search` 用 `Answer::Search`。`uid_search_all`、`last_uid`、`uid_search_uids` 各自核对结果。
+- `Session::silent_when_none`：对照搜索，结论记在同名的字段里。
 - `crates/catmail-testkit`：故障 `search_hides`（每次 `SEARCH` 少报这些 UID）、`search_adds`（多报）和 `silent_empty_search`（没找到时不发 `* SEARCH`）。
 - 测试，去掉修复后都失败：
   - 会话层：`a_search_without_its_answer_found_nothing_we_know_of`（只有 `OK`，和明确的零结果）、`an_answer_that_cant_be_right_is_not_taken`（少报、多报；搜索途中到达和被删）、`a_lost_page_of_a_search_is_noticed`（分页的首页、中间页、末页）。
