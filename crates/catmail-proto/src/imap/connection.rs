@@ -602,10 +602,13 @@ impl Connection {
 
 /// Parses `raw` if `imap-proto` consumes all bytes, falling back to [`capability_data`].
 fn parse(raw: &[u8]) -> Option<Data> {
-    match imap_proto::Response::parse(raw) {
+    let data = match imap_proto::Response::parse(raw) {
         Ok((&[], response)) => Some(response.into_owned()),
         _ => capability_data(raw),
-    }
+    };
+    #[cfg(any(test, feature = "parser-check"))]
+    super::parse::check::agrees(raw, data.as_ref());
+    data
 }
 
 /// Parses `* CAPABILITY …` when `imap-proto` rejects lists omitting `IMAP4rev1` (such as

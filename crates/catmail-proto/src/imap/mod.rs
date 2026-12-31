@@ -6,6 +6,10 @@ mod command;
 mod connection;
 mod error;
 mod framing;
+// Not in use yet: the connection still runs on `imap-proto`, and checks this parser against
+// it in test builds (#598).
+#[cfg(any(test, feature = "parser-check"))]
+mod parse;
 mod session;
 mod types;
 pub mod utf7;

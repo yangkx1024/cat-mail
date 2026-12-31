@@ -18,6 +18,16 @@ SMTP 客户端见[草稿与发信](sending.md#smtp-客户端)。
 `cargo deny` 只接受 crates.io 和 `deny.toml` 的 `allow-git` 里列出的 git 仓库，imap-proto 的仓库列在那里；
 0.18.0 发版、换成 crates.io 的版本时一起删掉（#130）。
 
+**正在换成自己的解析器（#598）。** imap-proto 的 main 还在合并 PR，但 0.18.0 没有发版的时间表；固定的 commit 遇到 `INTERNALDATE NIL` 会 panic（上游之后才修）；它把字符串按 UTF-8 有损转换，这一点改不了。`imap/parse/` 是我们自己的解析器，只读这个客户端用得到的响应：
+
+- 用不到的那一类响应（`FLAGS`、`RECENT`、`ID`、`NAMESPACE`、扩展的响应）读成 `Line::Other`，不算解析失败。
+- FETCH 里用不到的项直接跳过，嵌套多深都可以。用得到的项如果格式坏了（`FLAGS NIL`、坏掉的 BODYSTRUCTURE）也只跳过这一项，其余的照常读出来；调用方知道自己请求了什么，缺了就是 `Incomplete`。
+- 用得到的那一类响应整体格式不对时才算解析失败，由连接层计数。
+- BODYSTRUCTURE 直接读成 `MimeNode`，字符串保持服务器发来的字节。
+- 已知的服务器偏差写在语法里，注释里写了是哪个服务器：不带 `IMAP4rev1` 的 CAPABILITY、163 的空 STATUS、iCloud 的 `NIL` 传输编码、Gmail 没有子部分的 multipart、括号前多出的空格。
+
+现在连接层还在用 imap-proto。测试构建里（`cfg(test)`，或 `catmail-core` 的测试打开的 `parser-check` feature）连接层读到的每条响应都交给两个解析器，imap-proto 读得出来而我们读得不一样就 panic，所以假服务器和 Dovecot 的测试都在检查新解析器。`imap/parse/corpus.rs` 是对照用的响应，大部分来自 imap-proto 自己的测试。
+
 为什么不用原来的 imap-next / imap-codec：
 
 - **imap-codec 难以扩展。** imap-types 的命令和响应都是封闭的 enum：`Store` 只能带 flags，FETCH 少一个
