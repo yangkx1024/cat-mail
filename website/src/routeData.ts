@@ -1,8 +1,12 @@
 import { getImage } from 'astro:assets';
 import { defineRouteMiddleware } from '@astrojs/starlight/route-data';
 import { locales } from './lib/locales.mjs';
+import deDark from './assets/screenshots/preview-de-dark.png';
 import enDark from './assets/screenshots/preview-en-dark.png';
+import esDark from './assets/screenshots/preview-es-dark.png';
+import frDark from './assets/screenshots/preview-fr-dark.png';
 import jaDark from './assets/screenshots/preview-ja-dark.png';
+import koDark from './assets/screenshots/preview-ko-dark.png';
 import zhCnDark from './assets/screenshots/preview-zh-dark.png';
 import zhTwDark from './assets/screenshots/preview-zh-tw-dark.png';
 
@@ -17,6 +21,10 @@ const previews: Record<string, ImageMetadata> = {
 	'zh-CN': zhCnDark,
 	'zh-TW': zhTwDark,
 	ja: jaDark,
+	ko: koDark,
+	es: esDark,
+	fr: frDark,
+	de: deDark,
 };
 
 /** Turn inline Markdown in a FAQ answer into plain text matching what the page renders. */

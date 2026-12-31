@@ -1,0 +1,50 @@
+---
+title: Download
+description: catmail für Linux, macOS und Windows herunterladen.
+downloads:
+  intro: Alle Downloads liegen auf GitHub Releases, inklusive SHA256-Prüfsummen (SHA256SUMS) zur Verifizierung. Nach der Installation informiert dich catmail über neue Versionen und aktualisiert sich direkt aus der App.
+  releases: GitHub Releases öffnen
+  fromReleases: Von GitHub Releases laden
+  platforms:
+    - id: linux
+      name: Linux
+      badge: x86_64 · ARM64
+      summary: Installation über Flatpak. Enthält auch die Kommandozeile und lässt sich über Flatpak aktualisieren.
+      command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+      cli:
+        label: "Eigenständige CLI: "
+        file: catmail-<version>-<arch>-linux.tar.gz
+      guide:
+        text: Installationsanleitung für Linux
+        link: /de/install/linux/
+    - id: macos
+      name: macOS
+      badge: Apple Silicon · macOS 12+
+      summary: Von Apple signiert und beglaubigt. Zum Installieren einfach in „Programme“ ziehen.
+      file: catmail-<version>-aarch64.dmg
+      cli:
+        label: "CLI: "
+        file: catmail-<version>-aarch64-macos.tar.gz
+      guide:
+        text: Installationsanleitung für macOS
+        link: /de/install/macos/
+    - id: windows
+      name: Windows
+      badge: x64 · ARM64 · Windows 10+
+      summary: Installiert sich nur für dein Benutzerkonto, ohne Administratorrechte.
+      file: catmail-<version>-x86_64-setup.exe / aarch64-setup.exe
+      cli:
+        label: "CLI: "
+        file: catmail-<version>-<arch>-windows.zip
+      guide:
+        text: Installationsanleitung für Windows
+        link: /de/install/windows/
+---
+
+import DownloadCards from '../../../components/DownloadCards.astro';
+
+<DownloadCards />
+
+## Quellcode
+
+catmail ist Open Source — wahlweise unter der Apache-2.0- oder der MIT-Lizenz. Wenn du es selbst kompilieren möchtest, findest du die Anleitung in der [README](https://github.com/yangkx1024/cat-mail#building).

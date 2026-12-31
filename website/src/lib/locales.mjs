@@ -6,4 +6,8 @@ export const locales = {
 	'zh-cn': { label: '简体中文', lang: 'zh-CN' },
 	'zh-tw': { label: '繁體中文', lang: 'zh-TW' },
 	ja: { label: '日本語', lang: 'ja' },
+	ko: { label: '한국어', lang: 'ko' },
+	es: { label: 'Español', lang: 'es' },
+	fr: { label: 'Français', lang: 'fr' },
+	de: { label: 'Deutsch', lang: 'de' },
 };

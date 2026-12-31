@@ -192,8 +192,9 @@ schema change is a new numbered file, listed in `MIGRATIONS` in `catmail-store/s
 - Project documentation (`docs/`) is written in Chinese; `README.md` is in English
   with a Chinese version in `README.zh-CN.md`; code, comments, commit messages and this file
   are in English.
-- Keep all four website locales in sync: English (root), Simplified Chinese (`zh-cn/`),
-  Traditional Chinese (`zh-tw/`), and Japanese (`ja/`). English is authoritative, and the
+- Keep all eight website locales in sync: English (root), Simplified Chinese (`zh-cn/`),
+  Traditional Chinese (`zh-tw/`), Japanese (`ja/`), Korean (`ko/`), Spanish (`es/`),
+  French (`fr/`), and German (`de/`). English is authoritative, and the
   privacy policy must stay true to what the code does because Google reviews it. Write each
   Chinese and Japanese paragraph on a single line (line breaks render as spaces between
   characters). Keep copy inside each locale's pages rather than shared components—place home

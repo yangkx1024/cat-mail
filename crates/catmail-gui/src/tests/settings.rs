@@ -332,9 +332,44 @@ fn settings_change_the_language() {
     });
     app.wait_for_within("收件匣", WAIT).unwrap();
 
-    // Switch back to System (en-US in headless tests).
+    // Switch to Korean.
     app.press("label:語言").unwrap();
-    app.choose_menu_item("跟隨系統").unwrap();
+    app.choose_menu_item("한국어").unwrap();
+    wait_until("the language is Korean", || {
+        shell::settings().language == Language::Fixed(Locale::Ko)
+    });
+    app.wait_for_within("일반", WAIT).unwrap();
+    app.wait_for_within("받은편지함", WAIT).unwrap();
+
+    // Switch to Spanish.
+    app.press("label:언어").unwrap();
+    app.choose_menu_item("Español").unwrap();
+    wait_until("the language is Spanish", || {
+        shell::settings().language == Language::Fixed(Locale::Es)
+    });
+    app.wait_for_within("Bandeja de entrada", WAIT).unwrap();
+
+    // Switch to French.
+    app.press("label:Idioma").unwrap();
+    app.choose_menu_item("Français").unwrap();
+    wait_until("the language is French", || {
+        shell::settings().language == Language::Fixed(Locale::Fr)
+    });
+    app.wait_for_within("Général", WAIT).unwrap();
+    app.wait_for_within("Boîte de réception", WAIT).unwrap();
+
+    // Switch to German.
+    app.press("label:Langue").unwrap();
+    app.choose_menu_item("Deutsch").unwrap();
+    wait_until("the language is German", || {
+        shell::settings().language == Language::Fixed(Locale::De)
+    });
+    app.wait_for_within("Allgemein", WAIT).unwrap();
+    app.wait_for_within("Posteingang", WAIT).unwrap();
+
+    // Switch back to System (en-US in headless tests).
+    app.press("label:Sprache").unwrap();
+    app.choose_menu_item("System").unwrap();
     wait_until("the language follows the system", || {
         shell::settings().language == Language::System
     });
@@ -344,18 +379,18 @@ fn settings_change_the_language() {
 
 #[test]
 fn follows_the_system_language_at_launch() {
-    {
+    for (tag, inbox, compose) in [
+        ("ja-JP", "受信トレイ", "作成"),
+        ("zh-Hant-TW", "收件匣", "撰寫"),
+        ("ko-KR", "받은편지함", "쓰기"),
+        ("es-ES", "Bandeja de entrada", "Redactar"),
+        ("fr-FR", "Boîte de réception", "Rédiger"),
+        ("de-DE", "Posteingang", "Verfassen"),
+    ] {
         let mail = TestMail::start();
-        let (mut desktop, main) = mail.open_with_locale(Some("ja-JP"));
+        let (mut desktop, main) = mail.open_with_locale(Some(tag));
         let app = &mut desktop.app;
-        app.wait_for_within(&main.at("受信トレイ"), WAIT).unwrap();
-        app.wait_for_within(&main.at("作成"), WAIT).unwrap();
-    }
-    {
-        let mail = TestMail::start();
-        let (mut desktop, main) = mail.open_with_locale(Some("zh-Hant-TW"));
-        let app = &mut desktop.app;
-        app.wait_for_within(&main.at("收件匣"), WAIT).unwrap();
-        app.wait_for_within(&main.at("撰寫"), WAIT).unwrap();
+        app.wait_for_within(&main.at(inbox), WAIT).unwrap();
+        app.wait_for_within(&main.at(compose), WAIT).unwrap();
     }
 }

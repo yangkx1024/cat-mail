@@ -1,0 +1,50 @@
+---
+title: 다운로드
+description: Linux, macOS, Windows용 catmail을 다운로드하세요.
+downloads:
+  intro: 모든 다운로드 파일은 GitHub Releases에서 제공되며, 무결성 검증을 위한 SHA256 체크섬(SHA256SUMS)이 함께 포함됩니다. 설치 후에는 catmail이 새 버전을 알려 주며 앱 내에서 바로 업데이트할 수 있습니다.
+  releases: GitHub Releases 열기
+  fromReleases: GitHub Releases에서 받기
+  platforms:
+    - id: linux
+      name: Linux
+      badge: x86_64 · ARM64
+      summary: Flatpak으로 설치합니다. 명령줄 도구가 함께 포함되어 있으며 Flatpak을 통해서도 업데이트할 수 있습니다.
+      command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+      cli:
+        label: "단독 CLI: "
+        file: catmail-<version>-<arch>-linux.tar.gz
+      guide:
+        text: Linux 설치 가이드
+        link: /ko/install/linux/
+    - id: macos
+      name: macOS
+      badge: Apple Silicon · macOS 12+
+      summary: Apple의 서명 및 공증을 받았습니다. 응용 프로그램 폴더로 드래그하여 설치하세요.
+      file: catmail-<version>-aarch64.dmg
+      cli:
+        label: "CLI: "
+        file: catmail-<version>-aarch64-macos.tar.gz
+      guide:
+        text: macOS 설치 가이드
+        link: /ko/install/macos/
+    - id: windows
+      name: Windows
+      badge: x64 · ARM64 · Windows 10+
+      summary: 관리자 권한 없이 현재 사용자 계정에만 설치됩니다.
+      file: catmail-<version>-x86_64-setup.exe / aarch64-setup.exe
+      cli:
+        label: "CLI: "
+        file: catmail-<version>-<arch>-windows.zip
+      guide:
+        text: Windows 설치 가이드
+        link: /ko/install/windows/
+---
+
+import DownloadCards from '../../../components/DownloadCards.astro';
+
+<DownloadCards />
+
+## 소스 코드
+
+catmail은 Apache 2.0 또는 MIT 라이선스 중 선택하여 사용할 수 있는 오픈 소스 소프트웨어입니다. 직접 빌드하려면 [README](https://github.com/yangkx1024/cat-mail#building)를 참고하세요.

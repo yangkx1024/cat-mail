@@ -1,0 +1,50 @@
+---
+title: Descargar
+description: Descarga catmail para Linux, macOS y Windows.
+downloads:
+  intro: Todas las descargas están en GitHub Releases, junto con sumas de comprobación SHA256 (SHA256SUMS) para verificarlas. Una vez instalado, catmail te avisa cuando hay nuevas versiones y se actualiza desde la propia aplicación.
+  releases: Abrir GitHub Releases
+  fromReleases: Descargar desde GitHub Releases
+  platforms:
+    - id: linux
+      name: Linux
+      badge: x86_64 · ARM64
+      summary: Instala con Flatpak. Incluye la línea de comandos y también puede actualizarse mediante Flatpak.
+      command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+      cli:
+        label: "CLI independiente: "
+        file: catmail-<version>-<arch>-linux.tar.gz
+      guide:
+        text: Guía de instalación en Linux
+        link: /es/install/linux/
+    - id: macos
+      name: macOS
+      badge: Apple Silicon · macOS 12+
+      summary: Firmado y notarizado por Apple. Arrástralo a Aplicaciones para instalarlo.
+      file: catmail-<version>-aarch64.dmg
+      cli:
+        label: "CLI: "
+        file: catmail-<version>-aarch64-macos.tar.gz
+      guide:
+        text: Guía de instalación en macOS
+        link: /es/install/macos/
+    - id: windows
+      name: Windows
+      badge: x64 · ARM64 · Windows 10+
+      summary: Se instala solo para tu cuenta de usuario, sin permisos de administrador.
+      file: catmail-<version>-x86_64-setup.exe / aarch64-setup.exe
+      cli:
+        label: "CLI: "
+        file: catmail-<version>-<arch>-windows.zip
+      guide:
+        text: Guía de instalación en Windows
+        link: /es/install/windows/
+---
+
+import DownloadCards from '../../../components/DownloadCards.astro';
+
+<DownloadCards />
+
+## Código fuente
+
+catmail es software de código abierto bajo licencia Apache 2.0 o MIT, a tu elección. Para compilarlo tú mismo, consulta el [README](https://github.com/yangkx1024/cat-mail#building).

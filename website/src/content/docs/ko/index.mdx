@@ -1,0 +1,92 @@
+---
+title: catmail
+# The title tabs, search results and link previews show (routeData.ts copies it to og:title): Starlight's own would read "catmail | catmail".
+head:
+  - tag: title
+    content: 'catmail – Linux, macOS, Windows용 빠르고 가벼운 Rust 네이티브 이메일 클라이언트'
+description: Rust로 작성된 Linux, macOS, Windows용 가볍고 단순하며 프라이빗한 이메일 클라이언트. 통합 폴더로 여러 계정을 관리하고, 로컬 SQLite에서 오프라인으로 작업하며, 내장 로컬 MCP 서버로 기존 IMAP/SMTP 이메일을 AI 시대로 연결하세요.
+template: splash
+hero:
+  title: 가볍고 프라이빗한 이메일,<br />모든 계정을 한곳에.
+  tagline: Linux, macOS, Windows용 단순하고 네이티브한 Rust 이메일 앱입니다. 통합 폴더로 여러 메일함을 관리하고, 기기에 메일을 오프라인으로 보관하며, 로컬 MCP를 통해 기존 이메일을 AI 시대로 안전하게 연결하세요.
+  actions:
+    - text: 다운로드
+      link: /ko/download/
+      variant: primary
+    - text: GitHub 소스 코드
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · 오픈 소스
+  highlights:
+    - 가볍고 네이티브한 앱
+    - 다중 계정 및 통합 폴더
+    - 프라이빗 및 오프라인 지원
+    - AI 에이전트용 로컬 MCP
+    - 무료 오픈 소스
+  features:
+    kicker: 왜 catmail인가요
+    title: 단순하고, 가볍고, 프라이빗하며 — AI에 준비되어 있습니다.
+    items:
+      - icon: native
+        title: 단순하고 가벼움
+        body: Electron이나 번들 브라우저 대신 Rust와 각 운영체제의 네이티브 인터페이스(GTK 4, AppKit, Win32)로 작성되었습니다. 군더더기 없이 깔끔하며, 접을 수 있거나 항상 표시되는 3단 레이아웃과 최소한의 메모리로 조용히 동작하는 백그라운드 동기화를 제공합니다.
+      - icon: privacy
+        title: 기본적으로 프라이빗함
+        body: 비밀번호는 운영체제의 비밀번호 관리자(키체인, 자격 증명 관리자 또는 키링)에 안전하게 보관됩니다. 메일을 열 때 스크립트를 실행하지 않으며, 사용자가 요청하기 전에는 원격 이미지를 불러오지 않습니다. catmail 자체 서버, 회원 가입, 추적은 전혀 없습니다.
+      - icon: accounts
+        title: 여러 계정, 통합 폴더로 한눈에
+        body: Google, Microsoft, iCloud, QQ, NetEase는 물론 모든 표준 IMAP 및 SMTP 메일함을 필요한 만큼 추가할 수 있습니다. 사이드바 상단의 통합 폴더가 각 계정의 받은편지함, 임시보관함, 보낸편지함, 보관함, 플래그됨, 사용자 지정 폴더, Gmail 라벨을 하나로 모아 주며, 대화 스레드, 템플릿, 로컬 규칙, 보낸 사람 차단 기능도 함께 제공합니다.
+      - icon: mcp
+        title: AI 에이전트에게 메일 업무 맡기기
+        body: 내장된 로컬 MCP 서버를 통해 기존의 IMAP, SMTP, Gmail, Outlook 메일함을 AI와 연결하세요. Claude Code, Codex, Cursor 같은 에이전트가 사용자의 컴퓨터에서 메일을 읽고, 검색하고, 정리하고, 답장 초안을 작성하거나 필터링 규칙을 제안할 수 있으며, 각 에이전트는 사용자가 허용한 계정과 권한 범위 안에서만 동작합니다.
+      - icon: local
+        title: 오프라인에서도 동작
+        body: 메일은 기기의 로컬 SQLite 데이터베이스에 바로 저장됩니다. 인터넷 연결 없이도 메일을 읽고, 검색하고, 정리할 수 있으며, 다시 연결되면 변경 사항이 자동으로 동기화됩니다. 영어, 중국어, 일본어, 한국어 전문 검색을 모두 지원합니다.
+      - icon: cli
+        title: 완벽한 명령줄 지원
+        body: 터미널이나 스크립트 작성을 선호하시나요? 모든 작업을 catmail 명령어로도 수행할 수 있으며, 필요할 때 JSON 출력도 지원합니다.
+  modes:
+    kicker: 나만의 방식으로 쓰는 메일
+    title: 앱으로, 터미널로, 또는 AI 에이전트로
+    description: 최신 도구를 쓰기 위해 기존 메일 서비스를 바꿀 필요는 없습니다. 데스크톱 앱, CLI, 로컬 MCP 서버가 모두 같은 로컬 메일 저장소를 공유합니다.
+    cli:
+      title: 명령줄 (CLI)
+      body: 터미널이나 스크립트에서 모든 계정의 메일을 바로 확인하고, 검색하고, 답장하고, 정리할 수 있습니다.
+    mcp:
+      title: AI 에이전트 (MCP)
+      body: 사용자의 컴퓨터에서 직접 동작하는 Model Context Protocol(MCP)을 통해 기존 IMAP/SMTP, Gmail, Outlook 메일함에 안전한 AI 인터페이스를 제공합니다. 각 에이전트는 사용자가 부여한 계정과 권한으로 제한된 액세스 토큰을 사용합니다.
+      badge: 로컬 MCP
+      rows:
+        - label: 실행 위치
+          value: 내 기기 전용 (127.0.0.1)
+        - label: 기본 상태
+          value: 직접 켜기 전까지 꺼짐
+        - label: 권한 수준
+          value: 읽기, 정리, 초안 작성 또는 발송
+        - label: 발송 전 확인
+          value: 별도 허용이 없으면 항상 사용자 확인
+  get:
+    title: catmail 받기
+    description: Linux, macOS, Windows에서 사용할 수 있으며 앱 내에서 간편하게 업데이트할 수 있습니다.
+    platforms:
+      - name: Linux
+        detail: Flatpak · x86_64 및 ARM64
+        link: /ko/install/linux/
+      - name: macOS
+        detail: Apple Silicon · macOS 12+
+        link: /ko/install/macos/
+      - name: Windows
+        detail: 설치 프로그램 · Windows 10+
+        link: /ko/install/windows/
+    primary:
+      text: 다운로드
+      link: /ko/download/
+    secondary:
+      text: 시작하기
+      link: /ko/guides/getting-started/
+---
+
+import Landing from '../../../components/Landing.astro';
+
+<Landing />

@@ -1,0 +1,23 @@
+{
+	"expressiveCode.copyButtonTooltip": "Kopieren",
+	"expressiveCode.copyButtonCopied": "Kopiert",
+	"cm.nav.primary": "Hauptnavigation",
+	"cm.nav.quick": "Schnellnavigation",
+	"cm.nav.download": "Download",
+	"cm.nav.guides": "Anleitungen",
+	"cm.nav.privacy": "Datenschutz",
+	"cm.hero.highlights": "Highlights",
+	"cm.footer.tagline": "Schnelle, private E-Mails für Linux, macOS und Windows.",
+	"cm.footer.license": "Open Source unter Apache 2.0 oder MIT.",
+	"cm.footer.get": "catmail holen",
+	"cm.footer.guides": "Anleitungen",
+	"cm.footer.project": "Projekt",
+	"cm.footer.download": "Download",
+	"cm.footer.gettingStarted": "Erste Schritte",
+	"cm.footer.shortcuts": "Tastenkürzel",
+	"cm.footer.dataLocations": "Wo deine Daten liegen",
+	"cm.footer.privacy": "Datenschutzerklärung",
+	"cm.footer.terms": "Nutzungsbedingungen",
+	"cm.footer.releases": "GitHub Releases",
+	"cm.preview.alt": "Screenshot der catmail-Desktop-App mit der Seitenleiste für gemeinsame Ordner und Konten, einer nach Konversationen gruppierten Nachrichtenliste und dem Lesebereich mit älteren Nachrichten, dem Nachrichtentext und einem Anhang"
+}

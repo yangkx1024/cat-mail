@@ -679,7 +679,7 @@ From 是条目实际发出用的身份（`OutboxEntry::identity`），叫法和�
   `set_theme_overrides` 给每个视图。nsh 读不了的颜色值（手改坏的主题文件）跳过，那个 token 用 nsh 的默认值。
   旗标、头像、徽章、发件箱的警告都用 token，不写死颜色。
 - **跟随系统外观**是 nsh 自带的（Linux 上经 XDG portal）。
-- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）与日语（`ja`）：
+- **界面语言（i18n）**：支持英文（`en`）、简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）、日语（`ja`）、韩语（`ko`）、西班牙语（`es`）、法语（`fr`）与德语（`de`）：
   - **翻译归属与注册**：所有文案归属 `catmail-gui`，`catmail-frontend` 只返回抽象的 `i18n::Text`（翻译键加参数、原样显示的文本，或按当前语言 `list.separator` 拼接的列表），本身不持有语言目录也不知道当前语言。翻译文件 `crates/catmail-gui/locales/*.json` 通过 `include_str!` 编进 `catmail-gui`，在应用根由 `Root::translations` 交给 nsh（繁体另以 `zh-TW` / `zh-HK` / `zh-MO` 登记，否则 nsh 会回退到简体 `zh`），并通过 `set_locale` 应用设置。macOS 在 `packaging/macos/Info.plist` 中声明 `CFBundleLocalizations` 供系统识别。
   - **语言选择与即时切换**：默认 `Language::System` 由 nsh 按系统语言列表匹配，未命中时回退英文；用户也可在 Settings › General 手动切换并写入 `settings.json`。`shell::i18n` 的 `t` / `tf` / `text` 与 nsh 的 `t!` 一样在视图和 `effect` 中自动订阅语言变更，使得所有打开的窗口、列表日期分组、托盘菜单以及 macOS 菜单栏（含 nsh 内置标准菜单项）无需重启即可即时切换；点击回调、异步任务、对话框与系统通知则使用不订阅的 `t_now` / `tf_now` / `text_now`。共用控件接收 `shell::i18n::Label`（可为 `Text`、原样 `String` 或读 signal 的闭包）。
 - **远程图片缓存**属于引擎的数据目录，不是偏好：Settings › Reading 显示它占多少，"Clear image cache"清空。
@@ -741,7 +741,7 @@ password；一个服务商都没有时直接是密码表单。内容在窗口里
 
 ## 调试用的环境变量
 
-不改设置就能截图、检查（`CATMAIL_GUI_SETTINGS=rules` 这样的值直接打开设置的那一页）：`CATMAIL_GUI_APPEARANCE=dark|light` 强制外观，`CATMAIL_GUI_LANGUAGE=system|en|zh-Hans|zh-Hant|ja` 强制语言，`CATMAIL_GUI_OPEN=<序号>` 打开列表里第几封，
+不改设置就能截图、检查（`CATMAIL_GUI_SETTINGS=rules` 这样的值直接打开设置的那一页）：`CATMAIL_GUI_APPEARANCE=dark|light` 强制外观，`CATMAIL_GUI_LANGUAGE=system|en|zh-Hans|zh-Hant|ja|ko|es|fr|de` 强制语言，`CATMAIL_GUI_OPEN=<序号>` 打开列表里第几封，
 `CATMAIL_GUI_HTML=<文件>` 用这个文件的 HTML 替换正文（检查页面能加载什么），`CATMAIL_GUI_SETTINGS` 一打开就开设置，
 `CATMAIL_GUI_UNFOLD` 展开所有账户。`CATMAIL_GUI_FRAMES` 让右栏每次开关后记一行动画的帧（`motion::meter_frames`）：
 第一帧等了多久、帧间隔的 p50 / p95 / 最大值、丢了几帧（间隔超过中位间隔（屏幕的刷新周期）的 1.5 倍算丢，n 倍丢 n - 1 帧），

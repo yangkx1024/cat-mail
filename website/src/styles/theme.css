@@ -152,6 +152,13 @@ html[lang='ja'] {
 		'Liberation Mono', 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP', monospace;
 }
 
+html[lang='ko'] {
+	--sl-font: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic',
+		'Noto Sans CJK KR', 'Segoe UI', 'Noto Sans', sans-serif;
+	--sl-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas,
+		'Liberation Mono', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans CJK KR', monospace;
+}
+
 /* Wider container on landing page */
 html[data-has-hero] {
 	--sl-content-width: 72rem;

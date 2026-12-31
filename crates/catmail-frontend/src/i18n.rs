@@ -166,18 +166,36 @@ pub enum Locale {
     ZhHans,
     ZhHant,
     Ja,
+    Ko,
+    Es,
+    Fr,
+    De,
 }
 
 impl Locale {
-    pub const ALL: [Locale; 4] = [Locale::En, Locale::ZhHans, Locale::ZhHant, Locale::Ja];
+    pub const ALL: [Locale; 8] = [
+        Locale::En,
+        Locale::ZhHans,
+        Locale::ZhHant,
+        Locale::Ja,
+        Locale::Ko,
+        Locale::Es,
+        Locale::Fr,
+        Locale::De,
+    ];
 
-    /// Returns the BCP 47 tag (`"en"`, `"zh-Hans"`, `"zh-Hant"`, or `"ja"`).
+    /// Returns the BCP 47 tag (`"en"`, `"zh-Hans"`, `"zh-Hant"`, `"ja"`, `"ko"`, `"es"`, `"fr"`,
+    /// or `"de"`).
     pub fn tag(self) -> &'static str {
         match self {
             Locale::En => "en",
             Locale::ZhHans => "zh-Hans",
             Locale::ZhHant => "zh-Hant",
             Locale::Ja => "ja",
+            Locale::Ko => "ko",
+            Locale::Es => "es",
+            Locale::Fr => "fr",
+            Locale::De => "de",
         }
     }
 
@@ -189,6 +207,10 @@ impl Locale {
             Locale::ZhHans => "简体中文",
             Locale::ZhHant => "繁體中文",
             Locale::Ja => "日本語",
+            Locale::Ko => "한국어",
+            Locale::Es => "Español",
+            Locale::Fr => "Français",
+            Locale::De => "Deutsch",
         }
     }
 
@@ -196,7 +218,8 @@ impl Locale {
     pub const TRADITIONAL_REGIONS: [&str; 3] = ["TW", "HK", "MO"];
 
     /// Matches a BCP 47 or POSIX locale tag (e.g. `"en-US"`, `"zh_TW.UTF-8"`,
-    /// `"zh-Hans-CN"`, `"ja-JP"`) to a supported locale.
+    /// `"zh-Hans-CN"`, `"ja-JP"`, `"ko-KR"`, `"es-ES"`, `"fr-FR"`, `"de-DE"`) to a
+    /// supported locale.
     pub fn parse_tag(tag: &str) -> Option<Locale> {
         // Strip POSIX encoding (`.UTF-8`) and modifier (`@euro`).
         let base = tag.trim().split(['.', '@']).next()?;
@@ -208,6 +231,10 @@ impl Locale {
         match lang.as_str() {
             "en" => Some(Locale::En),
             "ja" => Some(Locale::Ja),
+            "ko" => Some(Locale::Ko),
+            "es" => Some(Locale::Es),
+            "fr" => Some(Locale::Fr),
+            "de" => Some(Locale::De),
             "zh" => {
                 let traditional = subtags.any(|part| {
                     part == "hant"
@@ -310,8 +337,21 @@ mod tests {
             ("ja", Some(Locale::Ja)),
             ("ja-JP", Some(Locale::Ja)),
             ("ja_JP.UTF-8", Some(Locale::Ja)),
-            ("fr-FR", None),
-            ("de", None),
+            ("ko", Some(Locale::Ko)),
+            ("ko-KR", Some(Locale::Ko)),
+            ("ko_KR.UTF-8", Some(Locale::Ko)),
+            ("es", Some(Locale::Es)),
+            ("es-ES", Some(Locale::Es)),
+            ("es-MX", Some(Locale::Es)),
+            ("es_ES.UTF-8", Some(Locale::Es)),
+            ("fr", Some(Locale::Fr)),
+            ("fr-FR", Some(Locale::Fr)),
+            ("fr_CA.UTF-8", Some(Locale::Fr)),
+            ("de", Some(Locale::De)),
+            ("de-DE", Some(Locale::De)),
+            ("de_AT.UTF-8@euro", Some(Locale::De)),
+            ("it-IT", None),
+            ("pt", None),
             ("C", None),
             ("", None),
         ];
@@ -327,7 +367,8 @@ mod tests {
             Language::parse("zh-TW"),
             Some(Language::Fixed(Locale::ZhHant))
         );
-        assert_eq!(Language::parse("fr"), None);
+        assert_eq!(Language::parse("fr"), Some(Language::Fixed(Locale::Fr)));
+        assert_eq!(Language::parse("it"), None);
         let fixed = Language::Fixed(Locale::ZhHans);
         let json = serde_json::to_string(&fixed).unwrap();
         assert_eq!(json, r#""zh-Hans""#);
