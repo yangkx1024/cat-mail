@@ -1,9 +1,12 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use catmail_types::PartPath;
+use encoding_rs::{Encoding, mem};
 use mail_parser::{Message, MessageParser};
 
 use super::content::{Content, extract, sections};
+use super::legacy_encodings;
 
 /// Message MIME tree derived from IMAP `BODYSTRUCTURE`.
 ///
@@ -48,6 +51,24 @@ impl Leaf {
         self.params.iter().chain(disposition)
     }
 
+    /// The `charset` parameters of the part's type.
+    fn charsets(&self) -> impl Iterator<Item = &str> {
+        self.params
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(b"charset"))
+            .filter_map(|(_, value)| std::str::from_utf8(value).ok())
+    }
+
+    /// The charsets a file name of this part in raw bytes may be in: its own, then those of
+    /// the message's text, as [`extract`] reads such a name.
+    fn name_encodings(&self, text_charsets: &[&str]) -> Vec<&'static Encoding> {
+        let hints: Vec<&str> = self
+            .charsets()
+            .chain(text_charsets.iter().copied())
+            .collect();
+        legacy_encodings(&hints)
+    }
+
     /// Estimates decoded byte size (base64 carries ~57 bytes per 78-octet line).
     fn estimated_size(&self) -> u32 {
         if self.encoding.eq_ignore_ascii_case(b"base64") {
@@ -76,9 +97,7 @@ impl MimeNode {
             if leaf.is("message", "rfc822") {
                 return true;
             }
-            let named = leaf.all_params().any(|(name, _)| {
-                name.eq_ignore_ascii_case(b"name") || name.eq_ignore_ascii_case(b"filename")
-            });
+            let named = leaf.all_params().any(|(name, _)| names_a_file(name));
             named && !leaf.media_type.eq_ignore_ascii_case(b"text")
         })
     }
@@ -141,24 +160,21 @@ impl MimeNode {
     }
 
     fn stand_in(&self, fetched: &HashMap<PartPath, Vec<u8>>) -> Vec<u8> {
-        let mut raw = Vec::new();
-        let boundary = boundary(fetched);
-        let mut counter = 0;
-        let message = PartPath::default();
+        let mut to = StandIn {
+            out: Vec::new(),
+            fetched,
+            boundary: boundary(fetched),
+            counter: 0,
+            text_charsets: self.text_charsets(),
+        };
         match self {
             MimeNode::Multipart { .. } => {
-                raw.extend_from_slice(b"MIME-Version: 1.0\r\n");
-                self.write(&mut raw, &message, fetched, &boundary, &mut counter);
+                to.out.extend_from_slice(b"MIME-Version: 1.0\r\n");
+                self.write(&mut to, &PartPath::default());
             }
-            MimeNode::Leaf(_) => self.write(
-                &mut raw,
-                &PartPath::single(),
-                fetched,
-                &boundary,
-                &mut counter,
-            ),
+            MimeNode::Leaf(_) => self.write(&mut to, &PartPath::single()),
         }
-        raw
+        to.out
     }
 
     /// Returns `text/*` part charsets in MIME order as hints for raw 8-bit header decoding (see
@@ -168,9 +184,7 @@ impl MimeNode {
             .leaves_in_order()
             .into_iter()
             .filter(|(_, leaf)| leaf.media_type.eq_ignore_ascii_case(b"text"))
-            .flat_map(|(_, leaf)| &leaf.params)
-            .filter(|(name, _)| name.eq_ignore_ascii_case(b"charset"))
-            .filter_map(|(_, value)| std::str::from_utf8(value).ok());
+            .flat_map(|(_, leaf)| leaf.charsets());
         charsets.collect()
     }
 
@@ -198,29 +212,28 @@ impl MimeNode {
         out
     }
 
-    fn write(
-        &self,
-        out: &mut Vec<u8>,
-        section: &PartPath,
-        fetched: &HashMap<PartPath, Vec<u8>>,
-        boundary: &str,
-        counter: &mut usize,
-    ) {
+    fn write(&self, to: &mut StandIn<'_>, section: &PartPath) {
         match self {
             MimeNode::Multipart { subtype, children } => {
-                *counter += 1;
-                let boundary_here = format!("{boundary}-{counter}");
-                out.extend_from_slice(b"Content-Type: multipart/");
-                out.extend_from_slice(&token(subtype, b"mixed"));
-                out.extend_from_slice(format!("; boundary=\"{boundary_here}\"\r\n\r\n").as_bytes());
+                to.counter += 1;
+                let boundary_here = format!("{}-{}", to.boundary, to.counter);
+                to.out.extend_from_slice(b"Content-Type: multipart/");
+                to.out.extend_from_slice(&token(subtype, b"mixed"));
+                to.out.extend_from_slice(
+                    format!("; boundary=\"{boundary_here}\"\r\n\r\n").as_bytes(),
+                );
                 for (child, section) in children.iter().zip(section.children()) {
-                    out.extend_from_slice(format!("--{boundary_here}\r\n").as_bytes());
-                    child.write(out, &section, fetched, boundary, counter);
-                    out.extend_from_slice(b"\r\n");
+                    to.out
+                        .extend_from_slice(format!("--{boundary_here}\r\n").as_bytes());
+                    child.write(to, &section);
+                    to.out.extend_from_slice(b"\r\n");
                 }
-                out.extend_from_slice(format!("--{boundary_here}--\r\n").as_bytes());
+                to.out
+                    .extend_from_slice(format!("--{boundary_here}--\r\n").as_bytes());
             }
             MimeNode::Leaf(leaf) => {
+                let encodings = leaf.name_encodings(&to.text_charsets);
+                let out = &mut to.out;
                 // Keep leaf parts non-multipart; emitting `multipart/*` with a server boundary
                 // could swallow following parts and shift section numbers.
                 let mut media_type = token(&leaf.media_type, b"application");
@@ -237,9 +250,9 @@ impl MimeNode {
                     .filter(|(name, _)| !name.eq_ignore_ascii_case(b"boundary"))
                     .cloned()
                     .collect();
-                write_params(out, &params);
+                write_params(out, &params, &encodings);
                 out.extend_from_slice(b"\r\n");
-                let body = fetched.get(section);
+                let body = to.fetched.get(section);
                 // Emit unfetched parts as empty base64 so `mail-parser` never parses them as embedded messages.
                 out.extend_from_slice(b"Content-Transfer-Encoding: ");
                 match body {
@@ -255,7 +268,7 @@ impl MimeNode {
                 if let Some((kind, params)) = &leaf.disposition {
                     out.extend_from_slice(b"Content-Disposition: ");
                     out.extend_from_slice(&token(kind, b"attachment"));
-                    write_params(out, params);
+                    write_params(out, params, &encodings);
                     out.extend_from_slice(b"\r\n");
                 }
                 out.extend_from_slice(b"\r\n");
@@ -309,9 +322,24 @@ fn boundary(fetched: &HashMap<PartPath, Vec<u8>>) -> String {
     }
 }
 
+/// The stand-in message being written, and what writing it needs to know.
+struct StandIn<'a> {
+    out: Vec<u8>,
+    fetched: &'a HashMap<PartPath, Vec<u8>>,
+    boundary: String,
+    /// How many multiparts were written: each gets a boundary of its own.
+    counter: usize,
+    /// The structure's [`MimeNode::text_charsets`].
+    text_charsets: Vec<&'a str>,
+}
+
 /// Appends MIME parameters as `; name="value"`, keeping RFC 2231 extended parameters
-/// (`name*=utf-8''…`) unquoted.
-fn write_params(out: &mut Vec<u8>, params: &[(Vec<u8>, Vec<u8>)]) {
+/// (`name*=utf-8''…`) unquoted. File names go through [`written_name`].
+fn write_params(
+    out: &mut Vec<u8>,
+    params: &[(Vec<u8>, Vec<u8>)],
+    name_encodings: &[&'static Encoding],
+) {
     for (name, value) in params {
         let name = token(name, b"");
         if name.is_empty() {
@@ -320,7 +348,11 @@ fn write_params(out: &mut Vec<u8>, params: &[(Vec<u8>, Vec<u8>)]) {
         out.extend_from_slice(b"; ");
         out.extend_from_slice(&name);
         out.push(b'=');
-        let value = single_line(value);
+        let written = match names_a_file(&name) {
+            true => written_name(value, name_encodings),
+            false => None,
+        };
+        let value = single_line(written.as_ref().map_or(value, |name| name.as_bytes()));
         if name.ends_with(b"*") {
             out.extend(value.iter().filter(|b| !b" ;\"".contains(b)));
         } else {
@@ -334,6 +366,37 @@ fn write_params(out: &mut Vec<u8>, params: &[(Vec<u8>, Vec<u8>)]) {
             out.push(b'"');
         }
     }
+}
+
+/// Whether a parameter of this name holds the part's file name.
+fn names_a_file(param: &[u8]) -> bool {
+    param.eq_ignore_ascii_case(b"name") || param.eq_ignore_ascii_case(b"filename")
+}
+
+/// The file name the sender wrote, if the server read its bytes as Latin-1.
+///
+/// A sender may write a name in raw bytes of its own charset (报告.pdf in GBK). iCloud sends
+/// each such byte as the Latin-1 character of that number (`±¨¸æ.pdf`): valid text that
+/// nothing marks as changed. So a name of ASCII and U+0080 to U+00FF alone is turned back
+/// into bytes, and read as UTF-8 or in the first of `encodings` that reads them whole. A name
+/// that really is in these characters seldom reads: `é.pdf` is no GBK and no UTF-8.
+///
+/// Charsets of one byte a character are left out: they read nearly any bytes, so that they
+/// read these says nothing. `café.pdf` beside text in windows-1251 would become `cafй.pdf`.
+fn written_name(value: &[u8], encodings: &[&'static Encoding]) -> Option<String> {
+    let sent = std::str::from_utf8(value).ok()?;
+    if sent.is_ascii() || !mem::is_str_latin1(sent) {
+        return None;
+    }
+    let bytes = mem::encode_latin1_lossy(sent);
+    if let Ok(name) = std::str::from_utf8(&bytes) {
+        return Some(name.to_owned());
+    }
+    encodings
+        .iter()
+        .filter(|e| !e.is_single_byte())
+        .find_map(|e| e.decode_without_bom_handling_and_without_replacement(&bytes))
+        .map(Cow::into_owned)
 }
 
 /// Strips non-token bytes from `value`, returning `default` if empty.
@@ -592,29 +655,86 @@ mod tests {
         // The bytes in the structure are read in the text's charset; what the server replaced
         // is gone.
         for (name, read) in [(raw, "报告.pdf"), (lost.as_bytes(), lost)] {
-            let mut text = leaf("text", "plain", "7bit", 2);
-            text.params = params(&[("charset", b"gbk")]);
-            let mut pdf = leaf("application", "pdf", "base64", 12);
-            pdf.params = params(&[("name", name)]);
-            let mut doc = leaf("application", "msword", "base64", 12);
-            doc.disposition = Some((b"attachment".to_vec(), params(&[("filename", name)])));
-            let structure = MimeNode::Multipart {
-                subtype: b"mixed".to_vec(),
-                children: vec![
-                    MimeNode::Leaf(text),
-                    MimeNode::Leaf(pdf),
-                    MimeNode::Leaf(doc),
-                ],
-            };
-            let fetched = HashMap::from([(part("1"), b"hi".to_vec())]);
-            let content = structure.content(&fetched);
-            let names: Vec<_> = content
-                .parts
-                .iter()
-                .map(|p| p.filename.as_deref())
-                .collect();
-            assert_eq!(names, [Some(read), Some(read)]);
+            assert_eq!(names_beside_text(b"gbk", name), both(read));
         }
+    }
+
+    /// The names of a message whose text is in `charset`, with one part named `name` in its
+    /// type and another in its disposition.
+    fn names_beside_text(charset: &[u8], name: &[u8]) -> Vec<Option<String>> {
+        let mut text = leaf("text", "plain", "7bit", 2);
+        text.params = params(&[("charset", charset)]);
+        let mut pdf = leaf("application", "pdf", "base64", 12);
+        pdf.params = params(&[("NAME", name)]);
+        let mut doc = leaf("application", "msword", "base64", 12);
+        doc.disposition = Some((b"ATTACHMENT".to_vec(), params(&[("FILENAME", name)])));
+        let structure = MimeNode::Multipart {
+            subtype: b"mixed".to_vec(),
+            children: vec![
+                MimeNode::Leaf(text),
+                MimeNode::Leaf(pdf),
+                MimeNode::Leaf(doc),
+            ],
+        };
+        let fetched = HashMap::from([(part("1"), b"hi".to_vec())]);
+        let content = structure.content(&fetched);
+        content.parts.into_iter().map(|p| p.filename).collect()
+    }
+
+    /// What [`names_beside_text`] gives when both parts are read as `name`.
+    fn both(name: &str) -> Vec<Option<String>> {
+        vec![Some(name.to_owned()); 2]
+    }
+
+    #[test]
+    fn a_name_the_server_read_as_latin1_is_read_in_the_charset_of_the_text() {
+        // "报告.pdf" in raw GBK bytes, each sent as the Latin-1 character of that number
+        // (iCloud).
+        let sent = "\u{b1}\u{a8}\u{b8}\u{e6}.pdf".as_bytes();
+        assert_eq!(names_beside_text(b"gbk", sent), both("报告.pdf"));
+        // The same of a name written in raw UTF-8 bytes, whatever the text is in.
+        let sent = mem::decode_latin1("报告.pdf".as_bytes());
+        assert_eq!(names_beside_text(b"gbk", sent.as_bytes()), both("报告.pdf"));
+        assert_eq!(
+            names_beside_text(b"us-ascii", sent.as_bytes()),
+            both("报告.pdf")
+        );
+    }
+
+    #[test]
+    fn a_name_in_latin1_characters_is_kept_when_it_reads_no_other_way() {
+        // Nothing says which charset the bytes would be in.
+        let sent = "\u{b1}\u{a8}\u{b8}\u{e6}.pdf";
+        assert_eq!(names_beside_text(b"utf-8", sent.as_bytes()), both(sent));
+        assert_eq!(names_beside_text(b"us-ascii", sent.as_bytes()), both(sent));
+        // E9 before a dot is no GBK character.
+        assert_eq!(names_beside_text(b"gbk", "é.pdf".as_bytes()), both("é.pdf"));
+        // A character past U+00FF was never one byte.
+        assert_eq!(
+            names_beside_text(b"gbk", "\u{b1}\u{a8}报.pdf".as_bytes()),
+            both("\u{b1}\u{a8}报.pdf")
+        );
+    }
+
+    #[test]
+    fn a_charset_that_reads_any_bytes_tells_nothing_about_a_name() {
+        // E9 is "й" in windows-1251, as nearly every byte is some letter there.
+        let name = "café.pdf";
+        assert_eq!(
+            names_beside_text(b"windows-1251", name.as_bytes()),
+            both(name)
+        );
+        // So "отчет.pdf" in raw windows-1251 bytes, sent as Latin-1, stays as it came.
+        let sent = "\u{ee}\u{f2}\u{f7}\u{e5}\u{f2}.pdf";
+        assert_eq!(
+            names_beside_text(b"windows-1251", sent.as_bytes()),
+            both(sent)
+        );
+        // The bytes themselves, as other servers send them, are read as before.
+        assert_eq!(
+            names_beside_text(b"windows-1251", b"\xee\xf2\xf7\xe5\xf2.pdf"),
+            both("отчет.pdf")
+        );
     }
 
     #[test]

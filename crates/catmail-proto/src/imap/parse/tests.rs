@@ -500,11 +500,11 @@ fn a_name_in_raw_bytes_as_servers_hand_it_back() {
             &b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"gbk\") NIL NIL \"7BIT\" 5 0 NIL NIL NIL NIL)(\"application\" \"pdf\" (\"name\" \"=?gb2312?B?sai45i5wZGY=?=\") NIL NIL \"base64\" 14 NIL (\"attachment\" (\"filename\" \"=?gb2312?B?sai45i5wZGY=?=\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL) UID 18)\r\n"[..],
             "报告.pdf",
         ),
-        // iCloud: each byte read as Latin-1 and sent as UTF-8. The name comes out wrong, and
-        // nothing in the structure says so (#605).
+        // iCloud: each byte read as Latin-1 and sent as UTF-8. Nothing in the structure says
+        // so: the name is turned back into bytes because these read as GBK.
         (
             &b"* 1 FETCH (UID 3 BODYSTRUCTURE ((\"text\" \"plain\" (\"CHARSET\" \"gbk\") NIL NIL NIL 5 1 NIL NIL NIL NIL)(\"application\" \"pdf\" (\"NAME\" \"\xc2\xb1\xc2\xa8\xc2\xb8\xc3\xa6.pdf\") NIL NIL \"base64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"\xc2\xb1\xc2\xa8\xc2\xb8\xc3\xa6.pdf\")) NIL NIL) \"mixed\" (\"BOUNDARY\" \"b\") NIL NIL NIL))\r\n"[..],
-            "\u{b1}\u{a8}\u{b8}\u{e6}.pdf",
+            "报告.pdf",
         ),
     ];
     for (raw, read) in responses {

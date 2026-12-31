@@ -61,8 +61,7 @@ fn node(part: MessagePart<'_>) -> Vec<u8> {
     out.push(b' ');
     out.extend(string(&sub));
     out.push(b' ');
-    let header = part.raw_headers();
-    out.extend(list(part.content_type().map(|ct| ct.attributes()), header));
+    out.extend(list(part, "Content-Type"));
     out.push(b' ');
     out.extend(nstring(
         part.content_id().map(|id| format!("<{id}>")).as_deref(),
@@ -86,7 +85,7 @@ fn node(part: MessagePart<'_>) -> Vec<u8> {
             out.push(b'(');
             out.extend(string(d.ctype()));
             out.push(b' ');
-            out.extend(list(Some(d.attributes()), header));
+            out.extend(list(part, "Content-Disposition"));
             out.push(b')');
         }
         None => out.extend(b"NIL"),
@@ -99,55 +98,89 @@ fn subtype(part: &MessagePart<'_>) -> Option<String> {
     part.content_type()?.subtype().map(str::to_owned)
 }
 
-fn list<'a>(
-    attributes: Option<impl ExactSizeIterator<Item = (&'a str, &'a str)>>,
-    header: &[u8],
-) -> Vec<u8> {
-    let Some(attributes) = attributes.filter(|a| a.len() > 0) else {
+/// Returns the parameters of the field `name` of `part` as an IMAP list, or `NIL`.
+fn list(part: MessagePart<'_>, name: &str) -> Vec<u8> {
+    let field = part.headers().get(name);
+    let parameters = field.map(|field| parameters(field.raw_value()));
+    let Some(parameters) = parameters.filter(|p| !p.is_empty()) else {
         return b"NIL".to_vec();
     };
     let mut out = b"(".to_vec();
-    for (i, (name, value)) in attributes.enumerate() {
+    for (i, (name, value)) in parameters.iter().enumerate() {
         if i > 0 {
             out.push(b' ');
         }
-        out.extend(string(name));
+        out.extend(bytes(name));
         out.push(b' ');
-        if value.contains(char::REPLACEMENT_CHARACTER)
-            && let Some(bytes) = as_written(header, name)
-        {
-            out.extend(literal(bytes));
-        } else {
-            out.extend(string(value));
-        }
+        out.extend(bytes(value));
     }
     out.push(b')');
     out
 }
 
-/// Returns the quoted value of the parameter `name` as `header` has it. `mail-parser` hands
-/// out text, with what isn't UTF-8 replaced; a server passes the bytes on (Dovecot does).
-fn as_written<'a>(header: &'a [u8], name: &str) -> Option<&'a [u8]> {
-    // From the separator on, so that `name` isn't found at the end of `filename`.
-    let opening = format!(" {name}=\"");
-    let start = header.windows(opening.len()).position(|window| {
-        (window[0] == b';' || window[0].is_ascii_whitespace())
-            && window[1..].eq_ignore_ascii_case(&opening.as_bytes()[1..])
-    })? + opening.len();
-    let length = header[start..].iter().position(|&b| b == b'"')?;
-    Some(&header[start..start + length])
+/// Splits the parameters off the value of a `Content-Type` or `Content-Disposition` field,
+/// as the header has them: a server passes them on (Dovecot does) and leaves RFC 2047
+/// encoded words, RFC 2231 names (`filename*`, `filename*0`) and bytes that aren't UTF-8
+/// for the client to read. Only the quotes, their escapes and the line folding are taken
+/// off.
+fn parameters(field: &[u8]) -> Vec<(&[u8], Vec<u8>)> {
+    let mut out = Vec::new();
+    // What comes before the first `;` is the type.
+    let mut rest = field;
+    while let Some(at) = rest.iter().position(|&b| b == b';') {
+        rest = rest[at + 1..].trim_ascii_start();
+        let end = rest.iter().position(|b| b"=;".contains(b));
+        let end = end.unwrap_or(rest.len());
+        let name = rest[..end].trim_ascii_end();
+        let Some(after) = rest[end..].strip_prefix(b"=") else {
+            rest = &rest[end..];
+            continue;
+        };
+        rest = after.trim_ascii_start();
+        let mut value = Vec::new();
+        if let Some(quoted) = rest.strip_prefix(b"\"") {
+            let mut at = 0;
+            while at < quoted.len() && quoted[at] != b'"' {
+                if quoted[at] == b'\\' && at + 1 < quoted.len() {
+                    at += 1;
+                }
+                // A folded line: the break goes, the white space after it stays.
+                if !b"\r\n".contains(&quoted[at]) {
+                    value.push(quoted[at]);
+                }
+                at += 1;
+            }
+            rest = &quoted[(at + 1).min(quoted.len())..];
+        } else {
+            let end = rest
+                .iter()
+                .position(|&b| b == b';' || b.is_ascii_whitespace());
+            let end = end.unwrap_or(rest.len());
+            value.extend(&rest[..end]);
+            rest = &rest[end..];
+        }
+        if !name.is_empty() {
+            out.push((name, value));
+        }
+    }
+    out
 }
 
 fn nstring(s: Option<&str>) -> Vec<u8> {
     s.map_or_else(|| b"NIL".to_vec(), string)
 }
 
-/// Encodes `s` as an IMAP quoted string if it is single-line ASCII, or as a literal otherwise.
 fn string(s: &str) -> Vec<u8> {
-    if s.bytes().all(|b| b.is_ascii() && b != b'\r' && b != b'\n') {
-        quote(s).into_bytes()
-    } else {
-        literal(s.as_bytes())
+    bytes(s.as_bytes())
+}
+
+/// Encodes `s` as an IMAP quoted string if it is single-line ASCII, or as a literal otherwise.
+fn bytes(s: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(s) {
+        Ok(text) if s.iter().all(|b| b.is_ascii() && !b"\r\n".contains(b)) => {
+            quote(text).into_bytes()
+        }
+        _ => literal(s),
     }
 }
 
@@ -178,6 +211,55 @@ mod tests {
         ] {
             assert!(structure.windows(written.len()).any(|w| w == written));
         }
+    }
+
+    #[test]
+    fn encoded_parameters_are_passed_on_undecoded() {
+        let raw = b"Content-Type: application/pdf; name=\"=?utf-8?B?5oql5ZGKLnBkZg==?=\"\r\n\
+            Content-Disposition: attachment;\r\n\
+            \tfilename*=utf-8''%E8%A7%86%E9%A2%91.mp4\r\n\r\nx";
+        let structure = String::from_utf8(body_structure(raw)).unwrap();
+        assert_eq!(
+            structure,
+            "(\"application\" \"pdf\" (\"name\" \"=?utf-8?B?5oql5ZGKLnBkZg==?=\") NIL NIL \
+             \"7BIT\" 1 NIL (\"attachment\" (\"filename*\" \"utf-8''%E8%A7%86%E9%A2%91.mp4\")))"
+        );
+    }
+
+    #[test]
+    fn parameters_are_split_as_the_header_writes_them() {
+        let split = |field: &str| -> Vec<(String, String)> {
+            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+            let parameters = parameters(field.as_bytes());
+            let pairs = parameters
+                .iter()
+                .map(|(name, value)| (text(name), text(value)));
+            pairs.collect()
+        };
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(split(" text/plain\r\n"), []);
+        assert_eq!(
+            split(" text/plain; charset=utf-8; Format = flowed ;\r\n"),
+            [pair("charset", "utf-8"), pair("Format", "flowed")]
+        );
+        // Quotes and their escapes come off; a `;` between quotes ends nothing.
+        assert_eq!(
+            split(" attachment; filename=\"a \\\"b\\\"; c\\\\d.txt\"; size=3\r\n"),
+            [pair("filename", "a \"b\"; c\\d.txt"), pair("size", "3")]
+        );
+        // A value folded over two lines, and one cut in pieces (RFC 2231), left in pieces.
+        assert_eq!(
+            split(" attachment;\r\n filename*0=\"a long\r\n name\";\r\n filename*1*=%20.txt\r\n"),
+            [
+                pair("filename*0", "a long name"),
+                pair("filename*1*", "%20.txt")
+            ]
+        );
+        // Nothing to pass on: no value, no name, quotes that never close.
+        assert_eq!(
+            split(" inline; alone; =x; name=\"open\r\n"),
+            [pair("name", "open")]
+        );
     }
 
     #[test]
