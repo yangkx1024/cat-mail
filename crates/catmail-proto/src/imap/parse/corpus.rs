@@ -2,8 +2,8 @@
 //! (<https://github.com/djc/imap-proto>, MIT OR Apache-2.0), which record what servers were
 //! seen to send; the rest are what this client's commands get back.
 
-/// Responses `imap-proto` reads: this parser must read them the same way.
-pub(super) const SHARED: &[&[u8]] = &[
+/// Responses this parser must read.
+pub(super) const RESPONSES: &[&[u8]] = &[
     // Status responses and their codes.
     b"* OK [UNSEEN 3] Message 3 is first unseen\r\n",
     b"* OK [ALERT] Alert!\r\n",
@@ -141,11 +141,7 @@ pub(super) const SHARED: &[&[u8]] = &[
     b"* 1 FETCH (BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL \"a description\" \"8BIT\" 5 1 \"md5\" NIL (\"en\" \"de\") \"http://loc\" (1 \"two\" (3))))\r\n",
     // A text part without its line count, and a part with nothing after its size.
     b"* 1 FETCH (BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 5 NIL NIL)(\"X\" \"Y\" NIL NIL NIL \"binary\" 7) \"mixed\"))\r\n",
-];
-
-/// Responses `imap-proto` gives up on, or that this client can't use the way it reads
-/// them. The tests say what this parser makes of each.
-pub(super) const OURS: &[&[u8]] = &[
+    // Responses `imap-proto` gave up on, or read in a way this client couldn't use.
     b"* CAPABILITY IMAP4rev2 AUTH=PLAIN\r\n",
     b"* 1 FETCH (UID 3 INTERNALDATE NIL RFC822.SIZE 5)\r\n",
     b"* STATUS INBOX (UIDNEXT 5 MAILBOXID (F2212ea87-6097-4256-9d51-71338625) APPENDLIMIT NIL SIZE 12345678901 DELETED 2)\r\n",

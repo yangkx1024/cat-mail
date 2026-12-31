@@ -130,7 +130,6 @@ http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 # Parses IMAP responses only; catmail-proto encodes commands and drives the connection.
-imap-proto = "0.18.0"
 # Passwords in the OS's credential store (`catmail-core`): keyring's API, and the store of
 # each OS that `keyring` itself would pick. Without `keyring`, whose stable release holds
 # the Secret Service store, and so the tree, on zbus 5.
@@ -318,10 +317,3 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-
-# Unreleased imap-proto 0.18.0, for its unescaping of quoted strings (djc/imap-proto#209)
-# and the MESSAGELIMIT response code (RFC 9738).
-# Replace with the crates.io release once it is out, and take the repository out of
-# `allow-git` in deny.toml (#130).
-[patch.crates-io]
-imap-proto = { git = "https://github.com/djc/imap-proto", rev = "25f47f439af7ffc0a0305cf1d08198a9a84e2fef" }

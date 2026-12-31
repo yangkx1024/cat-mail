@@ -6,12 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[features]
-# Checks our IMAP response parser against imap-proto, which the connection ran on before, on
-# every response it reads, and panics where they disagree. For tests only; it goes away with
-# imap-proto (#598).
-parser-check = ["dep:imap-proto"]
-
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
@@ -20,7 +14,6 @@ catmail-types.workspace = true
 encoding_rs.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
-imap-proto = { workspace = true, optional = true }
 jiff.workspace = true
 mail-builder.workspace = true
 mail-parser.workspace = true
@@ -40,8 +33,6 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# The integration tests link the library as others do, without `cfg(test)`.
-catmail-proto = { workspace = true, features = ["parser-check"] }
 catmail-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util"] }
 

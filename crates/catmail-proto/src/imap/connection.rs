@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::command::{Command, Literals};
 use super::framing::{Framer, MAX_RESPONSE};
-use super::parse::{Code, Limit, Line, Status, Text};
+use super::parse::{Code, Limit, Line, Status, Text, parse};
 use super::{Error, Result};
 use crate::credentials::Sasl;
 
@@ -552,15 +552,6 @@ impl Connection {
         }
         Ok(())
     }
-}
-
-/// Parses `raw`, one complete response. In tests `imap-proto` reads it too, and the two must
-/// agree (#598).
-fn parse(raw: &Bytes) -> Option<Line> {
-    let line = super::parse::parse(raw);
-    #[cfg(feature = "parser-check")]
-    super::parse::check::agrees(raw);
-    line
 }
 
 #[cfg(test)]

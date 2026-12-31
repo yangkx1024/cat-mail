@@ -8,8 +8,6 @@
 //! something is missing. Where servers are known to stray from the syntax, the parser
 //! follows them; the comments say which server.
 
-#[cfg(feature = "parser-check")]
-pub(crate) mod check;
 #[cfg(test)]
 mod corpus;
 mod fetch;
