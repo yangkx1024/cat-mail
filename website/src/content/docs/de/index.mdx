@@ -1,0 +1,92 @@
+---
+title: catmail
+# The title tabs, search results and link previews show (routeData.ts copies it to og:title): Starlight's own would read "catmail | catmail".
+head:
+  - tag: title
+    content: 'catmail – Schneller, nativer Rust-E-Mail-Client für Linux, macOS und Windows'
+description: Schlanker, einfacher, privater E-Mail-Client in Rust für Linux, macOS und Windows. Verwalte mehrere Konten in gemeinsamen Ordnern, arbeite offline mit lokalem SQLite und bringe klassische IMAP/SMTP-Postfächer über einen eingebauten lokalen MCP-Server ins KI-Zeitalter.
+template: splash
+hero:
+  title: Schlanke, private E-Mails<br />für alle deine Konten.
+  tagline: Eine einfache, native Rust-E-Mail-App für Linux, macOS und Windows. Verwalte mehrere Postfächer in gemeinsamen Ordnern, speichere E-Mails offline auf deinem Gerät und verbinde klassische Postfächer über lokales MCP mit KI-Agenten.
+  actions:
+    - text: Download
+      link: /de/download/
+      variant: primary
+    - text: Quellcode auf GitHub
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · Open Source
+  highlights:
+    - Schlank & nativ
+    - Mehrere Konten & gemeinsame Ordner
+    - Privat & offline
+    - Lokales MCP für KI-Agenten
+    - Kostenlos & Open Source
+  features:
+    kicker: Warum catmail
+    title: Einfach, schlank, privat — und bereit für KI.
+    items:
+      - icon: native
+        title: Einfach und schlank
+        body: In Rust mit der nativen Oberfläche jedes Systems geschrieben (GTK 4, AppKit, Win32) — ganz ohne Electron oder gebündelten Browser. Aufgeräumt und klar, mit ein- und ausblendbarem oder dauerhaftem Drei-Spalten-Layout und leiser Hintergrundsynchronisierung bei minimalem Speicherbedarf.
+      - icon: privacy
+        title: Standardmäßig privat
+        body: Passwörter bleiben im Passwortmanager deines Systems (Schlüsselbund, Anmeldeinformationsverwaltung oder Keyring). E-Mails öffnen sich ohne Skripte und laden externe Bilder nur auf Wunsch. Keine catmail-Server, keine Registrierung, kein Tracking.
+      - icon: accounts
+        title: Viele Konten, gemeinsame Ordner
+        body: Füge beliebig viele Konten hinzu — Google, Microsoft, iCloud, QQ, NetEase oder jedes Standard-IMAP- und SMTP-Postfach. Gemeinsame Ordner bündeln Posteingänge, Entwürfe, Gesendet, Archiv, Markiert, eigene Ordner und Gmail-Labels oben in der Seitenleiste — samt Konversationen, Vorlagen, lokalen Regeln und Absender-Blockierung.
+      - icon: mcp
+        title: Lass KI-Agenten deine E-Mails bearbeiten
+        body: Verbinde jedes bestehende IMAP-, SMTP-, Gmail- oder Outlook-Postfach über einen eingebauten lokalen MCP-Server mit KI. Agenten wie Claude Code, Codex und Cursor können direkt auf deinem Computer lesen, suchen, sortieren, Antworten entwerfen oder Filterregeln vorschlagen — jeweils begrenzt auf die Konten und Rechte, die du freigibst.
+      - icon: local
+        title: Funktioniert offline
+        body: Deine E-Mails liegen direkt auf deinem Gerät in einer lokalen SQLite-Datenbank. Lies, suche und sortiere auch ohne Internet; Änderungen werden synchronisiert, sobald du wieder online bist. Die Volltextsuche unterstützt Deutsch, Englisch, Chinesisch, Japanisch und Koreanisch.
+      - icon: cli
+        title: Vollständige Kommandozeile
+        body: Du arbeitest lieber im Terminal oder schreibst Skripte? Jede Aktion steht auch über den catmail-Befehl zur Verfügung — bei Bedarf mit JSON-Ausgabe.
+  modes:
+    kicker: Deine E-Mails, dein Weg
+    title: Nutze die App, das Terminal oder einen KI-Agenten
+    description: Deine bestehenden Postfächer brauchen keinen neuen Anbieter, um mit modernen Werkzeugen zu arbeiten. Desktop-App, Kommandozeile und lokaler MCP-Server teilen sich denselben lokalen Mail-Speicher.
+    cli:
+      title: Kommandozeile
+      body: Prüfe, durchsuche, beantworte und organisiere E-Mails über alle Konten hinweg direkt im Terminal oder in Skripten.
+    mcp:
+      title: KI-Agenten (MCP)
+      body: Gib klassischen IMAP/SMTP-, Gmail- und Outlook-Postfächern eine sichere KI-Schnittstelle über das Model Context Protocol (MCP) direkt auf deinem eigenen Computer. Jeder Agent nutzt ein eigenes Zugangs-Token, das auf die freigegebenen Konten und Berechtigungen beschränkt ist.
+      badge: Lokales MCP
+      rows:
+        - label: Läuft auf
+          value: Nur auf deinem Gerät (127.0.0.1)
+        - label: Standardmäßig
+          value: Aus, bis du es einschaltest
+        - label: Berechtigungen
+          value: Lesen, organisieren, entwerfen oder senden
+        - label: Vor dem Senden
+          value: Fragt nach, außer du erlaubst es anders
+  get:
+    title: catmail holen
+    description: Verfügbar für Linux, macOS und Windows — mit Updates direkt aus der App.
+    platforms:
+      - name: Linux
+        detail: Flatpak · x86_64 & ARM64
+        link: /de/install/linux/
+      - name: macOS
+        detail: Apple Silicon · macOS 12+
+        link: /de/install/macos/
+      - name: Windows
+        detail: Installer · Windows 10+
+        link: /de/install/windows/
+    primary:
+      text: Download
+      link: /de/download/
+    secondary:
+      text: Erste Schritte
+      link: /de/guides/getting-started/
+---
+
+import Landing from '../../../components/Landing.astro';
+
+<Landing />

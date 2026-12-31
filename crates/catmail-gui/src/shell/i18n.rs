@@ -15,12 +15,16 @@ use nsh_core::prelude::*;
 pub use catmail_frontend::i18n::{Language, Locale, Text, forward_field};
 
 /// Bundled locale catalogs keyed by the BCP 47 tag expected by nsh.
-const CATALOGS: [(&str, &str); 4] = [
+const CATALOGS: [(&str, &str); 8] = [
     ("en", include_str!("../../locales/en.json")),
     // nsh maps `zh-CN`, `zh-Hans-CN`, and `zh-SG` to `zh`.
     ("zh", include_str!("../../locales/zh-Hans.json")),
     ("zh-Hant", include_str!("../../locales/zh-Hant.json")),
     ("ja", include_str!("../../locales/ja.json")),
+    ("ko", include_str!("../../locales/ko.json")),
+    ("es", include_str!("../../locales/es.json")),
+    ("fr", include_str!("../../locales/fr.json")),
+    ("de", include_str!("../../locales/de.json")),
 ];
 
 fn catalogs() -> HashMap<String, HashMap<String, String>> {

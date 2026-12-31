@@ -1,0 +1,92 @@
+---
+title: catmail
+# Le titre affiché dans les onglets, les résultats de recherche et les aperçus de liens (routeData.ts le copie dans og:title) : celui par défaut de Starlight afficherait « catmail | catmail ».
+head:
+  - tag: title
+    content: 'catmail – Client de messagerie Rust rapide et natif pour Linux, macOS et Windows'
+description: Client de messagerie léger, simple et privé écrit en Rust pour Linux, macOS et Windows. Gérez plusieurs comptes avec des dossiers unifiés, travaillez hors ligne avec SQLite en local et faites entrer la messagerie IMAP/SMTP classique dans l'ère de l'IA grâce à un serveur MCP local intégré.
+template: splash
+hero:
+  title: Une messagerie légère et privée<br />pour tous vos comptes.
+  tagline: Une application de messagerie simple et native en Rust pour Linux, macOS et Windows. Gérez plusieurs boîtes aux lettres avec des dossiers unifiés, gardez vos messages hors ligne sur votre appareil et faites entrer vos e-mails classiques dans l'ère de l'IA via MCP en local.
+  actions:
+    - text: Télécharger
+      link: /fr/download/
+      variant: primary
+    - text: Code source sur GitHub
+      link: https://github.com/yangkx1024/cat-mail
+      variant: secondary
+landing:
+  eyebrow: Linux · macOS · Windows · Open source
+  highlights:
+    - Léger et natif
+    - Plusieurs comptes et dossiers unifiés
+    - Privé et hors ligne
+    - MCP local pour agents IA
+    - Gratuit et open source
+  features:
+    kicker: Pourquoi catmail
+    title: Simple, léger, privé — et prêt pour l'IA.
+    items:
+      - icon: native
+        title: Simple et léger
+        body: Écrit en Rust avec l'interface native de chaque système (GTK 4, AppKit, Win32), sans Electron ni navigateur embarqué. Une interface épurée, une disposition à trois volets repliable ou permanente et une synchronisation discrète en arrière-plan consommant très peu de mémoire.
+      - icon: privacy
+        title: Privé par défaut
+        body: Les mots de passe restent dans le gestionnaire de mots de passe de votre système (Trousseau, Gestionnaire d'informations d'identification ou trousseau système). Les e-mails s'ouvrent sans exécuter de scripts ni charger d'images distantes sans votre accord. Aucun serveur catmail, aucune inscription, aucun suivi.
+      - icon: accounts
+        title: Plusieurs comptes, dossiers unifiés
+        body: Ajoutez autant de comptes que vous le souhaitez — Google, Microsoft, iCloud, QQ, NetEase ou n'importe quelle boîte aux lettres IMAP et SMTP standard. Les Dossiers unifiés regroupent en haut de la barre latérale vos boîtes de réception, brouillons, messages envoyés, archives, messages avec drapeau, dossiers personnalisés et libellés Gmail, avec les fils de conversation, les modèles, les règles locales et le blocage d'expéditeurs.
+      - icon: mcp
+        title: Laissez les agents IA gérer votre courrier
+        body: Connectez n'importe quelle boîte IMAP, SMTP, Gmail ou Outlook à l'IA grâce à un serveur MCP local intégré. Des agents tels que Claude Code, Codex et Cursor peuvent lire, rechercher, organiser, rédiger des brouillons de réponse ou proposer des règles de filtrage sur votre ordinateur — chacun limité aux comptes et permissions que vous lui accordez.
+      - icon: local
+        title: Fonctionne hors ligne
+        body: Vos messages sont enregistrés directement sur votre appareil dans une base de données SQLite locale. Lisez, recherchez et organisez sans connexion Internet ; vos modifications se synchronisent dès le retour en ligne. La recherche plein texte fonctionne en français, anglais, chinois, japonais et coréen.
+      - icon: cli
+        title: Ligne de commande complète
+        body: Vous préférez le terminal ou les scripts ? Chaque action est aussi disponible avec la commande catmail, avec une sortie JSON quand vous en avez besoin.
+  modes:
+    kicker: Vos e-mails, à votre façon
+    title: Utilisez l'application, le terminal ou un agent IA
+    description: Vos boîtes aux lettres existantes n'ont pas besoin de changer de fournisseur pour fonctionner avec des outils modernes. L'application de bureau, la ligne de commande et le serveur MCP local partagent tous le même stockage local.
+    cli:
+      title: Ligne de commande
+      body: Consultez, recherchez, répondez et organisez vos e-mails sur tous vos comptes directement depuis votre terminal ou vos scripts.
+    mcp:
+      title: Agents IA (MCP)
+      body: Offrez aux boîtes IMAP/SMTP, Gmail et Outlook classiques une interface IA sûre via le Model Context Protocol (MCP) directement sur votre ordinateur. Chaque agent utilise un jeton d'accès limité aux comptes et permissions que vous lui accordez.
+      badge: MCP local
+      rows:
+        - label: Fonctionne sur
+          value: Votre appareil uniquement (127.0.0.1)
+        - label: Par défaut
+          value: Désactivé tant que vous ne l'activez pas
+        - label: Permissions
+          value: Lire, organiser, rédiger ou envoyer
+        - label: Avant d'envoyer
+          value: Demande confirmation, sauf autorisation contraire
+  get:
+    title: Obtenir catmail
+    description: Disponible pour Linux, macOS et Windows, avec mises à jour intégrées dans l'application.
+    platforms:
+      - name: Linux
+        detail: Flatpak · x86_64 et ARM64
+        link: /fr/install/linux/
+      - name: macOS
+        detail: Apple Silicon · macOS 12+
+        link: /fr/install/macos/
+      - name: Windows
+        detail: Installeur · Windows 10+
+        link: /fr/install/windows/
+    primary:
+      text: Télécharger
+      link: /fr/download/
+    secondary:
+      text: Premiers pas
+      link: /fr/guides/getting-started/
+---
+
+import Landing from '../../../components/Landing.astro';
+
+<Landing />

@@ -1,0 +1,50 @@
+---
+title: Télécharger
+description: Téléchargez catmail pour Linux, macOS et Windows.
+downloads:
+  intro: Tous les téléchargements sont disponibles sur GitHub Releases, avec des sommes de contrôle SHA256 (SHA256SUMS) pour vérifier les fichiers. Une fois installé, catmail vous avertit des nouvelles versions et se met à jour depuis l'application.
+  releases: Ouvrir GitHub Releases
+  fromReleases: Télécharger sur GitHub Releases
+  platforms:
+    - id: linux
+      name: Linux
+      badge: x86_64 · ARM64
+      summary: Installez avec Flatpak. Inclut la ligne de commande et peut aussi se mettre à jour via Flatpak.
+      command: flatpak install --user https://catmail.yangkx.net/flatpak/net.yangkx.catmail.flatpakref
+      cli:
+        label: "CLI autonome : "
+        file: catmail-<version>-<arch>-linux.tar.gz
+      guide:
+        text: Guide d'installation Linux
+        link: /fr/install/linux/
+    - id: macos
+      name: macOS
+      badge: Apple Silicon · macOS 12+
+      summary: Signé et notarié par Apple. Glissez l'application dans Applications pour l'installer.
+      file: catmail-<version>-aarch64.dmg
+      cli:
+        label: "CLI : "
+        file: catmail-<version>-aarch64-macos.tar.gz
+      guide:
+        text: Guide d'installation macOS
+        link: /fr/install/macos/
+    - id: windows
+      name: Windows
+      badge: x64 · ARM64 · Windows 10+
+      summary: S'installe uniquement pour votre compte utilisateur, sans droits administrateur.
+      file: catmail-<version>-x86_64-setup.exe / aarch64-setup.exe
+      cli:
+        label: "CLI : "
+        file: catmail-<version>-<arch>-windows.zip
+      guide:
+        text: Guide d'installation Windows
+        link: /fr/install/windows/
+---
+
+import DownloadCards from '../../../components/DownloadCards.astro';
+
+<DownloadCards />
+
+## Code source
+
+catmail est un logiciel open source, sous licence Apache 2.0 ou MIT, au choix. Pour le compiler vous-même, consultez le [README](https://github.com/yangkx1024/cat-mail#building).

@@ -1,0 +1,23 @@
+{
+	"expressiveCode.copyButtonTooltip": "복사",
+	"expressiveCode.copyButtonCopied": "복사됨",
+	"cm.nav.primary": "기본 메뉴",
+	"cm.nav.quick": "빠른 탐색",
+	"cm.nav.download": "다운로드",
+	"cm.nav.guides": "가이드",
+	"cm.nav.privacy": "개인정보처리방침",
+	"cm.hero.highlights": "주요 특징",
+	"cm.footer.tagline": "Linux, macOS, Windows용 빠르고 프라이빗한 이메일 앱.",
+	"cm.footer.license": "Apache 2.0 또는 MIT 라이선스 오픈 소스.",
+	"cm.footer.get": "catmail 받기",
+	"cm.footer.guides": "가이드",
+	"cm.footer.project": "프로젝트",
+	"cm.footer.download": "다운로드",
+	"cm.footer.gettingStarted": "시작하기",
+	"cm.footer.shortcuts": "키보드 단축키",
+	"cm.footer.dataLocations": "데이터 저장 위치",
+	"cm.footer.privacy": "개인정보처리방침",
+	"cm.footer.terms": "이용약관",
+	"cm.footer.releases": "GitHub Releases",
+	"cm.preview.alt": "통합 폴더와 계정이 있는 사이드바, 대화별로 묶인 메일 목록, 그리고 이전 메일과 본문, 첨부 파일이 표시된 읽기 창을 보여 주는 catmail 데스크톱 앱 스크린샷"
+}

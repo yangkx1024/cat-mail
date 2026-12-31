@@ -9,14 +9,15 @@ import zhTwDark from '../assets/screenshots/preview-zh-tw-dark.png';
 import jaLight from '../assets/screenshots/preview-ja-light.png';
 import jaDark from '../assets/screenshots/preview-ja-dark.png';
 
-// The app in the page's language, by Starlight's locale (`root` is English).
-const shots = {
-	root: { light: enLight, dark: enDark },
-	'zh-cn': { light: zhCnLight, dark: zhCnDark },
-	'zh-tw': { light: zhTwLight, dark: zhTwDark },
-	ja: { light: jaLight, dark: jaDark },
-}[Astro.locals.starlightRoute.locale ?? 'root'];
-if (!shots) throw new Error(`no screenshots for ${Astro.locals.starlightRoute.locale}`);
+// The app in the page's language, by Starlight's locale (`root` is English). Locales without
+// their own screenshot fall back to the English one, matching `routeData.ts`.
+const shots =
+	{
+		root: { light: enLight, dark: enDark },
+		'zh-cn': { light: zhCnLight, dark: zhCnDark },
+		'zh-tw': { light: zhTwLight, dark: zhTwDark },
+		ja: { light: jaLight, dark: jaDark },
+	}[Astro.locals.starlightRoute.locale ?? 'root'] ?? { light: enLight, dark: enDark };
 const alt = Astro.locals.t('cm.preview.alt');
 ---
 

@@ -1,0 +1,23 @@
+{
+	"expressiveCode.copyButtonTooltip": "Copier",
+	"expressiveCode.copyButtonCopied": "Copié",
+	"cm.nav.primary": "Navigation principale",
+	"cm.nav.quick": "Navigation rapide",
+	"cm.nav.download": "Télécharger",
+	"cm.nav.guides": "Guides",
+	"cm.nav.privacy": "Confidentialité",
+	"cm.hero.highlights": "Points forts",
+	"cm.footer.tagline": "Une messagerie rapide et privée pour Linux, macOS et Windows.",
+	"cm.footer.license": "Open source sous licence Apache 2.0 ou MIT.",
+	"cm.footer.get": "Obtenir catmail",
+	"cm.footer.guides": "Guides",
+	"cm.footer.project": "Projet",
+	"cm.footer.download": "Télécharger",
+	"cm.footer.gettingStarted": "Premiers pas",
+	"cm.footer.shortcuts": "Raccourcis clavier",
+	"cm.footer.dataLocations": "Emplacement de vos données",
+	"cm.footer.privacy": "Politique de confidentialité",
+	"cm.footer.terms": "Conditions d'utilisation",
+	"cm.footer.releases": "GitHub Releases",
+	"cm.preview.alt": "Capture d'écran de l'application de bureau catmail montrant la barre latérale avec les dossiers unifiés et les comptes, une liste de messages groupés par conversation et le volet de lecture avec les messages précédents, le corps du message et une pièce jointe"
+}
