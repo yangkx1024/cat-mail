@@ -45,6 +45,10 @@ pub struct Session {
     /// Whether the server actually filters by the search string (confirmed when a probe
     /// for nonexistent text returns no matches). `None` until probed.
     heeds_text: Option<bool>,
+    /// Whether the server leaves the `SEARCH` response out when nothing matches, as found
+    /// by [`says_nothing_found`](Self::says_nothing_found). `None` until a search came back
+    /// without one.
+    silent_when_none: Option<bool>,
 }
 
 struct Opened {
@@ -122,6 +126,7 @@ impl Session {
             opened,
             greeted,
             heeds_text: None,
+            silent_when_none: None,
         };
         session.set_capabilities(caps);
         Ok(session)
@@ -723,16 +728,15 @@ impl Session {
 
     /// Returns all UIDs in the selected mailbox in ascending order.
     ///
-    /// Fails with [`Error::Incomplete`] if the server names none while the mailbox has
-    /// messages (it left the `SEARCH` response out, or sent an empty one): the caller takes
-    /// every message that is missing here for expunged.
+    /// Fails with [`Error::Incomplete`] unless the server names as many messages as it says
+    /// the mailbox has when the search ends: the caller takes every message that is missing
+    /// here for expunged. A message that arrives or goes meanwhile can fail it too, and the
+    /// caller asks again later.
     pub async fn uid_search_all(&mut self) -> Result<Vec<u32>> {
         let uids = self
             .uid_search(Command::new("UID SEARCH").raw("ALL"))
             .await?;
-        if uids.is_empty() && self.selected_exists()? > 0 {
-            return Err(Error::Incomplete("UID SEARCH"));
-        }
+        answered(uids.len() == self.selected_exists()? as usize)?;
         Ok(uids)
     }
 
@@ -752,21 +756,28 @@ impl Session {
 
     /// Returns the highest UID in the selected mailbox, or `None` if the mailbox is empty.
     ///
-    /// Gives a lower bound for `UIDNEXT` when a server does not advertise it.
+    /// Gives a lower bound for `UIDNEXT` when a server does not advertise it. Fails with
+    /// [`Error::Incomplete`] unless a mailbox that has messages answers with exactly one.
     pub async fn last_uid(&mut self) -> Result<Option<u32>> {
         let uids = self
             .uid_search(Command::new("UID SEARCH").raw("UID *"))
             .await?;
-        Ok(uids.into_iter().max())
+        answered(uids.len() == usize::from(self.selected_exists()? > 0))?;
+        Ok(uids.first().copied())
     }
 
     /// Returns the subset of `uids` that exist in the selected mailbox, in ascending order.
+    ///
+    /// Fails with [`Error::Incomplete`] if the server names a message that wasn't asked
+    /// about.
     pub async fn uid_search_uids(&mut self, uids: &[u32]) -> Result<Vec<u32>> {
         let Some(set) = uid_set(uids) else {
             return Ok(Vec::new());
         };
-        self.uid_search(Command::new("UID SEARCH").raw("UID").raw(&set))
-            .await
+        let search = Command::new("UID SEARCH").raw("UID").raw(&set);
+        let found = self.uid_search(search).await?;
+        answered(found.iter().all(|uid| uids.contains(uid)))?;
+        Ok(found)
     }
 
     /// Executes `UID SEARCH` and paginates downward if the server stops at a message limit
@@ -776,6 +787,12 @@ impl Session {
     /// repeats the search for UIDs below that point until the whole range completes. Fails with
     /// [`Error::Truncated`] if the server omits the stop UID or makes no downward progress,
     /// because missing UIDs would look like deleted messages.
+    ///
+    /// Every command must be answered with a `SEARCH` response, which is how a server says
+    /// that nothing matches (RFC 3501 §6.4.4, §7.2.5): [`Error::Incomplete`] where one is
+    /// missing, since `OK` alone doesn't tell "nothing found" from a lost answer. Unless
+    /// the server is one that says it with `OK` alone (see
+    /// [`says_nothing_found`](Self::says_nothing_found)).
     async fn uid_search(&mut self, search: Command) -> Result<Vec<u32>> {
         if self.selected_exists()? == 0 {
             return Ok(Vec::new());
@@ -786,7 +803,7 @@ impl Session {
             .execute_below(
                 search.clone(),
                 std::slice::from_ref(&every_uid),
-                false,
+                Answer::Search,
                 |set| search.clone().raw("UID").raw(set),
             )
             .await?;
@@ -1112,7 +1129,8 @@ impl Session {
     ) -> Result<Response> {
         match sequence_set(ranges) {
             Some(set) => {
-                self.execute_below(command(&set), ranges, lossy, command)
+                let answer = if lossy { Answer::Lossy } else { Answer::Whole };
+                self.execute_below(command(&set), ranges, answer, command)
                     .await
             }
             None => Ok(Response::default()),
@@ -1121,8 +1139,8 @@ impl Session {
 
     /// Runs `first` across `ranges` and merges all responses.
     ///
-    /// Uses [`Connection::execute_lossy`] when `lossy` is `true` and [`Connection::execute`]
-    /// semantics otherwise. If a limited server stops partway (RFC 9738), it processes from the
+    /// Each response is checked against `answer` before it is merged, so that one lost page
+    /// can't hide among the others. If a limited server stops partway (RFC 9738), it processes from the
     /// highest UID down and reports where it stopped; `next` builds the follow-up command for
     /// UIDs below that limit until all ranges finish. Fails with [`Error::Truncated`] if the
     /// server omits the stop UID or makes no downward progress.
@@ -1130,7 +1148,7 @@ impl Session {
         &mut self,
         first: Command,
         ranges: &[RangeInclusive<u32>],
-        lossy: bool,
+        answer: Answer,
         next: impl Fn(&str) -> Command,
     ) -> Result<Response> {
         let mut command = first;
@@ -1139,7 +1157,16 @@ impl Session {
         loop {
             let name = command.name;
             let response = self.conn.execute_lossy(command).await?;
-            if !lossy && response.skipped > 0 {
+            let complete = match answer {
+                Answer::Lossy => true,
+                Answer::Whole => response.skipped == 0,
+                Answer::Search => {
+                    let found = |line: &Line| matches!(line, Line::Search(_));
+                    response.skipped == 0
+                        && (response.data.iter().any(found) || !self.says_nothing_found().await?)
+                }
+            };
+            if !complete {
                 return Err(Error::Incomplete(name));
             }
             let limited = response.message_limit();
@@ -1156,6 +1183,28 @@ impl Session {
                 None => return Ok(whole),
             }
         }
+    }
+
+    /// Returns whether the server answers a search that finds nothing with a `SEARCH`
+    /// response, as it should. iCloud's doesn't: it sends `OK` alone.
+    ///
+    /// Asked once a search has come back without one, by searching for a UID no message
+    /// has. A `SEARCH` response to that shows the server sends them, so the other answer
+    /// was lost; none shows that this is how the server says "nothing". The connection
+    /// remembers which. Only whether the response comes counts, not what it names: 163
+    /// takes this UID for `*` and names its highest message.
+    async fn says_nothing_found(&mut self) -> Result<bool> {
+        if let Some(silent) = self.silent_when_none {
+            return Ok(!silent);
+        }
+        let control = Command::new("UID SEARCH").raw(&format!("UID {}", u32::MAX));
+        let response = self.conn.execute(control).await?;
+        let says = response
+            .data
+            .iter()
+            .any(|line| matches!(line, Line::Search(_)));
+        self.silent_when_none = Some(!says);
+        Ok(says)
     }
 
     /// Fetches items for one message and merges them across `FETCH` responses.
@@ -1275,6 +1324,27 @@ impl Session {
     fn selected_exists(&self) -> Result<u32> {
         self.selected_status()?;
         Ok(self.conn.exists())
+    }
+}
+
+/// What one response of a command run by [`Session::execute_below`] must be to count.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// Whatever could be read of it.
+    Lossy,
+    /// Every line of it read.
+    Whole,
+    /// Every line of it read, a `SEARCH` response among them.
+    Search,
+}
+
+/// Fails with [`Error::Incomplete`] unless a search's answer holds up against what is known
+/// of the mailbox (`holds`).
+fn answered(holds: bool) -> Result<()> {
+    if holds {
+        Ok(())
+    } else {
+        Err(Error::Incomplete("UID SEARCH"))
     }
 }
 

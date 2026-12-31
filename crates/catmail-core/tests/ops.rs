@@ -675,6 +675,29 @@ async fn a_copy_whose_answer_was_lost_is_not_made_again() {
     }
 }
 
+/// Asked what arrived in Archive, the server doesn't answer. That isn't "nothing arrived":
+/// the copy must not be made a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_not_made_again_when_the_search_for_it_is_lost() {
+    let (env, two) = copy_move_env(false).await;
+    env.fake.state().faults.drop_after_change = true;
+    let report = env.client.replay_pending(env.account).await.unwrap();
+    assert!(report.error.is_some(), "{report:?}");
+    assert_eq!(names(&env.remote("Archive")), ["two"]);
+
+    env.fake.state().faults.omit = Some("* SEARCH".into());
+    let report = env.client.replay_pending(env.account).await.unwrap();
+    assert_eq!((report.applied, report.failed), (0, 1), "{report:?}");
+    assert_eq!(names(&env.remote("Archive")), ["two"], "copied once");
+    assert_eq!(names(&env.remote("INBOX")), ["one", "two"], "original kept");
+    assert_eq!(env.id_of("INBOX", "two").await, two);
+    let ops = env.client.list_pending(None).await.unwrap();
+    assert!(
+        ops[0].last_error.as_deref().unwrap().contains("SEARCH"),
+        "{ops:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_copy_is_undone_when_the_move_is() {
     // Moved back, or deleted, after a COPY whose answer was lost: the copy goes too.

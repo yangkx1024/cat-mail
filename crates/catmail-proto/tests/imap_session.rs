@@ -587,17 +587,6 @@ async fn unparsable_lines_make_authoritative_answers_fail() {
     session.examine("INBOX").await.unwrap();
     check(session.uid_search_all().await.unwrap_err(), "UID SEARCH");
 
-    // Left out: the mailbox has messages, so a search for all of them can't find none.
-    // A search that may well find nothing is taken at its word.
-    let mut state = sample_state();
-    state.faults.omit = Some("* SEARCH".into());
-    let fake = FakeImap::start(state).await;
-    let mut session = login(&fake).await;
-    session.examine("INBOX").await.unwrap();
-    check(session.uid_search_all().await.unwrap_err(), "UID SEARCH");
-    fake.state().faults.omit = Some("* SEARCH".into());
-    assert!(session.uid_search_from(1).await.unwrap().is_empty());
-
     let (_fake, mut session) = garbled("FETCH (UID 2 FLAGS").await;
     session.examine("INBOX").await.unwrap();
     check(
@@ -1863,4 +1852,136 @@ async fn a_server_refusing_utf_8_refuses_only_the_search() {
         session.uid_search_text(&terms).await.unwrap(),
         Some(vec![1])
     );
+}
+
+/// `OK` alone doesn't say that nothing was found: a server says so with a `SEARCH`
+/// response that names nothing.
+#[tokio::test]
+async fn a_search_without_its_answer_found_nothing_we_know_of() {
+    let fake = FakeImap::start(sample_state()).await;
+    let mut session = login(&fake).await;
+    session.examine("INBOX").await.unwrap();
+    let incomplete = |result: Result<Vec<u32>, Error>| {
+        let err = result.unwrap_err();
+        assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
+    };
+    let omit = || fake.state().faults.omit = Some("* SEARCH".into());
+
+    omit();
+    incomplete(session.uid_search_all().await);
+    omit();
+    incomplete(session.uid_search_from(9).await);
+    omit();
+    incomplete(
+        session
+            .last_uid()
+            .await
+            .map(|uid| uid.into_iter().collect()),
+    );
+    omit();
+    incomplete(session.uid_search_uids(&[1]).await);
+    omit();
+    incomplete(session.uid_search_message_id("<none@example.com>").await);
+    fake.state().faults.omit = None;
+
+    // Answered, they say what is there and what isn't.
+    assert_eq!(session.uid_search_all().await.unwrap(), [1, 2]);
+    assert!(session.uid_search_from(9).await.unwrap().is_empty());
+    assert_eq!(session.last_uid().await.unwrap(), Some(2));
+    assert_eq!(session.uid_search_uids(&[1, 7]).await.unwrap(), [1]);
+    assert!(session.uid_search_uids(&[7]).await.unwrap().is_empty());
+    let found = session.uid_search_message_id("<none@example.com>").await;
+    assert!(found.unwrap().is_empty());
+}
+
+/// Searches that say what the mailbox holds are held against what is known of it.
+#[tokio::test]
+async fn an_answer_that_cant_be_right_is_not_taken() {
+    let fake = FakeImap::start(sample_state()).await;
+    let mut session = login(&fake).await;
+    session.examine("INBOX").await.unwrap();
+    let incomplete = |result: Result<Vec<u32>, Error>| {
+        let err = result.unwrap_err();
+        assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
+    };
+
+    // A message left out of the answer, or one too many: not as many as the mailbox has.
+    fake.state().faults.search_hides = vec![1];
+    incomplete(session.uid_search_all().await);
+    fake.state().faults.search_hides.clear();
+    fake.state().faults.search_adds = vec![9];
+    incomplete(session.uid_search_all().await);
+    // More than one highest message, and a message that wasn't asked about.
+    incomplete(
+        session
+            .last_uid()
+            .await
+            .map(|uid| uid.into_iter().collect()),
+    );
+    incomplete(session.uid_search_uids(&[1]).await);
+    fake.state().faults.search_adds.clear();
+
+    // A message that arrives is announced with the answer that names it.
+    fake.state().inbox().append_simple("three");
+    assert_eq!(session.uid_search_all().await.unwrap(), [1, 2, 3]);
+    // One that goes isn't, while searching: the count is off until the server says so.
+    fake.state().inbox().expunge(1);
+    incomplete(session.uid_search_all().await);
+    session.noop().await.unwrap();
+    assert_eq!(session.uid_search_all().await.unwrap(), [2, 3]);
+}
+
+/// One page of a search the server answers in pages (RFC 9738) is lost: the pages that
+/// came must not pass for the whole answer.
+#[tokio::test]
+async fn a_lost_page_of_a_search_is_noticed() {
+    let every: Vec<u32> = (1..=8).collect();
+    for page in ["* SEARCH 6 7 8", "* SEARCH 3 4 5", "* SEARCH 1 2"] {
+        let fake = FakeImap::start(limited(false)).await;
+        let mut session = login(&fake).await;
+        session.examine("INBOX").await.unwrap();
+        fake.state().faults.omit = Some(page.into());
+        let err = session.uid_search_all().await.unwrap_err();
+        assert!(
+            matches!(err, Error::Incomplete("UID SEARCH")),
+            "{page}: {err:?}"
+        );
+        // A search that looks for something, too: the count wouldn't give it away.
+        fake.state().faults.omit = Some(page.into());
+        let err = session.uid_search_uids(&every).await.unwrap_err();
+        assert!(
+            matches!(err, Error::Incomplete("UID SEARCH")),
+            "{page}: {err:?}"
+        );
+    }
+}
+
+/// A server that says "nothing found" with `OK` alone, as iCloud's does, is found out by
+/// a search that can't find anything, once for the connection.
+#[tokio::test]
+async fn a_server_silent_on_empty_searches_is_taken_at_its_word() {
+    let mut state = sample_state();
+    state.faults.silent_empty_search = true;
+    let fake = FakeImap::start(state).await;
+    let mut session = login(&fake).await;
+    session.examine("INBOX").await.unwrap();
+
+    let start = fake.state().log.len();
+    let found = session.uid_search_message_id("<none@example.com>").await;
+    assert!(found.unwrap().is_empty());
+    assert!(session.uid_search_uids(&[7]).await.unwrap().is_empty());
+    assert!(session.uid_search_from(9).await.unwrap().is_empty());
+    assert_eq!(session.uid_search_uids(&[1, 7]).await.unwrap(), [1]);
+    assert_eq!(session.uid_search_all().await.unwrap(), [1, 2]);
+    let controls = fake
+        .commands_since(start)
+        .iter()
+        .filter(|c| *c == "UID SEARCH UID 4294967295")
+        .count();
+    assert_eq!(controls, 1, "asked once");
+
+    // What says the mailbox's contents still has to add up on such a server.
+    fake.state().faults.omit = Some("* SEARCH".into());
+    let err = session.uid_search_all().await.unwrap_err();
+    assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
 }
