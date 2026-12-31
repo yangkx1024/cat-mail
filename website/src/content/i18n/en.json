@@ -19,5 +19,5 @@
 	"cm.footer.privacy": "Privacy policy",
 	"cm.footer.terms": "Terms of use",
 	"cm.footer.releases": "GitHub Releases",
-	"cm.preview.alt": "catmail desktop app screenshot showing the account and label sidebar, message list, and reading pane with the message body and attachments"
+	"cm.preview.alt": "catmail desktop app screenshot showing the sidebar with unified folders and accounts, a message list grouped by conversation, and the reading pane with earlier messages, the message body, and an attachment"
 }
