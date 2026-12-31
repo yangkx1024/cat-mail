@@ -20,5 +20,5 @@
 	"cm.footer.privacy": "隱私權政策",
 	"cm.footer.terms": "使用條款",
 	"cm.footer.releases": "GitHub Releases",
-	"cm.preview.alt": "catmail 桌面端主視窗截圖：左側帳號與標籤欄、中間郵件清單、右側郵件內文與附件"
+	"cm.preview.alt": "catmail 桌面端主視窗截圖：左側聚合資料夾與帳號、中間依會話分組的郵件清單、右側較早的郵件、郵件內文與附件"
 }

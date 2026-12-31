@@ -19,5 +19,5 @@
 	"cm.footer.privacy": "プライバシーポリシー",
 	"cm.footer.terms": "利用規約",
 	"cm.footer.releases": "GitHub Releases",
-	"cm.preview.alt": "catmail デスクトップアプリの画面：左側にアカウントとラベル一覧、中央にメール一覧、右側に本文と添付ファイル"
+	"cm.preview.alt": "catmail デスクトップアプリの画面：左側に統合フォルダとアカウント、中央にスレッドごとにまとめたメール一覧、右側に以前のメールと本文、添付ファイル"
 }
