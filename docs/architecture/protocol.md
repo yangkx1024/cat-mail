@@ -52,6 +52,8 @@ imap-proto 已经整个去掉（依赖、`[patch.crates-io]`、`deny.toml` 的 `
 
 BODYSTRUCTURE 里的字符串保留原始字节，所以不是 UTF-8 的附件文件名直接从结构里读，不再另取各部分的 `BODY.PEEK[<section>.MIME]`（见[正文与附件](bodies.md#原始字节的邮件头)）。
 
+`BODY[…]` 方括号里的内容，请求和答复用同一个类型。例如取第一个部分里的第二个部分：请求时由 `Section` 写出 `BODY.PEEK[1.2]`，答复里的 `BODY[1.2]` 由解析器读回一个相等的 `Section`，两边直接比较。部分的编号（`1.2`）是 `catmail-types` 的 `PartPath`：从 BODYSTRUCTURE 算出来，存进附件行的 `part_section` 列，下载附件时再交回 `Session::fetch_sections`，中间不经过没检查过的字符串。它只接受从 1 起、不带符号和前导零的数字，所以一个部分只有一种写法。读答复的地方只取自己请求的那种 section：整封原文只认 `BODY[]`，各部分只认不带后缀的编号，邮件头只认 `BODY[HEADER…]`。
+
 ## 连接层
 
 - **分帧。** 读到的字节按行和 literal 切成完整的响应（行尾 `{n}` / `{n+}` 声明 literal，长度逐字节跟踪，

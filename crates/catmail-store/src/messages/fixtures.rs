@@ -82,7 +82,7 @@ pub(super) fn body() -> NewBody {
         snippet: Some("请查收第三季度报告。".into()),
         attachments: vec![
             NewAttachment {
-                section: "2".into(),
+                section: "2".parse().unwrap(),
                 transfer_encoding: Some("base64".into()),
                 filename: Some("报告.pdf".into()),
                 mime_type: "application/pdf".into(),
@@ -91,7 +91,7 @@ pub(super) fn body() -> NewBody {
                 ..Default::default()
             },
             NewAttachment {
-                section: "3".into(),
+                section: "3".parse().unwrap(),
                 mime_type: "image/png".into(),
                 content_id: Some("logo@x".into()),
                 inline: true,

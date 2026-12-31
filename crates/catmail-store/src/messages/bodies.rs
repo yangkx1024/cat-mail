@@ -1,7 +1,9 @@
 //! Message body storage, rebuilding, preview snippets, FTS re-indexing, and server fetch
 //! coordinates.
 
-use catmail_types::{AccountId, Address, Attachment, AttachmentId, BlobHash, FolderId, MessageId};
+use catmail_types::{
+    AccountId, Address, Attachment, AttachmentId, BlobHash, FolderId, MessageId, PartPath,
+};
 use rusqlite::{OptionalExtension, named_params, params};
 
 use super::attachments::{Attachments, NewAttachment, Part};
@@ -38,7 +40,7 @@ pub struct StaleBody {
 /// Coordinates and cached blob needed to fetch an un-downloaded attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentSource {
-    pub section: String,
+    pub section: PartPath,
     pub transfer_encoding: Option<String>,
     pub blob: Option<BlobHash>,
     pub message: MessageLocation,
@@ -527,14 +529,14 @@ mod tests {
             attachments: vec![
                 // Section `3` is no longer referenced as inline, and its blob was fetched earlier.
                 NewAttachment {
-                    section: "3".into(),
+                    section: "3".parse().unwrap(),
                     mime_type: "image/png".into(),
                     content_id: Some("logo@x".into()),
                     size: Some(99),
                     ..Default::default()
                 },
                 NewAttachment {
-                    section: "4".into(),
+                    section: "4".parse().unwrap(),
                     mime_type: "image/gif".into(),
                     content_id: Some("new@x".into()),
                     inline: true,

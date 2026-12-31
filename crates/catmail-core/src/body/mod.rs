@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use catmail_proto::imap::{self, Session};
 use catmail_proto::mime;
 use catmail_store::{AttachmentSource, MessageLocation};
-use catmail_types::{AttachmentId, BlobHash, ErrorKind, Event, Message, MessageId};
+use catmail_types::{AttachmentId, BlobHash, ErrorKind, Event, Message, MessageId, PartPath};
 
 use crate::engine::Engine;
 use crate::engine::connection::with_session;
@@ -247,7 +247,7 @@ async fn fetch_batch(
 ) -> Result<()> {
     let location = batch[0].source.message.clone();
     let (account, folder, uid) = (location.account, location.folder, location.uid);
-    let sections: Vec<String> = batch.iter().map(|p| p.source.section.clone()).collect();
+    let sections: Vec<PartPath> = batch.iter().map(|p| p.source.section.clone()).collect();
     let answer = on_server(engine, location, async move |session, location| {
         match session.fetch_sections(location.uid, &sections).await {
             Ok(Some(parts)) => Ok(Some(Ok(parts))),

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use catmail_types::PartPath;
 use mail_parser::{Message, MessageParser};
 
 use super::content::{Content, extract, sections};
@@ -86,13 +87,13 @@ impl MimeNode {
     ///
     /// Evaluates the skeleton message before fetching parts so selection matches
     /// [`content`](Self::content).
-    pub fn text_sections(&self, max_size: u32) -> Vec<String> {
+    pub fn text_sections(&self, max_size: u32) -> Vec<PartPath> {
         let raw = self.stand_in(&HashMap::new());
         let Some(message) = MessageParser::new().parse(&raw) else {
             return Vec::new();
         };
         let leaves = self.leaves();
-        let mut wanted: Vec<String> = body_text(&message, &sections(&message), &leaves)
+        let mut wanted: Vec<PartPath> = body_text(&message, &sections(&message), &leaves)
             .into_iter()
             .filter(|(_, _, leaf)| leaf.size <= max_size)
             .map(|(_, section, _)| section)
@@ -109,7 +110,7 @@ impl MimeNode {
     ///
     /// Builds a stand-in RFC 5322 message containing the fetched parts and empty placeholders for
     /// unfetched ones, then runs the standard parser so both fetch paths use identical logic.
-    pub fn content(&self, fetched: &HashMap<String, Vec<u8>>) -> Content {
+    pub fn content(&self, fetched: &HashMap<PartPath, Vec<u8>>) -> Content {
         let raw = self.stand_in(fetched);
         let Some(message) = MessageParser::new().parse(&raw) else {
             return Content::default();
@@ -139,16 +140,23 @@ impl MimeNode {
         content
     }
 
-    fn stand_in(&self, fetched: &HashMap<String, Vec<u8>>) -> Vec<u8> {
+    fn stand_in(&self, fetched: &HashMap<PartPath, Vec<u8>>) -> Vec<u8> {
         let mut raw = Vec::new();
         let boundary = boundary(fetched);
         let mut counter = 0;
+        let message = PartPath::default();
         match self {
             MimeNode::Multipart { .. } => {
                 raw.extend_from_slice(b"MIME-Version: 1.0\r\n");
-                self.write(&mut raw, "", fetched, &boundary, &mut counter);
+                self.write(&mut raw, &message, fetched, &boundary, &mut counter);
             }
-            MimeNode::Leaf(_) => self.write(&mut raw, "1", fetched, &boundary, &mut counter),
+            MimeNode::Leaf(_) => self.write(
+                &mut raw,
+                &PartPath::single(),
+                fetched,
+                &boundary,
+                &mut counter,
+            ),
         }
         raw
     }
@@ -167,25 +175,25 @@ impl MimeNode {
     }
 
     /// Maps section numbers to leaves; a top-level single part uses section `1`.
-    fn leaves(&self) -> HashMap<String, &Leaf> {
+    fn leaves(&self) -> HashMap<PartPath, &Leaf> {
         self.leaves_in_order().into_iter().collect()
     }
 
-    fn leaves_in_order(&self) -> Vec<(String, &Leaf)> {
-        fn walk<'a>(node: &'a MimeNode, section: String, out: &mut Vec<(String, &'a Leaf)>) {
+    fn leaves_in_order(&self) -> Vec<(PartPath, &Leaf)> {
+        fn walk<'a>(node: &'a MimeNode, section: PartPath, out: &mut Vec<(PartPath, &'a Leaf)>) {
             match node {
                 MimeNode::Leaf(leaf) => out.push((section, leaf)),
                 MimeNode::Multipart { children, .. } => {
-                    for (i, child) in children.iter().enumerate() {
-                        walk(child, child_section(&section, i), out);
+                    for (child, section) in children.iter().zip(section.children()) {
+                        walk(child, section, out);
                     }
                 }
             }
         }
         let mut out = Vec::new();
         match self {
-            MimeNode::Leaf(leaf) => out.push(("1".to_owned(), leaf)),
-            MimeNode::Multipart { .. } => walk(self, String::new(), &mut out),
+            MimeNode::Leaf(leaf) => out.push((PartPath::single(), leaf)),
+            MimeNode::Multipart { .. } => walk(self, PartPath::default(), &mut out),
         }
         out
     }
@@ -193,8 +201,8 @@ impl MimeNode {
     fn write(
         &self,
         out: &mut Vec<u8>,
-        section: &str,
-        fetched: &HashMap<String, Vec<u8>>,
+        section: &PartPath,
+        fetched: &HashMap<PartPath, Vec<u8>>,
         boundary: &str,
         counter: &mut usize,
     ) {
@@ -205,9 +213,9 @@ impl MimeNode {
                 out.extend_from_slice(b"Content-Type: multipart/");
                 out.extend_from_slice(&token(subtype, b"mixed"));
                 out.extend_from_slice(format!("; boundary=\"{boundary_here}\"\r\n\r\n").as_bytes());
-                for (i, child) in children.iter().enumerate() {
+                for (child, section) in children.iter().zip(section.children()) {
                     out.extend_from_slice(format!("--{boundary_here}\r\n").as_bytes());
-                    child.write(out, &child_section(section, i), fetched, boundary, counter);
+                    child.write(out, &section, fetched, boundary, counter);
                     out.extend_from_slice(b"\r\n");
                 }
                 out.extend_from_slice(format!("--{boundary_here}--\r\n").as_bytes());
@@ -263,9 +271,9 @@ impl MimeNode {
 /// repeat). `sections` maps part IDs in `message` to IMAP sections.
 fn body_text<'a>(
     message: &Message<'_>,
-    sections: &HashMap<u32, String>,
-    leaves: &HashMap<String, &'a Leaf>,
-) -> Vec<(u32, String, &'a Leaf)> {
+    sections: &HashMap<u32, PartPath>,
+    leaves: &HashMap<PartPath, &'a Leaf>,
+) -> Vec<(u32, PartPath, &'a Leaf)> {
     let root = message.root();
     root.text_body()
         .chain(root.html_body())
@@ -281,7 +289,7 @@ fn body_text<'a>(
 
 /// Chooses a multipart boundary absent from all `fetched` bodies by appending one more `_` than
 /// the longest existing run after `BASE`.
-fn boundary(fetched: &HashMap<String, Vec<u8>>) -> String {
+fn boundary(fetched: &HashMap<PartPath, Vec<u8>>) -> String {
     const BASE: &str = "=_catmail_skeleton";
     let longest = fetched
         .values()
@@ -350,20 +358,14 @@ fn single_line(value: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// Formats the 1-based section string for the `index`-th child of `parent` (`""` at root).
-fn child_section(parent: &str, index: usize) -> String {
-    let n = index + 1;
-    if parent.is_empty() {
-        n.to_string()
-    } else {
-        format!("{parent}.{n}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mime::parse_message;
+
+    fn part(section: &str) -> PartPath {
+        section.parse().unwrap()
+    }
 
     fn leaf(media_type: &str, subtype: &str, encoding: &str, size: u32) -> Leaf {
         Leaf {
@@ -426,9 +428,9 @@ mod tests {
     #[test]
     fn builds_content_from_structure_and_fetched_parts() {
         let fetched = HashMap::from([
-            ("1.1".to_owned(), b"x+uy6crV\r\n".to_vec()),
+            (part("1.1"), b"x+uy6crV\r\n".to_vec()),
             (
-                "1.2".to_owned(),
+                part("1.2"),
                 b"<p>=E8=AF=B7=E6=9F=A5=E6=94=B6</p><img src=3D\"cid:logo@x\">".to_vec(),
             ),
         ]);
@@ -519,7 +521,7 @@ mod tests {
             ],
         };
         assert_eq!(alternative.text_sections(1_000), ["1"]);
-        let fetched = HashMap::from([("1".to_owned(), b"Hi".to_vec())]);
+        let fetched = HashMap::from([(part("1"), b"Hi".to_vec())]);
         let content = alternative.content(&fetched);
         assert_eq!(content.text.as_deref(), Some("Hi"));
         assert_eq!(content.html, None);
@@ -572,8 +574,8 @@ mod tests {
             ],
         };
         let fetched = HashMap::from([
-            ("1".to_owned(), b"Hello there".to_vec()),
-            ("2".to_owned(), b"UEsDBA==".to_vec()),
+            (part("1"), b"Hello there".to_vec()),
+            (part("2"), b"UEsDBA==".to_vec()),
         ]);
         let whole = parse_message(raw);
         let rebuilt = tree.content(&fetched);
@@ -604,7 +606,7 @@ mod tests {
                     MimeNode::Leaf(doc),
                 ],
             };
-            let fetched = HashMap::from([("1".to_owned(), b"hi".to_vec())]);
+            let fetched = HashMap::from([(part("1"), b"hi".to_vec())]);
             let content = structure.content(&fetched);
             let names: Vec<_> = content
                 .parts
@@ -620,7 +622,7 @@ mod tests {
         let mut evil = leaf("text", "plain", "7bit", 5);
         evil.params = params(&[("charset", b"utf-8\"\r\n\r\nInjected body")]);
         evil.content_id = Some(b"<x>\r\nContent-Type: text/html".to_vec());
-        let fetched = HashMap::from([("1".to_owned(), b"body!".to_vec())]);
+        let fetched = HashMap::from([(part("1"), b"body!".to_vec())]);
         let content = MimeNode::Leaf(evil).content(&fetched);
         assert_eq!(content.text.as_deref(), Some("body!"));
         assert_eq!(content.html, None);
@@ -647,7 +649,7 @@ mod tests {
                 MimeNode::Leaf(pdf),
             ],
         };
-        let fetched = HashMap::from([("1".to_owned(), b"hi".to_vec())]);
+        let fetched = HashMap::from([(part("1"), b"hi".to_vec())]);
         let content = tree.content(&fetched);
         let parts: Vec<_> = content
             .parts

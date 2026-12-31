@@ -8,7 +8,7 @@ use catmail_proto::Credentials;
 use catmail_proto::TlsConfig;
 use catmail_proto::imap::{ChangedFlags, CopyUid, Error, Items, Session, UidStatus, needs_charset};
 use catmail_testkit::{FakeImap, FakeMailbox, ServerState, TestCert};
-use catmail_types::{Flags, FolderRole, GmailLabel, SearchTerm, Security, ServerConfig};
+use catmail_types::{Flags, FolderRole, GmailLabel, PartPath, SearchTerm, Security, ServerConfig};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -798,15 +798,16 @@ async fn fetches_bodies_without_marking_them_seen() {
 
     let structure = session.fetch_structure(2).await.unwrap().unwrap();
     assert_eq!(structure.text_sections(1_000), ["1"]);
+    let part = |part: &str| part.parse::<PartPath>().unwrap();
     let fetched = session
-        .fetch_sections(2, &["1".into(), "2".into(), "7".into()])
+        .fetch_sections(2, &["1", "2", "7"].map(part))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(fetched["1"], b"See attached.");
-    assert_eq!(fetched["2"], b"JVBERi0xLjQK");
+    assert_eq!(fetched[&part("1")], b"See attached.");
+    assert_eq!(fetched[&part("2")], b"JVBERi0xLjQK");
     assert!(
-        !fetched.contains_key("7"),
+        !fetched.contains_key(&part("7")),
         "NIL for a section that doesn't exist"
     );
 

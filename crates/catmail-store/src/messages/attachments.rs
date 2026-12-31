@@ -1,8 +1,8 @@
-use catmail_types::{Attachment, AttachmentId, BlobHash, MessageId};
+use catmail_types::{Attachment, AttachmentId, BlobHash, MessageId, PartPath};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Result;
-use crate::columns::{parse_opt_text, to_json};
+use crate::columns::{parse_opt_text, parse_text, to_json};
 
 const COLUMNS: &str = "id, message_id, filename, mime_type, size, content_id, is_inline, blob_hash";
 
@@ -10,7 +10,7 @@ const COLUMNS: &str = "id, message_id, filename, mime_type, size, content_id, is
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewAttachment {
     /// IMAP body section, for example `2` or `1.2`.
-    pub section: String,
+    pub section: PartPath,
     /// `Content-Transfer-Encoding` used to decode the section when fetched later.
     pub transfer_encoding: Option<String>,
     pub filename: Option<String>,
@@ -26,7 +26,7 @@ pub struct NewAttachment {
 /// Server fetch coordinates for an attachment.
 pub(crate) struct Part {
     pub message: MessageId,
-    pub section: String,
+    pub section: PartPath,
     pub transfer_encoding: Option<String>,
     pub blob: Option<BlobHash>,
 }
@@ -58,7 +58,7 @@ impl<'c> Attachments<'c> {
                 |row| {
                     Ok(Part {
                         message: MessageId(row.get("message_id")?),
-                        section: row.get("part_section")?,
+                        section: parse_text(row, "part_section")?,
                         transfer_encoding: row.get("transfer_encoding")?,
                         blob: parse_opt_text(row, "blob_hash")?,
                     })
@@ -96,7 +96,7 @@ impl<'c> Attachments<'c> {
         for a in attachments {
             upsert.execute(params![
                 message.0,
-                a.section,
+                a.section.as_str(),
                 a.transfer_encoding,
                 a.filename,
                 a.mime_type,

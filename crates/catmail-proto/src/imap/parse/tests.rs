@@ -268,22 +268,60 @@ fn sections() {
         Item::Body {
             section,
             data: None,
-        } => (section.part, section.kind),
+        } => (section.to_string(), section.kind),
         other => panic!("not a body: {other:?}"),
     })
     .collect();
     assert_eq!(
         sections,
         [
-            (vec![], None),
-            (vec![1, 2], None),
-            (vec![1, 2], Some(SectionKind::Mime)),
-            (vec![], Some(SectionKind::Header)),
-            (vec![], Some(SectionKind::Text)),
+            (String::new(), None),
+            ("1.2".into(), None),
+            ("1.2.MIME".into(), Some(SectionKind::Mime)),
+            ("HEADER".into(), Some(SectionKind::Header)),
+            ("TEXT".into(), Some(SectionKind::Text)),
             // Field names are strings of any form (RFC 3501 §6.4.5).
-            (vec![], Some(SectionKind::Header)),
+            ("HEADER".into(), Some(SectionKind::Header)),
         ]
     );
+}
+
+#[test]
+fn a_section_that_is_not_one_is_skipped() {
+    assert_eq!(
+        fetch(
+            b"* 1 FETCH (BODY[0] NIL BODY[01] NIL BODY[1.] NIL BODY[1..2] NIL BODY[.MIME] NIL \
+              BODY[1MIME] NIL UID 2)\r\n"
+        ),
+        [Item::Uid(2)]
+    );
+}
+
+#[test]
+fn a_request_is_read_back_as_the_section_it_asked_for() {
+    let part = Section::of("1.2".parse().unwrap());
+    assert_eq!(Section::default().peek(), "BODY.PEEK[]");
+    assert_eq!(part.peek(), "BODY.PEEK[1.2]");
+    assert_eq!(
+        Section::peek_header_fields(&["DATE", "FROM"]),
+        "BODY.PEEK[HEADER.FIELDS (DATE FROM)]"
+    );
+    // The answer names the section without `.PEEK`.
+    let answer = format!(
+        "* 1 FETCH ({} NIL {} NIL {} NIL)\r\n",
+        Section::default().peek(),
+        part.peek(),
+        Section::peek_header_fields(&["DATE", "FROM"]),
+    )
+    .replace(".PEEK", "");
+    let sections: Vec<_> = fetch(answer.as_bytes())
+        .into_iter()
+        .map(|item| match item {
+            Item::Body { section, .. } => section,
+            other => panic!("not a body: {other:?}"),
+        })
+        .collect();
+    assert_eq!(sections, [Section::default(), part, Section::header()]);
 }
 
 #[test]

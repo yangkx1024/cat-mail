@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use catmail_html::{cid_image_ids, sanitize_html, split_address, text_and_preheader, visible};
-use catmail_types::Address;
+use catmail_types::{Address, PartPath};
 use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind, PartRole};
 
 use super::{DraftRecipients, transcode_fields};
@@ -39,7 +39,7 @@ pub struct Content {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Part {
     /// IMAP body section, e.g. `2` or `1.2`.
-    pub section: String,
+    pub section: PartPath,
     /// `Content-Transfer-Encoding`, lower-case.
     pub transfer_encoding: Option<String>,
     /// Raw filename from the sender, for display only.
@@ -130,7 +130,7 @@ pub fn decode_transfer(encoding: Option<&str>, data: &[u8]) -> Vec<u8> {
 /// whose IDs appear in `also_listed` are included in `parts` even if they belong to the body.
 pub(super) fn extract(
     message: &Message<'_>,
-    sections: &HashMap<u32, String>,
+    sections: &HashMap<u32, PartPath>,
     also_listed: &[u32],
 ) -> Content {
     let root = message.root();
@@ -459,22 +459,22 @@ fn may_be_image(mime_type: &str) -> bool {
 ///
 /// Children of a multipart container are numbered `1..=n` beneath the container's section;
 /// single-part messages use section `1`. Embedded `message/rfc822` parts count as a single leaf.
-pub(super) fn sections(message: &Message<'_>) -> HashMap<u32, String> {
+pub(super) fn sections(message: &Message<'_>) -> HashMap<u32, PartPath> {
     // Embedded message parts have no numbered children in our map.
-    fn number(part: MessagePart<'_>, section: String, out: &mut HashMap<u32, String>) {
-        for (i, child) in part.children().enumerate() {
-            number(child, format!("{section}.{}", i + 1), out);
+    fn number(part: MessagePart<'_>, section: PartPath, out: &mut HashMap<u32, PartPath>) {
+        for (child, section) in part.children().zip(section.children()) {
+            number(child, section, out);
         }
         out.insert(part.id(), section);
     }
     let mut out = HashMap::new();
     let root = message.root_part();
     if root.is_multipart() {
-        for (i, child) in root.children().enumerate() {
-            number(child, (i + 1).to_string(), &mut out);
+        for (child, section) in root.children().zip(PartPath::default().children()) {
+            number(child, section, &mut out);
         }
     } else {
-        out.insert(root.id(), "1".into());
+        out.insert(root.id(), PartPath::single());
     }
     out
 }
@@ -1323,7 +1323,7 @@ mod tests {
             fnv(h, content.html.as_deref().map(str::as_bytes));
             fnv(h, content.snippet.as_deref().map(str::as_bytes));
             for part in &content.parts {
-                fnv(h, Some(part.section.as_bytes()));
+                fnv(h, Some(part.section.as_str().as_bytes()));
                 fnv(h, part.transfer_encoding.as_deref().map(str::as_bytes));
                 fnv(h, part.filename.as_deref().map(str::as_bytes));
                 fnv(h, Some(part.mime_type.as_bytes()));

@@ -1,8 +1,10 @@
 //! The items of a `FETCH` response.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use bytes::Bytes;
+use catmail_types::PartPath;
 
 use super::reader::{Malformed, Parsed, Reader};
 use super::{lossy, structure};
@@ -35,9 +37,12 @@ pub(crate) enum Item {
 
 /// What a `BODY[…]` item holds: `[]` is the whole message, `[1.2]` a part, `[1.2.MIME]` a
 /// part's own header.
+///
+/// A request and its answer are the same value: [`peek`](Self::peek) writes the item that
+/// asks for a section, and the parser reads the section of the answer back into one.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Section {
-    pub part: Vec<u32>,
+    pub part: PartPath,
     pub kind: Option<SectionKind>,
 }
 
@@ -50,16 +55,43 @@ pub(crate) enum SectionKind {
 }
 
 impl Section {
+    /// The content of `part`, without the part's own header.
+    pub fn of(part: PartPath) -> Self {
+        Self { part, kind: None }
+    }
+
+    /// The header of the message, or the fields of it that were asked for.
+    pub fn header() -> Self {
+        Self {
+            part: PartPath::default(),
+            kind: Some(SectionKind::Header),
+        }
+    }
+
+    /// The `FETCH` item that asks for this section and leaves `\Seen` alone.
+    pub fn peek(&self) -> String {
+        format!("BODY.PEEK[{self}]")
+    }
+
+    /// The `FETCH` item that asks for `fields` of the message's header and leaves `\Seen`
+    /// alone. The answer's section is [`header`](Self::header).
+    pub fn peek_header_fields(fields: &[&str]) -> String {
+        format!(
+            "BODY.PEEK[{}.FIELDS ({})]",
+            Self::header(),
+            fields.join(" ")
+        )
+    }
+
     /// Parses what is between the brackets.
     fn parse(section: &[u8]) -> Parsed<Self> {
         let mut r = Reader::new(section);
-        let mut part = Vec::new();
-        while r.peek().is_some_and(|byte| byte.is_ascii_digit()) {
-            part.push(r.number()?);
-            if !r.eat(b'.') {
-                break;
-            }
-        }
+        let part = match r.take_while(|byte| byte.is_ascii_digit() || byte == b'.') {
+            b"" => PartPath::default(),
+            part if r.is_empty() => part_path(part)?,
+            // `1.2.MIME`: the last dot belongs to neither.
+            part => part_path(part.strip_suffix(b".").ok_or(Malformed)?)?,
+        };
         let kind = if r.is_empty() {
             None
         } else if r.eat_word("HEADER") {
@@ -75,6 +107,30 @@ impl Section {
         };
         r.is_empty().then_some(Self { part, kind }).ok_or(Malformed)
     }
+}
+
+/// What goes between the brackets. A header's field names aren't kept, so `HEADER` stands
+/// for `HEADER.FIELDS (…)` too.
+impl fmt::Display for Section {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            None => return self.part.fmt(f),
+            Some(SectionKind::Header) => "HEADER",
+            Some(SectionKind::Mime) => "MIME",
+            Some(SectionKind::Text) => "TEXT",
+        };
+        if !self.part.as_str().is_empty() {
+            write!(f, "{}.", self.part)?;
+        }
+        f.write_str(kind)
+    }
+}
+
+fn part_path(part: &[u8]) -> Parsed<PartPath> {
+    std::str::from_utf8(part)
+        .ok()
+        .and_then(|part| part.parse().ok())
+        .ok_or(Malformed)
 }
 
 /// Parses the parenthesized list of items.
