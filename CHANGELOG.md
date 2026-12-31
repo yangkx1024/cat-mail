@@ -4,6 +4,8 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-31
+
 - The desktop app is now also available in Korean, Spanish, French, and German.
 - Improved sync reliability when mail servers send incomplete or unusual replies, fixing crashes and preventing missing mail or duplicate moves.
 - Fixed garbled non-English attachment names on large messages, including on iCloud.
