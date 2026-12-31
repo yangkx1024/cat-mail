@@ -39,7 +39,7 @@ IMAP 这一层都是 `catmail-proto` 自己写的，底层可以是任意 `Async
 
 IMAP 响应的完整语法很大，但我们用得到的只是其中一小块，解析器本体约一千行。
 
-**imap-proto 还留在测试里。** 打开 `parser-check` feature 时（`catmail-proto` 和 `catmail-core` 的测试都打开），连接层读到的每条响应也交给 imap-proto，它读得出来而我们读得不一样就 panic（`imap/parse/check.rs`）。所以假服务器和 Dovecot 的测试都在对照两个解析器。发布的程序里已经没有 imap-proto。这个对照、`[patch.crates-io]` 和 `deny.toml` 的 `allow-git` 在 #598 的下一步一起删掉。`imap/parse/corpus.rs` 是对照用的响应，大部分来自 imap-proto 自己的测试。
+imap-proto 已经整个去掉（依赖、`[patch.crates-io]`、`deny.toml` 的 `allow-git`）。换的过程中，测试里曾把每条响应同时交给两个解析器对照，假服务器和 Dovecot 的测试都这样跑过；对照随 imap-proto 一起删了。留下的是 `imap/parse/corpus.rs`：一份响应的语料，大部分来自 imap-proto 自己的测试，记录了真实服务器发过什么，解析器的测试逐条读它。
 
 更早用的是 imap-next / imap-codec，不用它们的原因：
 

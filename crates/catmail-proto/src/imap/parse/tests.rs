@@ -1,4 +1,4 @@
-use super::corpus::{OURS, SHARED};
+use super::corpus::RESPONSES;
 use super::*;
 use crate::mime::{Leaf, MimeNode};
 
@@ -28,21 +28,9 @@ fn leaf(node: MimeNode) -> Leaf {
     }
 }
 
-#[cfg(feature = "parser-check")]
-#[test]
-fn reads_what_imap_proto_reads_the_same_way() {
-    for raw in SHARED {
-        assert!(
-            check::agrees(&Bytes::copy_from_slice(raw)),
-            "imap-proto doesn't read {:?}",
-            String::from_utf8_lossy(raw)
-        );
-    }
-}
-
 #[test]
 fn reads_every_response_of_the_corpus() {
-    for raw in SHARED.iter().chain(OURS) {
+    for raw in RESPONSES {
         assert!(parse(raw).is_some(), "{:?}", String::from_utf8_lossy(raw));
     }
 }
@@ -426,7 +414,7 @@ fn a_bracket_inside_parentheses_does_not_end_the_code() {
 #[test]
 fn damaged_responses_never_panic() {
     const SWAPS: &[u8] = b"()[]{}<>\"\\ \r\n~019NIL*+\x00\xff";
-    for raw in SHARED.iter().chain(OURS) {
+    for raw in RESPONSES {
         for end in 0..raw.len() {
             parse(&raw[..end]);
             let mut cut = raw[..end].to_vec();
