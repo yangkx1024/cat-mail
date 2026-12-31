@@ -260,7 +260,7 @@ fn items_of_extensions_are_skipped_whatever_they_nest() {
 fn sections() {
     let sections: Vec<_> = fetch(
         b"* 1 FETCH (BODY[] NIL BODY[1.2] NIL BODY[1.2.MIME] NIL BODY[HEADER.FIELDS (FROM)] NIL \
-          BODY[TEXT]<0> NIL BODY[1.WHAT] NIL)\r\n",
+          BODY[TEXT]<0> NIL BODY[1.WHAT] NIL BODY[HEADER.FIELDS (\"a]b\" {4}\r\nFROM)] NIL)\r\n",
     )
     .into_iter()
     .map(|item| match item {
@@ -279,6 +279,8 @@ fn sections() {
             (vec![1, 2], Some(SectionKind::Mime)),
             (vec![], Some(SectionKind::Header)),
             (vec![], Some(SectionKind::Text)),
+            // Field names are strings of any form (RFC 3501 §6.4.5).
+            (vec![], Some(SectionKind::Header)),
         ]
     );
 }

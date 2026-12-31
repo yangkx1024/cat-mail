@@ -252,7 +252,7 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
 fn code(text: &[u8]) -> Option<(Code, usize)> {
     let mut r = Reader::new(text);
     r.expect(b'[').ok()?;
-    let mut arguments = Reader::new(r.code());
+    let mut arguments = Reader::new(r.bracketed());
     r.expect(b']').ok()?;
     r.eat(b' ');
     let name = arguments

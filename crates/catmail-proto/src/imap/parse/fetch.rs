@@ -93,7 +93,7 @@ pub(super) fn items(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Vec<Item>> {
         // A section may hold spaces: `BODY[HEADER.FIELDS (FROM)]`.
         let section = match r.eat(b'[') {
             true => {
-                let section = r.take_while(|byte| !matches!(byte, b']' | b'\r' | b'\n'));
+                let section = r.bracketed();
                 r.expect(b']')?;
                 Some(section)
             }
