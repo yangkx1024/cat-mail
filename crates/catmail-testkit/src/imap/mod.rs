@@ -304,6 +304,13 @@ pub struct Faults {
     pub garble: Option<String>,
     /// Omit the first untagged response line containing this substring. Fires once.
     pub omit: Option<String>,
+    /// Leave these UIDs out of every `SEARCH` response.
+    pub search_hides: Vec<u32>,
+    /// Name these UIDs in every `SEARCH` response, whatever was asked.
+    pub search_adds: Vec<u32>,
+    /// Answer a search that finds nothing with `OK` alone, without a `SEARCH` response (as
+    /// iCloud does).
+    pub silent_empty_search: bool,
     /// Split each `FETCH` response into two lines: `UID`/`FLAGS`/`MODSEQ` first, then `UID`
     /// and the remaining items.
     pub split_fetch: bool,
@@ -469,6 +476,9 @@ impl Default for Faults {
             refuse_open: None,
             garble: None,
             omit: None,
+            search_hides: Vec::new(),
+            search_adds: Vec::new(),
+            silent_empty_search: false,
             split_fetch: false,
             broken_bodystructure: Vec::new(),
             broken_flags: Vec::new(),
@@ -1668,12 +1678,16 @@ async fn handle(
                         let uids: Vec<String> = mb
                             .messages
                             .iter()
-                            .filter(|m| m.uid >= first)
+                            .filter(|m| m.uid >= first && !f.search_hides.contains(&m.uid))
                             .filter(|m| ignored || keys.iter().all(|key| key.matches(m, max_uid)))
-                            .map(|m| m.uid.to_string())
+                            .map(|m| m.uid)
+                            .chain(f.search_adds.iter().copied())
+                            .map(|uid| uid.to_string())
                             .collect();
-                        out += &format!("* SEARCH {}\r\n", uids.join(" "))
-                            .replace("SEARCH \r", "SEARCH\r");
+                        if !(uids.is_empty() && f.silent_empty_search) {
+                            out += &format!("* SEARCH {}\r\n", uids.join(" "))
+                                .replace("SEARCH \r", "SEARCH\r");
+                        }
                         out += &format!("{tag} OK {code}SEARCH completed\r\n");
                     }
                     None => out += &format!("{tag} BAD No mailbox selected\r\n"),

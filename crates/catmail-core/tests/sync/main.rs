@@ -869,6 +869,20 @@ async fn unparsable_answers_never_delete_local_state() {
         "nothing removed"
     );
 
+    // Nor must a SEARCH that names fewer messages than the mailbox has: "two" is still
+    // there, the server only left it out.
+    env.fake.state().faults.search_hides = vec![2];
+    let report = env.sync().await;
+    let inbox = folder_report(&report, "INBOX");
+    let error = inbox.error.as_ref().unwrap();
+    assert!(error.message.contains("SEARCH"), "{inbox:?}");
+    assert_eq!(
+        env.subjects("INBOX").await,
+        ["two", "one"],
+        "nothing removed"
+    );
+    env.fake.state().faults.search_hides.clear();
+
     // A lost flag change must not be skipped over by the advancing HIGHESTMODSEQ.
     env.fake.state().inbox().set_flags(2, &["\\Seen"]);
     env.fake.state().faults.garble = Some("FETCH (UID 2 FLAGS".into());

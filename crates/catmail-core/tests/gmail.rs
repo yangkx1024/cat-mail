@@ -372,6 +372,34 @@ async fn opening_a_label_syncs_the_locations() {
     assert_eq!(env.client.sync_folder(work.id, hour).await.unwrap(), None);
 }
 
+/// Asked what arrived in a location, the server doesn't answer. That isn't "nothing": the
+/// location isn't marked as looked at, and the message comes with the next sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_search_does_not_pass_for_no_new_mail() {
+    let env = synced_env(gmail()).await;
+    let work = env.folder("Work").await;
+    {
+        let mut st = env.fake.state();
+        let all = st.all_mail();
+        let three = all.append_simple("three");
+        all.set_labels(three, &["Work"]);
+        st.faults.omit = Some("* SEARCH".into());
+    }
+    let start = env.fake.state().log.len();
+    let lost = env.client.sync_folder(work.id, Duration::ZERO).await;
+    assert!(!env.searches(start).is_empty());
+    assert!(lost.unwrap().unwrap().error.is_some());
+    assert_eq!(env.subjects("Work").await, ["one"]);
+
+    let report = env
+        .client
+        .sync_folder(work.id, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(report.unwrap().added, 1);
+    assert_eq!(env.subjects("Work").await, ["three", "one"]);
+}
+
 /// Moved back to All Mail while the sync is past it and still on its way to Trash: Trash
 /// misses it, and All Mail is looked at again before that counts as gone.
 #[tokio::test(flavor = "multi_thread")]

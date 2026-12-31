@@ -754,6 +754,17 @@ async fn nothing_from_a_folder_open_from_before_opens_it_again() {
     assert!(matches!(err, Error::Imap(_)), "{err:?}");
     assert_eq!(bodies(start), 2);
     assert!(env.client.get_message(id).await.unwrap().is_some());
+
+    // Asked whether the message is still there, the server doesn't answer: that isn't
+    // "no", and the message stays.
+    {
+        let mut st = env.fake.state();
+        st.faults.empty_body_fetches = 2;
+        st.faults.omit = Some("* SEARCH".into());
+    }
+    let err = env.client.download_message(id).await.unwrap_err();
+    assert!(matches!(err, Error::Imap(_)), "{err:?}");
+    assert!(env.client.get_message(id).await.unwrap().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -861,6 +872,21 @@ async fn a_download_over_the_servers_limit_says_so_and_drops_the_connection() {
     env.fake.state().faults.body_fetch_refusal = None;
     env.client.download_message(env.id(1).await).await.unwrap();
     assert_eq!(env.fake.state().connections, connections + 1);
+}
+
+/// iCloud says that it found nothing with `OK` alone. A message gone from such a server is
+/// still found to be gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_gone_from_a_server_silent_on_empty_searches_is_forgotten() {
+    let mut state = state(&[NEWSLETTER, NEWSLETTER]);
+    state.faults.silent_empty_search = true;
+    let env = env(state).await;
+    let first = env.id(0).await;
+    env.fake.state().inbox().expunge(1);
+
+    let err = env.client.download_message(first).await.unwrap_err();
+    assert!(matches!(err, Error::OutOfSync(_)), "{err:?}");
+    assert!(env.client.get_message(first).await.unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
