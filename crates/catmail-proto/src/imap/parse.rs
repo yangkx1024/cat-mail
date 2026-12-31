@@ -82,9 +82,23 @@ pub(crate) type UidSet = Vec<RangeInclusive<u32>>;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Text {
     pub code: Option<Code>,
-    /// The text for people. A code this client reads is left out; any other stays, as it is
-    /// often what says best what went wrong (`[ALERT]`, `[OVERQUOTA]`).
-    pub shown: String,
+    /// The text as the server wrote it, the code included.
+    whole: String,
+    /// Where the text after the code starts in `whole`.
+    code_length: usize,
+}
+
+impl Text {
+    /// The text with its code, which is often what says best what went wrong (`[ALERT]`,
+    /// `[OVERQUOTA]`).
+    pub fn into_whole(self) -> String {
+        self.whole
+    }
+
+    /// The text after the code.
+    pub fn after_code(&self) -> &str {
+        self.whole.get(self.code_length..).unwrap_or_default()
+    }
 }
 
 /// A response code (RFC 3501 §7.1).
@@ -108,15 +122,21 @@ pub(crate) enum Code {
     },
     BadCharset,
     /// The server stopped at its limit of messages for one command, or refused one that
-    /// names more (RFC 9738). `last_uid` is the lowest UID it got to. Both are `None` when
-    /// the numbers don't follow the syntax: the name alone says that it stopped.
-    MessageLimit {
-        limit: Option<u32>,
-        last_uid: Option<u32>,
-    },
+    /// names more (RFC 9738). `None` when the numbers don't follow the syntax: the name
+    /// alone says that it stopped.
+    MessageLimit(Option<Limit>),
     /// Any other code, or one of the above with arguments that don't follow its syntax, by
     /// its upper-cased name.
     Other(String),
+}
+
+/// The numbers of a `MESSAGELIMIT` code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limit {
+    /// How many messages the server takes in one command.
+    pub messages: u32,
+    /// The lowest UID it got to, if it did part of the command.
+    pub last_uid: Option<u32>,
 }
 
 /// A mailbox in a `LIST` response.
@@ -235,15 +255,12 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
     if !r.is_empty() {
         r.expect(b' ')?;
     }
-    let whole = r.remainder();
-    let (code, length) = code(whole).unzip();
-    let shown = match (&code, length) {
-        (None | Some(Code::Other(_)), _) | (_, None) => whole,
-        (Some(_), Some(length)) => whole.get(length..).unwrap_or_default(),
-    };
+    let whole = lossy(r.remainder());
+    let (code, code_length) = code(whole.as_bytes()).unzip();
     Ok(Text {
         code,
-        shown: lossy(shown),
+        whole,
+        code_length: code_length.unwrap_or(0),
     })
 }
 
@@ -291,20 +308,18 @@ fn known_code(name: &[u8], r: &mut Reader<'_>) -> Parsed<Code> {
         }
         b"MESSAGELIMIT" => {
             // Zeros aren't allowed (RFC 9738).
-            let numbers = r.attempt(|r| {
-                let limit = nonzero(argument(r)?)?;
-                let last_uid = match r.is_empty() {
-                    true => None,
-                    false => Some(nonzero(argument(r)?)?),
+            let limit = r.attempt(|r| {
+                let messages = nonzero(argument(r)?)?;
+                let last_uid = if r.is_empty() {
+                    None
+                } else {
+                    Some(nonzero(argument(r)?)?)
                 };
-                r.is_empty().then_some((limit, last_uid)).ok_or(Malformed)
+                let limit = Limit { messages, last_uid };
+                r.is_empty().then_some(limit).ok_or(Malformed)
             });
             r.remainder();
-            let (limit, last_uid) = numbers.ok().unzip();
-            Code::MessageLimit {
-                limit,
-                last_uid: last_uid.flatten(),
-            }
+            Code::MessageLimit(limit.ok())
         }
         _ => return Err(Malformed),
     })

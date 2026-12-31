@@ -3,6 +3,9 @@
 
 use std::collections::VecDeque;
 
+/// What usually follows a literal on its line: the end of a `FETCH` response.
+const LINE_END: usize = 64;
+
 /// Maximum bytes allowed for a single response (our largest request is one whole message; anything
 /// larger indicates a broken or hostile server).
 pub(crate) const MAX_RESPONSE: usize = 100 * 1024 * 1024;
@@ -76,8 +79,10 @@ impl Framer {
                     Some(n) => {
                         self.literal = n as usize;
                         self.check_size()?;
-                        // Reserve the full literal upfront to avoid repeated reallocations.
-                        self.current.reserve(self.literal);
+                        // Reserve the full literal upfront to avoid repeated reallocations,
+                        // and room for the end of the line after it: without, a message's
+                        // buffer doubles for the closing parenthesis.
+                        self.current.reserve(self.literal.saturating_add(LINE_END));
                     }
                     None => self.ready.push_back(std::mem::take(&mut self.current)),
                 }

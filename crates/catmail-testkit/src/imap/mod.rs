@@ -2558,14 +2558,35 @@ fn header_item(items: &[String]) -> Option<&String> {
 /// A kind it doesn't know would say nothing to it and be passed over.
 const GARBLED: &str = "* 1 FETCH (((\r\n";
 
-/// Applies [`Faults::garble`] and [`Faults::omit`] to an outgoing response.
-fn garble(state: &mut ServerState, out: Vec<u8>) -> Vec<u8> {
-    let out = replace_line(&mut state.faults.garble, out, GARBLED.as_bytes());
-    replace_line(&mut state.faults.omit, out, b"")
+/// Breaks an untagged response while leaving what kind it is: `* 3 EXISTS` becomes
+/// `* 3 EXISTS (((`, and `* LIST () "/" a` becomes `* LIST (((`.
+fn garbled(line: &[u8]) -> Vec<u8> {
+    let mut words = line.split(|&b| b == b' ');
+    let star = words.next().unwrap_or_default();
+    let second = words.next().unwrap_or_default();
+    let mut kept = [star, second].join(&b' ');
+    if second.iter().all(u8::is_ascii_digit) {
+        kept.push(b' ');
+        kept.extend(words.next().unwrap_or_default());
+    }
+    kept.truncate(kept.trim_ascii_end().len());
+    kept.extend(b" (((\r\n");
+    kept
 }
 
-/// Replaces the first line matching `pattern` with `with` and clears `pattern` after firing.
-fn replace_line(pattern: &mut Option<String>, out: Vec<u8>, with: &[u8]) -> Vec<u8> {
+/// Applies [`Faults::garble`] and [`Faults::omit`] to an outgoing response.
+fn garble(state: &mut ServerState, out: Vec<u8>) -> Vec<u8> {
+    let out = replace_line(&mut state.faults.garble, out, garbled);
+    replace_line(&mut state.faults.omit, out, |_| Vec::new())
+}
+
+/// Replaces the first line matching `pattern` with what `with` makes of it, and clears
+/// `pattern` after firing.
+fn replace_line(
+    pattern: &mut Option<String>,
+    out: Vec<u8>,
+    with: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let Some(p) = pattern.as_deref() else {
         return out;
     };
@@ -2573,7 +2594,7 @@ fn replace_line(pattern: &mut Option<String>, out: Vec<u8>, with: &[u8]) -> Vec<
     let mut done = false;
     for line in out.split_inclusive(|&b| b == b'\n') {
         if !done && line.windows(p.len()).any(|w| w == p.as_bytes()) {
-            result.extend_from_slice(with);
+            result.extend(with(line));
             done = true;
         } else {
             result.extend_from_slice(line);

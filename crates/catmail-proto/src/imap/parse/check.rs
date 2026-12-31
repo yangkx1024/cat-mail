@@ -12,7 +12,7 @@ use imap_proto::{
     ResponseCode, SectionPath, StatusAttribute,
 };
 
-use super::{Code, Item, Line, Listed, Section, SectionKind, Status, Text, lossy, names};
+use super::{Code, Item, Limit, Line, Listed, Section, SectionKind, Status, Text, lossy, names};
 use crate::mime::{Leaf, MimeNode, Params};
 
 /// Panics if this parser reads `raw` differently from `imap-proto`. Where `imap-proto` gives
@@ -42,18 +42,13 @@ pub(crate) fn agrees(raw: &Bytes) -> bool {
 /// the names it knows and turns bytes that aren't UTF-8 into U+FFFD. The text is compared
 /// without its code.
 fn folded(line: Line) -> Line {
-    let text = |text: Text| {
-        let code_length = match text.code {
-            Some(Code::Other(_)) => super::code(text.shown.as_bytes()).map_or(0, |(_, n)| n),
-            _ => 0,
-        };
-        Text {
-            shown: text.shown.get(code_length..).unwrap_or_default().to_owned(),
-            code: text.code.map(|code| match code {
-                Code::Capability(names) => Code::Capability(upper(names)),
-                code => code,
-            }),
-        }
+    let text = |text: Text| Text {
+        whole: text.after_code().to_owned(),
+        code_length: 0,
+        code: text.code.map(|code| match code {
+            Code::Capability(names) => Code::Capability(upper(names)),
+            code => code,
+        }),
     };
     match line {
         Line::Tagged {
@@ -80,7 +75,7 @@ fn folded(line: Line) -> Line {
             items: items
                 .into_iter()
                 .map(|item| match item {
-                    Item::Structure(node) => Item::Structure(folded_node(node)),
+                    Item::Structure(node) => Item::Structure(Box::new(folded_node(*node))),
                     item => item,
                 })
                 .collect(),
@@ -219,7 +214,8 @@ fn text_of(outcome: &Outcome<'_>) -> Text {
     };
     Text {
         code,
-        shown: text.to_owned(),
+        whole: text.to_owned(),
+        code_length: 0,
     }
 }
 
@@ -240,10 +236,10 @@ fn code_of(code: &ResponseCode<'_>) -> Code {
             destination: uid_set_of(destination),
         },
         ResponseCode::BadCharset(_) => Code::BadCharset,
-        ResponseCode::MessageLimit { limit, last_uid } => Code::MessageLimit {
-            limit: Some(*limit),
+        ResponseCode::MessageLimit { limit, last_uid } => Code::MessageLimit(Some(Limit {
+            messages: *limit,
             last_uid: *last_uid,
-        },
+        })),
         ResponseCode::Alert => other("ALERT"),
         ResponseCode::Parse => other("PARSE"),
         ResponseCode::PermanentFlags(_) => other("PERMANENTFLAGS"),
@@ -274,10 +270,7 @@ fn unknown_code(information: &str) -> (Option<Code>, &str) {
         // zero in `MESSAGELIMIT`.
         "CAPABILITY" => Code::Capability(upper(names(arguments.as_bytes()))),
         "BADCHARSET" => Code::BadCharset,
-        "MESSAGELIMIT" => Code::MessageLimit {
-            limit: None,
-            last_uid: None,
-        },
+        "MESSAGELIMIT" => Code::MessageLimit(None),
         name => Code::Other(name.to_owned()),
     };
     (Some(code), after.strip_prefix(' ').unwrap_or(after))
@@ -325,7 +318,7 @@ fn item_of(item: &AttributeValue<'_>) -> Option<Item> {
             data: data.as_ref().map(|data| Bytes::copy_from_slice(data)),
         },
         AttributeValue::BodyStructure(structure) => {
-            Item::Structure(folded_node(mime_node(structure)))
+            Item::Structure(Box::new(folded_node(mime_node(structure))))
         }
         AttributeValue::Preview(preview) => {
             Item::Preview(preview.as_ref().map(|preview| preview.to_string()))

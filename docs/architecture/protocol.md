@@ -22,8 +22,8 @@ IMAP 这一层都是 `catmail-proto` 自己写的，底层可以是任意 `Async
 - **用得到的项格式坏了，只丢这一项。** 例如 `FLAGS NIL` 或只有类型的 `BODYSTRUCTURE ("TEXT")`：这一项不出现在结果里，同一条响应的其他项照常读出来。调用方知道自己请求了什么，缺了就是 `Incomplete`，见下面的“请求过的 FETCH 项必须都在”。
 - **用得到的那一类响应整体格式不对，才算读不出来**（例如括号不配对的 `* 3 FETCH (((`），由连接层计数。
 - **BODYSTRUCTURE 直接读成 `MimeNode`**，字符串保持服务器发来的字节。附带的邮件（`message/rfc822`）里面的结构不展开。嵌套超过 32 层的结构当作坏掉的一项。
-- **正文不复制。** `BODY[…]` 的 literal 和整条响应共用一块缓冲区（`Bytes`）。取整封邮件时响应用完就释放，缓冲区交给返回的 `Vec<u8>`，一封 30 MB 的邮件在内存里只有一份。
-- **响应码**只有用得到的几个有自己的变体（`CAPABILITY`、`UIDVALIDITY`、`UIDNEXT`、`HIGHESTMODSEQ`、`APPENDUID`、`COPYUID`、`BADCHARSET`、`MESSAGELIMIT`），其余按大写的名字记下（`Code::Other("NOMODSEQ")`）。给人看的文字里，我们读的响应码去掉，其余的留着：`[ALERT]`、`[OVERQUOTA]`、`[AUTHENTICATIONFAILED]` 往往最能说明出了什么事。
+- **正文不另占一块内存。** `BODY[…]` 的 literal 和整条响应共用一块缓冲区（`Bytes`）。取整封邮件时响应用完就释放，缓冲区交给返回的 `Vec<u8>`，一封 30 MB 的邮件在内存里只有一份。一次取几个部分时各自复制出来：它们共用一块缓冲区，不复制的话一个小部分会占住整块。
+- **响应码**只有用得到的几个有自己的变体（`CAPABILITY`、`UIDVALIDITY`、`UIDNEXT`、`HIGHESTMODSEQ`、`APPENDUID`、`COPYUID`、`BADCHARSET`、`MESSAGELIMIT`），其余按大写的名字记下（`Code::Other("NOMODSEQ")`）。解析器同时留着带响应码的原文和响应码之后的部分，显示哪一个由连接层决定：错误信息用原文，因为 `[ALERT]`、`[OVERQUOTA]`、`[AUTHENTICATIONFAILED]` 往往最能说明出了什么事；问候语用响应码之后的部分，免得带上一长串 `[CAPABILITY …]`。
 - **已知的服务器偏差写在语法里**，注释里写了是哪个服务器：不带 `IMAP4rev1` 的 CAPABILITY、163 的空 STATUS、iCloud 的 `NIL` 传输编码、Gmail 没有子部分的 multipart、`INTERNALDATE NIL`、括号前多出的空格。
 
 解析的是不可信的输入：不用 `unsafe`，不按下标取字节，跳过嵌套的列表靠计数而不是递归。`imap/parse/tests.rs` 把语料里每条响应在每个位置截断、把每个字节换成一组特殊字节，解析器不能 panic。
@@ -102,8 +102,7 @@ IMAP 响应的完整语法很大，但我们用得到的只是其中一小块，
     UID 也算一封，一段不会超过 N 封。
   - 没给 `LastUID`、或者 `LastUID` 没有比上一次更低（服务器出错，续下去会死循环）时，剩下的没法要，
     返回 `Error::Truncated`（不是致命错误）：结果不完整，不能当成完整的用，改动可能只做了一部分。
-    数读不出来的码（如 `[MESSAGELIMIT 0 0]`：两个数都必须非零，读成两个数都没有的
-    `Code::MessageLimit`）也一样：服务器还是说了停在半路，只是不知道停在哪。tagged NO 里的这种
+    数读不出来的码（如 `[MESSAGELIMIT 0 0]`：两个数都必须非零，读成 `Code::MessageLimit(None)`）也一样：服务器还是说了停在半路，只是不知道停在哪。tagged NO 里的这种
     码就是普通的拒绝（`Error::Command`）。
   - COPY 本来"被拒绝就什么都没复制"，分段以后前面的段可能已经复制了：后面一段被拒（如 `OVERQUOTA`）时
     返回 `Truncated` 而不是 `Error::Command`。没有 MOVE 时的移动（COPY 再删除）把它当成答复丢失：op

@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::command::{Command, Literals};
 use super::framing::{Framer, MAX_RESPONSE};
-use super::parse::{Code, Line, Status, Text};
+use super::parse::{Code, Limit, Line, Status, Text};
 use super::{Error, Result};
 use crate::credentials::Sasl;
 
@@ -26,7 +26,7 @@ use crate::net::with_timeout;
 const MAX_ANSWER: usize = 256 * 1024 * 1024;
 
 /// Per-response memory overhead added to [`MAX_ANSWER`] accounting: a parsed [`Line`] occupies about
-/// as much even for a 12-byte `* 1 EXISTS`, so counting wire bytes alone would allow a flood of
+/// that much even for a 12-byte `* 1 EXISTS`, so counting wire bytes alone would allow a flood of
 /// tiny responses to exceed [`MAX_ANSWER`] several times over.
 const RESPONSE_COST: usize = 128;
 
@@ -72,18 +72,11 @@ impl Response {
     /// the code's numbers don't follow the syntax (e.g., `[MESSAGELIMIT 0 0]`, whose zero values
     /// violate the spec).
     pub fn message_limit(&self) -> Option<Option<u32>> {
-        let mut limited = None;
-        for code in &self.codes {
-            match code {
-                Code::MessageLimit {
-                    last_uid: Some(last),
-                    ..
-                } => return Some(Some(*last)),
-                Code::MessageLimit { .. } => limited = Some(None),
-                _ => {}
-            }
-        }
-        limited
+        let limits = self.codes.iter().filter_map(|code| match code {
+            Code::MessageLimit(limit) => Some(limit.and_then(|limit| limit.last_uid)),
+            _ => None,
+        });
+        limits.reduce(Option::or)
     }
 }
 
@@ -178,7 +171,7 @@ impl Connection {
         match parse(&raw) {
             Some(Line::Status { status, text }) => Ok(Greeting {
                 status,
-                text: text.shown,
+                text: text.after_code().to_owned(),
                 code: text.code,
             }),
             _ => Err(Error::Protocol("unexpected greeting".into())),
@@ -244,19 +237,22 @@ impl Connection {
                     return Err(match text.code {
                         // Too many messages for the server: nothing was modified (RFC 9738
                         // §3.1).
-                        Some(Code::MessageLimit {
-                            limit: Some(limit), ..
-                        }) => Error::MessageLimit { command, limit },
+                        Some(Code::MessageLimit(Some(Limit { messages, .. }))) => {
+                            Error::MessageLimit {
+                                command,
+                                limit: messages,
+                            }
+                        }
                         Some(Code::BadCharset) => Error::BadCharset {
                             command,
-                            text: text.shown,
+                            text: text.after_code().to_owned(),
                         },
                         // Includes early rejections before all command segments are sent
                         // (e.g., APPEND rejected before its literal); remaining segments are
                         // simply skipped.
                         _ => Error::Command {
                             command,
-                            text: text.shown,
+                            text: text.into_whole(),
                         },
                     });
                 }
@@ -309,7 +305,7 @@ impl Connection {
                 Step::Done(_, text) => {
                     return Err(Error::Command {
                         command: "IDLE",
-                        text: text.shown,
+                        text: text.into_whole(),
                     });
                 }
                 Step::Other => {}
@@ -342,7 +338,7 @@ impl Connection {
                     response.codes.extend(text.code);
                     return Ok(response);
                 }
-                Step::Done(_, text) => return Err(Error::AuthFailed(text.shown)),
+                Step::Done(_, text) => return Err(Error::AuthFailed(text.into_whole())),
                 Step::Other => {}
             }
         }
@@ -386,13 +382,13 @@ impl Connection {
             Line::Tagged { tag, .. } => {
                 tracing::warn!(%tag, "ignoring status for an unknown tag");
             }
+            Line::Status {
+                status: Status::Bye,
+                text,
+            } => return Err(Error::Bye(text.into_whole())),
             Line::Status { status, text } => {
-                match status {
-                    Status::Bye => return Err(Error::Bye(text.shown)),
-                    Status::No | Status::Bad => {
-                        tracing::warn!(command, ?status, text = %text.shown, "server warning");
-                    }
-                    Status::Ok | Status::PreAuth => {}
+                if matches!(status, Status::No | Status::Bad) {
+                    tracing::warn!(command, ?status, text = %text.after_code(), "server warning");
                 }
                 response.codes.extend(text.code);
             }
@@ -842,7 +838,7 @@ mod tests {
                 "* 5 EXISTS\r\nC1 OK done\r\n",
                 "* 3 FETCH (FLAGS (\\Seen))\r\n* 1 EXPUNGE\r\nC2 OK done\r\n",
                 // A kind we don't read says nothing; a FETCH we can't read may hide a change.
-                "* GARBLED (((\r\nC3 OK done\r\n",
+                "* XEXTENSION (((\r\nC3 OK done\r\n",
                 "* 3 FETCH (((\r\nC4 OK done\r\n",
             ];
             for answer in answers {

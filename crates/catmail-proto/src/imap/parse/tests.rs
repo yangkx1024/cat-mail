@@ -15,7 +15,7 @@ fn fetch(raw: &[u8]) -> Vec<Item> {
 
 fn structure(raw: &[u8]) -> MimeNode {
     let found = fetch(raw).into_iter().find_map(|item| match item {
-        Item::Structure(node) => Some(node),
+        Item::Structure(node) => Some(*node),
         _ => None,
     });
     found.expect("a BODYSTRUCTURE")
@@ -55,20 +55,23 @@ fn text_with_and_without_its_code() {
         panic!("not tagged");
     };
     assert_eq!((tag.as_str(), status), ("C3", Status::No));
-    // A code this client doesn't read stays in what people see.
     assert_eq!(text.code, Some(Code::Other("AUTHENTICATIONFAILED".into())));
-    assert_eq!(text.shown, "[AUTHENTICATIONFAILED] Invalid credentials");
+    assert_eq!(text.after_code(), "Invalid credentials");
+    assert_eq!(
+        text.into_whole(),
+        "[AUTHENTICATIONFAILED] Invalid credentials"
+    );
 
     let Some(Line::Status { text, .. }) = parse(b"* OK [UIDNEXT 4] Predicted next UID\r\n") else {
         panic!("not a status");
     };
     assert_eq!(text.code, Some(Code::UidNext(4)));
-    assert_eq!(text.shown, "Predicted next UID");
+    assert_eq!(text.after_code(), "Predicted next UID");
 
     let Some(Line::Status { text, .. }) = parse(b"* OK [oops\r\n") else {
         panic!("not a status");
     };
-    assert_eq!((text.shown.as_str(), &text.code), ("[oops", &None));
+    assert_eq!((text.after_code(), &text.code), ("[oops", &None));
 }
 
 #[test]
@@ -102,10 +105,17 @@ fn codes_this_client_acts_on() {
     );
     assert_eq!(
         code(b"C1 OK [MESSAGELIMIT 1000 23221] partial\r\n"),
-        Some(Code::MessageLimit {
-            limit: Some(1000),
+        Some(Code::MessageLimit(Some(Limit {
+            messages: 1000,
             last_uid: Some(23221),
-        })
+        })))
+    );
+    assert_eq!(
+        code(b"C1 NO [MESSAGELIMIT 500] too many\r\n"),
+        Some(Code::MessageLimit(Some(Limit {
+            messages: 500,
+            last_uid: None,
+        })))
     );
     // Zeros aren't allowed (RFC 9738); the name still says that the server stopped.
     for raw in [
@@ -113,13 +123,7 @@ fn codes_this_client_acts_on() {
         b"C1 OK [MESSAGELIMIT 1000 0] partial\r\n",
         b"C1 OK [MESSAGELIMIT] partial\r\n",
     ] {
-        assert_eq!(
-            code(raw),
-            Some(Code::MessageLimit {
-                limit: None,
-                last_uid: None,
-            })
-        );
+        assert_eq!(code(raw), Some(Code::MessageLimit(None)));
     }
     assert_eq!(
         code(b"* OK [UIDVALIDITY x] ?\r\n"),

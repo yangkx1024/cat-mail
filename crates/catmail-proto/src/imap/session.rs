@@ -222,18 +222,21 @@ impl Session {
                 continue;
             };
             // INBOX is case-insensitive; all other names keep the server's exact spelling.
+            let selectable = selectable(&list);
+            let inferiors = !list.has("\\Noinferiors");
+            let special_use = list.attributes.iter().find_map(|a| special_use(a));
             let raw_name = if list.name.eq_ignore_ascii_case("INBOX") {
                 "INBOX".to_owned()
             } else {
-                list.name.clone()
+                list.name
             };
             mailboxes.push(ListedMailbox {
                 name: utf7::decode(&raw_name).unwrap_or_else(|| raw_name.clone()),
                 raw_name,
                 delimiter: list.delimiter,
-                selectable: selectable(&list),
-                inferiors: !list.has("\\Noinferiors"),
-                special_use: list.attributes.iter().find_map(|a| special_use(a)),
+                selectable,
+                inferiors,
+                special_use,
             });
         }
         if !mailboxes.iter().any(|m| m.raw_name == "INBOX") && self.has_inbox().await? {
@@ -1024,8 +1027,8 @@ impl Session {
             Item::Body { section, data } if section == Section::default() => Some(data),
             _ => None,
         })?;
-        // No second copy of the message: the response's buffer has no other owner by now,
-        // and the vector takes it over.
+        // No second buffer for the message: the response's has no other owner by now, and
+        // the vector takes it over.
         Ok(data.flatten().map(Vec::from))
     }
 
@@ -1033,7 +1036,7 @@ impl Session {
     pub async fn fetch_structure(&mut self, uid: u32) -> Result<Option<MimeNode>> {
         let items = self.fetch_one(uid, "BODYSTRUCTURE").await?;
         requested(items, |item| match item {
-            Item::Structure(structure) => Some(structure),
+            Item::Structure(structure) => Some(*structure),
             _ => None,
         })
     }
@@ -1092,7 +1095,6 @@ impl Session {
                 data,
             } = item
                 && got == kind
-                && !part.is_empty()
             {
                 let section = part
                     .iter()
@@ -1109,7 +1111,9 @@ impl Session {
         Ok(Some(
             found
                 .into_iter()
-                .filter_map(|(section, data)| Some((section, data?.into())))
+                // Copied: the parts share the response's buffer, and one of them would take
+                // all of it over.
+                .filter_map(|(section, data)| Some((section, data?.to_vec())))
                 .collect(),
         ))
     }
@@ -1481,7 +1485,7 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
                     Item::ModSeq(v) => m.modseq = Some(v),
                     Item::InternalDate(d) => m.internal_date = internal_date(&d),
                     Item::Size(n) => m.size = Some(n),
-                    Item::Structure(node) => structure = Some(node),
+                    Item::Structure(node) => structure = Some(*node),
                     Item::Body { data, .. } => headers = Some(data),
                     Item::GmailMsgId(id) => m.gm_msgid = Some(id),
                     Item::GmailThrId(id) => m.gm_thrid = Some(id),

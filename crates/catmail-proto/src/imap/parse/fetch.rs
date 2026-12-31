@@ -24,8 +24,8 @@ pub(crate) enum Item {
         section: Section,
         data: Option<Bytes>,
     },
-    /// `BODYSTRUCTURE`.
-    Structure(MimeNode),
+    /// `BODYSTRUCTURE`. Boxed: the flags of a whole mailbox come as items without one.
+    Structure(Box<MimeNode>),
     /// `PREVIEW` (RFC 8970); `None` when the server has none ready.
     Preview(Option<String>),
     GmailMsgId(u64),
@@ -133,7 +133,7 @@ fn item(
             }),
         },
         (_, Some(_)) => return Err(Malformed),
-        (b"BODYSTRUCTURE", _) => Item::Structure(structure::body(r)?),
+        (b"BODYSTRUCTURE", _) => Item::Structure(Box::new(structure::body(r)?)),
         (b"UID", _) => Item::Uid(r.number()?),
         (b"FLAGS", _) => Item::Flags(r.list(|r| r.word().map(lossy))?),
         // `NIL` isn't in the syntax; a server that sends it has no date.
