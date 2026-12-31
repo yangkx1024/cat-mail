@@ -4,11 +4,11 @@ title: catmail
 head:
   - tag: title
     content: 'catmail – 支持 Linux、macOS 和 Windows 的 Rust 原生轻快邮件客户端'
-description: 用 Rust 编写的轻快、原生跨平台邮件客户端，支持 Linux、macOS 和 Windows。不用 Electron，邮件存在本地 SQLite，断网也能读能搜，自带命令行与本地 MCP AI 智能体接入。
+description: 用 Rust 编写的轻量、简洁、注重隐私的跨平台邮件客户端，支持 Linux、macOS 和 Windows。非 Electron，支持添加多个邮箱与聚合文件夹，邮件存在本地 SQLite，还内置本机 MCP 服务，让传统邮箱也能跟上 AI 时代。
 template: splash
 hero:
-  title: 轻快、顺手，<br />只属于你的邮箱
-  tagline: 支持 Linux、macOS 和 Windows 的轻量邮件应用。邮件直接存在你自己的电脑上，断网也能读能搜，还自带命令行与 AI 智能体（AI 助手）接入。
+  title: 轻快、简洁，<br />统管你的所有邮箱
+  tagline: 支持 Linux、macOS 和 Windows 的轻量原生邮件应用。安心添加多个邮箱并用聚合文件夹统一处理，邮件离线保存在本机，还内置本机 MCP 服务，让传统邮箱也能轻松接入 AI 智能体。
   actions:
     - text: 下载 catmail
       link: /zh-cn/download/
@@ -19,42 +19,43 @@ hero:
 landing:
   eyebrow: Linux · macOS · Windows · 开源免费
   highlights:
-    - 非套壳网页
-    - 断网也能用
-    - 无追踪、无广告
+    - 简洁轻量、原生构建
+    - 多邮箱聚合文件夹
+    - 隐私优先、离线可用
+    - 本机 MCP 接入 AI
     - 开源免费
   features:
     kicker: 为什么用 catmail
-    title: 快、省心、不打扰
+    title: 简洁、轻量、隐私，也让传统邮箱跟上 AI 时代
     items:
       - icon: native
-        title: 轻快、不占内存
-        body: 用 Rust 和各系统原生界面（GTK 4、AppKit、Win32）构建，不是 Electron 或套壳浏览器。可选收起式或三栏常驻阅读布局，关掉窗口后留在后台安静收信，只占很少内存。
-      - icon: local
-        title: 断网也能读、能搜
-        body: 邮件直接保存在你设备上的本地 SQLite 数据库中。没网时照样看信、搜索、整理，连上网后自动同步；中文、日文、韩文正文都能直接搜。
+        title: 简洁轻快，不占内存
+        body: 用 Rust 和各系统原生界面（GTK 4、AppKit、Win32）构建，不是 Electron 或套壳浏览器。界面克制不冗余，可选收起式或三栏常驻阅读布局，关掉窗口后留在后台安静收信，只占很少内存。
       - icon: privacy
         title: 默认保护隐私
         body: 密码只保存在系统自带的密码管理器中（钥匙串、凭据管理器或密钥环）。看信不运行脚本，远程图片默认不加载，点击后才显示。没有 catmail 服务器，无需注册账户，也不追踪数据。
       - icon: accounts
-        title: 支持常见邮箱
-        body: Google 和 Microsoft 邮箱可在浏览器里直接登录，其他 IMAP / SMTP 邮箱填密码就能用。支持多账户聚合文件夹、会话视图、Gmail 原生标签、邮件模板、本地过滤规则与发件人屏蔽。
+        title: 多个邮箱，聚合文件夹统一管理
+        body: 按需要添加任意多个邮箱——Google、Microsoft、iCloud、QQ、网易，或任何标准 IMAP / SMTP 邮箱。侧栏顶部的聚合文件夹把各账户的收件箱、草稿箱、已发送、归档、已加旗标、自定义文件夹和 Gmail 标签汇集在一起，还支持会话视图、邮件模板、本地过滤规则与发件人屏蔽。
+      - icon: mcp
+        title: 通过 MCP，让传统邮箱跟上 AI 时代
+        body: 不用更换邮箱服务商，也不必把凭据交给第三方云端。内置本机 MCP 服务可直接将任意 IMAP / SMTP、Gmail 或 Outlook 邮箱接入 Claude Code、Codex、Cursor 等 AI 智能体，在本机完成读信、搜信、整理、写草稿和起草规则；每个令牌独立限定账户与权限，发信和启用规则前都由你把关。
+      - icon: local
+        title: 断网也能读、能搜
+        body: 邮件直接保存在你设备上的本地 SQLite 数据库中。没网时照样看信、搜索、整理，连上网后自动同步；中文、日文、韩文正文都能直接搜。
       - icon: cli
         title: 自带命令行
         body: 习惯在终端里操作或写自动脚本？收信、搜信、发信和整理都能用 catmail 命令完成，也支持 JSON 输出。
-      - icon: mcp
-        title: 安心接入 AI 智能体
-        body: 支持让 AI 智能体（助手）在本机帮你读信、搜信、整理、写草稿或起草过滤规则。每个连接都只能访问你指定的账户与权限，起草的规则也会先等你确认再启用。
   modes:
-    kicker: 不止是桌面应用
+    kicker: 让传统邮箱跟上 AI 时代
     title: 点鼠标、敲命令、交给 AI 智能体，全都可以
-    description: 桌面端、命令行和 AI 智能体共用同一份本地邮件，按你顺手的方式来用就好。
+    description: 不必告别你用了多年的传统邮箱。桌面端、命令行和本机 MCP 服务共用同一份本地邮件，按你顺手的方式来用就好。
     cli:
       title: 命令行
-      body: 在终端里直接查信、搜信、回复和归档，也方便接进你自己的脚本。
+      body: 在终端里直接查信、搜信、回复和整理所有账户的邮件，也方便接进你自己的脚本。
     mcp:
       title: AI 智能体接入（MCP）
-      body: 通过模型上下文协议（MCP）在本机接入兼容的 AI 工具。每把访问令牌都能独立设定可访问的账户与操作权限。
+      body: 通过模型上下文协议（MCP）在本机为任意传统 IMAP / SMTP、Gmail 或 Outlook 邮箱接入兼容的 AI 工具。每把访问令牌都能独立设定可访问的账户与操作权限。
       badge: 本机 MCP
       rows:
         - label: 运行范围

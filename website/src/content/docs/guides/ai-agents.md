@@ -5,10 +5,13 @@ sidebar:
   order: 7
 ---
 
-catmail lets AI agents work with your mail over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io),
-the standard protocol that AI agents such as Claude Code, Codex, and Cursor use for tools. The MCP
-server runs on your computer and only accepts local connections on `127.0.0.1`: an AI agent connects
-to `http://127.0.0.1:8642/mcp` with a token you create for it. It is off by default.
+catmail brings your existing email accounts — whether Gmail, Outlook, iCloud, QQ, NetEase, or any
+standard IMAP/SMTP server — into the AI era over the
+[Model Context Protocol (MCP)](https://modelcontextprotocol.io), the standard protocol that AI
+agents such as Claude Code, Codex, and Cursor use for tools. There is no need to switch email
+providers or hand credentials to a third-party cloud: the MCP server runs on your computer and only
+accepts local connections on `127.0.0.1`, where an AI agent connects to `http://127.0.0.1:8642/mcp`
+with a token you create for it. It is off by default.
 
 ## Turn it on in the app
 

@@ -21,9 +21,11 @@ app password; see [Getting started](/guides/getting-started/).
 ## Can I use catmail with AI agents such as Claude Code, Codex, or Cursor?
 
 Yes. catmail includes a built-in local Model Context Protocol (MCP) server that listens only on
-`127.0.0.1` and is off by default. Each agent gets its own token scoped to chosen accounts and one
-of five permission levels, from read-only to sending, with confirmation before sending by default;
-see [AI agents (MCP)](/guides/ai-agents/).
+`127.0.0.1` and is off by default, letting you connect any of your traditional IMAP/SMTP, Gmail, or
+Outlook accounts to AI agents without switching providers or uploading credentials to a cloud
+service. Each agent gets its own token scoped to chosen accounts and one of five permission levels,
+from read-only to sending, with confirmation before sending by default; see
+[AI agents (MCP)](/guides/ai-agents/).
 
 ## Does catmail work offline and support CJK full-text search?
 

@@ -4,6 +4,12 @@ Releasing publishes the content under `Unreleased` as the release notes (for Git
 
 ## Unreleased
 
+- Replaced the third-party `imap-proto` library with catmail's own IMAP response parser, fixing a crash when a server returns `INTERNALDATE NIL`, tolerating unrecognized extension responses during sync, and avoiding extra copies when downloading message bodies.
+- Sync now verifies every IMAP search response instead of treating a missing response line as an empty result, preventing incomplete server replies from removing local mail or duplicating moves, while continuing to support servers such as iCloud that omit the `SEARCH` line when nothing matches.
+- Fixed garbled non-ASCII attachment names (such as GBK, Big5, or Shift_JIS) on large messages downloaded part by part from iCloud and similar servers that re-encode raw header bytes as Latin-1, and read raw non-UTF-8 attachment names directly from `BODYSTRUCTURE` without an extra server fetch.
+- On Linux, if the desktop Secret Service keyring starts after catmail (such as at login), catmail now retries opening it instead of requiring a restart.
+- Updated dependencies (`zbus` 6, `html2text`, and Native Shell `0.12`) to address security advisories and stay current.
+
 ## 0.1.9 - 2026-12-30
 
 - In the reader, other messages in a conversation now appear in labeled **Earlier messages** and **Newer messages** sections separated from the open message, showing up to three nearby messages on each side with a button to reveal three more at a time.
