@@ -311,14 +311,11 @@ impl Session {
                 _ => None,
             })
             .next_back();
-        let missing = |what: &str| Error::Command {
-            command,
-            text: format!("the server sent no {what} for `{raw_name}`"),
-        };
+        // The server opened the mailbox, so this isn't a refusal: part of its answer is missing.
         let status = MailboxStatus {
-            uidvalidity: uidvalidity.ok_or_else(|| missing("UIDVALIDITY"))?,
+            uidvalidity: uidvalidity.ok_or(Error::Incomplete(command))?,
             uidnext,
-            exists: exists.ok_or_else(|| missing("EXISTS"))?,
+            exists: exists.ok_or(Error::Incomplete(command))?,
             highest_modseq: highest_modseq.filter(|_| self.condstore() && !no_modseq),
         };
         self.selected = Some(Opened {
@@ -524,7 +521,9 @@ impl Session {
     /// Fetches `UIDVALIDITY` and `UIDNEXT` for `raw_name` via `STATUS` without opening it.
     ///
     /// Do not call on the currently selected mailbox. Fields omitted by the server are `None`,
-    /// and the caller must handle missing values.
+    /// and the caller must handle missing values. A lost `STATUS` line gives the same result
+    /// as a server that names neither field (NetEase), so `None` doesn't mean the mailbox has
+    /// no such value.
     pub async fn status(&mut self, raw_name: &str) -> Result<UidStatus> {
         let command = Command::new("STATUS")
             .astring(raw_name.as_bytes())?
