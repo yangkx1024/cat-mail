@@ -312,6 +312,8 @@ pub struct Faults {
     pub broken_bodystructure: Vec<u32>,
     /// Send `FLAGS NIL` for these UIDs on every `FETCH`.
     pub broken_flags: Vec<u32>,
+    /// Send `INTERNALDATE NIL` for these UIDs on every `FETCH`.
+    pub no_internal_date: Vec<u32>,
     /// Advertise `IMAP4rev2` (RFC 9051) instead of `IMAP4rev1`.
     pub imap4rev2_only: bool,
     /// Advertise `UIDPLUS` and include `APPENDUID` in `APPEND` responses.
@@ -470,6 +472,7 @@ impl Default for Faults {
             split_fetch: false,
             broken_bodystructure: Vec::new(),
             broken_flags: Vec::new(),
+            no_internal_date: Vec::new(),
             imap4rev2_only: false,
             uidplus: true,
             reject_appends: 0,
@@ -1357,7 +1360,7 @@ async fn handle(
                 }
                 (None, None) => {
                     if st.faults.garble_noop {
-                        out += "* GARBLED (((\r\n";
+                        out += GARBLED;
                     }
                     if let (Some(mb), Some(view)) = (session.mailbox(&st), &mut session.view) {
                         out += &view.catch_up(View::of(mb));
@@ -1553,7 +1556,7 @@ async fn handle(
                         return Ok(Next::Close);
                     }
                     if std::mem::take(&mut st.faults.garble_append) {
-                        out += "* GARBLED (((\r\n";
+                        out += GARBLED;
                     }
                     let code = if st.faults.uidplus {
                         format!("[APPENDUID {} {uid}] ", st.mailboxes[i].uidvalidity)
@@ -1938,7 +1941,7 @@ async fn idle(
         return Ok(Next::Continue);
     }
     if faults.garble_idle {
-        io.get_mut().write_all(b"* GARBLED (((\r\n").await?;
+        io.get_mut().write_all(GARBLED.as_bytes()).await?;
         io.get_mut().flush().await?;
     }
     loop {
@@ -2391,7 +2394,9 @@ fn fetch(
             responses.push(fetch_response(i + 1, &parts));
             parts.truncate(1);
         }
-        if wants("INTERNALDATE") {
+        if wants("INTERNALDATE") && faults.no_internal_date.contains(&msg.uid) {
+            parts.push(b"INTERNALDATE NIL".to_vec());
+        } else if wants("INTERNALDATE") {
             parts.push(format!("INTERNALDATE \"{}\"", msg.internal_date).into_bytes());
         }
         if wants("RFC822.SIZE") {
@@ -2549,14 +2554,39 @@ fn header_item(items: &[String]) -> Option<&String> {
     })
 }
 
-/// Applies [`Faults::garble`] and [`Faults::omit`] to an outgoing response.
-fn garble(state: &mut ServerState, out: Vec<u8>) -> Vec<u8> {
-    let out = replace_line(&mut state.faults.garble, out, b"* GARBLED (((\r\n");
-    replace_line(&mut state.faults.omit, out, b"")
+/// A response the client can't read: one of a kind it reads that doesn't follow the syntax.
+/// A kind it doesn't know would say nothing to it and be passed over.
+const GARBLED: &str = "* 1 FETCH (((\r\n";
+
+/// Breaks an untagged response while leaving what kind it is: `* 3 EXISTS` becomes
+/// `* 3 EXISTS (((`, and `* LIST () "/" a` becomes `* LIST (((`.
+fn garbled(line: &[u8]) -> Vec<u8> {
+    let mut words = line.split(|&b| b == b' ');
+    let star = words.next().unwrap_or_default();
+    let second = words.next().unwrap_or_default();
+    let mut kept = [star, second].join(&b' ');
+    if second.iter().all(u8::is_ascii_digit) {
+        kept.push(b' ');
+        kept.extend(words.next().unwrap_or_default());
+    }
+    kept.truncate(kept.trim_ascii_end().len());
+    kept.extend(b" (((\r\n");
+    kept
 }
 
-/// Replaces the first line matching `pattern` with `with` and clears `pattern` after firing.
-fn replace_line(pattern: &mut Option<String>, out: Vec<u8>, with: &[u8]) -> Vec<u8> {
+/// Applies [`Faults::garble`] and [`Faults::omit`] to an outgoing response.
+fn garble(state: &mut ServerState, out: Vec<u8>) -> Vec<u8> {
+    let out = replace_line(&mut state.faults.garble, out, garbled);
+    replace_line(&mut state.faults.omit, out, |_| Vec::new())
+}
+
+/// Replaces the first line matching `pattern` with what `with` makes of it, and clears
+/// `pattern` after firing.
+fn replace_line(
+    pattern: &mut Option<String>,
+    out: Vec<u8>,
+    with: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let Some(p) = pattern.as_deref() else {
         return out;
     };
@@ -2564,7 +2594,7 @@ fn replace_line(pattern: &mut Option<String>, out: Vec<u8>, with: &[u8]) -> Vec<
     let mut done = false;
     for line in out.split_inclusive(|&b| b == b'\n') {
         if !done && line.windows(p.len()).any(|w| w == p.as_bytes()) {
-            result.extend_from_slice(with);
+            result.extend(with(line));
             done = true;
         } else {
             result.extend_from_slice(line);

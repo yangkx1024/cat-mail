@@ -132,7 +132,7 @@ BlobStore；已在本地的直接引用。一封有 20 张内嵌图片的 newsle
 ## 原始字节的邮件头
 
 有的邮件程序把附件文件名、主题、显示名直接用发件人本地的字符集（如 GBK）写进邮件头，不按 RFC 2047 / 2231
-编码。mail-parser 和 imap-proto（BODYSTRUCTURE）都按 UTF-8 有损读，不是 UTF-8 的字节变成 `U+FFFD`。
+编码。mail-parser 按 UTF-8 有损读，不是 UTF-8 的字节变成 `U+FFFD`。
 
 - 转码在 `mime::transcode_fields`：一个字段一个字段地看，合法 UTF-8 的字段原样保留（其中的 `U+FFFD` 是发件人
   自己写的），其余的用线索里第一个能完整解码（encoding_rs 不做替换地解码成功）的字符集转成 UTF-8，再整体重新

@@ -6,45 +6,51 @@ SMTP 客户端见[草稿与发信](sending.md#smtp-客户端)。
 
 ## IMAP 库
 
-[`imap-proto`](https://github.com/djc/imap-proto) 只解析服务器的响应；命令编码（`imap/command.rs`）、
-分帧（`imap/framing.rs`）和连接的驱动（tag、literal 与续行、AUTHENTICATE、STARTTLS、IDLE / DONE，
-`imap/connection.rs`）由 `catmail-proto` 自己写，底层可以是任意 `AsyncRead + AsyncWrite`，便于 STARTTLS
-升级和测试。
+IMAP 这一层都是 `catmail-proto` 自己写的，底层可以是任意 `AsyncRead + AsyncWrite`，便于 STARTTLS 升级和测试：
 
-**暂时依赖 imap-proto 的 main。** 0.17.0 不还原带引号字符串里的转义（`"\\Inbox"` 解析出来是
-`\\Inbox`），而解析出来的值看不出原来是带引号的字符串还是 literal，在我们这边没法可靠地补。修复
-（djc/imap-proto#209）在未发版的 0.18.0 里，所以工作区用 `[patch.crates-io]` 固定到 main 的一个 commit；
-`MESSAGELIMIT` 响应码（`ResponseCode::MessageLimit`，djc/imap-proto@e27fa0c）也是从那里来的。
-`cargo deny` 只接受 crates.io 和 `deny.toml` 的 `allow-git` 里列出的 git 仓库，imap-proto 的仓库列在那里；
-0.18.0 发版、换成 crates.io 的版本时一起删掉（#130）。
+- 命令编码：`imap/command.rs`。
+- 分帧：`imap/framing.rs`。
+- 连接的驱动（tag、literal 与续行、AUTHENTICATE、STARTTLS、IDLE / DONE）：`imap/connection.rs`。
+- 响应解析：`imap/parse/`。
 
-**正在换成自己的解析器（#598）。** imap-proto 的 main 还在合并 PR，但 0.18.0 没有发版的时间表；固定的 commit 遇到 `INTERNALDATE NIL` 会 panic（上游之后才修）；它把字符串按 UTF-8 有损转换，这一点改不了。`imap/parse/` 是我们自己的解析器，只读这个客户端用得到的响应：
+### 响应解析器
 
-- 用不到的那一类响应（`FLAGS`、`RECENT`、`ID`、`NAMESPACE`、扩展的响应）读成 `Line::Other`，不算解析失败。
-- FETCH 里用不到的项直接跳过，嵌套多深都可以。用得到的项如果格式坏了（`FLAGS NIL`、坏掉的 BODYSTRUCTURE）也只跳过这一项，其余的照常读出来；调用方知道自己请求了什么，缺了就是 `Incomplete`。
-- 用得到的那一类响应整体格式不对时才算解析失败，由连接层计数。
-- BODYSTRUCTURE 直接读成 `MimeNode`，字符串保持服务器发来的字节。
-- 已知的服务器偏差写在语法里，注释里写了是哪个服务器：不带 `IMAP4rev1` 的 CAPABILITY、163 的空 STATUS、iCloud 的 `NIL` 传输编码、Gmail 没有子部分的 multipart、括号前多出的空格。
+解析器拿到的是分帧之后的一条完整响应（一行加上它声明的 literal），读成 `Line`。它只读这个客户端用得到的东西：
 
-现在连接层还在用 imap-proto。测试构建里（`cfg(test)`，或 `catmail-core` 的测试打开的 `parser-check` feature）连接层读到的每条响应都交给两个解析器，imap-proto 读得出来而我们读得不一样就 panic，所以假服务器和 Dovecot 的测试都在检查新解析器。`imap/parse/corpus.rs` 是对照用的响应，大部分来自 imap-proto 自己的测试。
+- **用不到的那一类响应不算错。** 例如服务器发来 `* NAMESPACE …` 或某个扩展的响应，读成 `Line::Other`，里面的内容不解析，连接层直接略过。例外是 `* ESEARCH`（RFC 4731）：它是搜索结果的另一种写法，我们从不请求，也不读；略过它会让搜索看起来什么都没找到，同步会把本地的邮件当成已删除，所以它算读不出来。
+- **FETCH 里用不到的项直接跳过**，嵌套多深都可以（`ENVELOPE`、`EMAILID`）。
+- **用得到的项格式坏了，只丢这一项。** 例如 `FLAGS NIL` 或只有类型的 `BODYSTRUCTURE ("TEXT")`：这一项不出现在结果里，同一条响应的其他项照常读出来。调用方知道自己请求了什么，缺了就是 `Incomplete`，见下面的“请求过的 FETCH 项必须都在”。
+- **用得到的那一类响应整体格式不对，才算读不出来**（例如括号不配对的 `* 3 FETCH (((`），由连接层计数。
+- **BODYSTRUCTURE 直接读成 `MimeNode`**，字符串保持服务器发来的字节。附带的邮件（`message/rfc822`）里面的结构不展开。嵌套超过 32 层的结构当作坏掉的一项。
+- **正文不另占一块内存。** `BODY[…]` 的 literal 和整条响应共用一块缓冲区（`Bytes`）。取整封邮件时响应用完就释放，缓冲区交给返回的 `Vec<u8>`，一封 30 MB 的邮件在内存里只有一份。一次取几个部分时各自复制出来：它们共用一块缓冲区，不复制的话一个小部分会占住整块。
+- **响应码**只有用得到的几个有自己的变体（`CAPABILITY`、`UIDVALIDITY`、`UIDNEXT`、`HIGHESTMODSEQ`、`APPENDUID`、`COPYUID`、`BADCHARSET`、`MESSAGELIMIT`），其余按大写的名字记下（`Code::Other("NOMODSEQ")`）。解析器同时留着带响应码的原文和响应码之后的部分，显示哪一个由连接层决定：错误信息用原文，因为 `[ALERT]`、`[OVERQUOTA]`、`[AUTHENTICATIONFAILED]` 往往最能说明出了什么事；问候语用响应码之后的部分，免得带上一长串 `[CAPABILITY …]`。
+- **已知的服务器偏差写在语法里**，注释里写了是哪个服务器：不带 `IMAP4rev1` 的 CAPABILITY、163 的空 STATUS、iCloud 的 `NIL` 传输编码、Gmail 没有子部分的 multipart、`INTERNALDATE NIL`、括号前多出的空格。
 
-为什么不用原来的 imap-next / imap-codec：
+解析的是不可信的输入：不用 `unsafe`，不按下标取字节，跳过嵌套的列表靠计数而不是递归。`imap/parse/tests.rs` 把语料里每条响应在每个位置截断、把每个字节换成一组特殊字节，解析器不能 panic。
+
+### 为什么自己写
+
+之前用的是 [`imap-proto`](https://github.com/djc/imap-proto)（#598 换掉）：
+
+- 它的 0.18.0 没有发版的时间表，我们一直用 `[patch.crates-io]` 固定在 main 的一个 commit 上。
+- 那个 commit 遇到 `INTERNALDATE NIL` 会 panic，而每次拉邮件摘要都请求 `INTERNALDATE`。
+- 它把 BODYSTRUCTURE 里的字符串按 UTF-8 有损转换，不是 UTF-8 的附件文件名读出来是 `U+FFFD`，在我们这边补不回来。
+- 我们只用它的一小部分，却要在它外面打补丁：不带 `IMAP4rev1` 的 CAPABILITY 它读不了，不认识的响应码要从文字里再抠出来。
+
+IMAP 响应的完整语法很大，但我们用得到的只是其中一小块，解析器本体约一千行。
+
+**imap-proto 还留在测试里。** 打开 `parser-check` feature 时（`catmail-proto` 和 `catmail-core` 的测试都打开），连接层读到的每条响应也交给 imap-proto，它读得出来而我们读得不一样就 panic（`imap/parse/check.rs`）。所以假服务器和 Dovecot 的测试都在对照两个解析器。发布的程序里已经没有 imap-proto。这个对照、`[patch.crates-io]` 和 `deny.toml` 的 `allow-git` 在 #598 的下一步一起删掉。`imap/parse/corpus.rs` 是对照用的响应，大部分来自 imap-proto 自己的测试。
+
+更早用的是 imap-next / imap-codec，不用它们的原因：
 
 - **imap-codec 难以扩展。** imap-types 的命令和响应都是封闭的 enum：`Store` 只能带 flags，FETCH 少一个
   数据项就发不出命令，回答里多一个不认识的项就丢掉整行。每个它不支持的扩展（Gmail 的 `X-GM-*`，以后的
   OBJECTID、PREVIEW 等）都只能等上游，而上游一直是 alpha，每次升级都可能不兼容。
 - **imap-next 的状态机要一再绕过：** APPEND 收到 NO 后仍等着发 literal、只限单条响应的大小、事件里带着
   只在 release 构建脱敏的凭据，以及 imap-codec 漏开的 `nom/alloc`。它负责的连接部分我们大多已经自己写了。
-- **imap-proto** 只解析响应，正好是客户端需要的部分：语法里最复杂、安全上最敏感的（BODYSTRUCTURE、
-  ENVELOPE、literal）用它的，最常需要扩展的（发什么命令）由我们控制。它已经支持 `X-GM-LABELS` /
-  `X-GM-MSGID` / `X-GM-THRID`、`EMAILID` / `THREADID`（RFC 8474）、PREVIEW（RFC 8970）、VANISHED 和 MODSEQ；FETCH 里不认识的
-  项返回 `AttributeValue::Unknown`，不认识的响应码当作文字（连接层按名字记下，如 `[NOMODSEQ]`），都不会让
-  整条响应解析失败。它也是 async-imap（Delta Chat）的解析器，见过大量真实服务器。缺少的响应语法给上游提 PR。
-- 不用 async-imap：它是持有连接的会话层，又会回到在别人的状态机外面打补丁。不自己写响应解析器：IMAP
-  响应的语法很大，维护和安全上的负担都不值得。
-- 试用见[位置与标签 / 验证结果](labels.md#验证结果)：真实 Gmail 的全部答复都能解析。
-- imap-proto 把 BODYSTRUCTURE 里的字符串按 UTF-8 有损转换（mail-parser 解析邮件头也一样）。用原始 8 位字节
-  写的附件文件名因此另取各部分的 `BODY.PEEK[<section>.MIME]` 重新读，见[正文与附件](bodies.md#原始字节的邮件头)。
+- 不用 async-imap：它是持有连接的会话层，又会回到在别人的状态机外面打补丁。
+
+附件文件名现在还是另取各部分的 `BODY.PEEK[<section>.MIME]` 重新读（见[正文与附件](bodies.md#原始字节的邮件头)）；解析器已经保留了原始字节，去掉这次往返是 #598 的后续。
 
 ## 连接层
 
@@ -55,12 +61,11 @@ SMTP 客户端见[草稿与发信](sending.md#smtp-客户端)。
   `Incomplete`：LIST、SEARCH、EXAMINE、flags 这类结果缺一行就会被误当成删除或"没变化"。新命令
   默认就是安全的；只有明确能处理缺行的调用（拉邮件头和预览、NOOP、ID，以及 STORE / COPY / MOVE / EXPUNGE 这些改动）用 `execute_lossy`，见
   [同步 / 容错](sync.md#容错)。
-- **请求过的 FETCH 项必须都在。** `imap-proto` 会把格式损坏的已知项（如 `FLAGS NIL` 或只有类型的 `BODYSTRUCTURE`）读成 `AttributeValue::Unknown`，整行依然解析成功。因此 `Session` 会检查每封有答复的邮件是否包含本次请求的所有数据项（flags、大小、整封原文、`BODYSTRUCTURE` 及各 section）：如果服务器对某个 section 明确回 `NIL`，算作已返回该项；但如果彻底漏掉某一项，就返回 `Incomplete`。拉邮件头时若某封缺了 `BODYSTRUCTURE`，会立即去掉 `BODYSTRUCTURE` 再重取一次。服务器主动多返回、但不认识的扩展项照常忽略。
-- **只有 IMAP4rev2 的服务器。** imap-proto 的 CAPABILITY 解析要求列表里有 IMAP4rev1，只声明 IMAP4rev2
-  （RFC 9051）的服务器整条 CAPABILITY 都解析不了。`* CAPABILITY …` 和响应码 `[CAPABILITY …]` 解析失败时
-  由连接层自己按空格读出能力列表。
+- **请求过的 FETCH 项必须都在。** 解析器遇到格式损坏的已知项（如 `FLAGS NIL` 或只有类型的 `BODYSTRUCTURE`）只丢掉这一项，整行依然读得出来。因此 `Session` 会检查每封有答复的邮件是否包含本次请求的所有数据项（flags、大小、整封原文、`BODYSTRUCTURE` 及各 section）：如果服务器对某个 section 明确回 `NIL`，算作已返回该项；但如果彻底漏掉某一项，就返回 `Incomplete`。拉邮件头时若某封缺了 `BODYSTRUCTURE`，会立即去掉 `BODYSTRUCTURE` 再重取一次。服务器主动多返回、但不认识的扩展项照常忽略。
+- **只有 IMAP4rev2 的服务器。** `* CAPABILITY …` 和响应码 `[CAPABILITY …]` 按空格读出能力列表，不要求
+  里面有 IMAP4rev1：有的服务器只声明 IMAP4rev2（RFC 9051）。
 - **宽松地读已知的服务器错误。** QQ 邮箱的 `INTERNALDATE "2-Oct-2026 …"` 缺少一位日期前的空格（RFC 3501
-  要求 `" 2"` 或 `"02"`）。imap-proto 不校验 INTERNALDATE 的写法，日期由我们自己解析（`internal_date`），
+  要求 `" 2"` 或 `"02"`）。解析器不校验 INTERNALDATE 的写法，日期由会话层解析（`internal_date`），
   三种写法都接受，否则每月 1–9 号的邮件全部拉不到。
 - **命令的参数**按字节选最简单的形式：atom（不含 `]`，有的服务器不认），否则带引号的字符串（7 位、没有
   CR / LF），否则 literal；literal 里不能有 NUL（返回 `Error::InvalidInput`，什么也没发出）。服务器有
@@ -97,8 +102,7 @@ SMTP 客户端见[草稿与发信](sending.md#smtp-客户端)。
     UID 也算一封，一段不会超过 N 封。
   - 没给 `LastUID`、或者 `LastUID` 没有比上一次更低（服务器出错，续下去会死循环）时，剩下的没法要，
     返回 `Error::Truncated`（不是致命错误）：结果不完整，不能当成完整的用，改动可能只做了一部分。
-    数读不出来的码（如 `[MESSAGELIMIT 0 0]`：两个数都必须非零，imap-proto 不认，留成
-    `Code::Other("MESSAGELIMIT")`）也一样：服务器还是说了停在半路，只是不知道停在哪。tagged NO 里的这种
+    数读不出来的码（如 `[MESSAGELIMIT 0 0]`：两个数都必须非零，读成 `Code::MessageLimit(None)`）也一样：服务器还是说了停在半路，只是不知道停在哪。tagged NO 里的这种
     码就是普通的拒绝（`Error::Command`）。
   - COPY 本来"被拒绝就什么都没复制"，分段以后前面的段可能已经复制了：后面一段被拒（如 `OVERQUOTA`）时
     返回 `Truncated` 而不是 `Error::Command`。没有 MOVE 时的移动（COPY 再删除）把它当成答复丢失：op
@@ -126,7 +130,7 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
   是给不支持 IDLE 的服务器用的 NOOP 轮询，同样返回打开以来是否报告过变化；连接池等只需保活的地方用
   `Session::noop`，不看答复里的变化、也不做下面的 UID 查询。IDLE 和 `poll` 本身不发 FETCH，所以它们
   答复里的 FETCH（以及无法解析的行）都按变化处理；其余命令里的 FETCH 不算（那通常是自己的 FETCH 的答复），
-  别的客户端同时改的 flags 要等下一次同步。同一份 EXISTS 也让 SEARCH 知道文件夹是否已空。
+  别的客户端同时改的 flags 要等下一次同步。同一份 EXISTS 也让 SEARCH 知道文件夹是否已空：空的不发 SEARCH；不空而 `UID SEARCH ALL` 一个 UID 都没给（服务器漏了 `* SEARCH`，或者发了空的），返回 `Incomplete`，否则同步会把本地的邮件都当成已删除。别的搜索本来就可能什么都找不到，照结果用。
 - **flags 变了的邮件。** IDLE 和 `poll` 期间的 FETCH 记下序号，随后的 EXPUNGE 让它们跟着前移（被删的那封去掉）。
   序号下一个 EXPUNGE 就可能变，而之后的下一条命令就可能带来 EXPUNGE，所以 `Session::idle` 和 `Session::poll`
   在结束时立即用 `FETCH <序号> (UID)` 换成 UID：按序号的 FETCH 期间服务器不许发 EXPUNGE

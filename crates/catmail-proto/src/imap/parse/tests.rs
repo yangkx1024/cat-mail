@@ -2,6 +2,10 @@ use super::corpus::{OURS, SHARED};
 use super::*;
 use crate::mime::{Leaf, MimeNode};
 
+fn parse(raw: &[u8]) -> Option<Line> {
+    super::parse(&Bytes::copy_from_slice(raw))
+}
+
 fn fetch(raw: &[u8]) -> Vec<Item> {
     match parse(raw) {
         Some(Line::Fetch { items, .. }) => items,
@@ -11,7 +15,7 @@ fn fetch(raw: &[u8]) -> Vec<Item> {
 
 fn structure(raw: &[u8]) -> MimeNode {
     let found = fetch(raw).into_iter().find_map(|item| match item {
-        Item::Structure(node) => Some(node),
+        Item::Structure(node) => Some(*node),
         _ => None,
     });
     found.expect("a BODYSTRUCTURE")
@@ -24,14 +28,15 @@ fn leaf(node: MimeNode) -> Leaf {
     }
 }
 
+#[cfg(feature = "parser-check")]
 #[test]
 fn reads_what_imap_proto_reads_the_same_way() {
     for raw in SHARED {
-        let theirs = match imap_proto::Response::parse(raw) {
-            Ok((&[], response)) => response,
-            _ => panic!("imap-proto doesn't read {:?}", String::from_utf8_lossy(raw)),
-        };
-        check::agrees(raw, Some(&theirs));
+        assert!(
+            check::agrees(&Bytes::copy_from_slice(raw)),
+            "imap-proto doesn't read {:?}",
+            String::from_utf8_lossy(raw)
+        );
     }
 }
 
@@ -51,12 +56,22 @@ fn text_with_and_without_its_code() {
     };
     assert_eq!((tag.as_str(), status), ("C3", Status::No));
     assert_eq!(text.code, Some(Code::Other("AUTHENTICATIONFAILED".into())));
-    assert_eq!(text.after_code, "Invalid credentials");
+    assert_eq!(text.after_code(), "Invalid credentials");
+    assert_eq!(
+        text.into_whole(),
+        "[AUTHENTICATIONFAILED] Invalid credentials"
+    );
+
+    let Some(Line::Status { text, .. }) = parse(b"* OK [UIDNEXT 4] Predicted next UID\r\n") else {
+        panic!("not a status");
+    };
+    assert_eq!(text.code, Some(Code::UidNext(4)));
+    assert_eq!(text.after_code(), "Predicted next UID");
 
     let Some(Line::Status { text, .. }) = parse(b"* OK [oops\r\n") else {
         panic!("not a status");
     };
-    assert_eq!((text.after_code.as_str(), &text.code), ("[oops", &None));
+    assert_eq!((text.after_code(), &text.code), ("[oops", &None));
 }
 
 #[test]
@@ -90,7 +105,17 @@ fn codes_this_client_acts_on() {
     );
     assert_eq!(
         code(b"C1 OK [MESSAGELIMIT 1000 23221] partial\r\n"),
-        Some(Code::MessageLimit(Some(23221)))
+        Some(Code::MessageLimit(Some(Limit {
+            messages: 1000,
+            last_uid: Some(23221),
+        })))
+    );
+    assert_eq!(
+        code(b"C1 NO [MESSAGELIMIT 500] too many\r\n"),
+        Some(Code::MessageLimit(Some(Limit {
+            messages: 500,
+            last_uid: None,
+        })))
     );
     // Zeros aren't allowed (RFC 9738); the name still says that the server stopped.
     for raw in [
@@ -199,6 +224,12 @@ fn what_does_not_follow_the_syntax_is_no_response() {
         b"* 4294967296 EXISTS\r\n",
         b"* 3 EXISTS 4\r\n",
         b"* SEARCH 1 x\r\n",
+        // Only `(MODSEQ n)` may follow the numbers, and nothing may follow it.
+        b"* SEARCH 1 (2 3)\r\n",
+        b"* SEARCH 1 (MODSEQ 5) 2\r\n",
+        b"* SEARCH 1 (MODSEQ)\r\n",
+        // Results in a form this client doesn't ask for must not look like none.
+        b"* ESEARCH (TAG \"C1\") UID ALL 1:3\r\n",
         b"* SEARCH 4294967296\r\n",
         b"* LIST (\\Noselect) \"/\"\r\n",
         b"* LIST \\Noselect \"/\" a\r\n",
@@ -239,7 +270,7 @@ fn items_of_extensions_are_skipped_whatever_they_nest() {
 fn sections() {
     let sections: Vec<_> = fetch(
         b"* 1 FETCH (BODY[] NIL BODY[1.2] NIL BODY[1.2.MIME] NIL BODY[HEADER.FIELDS (FROM)] NIL \
-          BODY[TEXT]<0> NIL BODY[1.WHAT] NIL)\r\n",
+          BODY[TEXT]<0> NIL BODY[1.WHAT] NIL BODY[HEADER.FIELDS (\"a]b\" {4}\r\nFROM)] NIL)\r\n",
     )
     .into_iter()
     .map(|item| match item {
@@ -258,8 +289,28 @@ fn sections() {
             (vec![1, 2], Some(SectionKind::Mime)),
             (vec![], Some(SectionKind::Header)),
             (vec![], Some(SectionKind::Text)),
+            // Field names are strings of any form (RFC 3501 §6.4.5).
+            (vec![], Some(SectionKind::Header)),
         ]
     );
+}
+
+#[test]
+fn a_body_is_not_copied_out_of_its_response() {
+    let raw = Bytes::from(b"* 1 FETCH (UID 7 BODY[] {5}\r\nhello)\r\n".to_vec());
+    let buffer = raw.as_ptr();
+    let Some(Line::Fetch { items, .. }) = super::parse(&raw) else {
+        panic!("not a FETCH");
+    };
+    drop(raw);
+    let body = items.into_iter().find_map(|item| match item {
+        Item::Body { data, .. } => data,
+        _ => None,
+    });
+    // With the response gone the body owns the buffer, and a vector takes it over.
+    let body = Vec::from(body.unwrap());
+    assert_eq!(body, b"hello");
+    assert_eq!(body.as_ptr(), buffer);
 }
 
 #[test]
@@ -358,21 +409,16 @@ fn nesting_too_deep_drops_the_structure_alone() {
 
 #[test]
 fn a_bracket_inside_parentheses_does_not_end_the_code() {
-    let Some(Line::Status { text, .. }) =
-        parse(b"* OK [PERMANENTFLAGS (\\Seen OIB-Seen-[Gmail]/All \\*)] Limited\r\n")
-    else {
-        panic!("not a status");
-    };
-    assert_eq!(text.code, Some(Code::Other("PERMANENTFLAGS".into())));
-    assert_eq!(text.after_code, "Limited");
+    let text = b"[PERMANENTFLAGS (\\Seen OIB-Seen-[Gmail]/All \\*)] Limited";
+    let (code, length) = super::code(text).unwrap();
+    assert_eq!(code, Code::Other("PERMANENTFLAGS".into()));
+    assert_eq!(&text[length..], b"Limited");
     // Parentheses that never close are read once, not once for each of them.
-    let mut open = b"* OK [X ".to_vec();
+    let mut open = b"[X ".to_vec();
     open.extend(b"(".repeat(1_000_000));
-    open.extend(b"] text\r\n");
-    let Some(Line::Status { text, .. }) = parse(&open) else {
-        panic!("not a status");
-    };
-    assert_eq!(text.after_code, "text");
+    open.extend(b"] text");
+    let (_, length) = super::code(&open).unwrap();
+    assert_eq!(&open[length..], b"text");
 }
 
 /// Cuts every response short at each byte, and changes each byte in turn: whatever comes

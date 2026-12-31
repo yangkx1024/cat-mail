@@ -1,7 +1,10 @@
 //! Frames raw server byte streams into complete IMAP responses (lines plus any announced
-//! literals) for `imap-proto`.
+//! literals) for the parser.
 
 use std::collections::VecDeque;
+
+/// What usually follows a literal on its line: the end of a `FETCH` response.
+const LINE_END: usize = 64;
 
 /// Maximum bytes allowed for a single response (our largest request is one whole message; anything
 /// larger indicates a broken or hostile server).
@@ -40,7 +43,7 @@ impl Framer {
     /// Buffers incoming server bytes into complete responses.
     ///
     /// Preserves literal bytes verbatim so announced lengths stay accurate, and normalizes bare LF
-    /// line endings to CRLF for `imap-proto`.
+    /// line endings to CRLF for the parser.
     pub fn push(&mut self, mut input: &[u8]) -> Result<(), TooLarge> {
         while !input.is_empty() {
             if self.literal > 0 {
@@ -76,8 +79,10 @@ impl Framer {
                     Some(n) => {
                         self.literal = n as usize;
                         self.check_size()?;
-                        // Reserve the full literal upfront to avoid repeated reallocations.
-                        self.current.reserve(self.literal);
+                        // Reserve the full literal upfront to avoid repeated reallocations,
+                        // and room for the end of the line after it: without, a message's
+                        // buffer doubles for the closing parenthesis.
+                        self.current.reserve(self.literal.saturating_add(LINE_END));
                     }
                     None => self.ready.push_back(std::mem::take(&mut self.current)),
                 }

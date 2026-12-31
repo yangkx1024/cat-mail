@@ -164,7 +164,7 @@
 
 ## IMAP 库
 
-`X-GM-*` 要靠协议层支持，这是改用 imap-proto 的原因之一，见 [IMAP / SMTP 连接](protocol.md#imap-库)。
+`X-GM-*` 要靠协议层支持：命令由我们自己编码，响应解析器读 `X-GM-MSGID`、`X-GM-THRID` 和 `X-GM-LABELS`，见 [IMAP / SMTP 连接](protocol.md#imap-库)。
 
 ## 验证结果
 
@@ -205,7 +205,6 @@
 
 ## 实现状态
 
-存储、协议（`imap-proto` 与 `X-GM-*`）、假服务器支持、按三个位置同步、标签操作队列以及 GUI / CLI 展示均已完成（#126–#129）。余下两项注意：
+存储、协议（`X-GM-*`）、假服务器支持、按三个位置同步、标签操作队列以及 GUI / CLI 展示均已完成（#126–#129）。余下一项注意：
 
-- `imap-proto` 目前仍通过 `[patch.crates-io]` 固定在 `main` 分支的提交，待 `0.18.0` 发布到 crates.io 后切回正式版（见 [IMAP 库](protocol.md#imap-库)，#130）。
 - CI 中没有真实 Gmail 环境，与真实 Gmail 服务器交互的行为变化需手动验证。

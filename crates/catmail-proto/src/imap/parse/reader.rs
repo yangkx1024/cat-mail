@@ -225,10 +225,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Takes what a response code holds, up to its closing bracket. A bracket inside
-    /// parentheses isn't the one: a flag in `PERMANENTFLAGS` may hold it
-    /// (`OIB-Seen-[Gmail]/All` was seen).
-    pub fn code(&mut self) -> &'a [u8] {
+    /// Takes what square brackets hold, up to the closing one: a response code, or the
+    /// section of a `BODY[…]` item. A bracket inside parentheses isn't the one: a flag in
+    /// `PERMANENTFLAGS` may hold it (`OIB-Seen-[Gmail]/All` was seen), and so may a header
+    /// field's name, which can also come as a literal.
+    pub fn bracketed(&mut self) -> &'a [u8] {
         let start = self.rest;
         loop {
             self.take_while(|byte| !matches!(byte, b']' | b'('));

@@ -8,6 +8,7 @@
 //! something is missing. Where servers are known to stray from the syntax, the parser
 //! follows them; the comments say which server.
 
+#[cfg(feature = "parser-check")]
 pub(crate) mod check;
 #[cfg(test)]
 mod corpus;
@@ -18,6 +19,8 @@ mod structure;
 mod tests;
 
 use std::ops::RangeInclusive;
+
+use bytes::Bytes;
 
 pub(crate) use fetch::{Item, Section, SectionKind};
 use reader::{Malformed, Parsed, Reader};
@@ -79,8 +82,23 @@ pub(crate) type UidSet = Vec<RangeInclusive<u32>>;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Text {
     pub code: Option<Code>,
-    /// The text for people, after the code.
-    pub after_code: String,
+    /// The text as the server wrote it, the code included.
+    whole: String,
+    /// Where the text after the code starts in `whole`.
+    code_length: usize,
+}
+
+impl Text {
+    /// The text with its code, which is often what says best what went wrong (`[ALERT]`,
+    /// `[OVERQUOTA]`).
+    pub fn into_whole(self) -> String {
+        self.whole
+    }
+
+    /// The text after the code.
+    pub fn after_code(&self) -> &str {
+        self.whole.get(self.code_length..).unwrap_or_default()
+    }
 }
 
 /// A response code (RFC 3501 §7.1).
@@ -103,12 +121,22 @@ pub(crate) enum Code {
         destination: UidSet,
     },
     BadCharset,
-    /// The server stopped at its limit of messages for one command (RFC 9738), with the
-    /// lowest UID it got to if it names one.
-    MessageLimit(Option<u32>),
+    /// The server stopped at its limit of messages for one command, or refused one that
+    /// names more (RFC 9738). `None` when the numbers don't follow the syntax: the name
+    /// alone says that it stopped.
+    MessageLimit(Option<Limit>),
     /// Any other code, or one of the above with arguments that don't follow its syntax, by
     /// its upper-cased name.
     Other(String),
+}
+
+/// The numbers of a `MESSAGELIMIT` code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limit {
+    /// How many messages the server takes in one command.
+    pub messages: u32,
+    /// The lowest UID it got to, if it did part of the command.
+    pub last_uid: Option<u32>,
 }
 
 /// A mailbox in a `LIST` response.
@@ -121,13 +149,24 @@ pub(crate) struct Listed {
     pub name: String,
 }
 
+impl Listed {
+    /// Whether the mailbox has the attribute `name`, in whatever case the server wrote it.
+    pub fn has(&self, name: &str) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| attribute.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Parses `raw`, one complete response. Returns `None` for one that doesn't follow the
 /// syntax.
-pub(crate) fn parse(raw: &[u8]) -> Option<Line> {
+///
+/// The bodies in a `FETCH` response share `raw`'s buffer instead of copying out of it.
+pub(crate) fn parse(raw: &Bytes) -> Option<Line> {
     let mut r = Reader::new(raw.strip_suffix(b"\r\n")?);
     let line = match r.peek()? {
         b'+' => Ok(Line::Continue),
-        b'*' => untagged(&mut r),
+        b'*' => untagged(&mut r, raw),
         _ => tagged(&mut r),
     };
     line.ok()
@@ -144,11 +183,11 @@ fn tagged(r: &mut Reader<'_>) -> Parsed<Line> {
     })
 }
 
-fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
+fn untagged(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Line> {
     r.expect(b'*')?;
     r.space()?;
     if r.peek().is_some_and(|byte| byte.is_ascii_digit()) {
-        return numbered(r);
+        return numbered(r, raw);
     }
     let keyword = keyword(r)?;
     if let Some(status) = status(&keyword) {
@@ -160,6 +199,9 @@ fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
         b"LIST" => Line::List(listed(r)?),
         b"STATUS" => mailbox_status(r)?,
         b"SEARCH" => Line::Search(search(r)?),
+        // The results of a search in the form of RFC 4731, which this client never asks
+        // for. Passed over, they would look like a search that found nothing.
+        b"ESEARCH" => return Err(Malformed),
         b"VANISHED" => vanished(r)?,
         _ => return Ok(Line::Other),
     };
@@ -168,7 +210,7 @@ fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
 }
 
 /// Parses what follows `* <n> `.
-fn numbered(r: &mut Reader<'_>) -> Parsed<Line> {
+fn numbered(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Line> {
     let number = r.number()?;
     r.space()?;
     let line = match keyword(r)?.as_slice() {
@@ -178,7 +220,7 @@ fn numbered(r: &mut Reader<'_>) -> Parsed<Line> {
             r.space()?;
             Line::Fetch {
                 seq: number,
-                items: fetch::items(r)?,
+                items: fetch::items(r, raw)?,
             }
         }
         _ => return Ok(Line::Other),
@@ -216,12 +258,12 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
     if !r.is_empty() {
         r.expect(b' ')?;
     }
-    let whole = r.remainder();
-    let (code, length) = code(whole).unzip();
-    let after_code = whole.get(length.unwrap_or(0)..).unwrap_or_default();
+    let whole = lossy(r.remainder());
+    let (code, code_length) = code(whole.as_bytes()).unzip();
     Ok(Text {
         code,
-        after_code: lossy(after_code),
+        whole,
+        code_length: code_length.unwrap_or(0),
     })
 }
 
@@ -230,7 +272,7 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
 fn code(text: &[u8]) -> Option<(Code, usize)> {
     let mut r = Reader::new(text);
     r.expect(b'[').ok()?;
-    let mut arguments = Reader::new(r.code());
+    let mut arguments = Reader::new(r.bracketed());
     r.expect(b']').ok()?;
     r.eat(b' ');
     let name = arguments
@@ -268,13 +310,19 @@ fn known_code(name: &[u8], r: &mut Reader<'_>) -> Parsed<Code> {
             Code::BadCharset
         }
         b"MESSAGELIMIT" => {
-            // Zeros aren't allowed (RFC 9738), but the name alone says that it stopped.
-            let last_uid = r.attempt(|r| {
-                nonzero(argument(r)?)?;
-                nonzero(argument(r)?)
+            // Zeros aren't allowed (RFC 9738).
+            let limit = r.attempt(|r| {
+                let messages = nonzero(argument(r)?)?;
+                let last_uid = if r.is_empty() {
+                    None
+                } else {
+                    Some(nonzero(argument(r)?)?)
+                };
+                let limit = Limit { messages, last_uid };
+                r.is_empty().then_some(limit).ok_or(Malformed)
             });
             r.remainder();
-            Code::MessageLimit(last_uid.ok())
+            Code::MessageLimit(limit.ok())
         }
         _ => return Err(Malformed),
     })
@@ -370,7 +418,7 @@ fn search(r: &mut Reader<'_>) -> Parsed<Vec<u32>> {
         r.spaces();
         match r.peek() {
             None => return Ok(found),
-            Some(b'(') => r.skip_value()?,
+            Some(b'(') => break,
             Some(_) => {
                 found.push(r.number()?);
                 if !r.at_boundary() {
@@ -379,6 +427,15 @@ fn search(r: &mut Reader<'_>) -> Parsed<Vec<u32>> {
             }
         }
     }
+    // Nothing else may stand in parentheses: skipped, it could hide results.
+    r.expect(b'(')?;
+    if !r.eat_word("MODSEQ") {
+        return Err(Malformed);
+    }
+    r.space()?;
+    r.number::<u64>()?;
+    r.expect(b')')?;
+    Ok(found)
 }
 
 /// Parses what follows `* VANISHED`.

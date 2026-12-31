@@ -15,7 +15,7 @@
 | Facade | `catmail-core` | `MailClient`：async 方法 + 事件订阅，前端唯一依赖 |
 | Services / Engine | `catmail-core` | 同步、后台同步（IDLE）、操作队列回放、按需下载与后台预取正文、Outbox；每账户状态；运行时桥接；凭据 |
 | Storage | `catmail-store` | SQLite schema 与迁移、事务化 Repository、FTS5、内容寻址 `BlobStore`；全部同步 API |
-| Protocol | `catmail-proto` | IMAP（自己的命令编码与连接驱动，imap-proto 解析响应）、SMTP（自己实现）、MIME 解析（mail-parser）与构建（mail-builder）、远程图片的 HTTP 下载、OAuth 的 token 端点与读 Microsoft 账户地址的 Graph（reqwest） |
+| Protocol | `catmail-proto` | IMAP（自己的命令编码、连接驱动与响应解析）、SMTP（自己实现）、MIME 解析（mail-parser）与构建（mail-builder）、远程图片的 HTTP 下载、OAuth 的 token 端点与读 Microsoft 账户地址的 Graph（reqwest） |
 | HTML | `catmail-html` | 邮件 HTML 的清洗（ammonia，样式表逐记号重写），以及读信区在清洗结果上做的几遍：图片、内嵌图片、深色时的颜色转换，和转成读信区显示的文字（html2text）；纯函数，无 IO |
 | Domain | `catmail-types` | `Account`、`Folder`、`MessageSummary`、`Flags`、`Event`、ID 类型；纯数据，无 IO |
 
@@ -190,7 +190,7 @@ UID 只在一个 UIDVALIDITY 内有意义。凡是持久化的、指向远端 UI
 | [文件夹与标签的管理](architecture/folders.md) | 新建、重命名、删除文件夹和 Gmail 标签：当场在服务器上做而不进队列、能改哪些、答复丢失后的重来 |
 | [位置与标签](architecture/labels.md) | Gmail 按标签建模：一封邮件一行、位置与标签、同步、操作与界面 |
 | [规则与屏蔽](architecture/rules.md) | 本地规则在存下新邮件的事务里执行、到达邮件先取正文再匹配字词、全局屏蔽、应用到已有邮件、agent 起草而用户 Apply |
-| [IMAP / SMTP 连接](architecture/protocol.md) | IMAP 库（改用 imap-proto 的决定）、连接层的严格解析、连接池、认证、TLS |
+| [IMAP / SMTP 连接](architecture/protocol.md) | IMAP 库（自己的响应解析器）、连接层的严格解析、连接池、认证、TLS |
 | [OAuth 登录](architecture/oauth.md) | Microsoft 与 Google 账户的 XOAUTH2、应用注册与审核、浏览器授权与本机回调、token 的存放与刷新、重新授权、发件地址、登录页与 CLI |
 | [存储](architecture/storage.md) | SQLite 约定、计数、跨账户约束、全文搜索、BlobStore 与 GC、凭据 |
 | [备份与恢复](architecture/backup.md) | 设置备份与完整备份（可选口令加密带密码）、重新输入密码、恢复校验与暂存换入、发件箱恢复保护（自动备份待实现） |
