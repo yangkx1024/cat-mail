@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-catmail 可以透過 [Model Context Protocol (MCP)](https://modelcontextprotocol.io) 讓 AI 代理程式使用你的信箱。MCP 是 Claude Code、Codex、Cursor 等 AI 代理程式呼叫工具的標準協定。MCP 服務在你的電腦上執行，只接受來自本機 `127.0.0.1` 的連線：AI 代理程式以你為它建立的權杖連線到 `http://127.0.0.1:8642/mcp`。此服務預設為關閉。
+catmail 透過 [Model Context Protocol (MCP)](https://modelcontextprotocol.io) 讓你的傳統信箱——無論是 Gmail、Outlook、iCloud、QQ、網易或任何標準 IMAP / SMTP 信箱——也能跟上 AI 時代。MCP 是 Claude Code、Codex、Cursor 等 AI 代理程式呼叫工具的標準協定。你不必更換郵件服務商，也不必把憑證交給第三方雲端：MCP 服務在你的電腦上執行，只接受來自本機 `127.0.0.1` 的連線，AI 代理程式以你為它建立的權杖連線到 `http://127.0.0.1:8642/mcp`。此服務預設為關閉。
 
 ## 在應用程式中開啟
 

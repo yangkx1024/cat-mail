@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-catmail 可以通过 [Model Context Protocol (MCP)](https://modelcontextprotocol.io) 让 AI 智能体使用你的邮箱。MCP 是 Claude Code、Codex、Cursor 等 AI 智能体调用工具的标准协议。MCP 服务运行在你的电脑上，只接受来自本机 `127.0.0.1` 的连接：AI 智能体使用你为它生成的令牌连接 `http://127.0.0.1:8642/mcp`。该服务默认关闭。
+catmail 通过 [Model Context Protocol (MCP)](https://modelcontextprotocol.io) 让你的传统邮箱——无论是 Gmail、Outlook、iCloud、QQ、网易还是任意标准 IMAP / SMTP 邮箱——也能接入 AI 时代。MCP 是 Claude Code、Codex、Cursor 等 AI 智能体调用工具的标准协议。你无需更换邮箱服务商，也不必把账号凭据交给第三方云端：MCP 服务运行在你的电脑上，只接受来自本机 `127.0.0.1` 的连接，AI 智能体使用你为它生成的令牌连接 `http://127.0.0.1:8642/mcp`。该服务默认关闭。
 
 ## 在应用里打开
 

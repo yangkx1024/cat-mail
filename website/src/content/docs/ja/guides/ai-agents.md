@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-catmail は、[Model Context Protocol（MCP）](https://modelcontextprotocol.io)を通じて AI エージェントからメールを扱えます。MCP は、Claude Code、Codex、Cursor などの AI エージェントがツールを使うための標準プロトコルです。MCP サーバーはお使いのコンピューター上で動き、`127.0.0.1` からのローカル接続のみを受け付けます。AI エージェントは、そのために作成したトークンで `http://127.0.0.1:8642/mcp` に接続します。既定では無効です。
+catmail は、Gmail、Outlook、iCloud、QQ、NetEase やあらゆる標準 IMAP / SMTP メールなど、使い慣れた従来のメールアカウントを [Model Context Protocol（MCP）](https://modelcontextprotocol.io) 経由で AI 時代へつなぎます。MCP は、Claude Code、Codex、Cursor などの AI エージェントがツールを使うための標準プロトコルです。メールサービスを乗り換えたり、外部クラウドに認証情報を預けたりする必要はありません。MCP サーバーはお使いのコンピューター上で動き、`127.0.0.1` からのローカル接続のみを受け付けます。AI エージェントは、そのために作成したトークンで `http://127.0.0.1:8642/mcp` に接続します。既定では無効です。
 
 ## アプリでオンにする
 
