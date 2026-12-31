@@ -11,7 +11,7 @@
 响应，故障可以精确到线上格式。
 
 - **IMAP**：进程内、可修改邮箱内容，明文 / TLS / STARTTLS。BODYSTRUCTURE 和各 section 由每封邮件的原文
-  推导（mail-parser），测试邮件就是普通的 `.eml`。SELECT 可写，支持 `UID STORE` / `COPY` / `MOVE`
+  推导（mail-parser），测试邮件就是普通的 `.eml`。Content-Type 和 Content-Disposition 的参数照邮件头里写的原样发出（encoded word、`filename*`、不是 UTF-8 的字节都不解码），由客户端自己读，Dovecot 也是这样。SELECT 可写，支持 `UID STORE` / `COPY` / `MOVE`
   （带 COPYUID）/ `EXPUNGE`。像真实服务器一样报告别的连接造成的变化：每条连接记住所选文件夹的样子，
   任何命令的答复里顺带报告新邮件（`* n EXISTS`），`UID FETCH` 只回这条连接已经被告知的邮件（和 Gmail
   一样，刚到、还没报告的 UID 什么也不回），IDLE 时（每 10 ms 看一次）报告 EXPUNGE、EXISTS 和

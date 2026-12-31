@@ -455,6 +455,60 @@ async fn names_in_raw_bytes_read_the_same_whole_or_in_parts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn encoded_names_read_the_same_whole_or_in_parts() {
+    // 报告.pdf as an encoded word, 视频.mp4 as an RFC 2231 parameter and 笔记.txt as one
+    // cut in two pieces: in parts, the server hands all three on as the header has them.
+    let raw = b"Subject: Report\r\n\
+        Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+        --b\r\n\
+        Content-Type: text/plain; charset=utf-8\r\n\r\n\
+        See the files.\r\n\
+        --b\r\n\
+        Content-Type: application/pdf; name=\"=?utf-8?B?5oql5ZGKLnBkZg==?=\"\r\n\
+        Content-Disposition: attachment\r\n\
+        Content-Transfer-Encoding: base64\r\n\r\n\
+        JVBERi0xLjQK\r\n\
+        --b\r\n\
+        Content-Type: video/mp4\r\n\
+        Content-Disposition: attachment; filename*=utf-8''%E8%A7%86%E9%A2%91.mp4\r\n\
+        Content-Transfer-Encoding: base64\r\n\r\n\
+        AAAA\r\n\
+        --b\r\n\
+        Content-Type: text/plain\r\n\
+        Content-Disposition: attachment;\r\n\
+        \tfilename*0*=utf-8''%E7%AC%94;\r\n\
+        \tfilename*1*=%E8%AE%B0.txt\r\n\r\n\
+        notes\r\n\
+        --b--\r\n";
+    for limit in [u32::MAX, 64] {
+        let env = env_built(state(&[raw]), SmtpState::new("alice", "pw"), |b| {
+            b.tuning(EngineTuning {
+                whole_message_limit: limit,
+                ..EngineTuning::default()
+            })
+        })
+        .await;
+        env.client.sync_account(env.account).await.unwrap();
+        let start = env.log_len();
+
+        let message = env.client.download_message(env.id(0).await).await.unwrap();
+        let commands = env.commands_since(start);
+        let in_parts = commands.iter().any(|c| c.contains("BODY.PEEK[1]"));
+        assert_eq!(in_parts, limit == 64, "{commands:?}");
+        let b = body(&message);
+        let names: Vec<_> = b
+            .attachments
+            .iter()
+            .map(|a| a.filename.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            [Some("报告.pdf"), Some("视频.mp4"), Some("笔记.txt")]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_whole_message_limit_is_tunable() {
     let env = env_built(state(&[NEWSLETTER]), SmtpState::new("alice", "pw"), |b| {
         b.tuning(EngineTuning {
