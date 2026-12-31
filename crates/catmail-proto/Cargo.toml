@@ -7,18 +7,20 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# Checks our own IMAP response parser against imap-proto on every response the connection
-# reads, and panics where they disagree. For tests only, until the parser takes over (#598).
-parser-check = []
+# Checks our IMAP response parser against imap-proto, which the connection ran on before, on
+# every response it reads, and panics where they disagree. For tests only; it goes away with
+# imap-proto (#598).
+parser-check = ["dep:imap-proto"]
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
 catmail-html.workspace = true
 catmail-types.workspace = true
 encoding_rs.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
-imap-proto.workspace = true
+imap-proto = { workspace = true, optional = true }
 jiff.workspace = true
 mail-builder.workspace = true
 mail-parser.workspace = true

@@ -604,44 +604,46 @@ mod tests {
     }
 
     #[test]
-    fn names_that_lost_bytes_are_read_from_their_mime_headers() {
-        // Simulates `imap-proto` reading raw GBK bytes for "报告" as U+FFFD.
+    fn names_in_raw_bytes_are_read_with_or_without_their_mime_headers() {
+        // "报告" in raw GBK bytes, as the server has it in its `BODYSTRUCTURE`, and as a
+        // server gives it that has replaced what isn't UTF-8 itself.
+        let raw: &[u8] = b"\xb1\xa8\xb8\xe6.pdf";
         let lost = "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}.pdf";
-        let mut text = leaf("text", "plain", "7bit", 2);
-        text.params = params(&[("charset", b"gbk")]);
-        let mut pdf = leaf("application", "pdf", "base64", 12);
-        pdf.params = params(&[("name", lost.as_bytes())]);
-        let mut doc = leaf("application", "msword", "base64", 12);
-        doc.disposition = Some((
-            b"attachment".to_vec(),
-            params(&[("filename", lost.as_bytes())]),
-        ));
-        let structure = MimeNode::Multipart {
-            subtype: b"mixed".to_vec(),
-            children: vec![
-                MimeNode::Leaf(text),
-                MimeNode::Leaf(pdf),
-                MimeNode::Leaf(doc),
-            ],
-        };
-        assert_eq!(structure.garbled_sections(), ["2", "3"]);
-        assert!(tree().garbled_sections().is_empty());
+        // The third part has no `.MIME` header fetched. The bytes in the structure can still
+        // be read in the text's charset; what the server replaced is gone.
+        for (name, without_header) in [(raw, "报告.pdf"), (lost.as_bytes(), lost)] {
+            let mut text = leaf("text", "plain", "7bit", 2);
+            text.params = params(&[("charset", b"gbk")]);
+            let mut pdf = leaf("application", "pdf", "base64", 12);
+            pdf.params = params(&[("name", name)]);
+            let mut doc = leaf("application", "msword", "base64", 12);
+            doc.disposition = Some((b"attachment".to_vec(), params(&[("filename", name)])));
+            let structure = MimeNode::Multipart {
+                subtype: b"mixed".to_vec(),
+                children: vec![
+                    MimeNode::Leaf(text),
+                    MimeNode::Leaf(pdf),
+                    MimeNode::Leaf(doc),
+                ],
+            };
+            assert_eq!(structure.garbled_sections(), ["2", "3"]);
 
-        let fetched = HashMap::from([("1".to_owned(), b"hi".to_vec())]);
-        let headers = HashMap::from([(
-            "2".to_owned(),
-            b"Content-Type: application/pdf; name=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\
-                Content-Transfer-Encoding: base64\r\n\r\n"
-                .to_vec(),
-        )]);
-        let content = structure.content(&fetched, &headers);
-        let names: Vec<_> = content
-            .parts
-            .iter()
-            .map(|p| p.filename.as_deref())
-            .collect();
-        // Second part had no `.MIME` header provided.
-        assert_eq!(names, [Some("报告.pdf"), Some(lost)]);
+            let fetched = HashMap::from([("1".to_owned(), b"hi".to_vec())]);
+            let headers = HashMap::from([(
+                "2".to_owned(),
+                b"Content-Type: application/pdf; name=\"\xb1\xa8\xb8\xe6.pdf\"\r\n\
+                    Content-Transfer-Encoding: base64\r\n\r\n"
+                    .to_vec(),
+            )]);
+            let content = structure.content(&fetched, &headers);
+            let names: Vec<_> = content
+                .parts
+                .iter()
+                .map(|p| p.filename.as_deref())
+                .collect();
+            assert_eq!(names, [Some("报告.pdf"), Some(without_header)]);
+        }
+        assert!(tree().garbled_sections().is_empty());
     }
 
     #[test]

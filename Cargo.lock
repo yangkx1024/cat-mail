@@ -614,6 +614,7 @@ name = "catmail-proto"
 version = "0.1.9"
 dependencies = [
  "base64",
+ "bytes",
  "catmail-html",
  "catmail-proto",
  "catmail-testkit",

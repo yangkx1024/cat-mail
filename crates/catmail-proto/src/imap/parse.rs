@@ -8,6 +8,7 @@
 //! something is missing. Where servers are known to stray from the syntax, the parser
 //! follows them; the comments say which server.
 
+#[cfg(feature = "parser-check")]
 pub(crate) mod check;
 #[cfg(test)]
 mod corpus;
@@ -18,6 +19,8 @@ mod structure;
 mod tests;
 
 use std::ops::RangeInclusive;
+
+use bytes::Bytes;
 
 pub(crate) use fetch::{Item, Section, SectionKind};
 use reader::{Malformed, Parsed, Reader};
@@ -79,8 +82,9 @@ pub(crate) type UidSet = Vec<RangeInclusive<u32>>;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Text {
     pub code: Option<Code>,
-    /// The text for people, after the code.
-    pub after_code: String,
+    /// The text for people. A code this client reads is left out; any other stays, as it is
+    /// often what says best what went wrong (`[ALERT]`, `[OVERQUOTA]`).
+    pub shown: String,
 }
 
 /// A response code (RFC 3501 §7.1).
@@ -103,9 +107,13 @@ pub(crate) enum Code {
         destination: UidSet,
     },
     BadCharset,
-    /// The server stopped at its limit of messages for one command (RFC 9738), with the
-    /// lowest UID it got to if it names one.
-    MessageLimit(Option<u32>),
+    /// The server stopped at its limit of messages for one command, or refused one that
+    /// names more (RFC 9738). `last_uid` is the lowest UID it got to. Both are `None` when
+    /// the numbers don't follow the syntax: the name alone says that it stopped.
+    MessageLimit {
+        limit: Option<u32>,
+        last_uid: Option<u32>,
+    },
     /// Any other code, or one of the above with arguments that don't follow its syntax, by
     /// its upper-cased name.
     Other(String),
@@ -121,13 +129,24 @@ pub(crate) struct Listed {
     pub name: String,
 }
 
+impl Listed {
+    /// Whether the mailbox has the attribute `name`, in whatever case the server wrote it.
+    pub fn has(&self, name: &str) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| attribute.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Parses `raw`, one complete response. Returns `None` for one that doesn't follow the
 /// syntax.
-pub(crate) fn parse(raw: &[u8]) -> Option<Line> {
+///
+/// The bodies in a `FETCH` response share `raw`'s buffer instead of copying out of it.
+pub(crate) fn parse(raw: &Bytes) -> Option<Line> {
     let mut r = Reader::new(raw.strip_suffix(b"\r\n")?);
     let line = match r.peek()? {
         b'+' => Ok(Line::Continue),
-        b'*' => untagged(&mut r),
+        b'*' => untagged(&mut r, raw),
         _ => tagged(&mut r),
     };
     line.ok()
@@ -144,11 +163,11 @@ fn tagged(r: &mut Reader<'_>) -> Parsed<Line> {
     })
 }
 
-fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
+fn untagged(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Line> {
     r.expect(b'*')?;
     r.space()?;
     if r.peek().is_some_and(|byte| byte.is_ascii_digit()) {
-        return numbered(r);
+        return numbered(r, raw);
     }
     let keyword = keyword(r)?;
     if let Some(status) = status(&keyword) {
@@ -168,7 +187,7 @@ fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
 }
 
 /// Parses what follows `* <n> `.
-fn numbered(r: &mut Reader<'_>) -> Parsed<Line> {
+fn numbered(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Line> {
     let number = r.number()?;
     r.space()?;
     let line = match keyword(r)?.as_slice() {
@@ -178,7 +197,7 @@ fn numbered(r: &mut Reader<'_>) -> Parsed<Line> {
             r.space()?;
             Line::Fetch {
                 seq: number,
-                items: fetch::items(r)?,
+                items: fetch::items(r, raw)?,
             }
         }
         _ => return Ok(Line::Other),
@@ -218,10 +237,13 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
     }
     let whole = r.remainder();
     let (code, length) = code(whole).unzip();
-    let after_code = whole.get(length.unwrap_or(0)..).unwrap_or_default();
+    let shown = match (&code, length) {
+        (None | Some(Code::Other(_)), _) | (_, None) => whole,
+        (Some(_), Some(length)) => whole.get(length..).unwrap_or_default(),
+    };
     Ok(Text {
         code,
-        after_code: lossy(after_code),
+        shown: lossy(shown),
     })
 }
 
@@ -268,13 +290,21 @@ fn known_code(name: &[u8], r: &mut Reader<'_>) -> Parsed<Code> {
             Code::BadCharset
         }
         b"MESSAGELIMIT" => {
-            // Zeros aren't allowed (RFC 9738), but the name alone says that it stopped.
-            let last_uid = r.attempt(|r| {
-                nonzero(argument(r)?)?;
-                nonzero(argument(r)?)
+            // Zeros aren't allowed (RFC 9738).
+            let numbers = r.attempt(|r| {
+                let limit = nonzero(argument(r)?)?;
+                let last_uid = match r.is_empty() {
+                    true => None,
+                    false => Some(nonzero(argument(r)?)?),
+                };
+                r.is_empty().then_some((limit, last_uid)).ok_or(Malformed)
             });
             r.remainder();
-            Code::MessageLimit(last_uid.ok())
+            let (limit, last_uid) = numbers.ok().unzip();
+            Code::MessageLimit {
+                limit,
+                last_uid: last_uid.flatten(),
+            }
         }
         _ => return Err(Malformed),
     })

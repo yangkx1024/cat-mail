@@ -89,7 +89,7 @@ deploys it from `main`.
 |---|---|
 | `catmail-types` | Domain types. Pure data: no IO, no async |
 | `catmail-store` | SQLite schema, migrations, repositories, content-addressed `BlobStore`. Synchronous |
-| `catmail-proto` | IMAP (our own command encoding and connection driver; `imap-proto` parses responses), SMTP, MIME adapters; remote images over HTTP; OAuth sign-in and token endpoints; Microsoft Graph for an account's addresses |
+| `catmail-proto` | IMAP (our own command encoding, connection driver and response parser), SMTP, MIME adapters; remote images over HTTP; OAuth sign-in and token endpoints; Microsoft Graph for an account's addresses |
 | `catmail-html` | Sanitizing message HTML and stylesheets, plus post-sanitization transforms for readers (image rewriting, dark-mode recoloring, plain-text extraction). Pure functions, no IO |
 | `catmail-core` | Engine, services, runtime bridge, secrets, the `MailClient` facade |
 | `catmail-cli` | The `catmail` binary |

@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use bytes::Bytes;
+
 use super::reader::{Malformed, Parsed, Reader};
 use super::{lossy, structure};
 use crate::mime::MimeNode;
@@ -16,10 +18,11 @@ pub(crate) enum Item {
     /// `RFC822.SIZE`.
     Size(u32),
     ModSeq(u64),
-    /// `BODY[<section>]`; `data` is `None` for `NIL`.
+    /// `BODY[<section>]`; `data` is `None` for `NIL`. A literal isn't copied: `data` shares
+    /// the buffer of the response it came in, and keeps all of it alive.
     Body {
         section: Section,
-        data: Option<Vec<u8>>,
+        data: Option<Bytes>,
     },
     /// `BODYSTRUCTURE`.
     Structure(MimeNode),
@@ -79,7 +82,7 @@ impl Section {
 /// An item this client doesn't ask for is skipped. So is one it does ask for whose value
 /// doesn't follow the syntax (`FLAGS NIL`, a broken `BODYSTRUCTURE`): the caller, which
 /// knows what it asked for, sees that it is missing, and the other items are still good.
-pub(super) fn items(r: &mut Reader<'_>) -> Parsed<Vec<Item>> {
+pub(super) fn items(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Vec<Item>> {
     let items = r.list(|r| {
         let name = r
             .take_while(|byte| !matches!(byte, b' ' | b'[' | b'(' | b')' | b'\r' | b'\n'))
@@ -103,7 +106,7 @@ pub(super) fn items(r: &mut Reader<'_>) -> Parsed<Vec<Item>> {
         }
         r.space()?;
         let parsed = r.attempt(|r| {
-            let item = item(&name, section, r)?;
+            let item = item(&name, section, r, raw)?;
             r.at_boundary().then_some(item).ok_or(Malformed)
         });
         match parsed {
@@ -115,11 +118,19 @@ pub(super) fn items(r: &mut Reader<'_>) -> Parsed<Vec<Item>> {
 }
 
 /// Parses the value of the item called `name`. `Ok(None)` is a value that says nothing.
-fn item(name: &[u8], section: Option<&[u8]>, r: &mut Reader<'_>) -> Parsed<Option<Item>> {
+fn item(
+    name: &[u8],
+    section: Option<&[u8]>,
+    r: &mut Reader<'_>,
+    raw: &Bytes,
+) -> Parsed<Option<Item>> {
     Ok(Some(match (name, section) {
         (b"BODY", Some(section)) => Item::Body {
             section: Section::parse(section)?,
-            data: r.nstring()?.map(Cow::into_owned),
+            data: r.nstring()?.map(|data| match data {
+                Cow::Borrowed(data) => raw.slice_ref(data),
+                Cow::Owned(data) => data.into(),
+            }),
         },
         (_, Some(_)) => return Err(Malformed),
         (b"BODYSTRUCTURE", _) => Item::Structure(structure::body(r)?),

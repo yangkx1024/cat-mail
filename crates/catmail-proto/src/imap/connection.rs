@@ -1,25 +1,23 @@
 //! Low-level IMAP connection driver: writes commands, frames complete server responses, and
-//! parses them with `imap-proto`.
+//! parses them.
 
 use std::future::Future;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use imap_proto::{Capability, MailboxDatum, Outcome, ResponseCode, Status};
+use bytes::Bytes;
 use secrecy::zeroize::Zeroizing;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::command::{Command, Literals};
 use super::framing::{Framer, MAX_RESPONSE};
+use super::parse::{Code, Line, Status, Text};
 use super::{Error, Result};
 use crate::credentials::Sasl;
 
 pub(crate) use crate::Stream;
 use crate::net::with_timeout;
-
-/// Non-status untagged server response (`EXISTS`, `FETCH`, `LIST`, etc.).
-pub(crate) type Data = imap_proto::Response<'static>;
 
 /// Maximum total bytes the server may send in response to one command, counting [`RESPONSE_COST`]
 /// per response. Individual responses are bounded by [`MAX_RESPONSE`], and a command buffers its
@@ -27,8 +25,8 @@ pub(crate) type Data = imap_proto::Response<'static>;
 /// or hostile server approaches this limit.
 const MAX_ANSWER: usize = 256 * 1024 * 1024;
 
-/// Per-response memory overhead added to [`MAX_ANSWER`] accounting: a parsed `Data` occupies 112
-/// bytes even for a 12-byte `* 1 EXISTS`, so counting wire bytes alone would allow a flood of
+/// Per-response memory overhead added to [`MAX_ANSWER`] accounting: a parsed [`Line`] occupies about
+/// as much even for a 12-byte `* 1 EXISTS`, so counting wire bytes alone would allow a flood of
 /// tiny responses to exceed [`MAX_ANSWER`] several times over.
 const RESPONSE_COST: usize = 128;
 
@@ -39,38 +37,11 @@ const WRITE_PIECE: usize = 64 * 1024;
 /// the connection only remembers that flags changed.
 const MAX_CHANGED_FLAGS: usize = 1000;
 
-/// Parsed response code (`[UIDVALIDITY 7]`), or an upper-cased code name unknown to `imap-proto`
-/// (`[NOMODSEQ]`).
-#[derive(Debug)]
-pub(crate) enum Code {
-    Known(ResponseCode<'static>),
-    Other(String),
-}
-
-impl Code {
-    fn of(outcome: Outcome<'static>) -> Option<Self> {
-        if let Some(code) = outcome.code {
-            return Some(Self::Known(code));
-        }
-        // `imap-proto` leaves unrecognized `[CODE]` tokens inside the human-readable text.
-        let code = outcome
-            .information?
-            .strip_prefix('[')?
-            .split(']')
-            .next()?
-            .to_owned();
-        let (name, args) = code.split_once(' ').unwrap_or((&code, ""));
-        if name.eq_ignore_ascii_case("CAPABILITY") {
-            return Some(Self::Known(ResponseCode::Capabilities(capabilities(args))));
-        }
-        (!name.is_empty()).then(|| Self::Other(name.to_ascii_uppercase()))
-    }
-}
-
 /// Collected server responses for a command up to its tagged completion.
 #[derive(Debug, Default)]
 pub(crate) struct Response {
-    pub data: Vec<Data>,
+    /// The untagged responses that aren't status lines (`EXISTS`, `FETCH`, `LIST`, …).
+    pub data: Vec<Line>,
     /// Response codes from untagged status lines (`* OK [UIDVALIDITY 7]`) and the tagged `OK`.
     pub codes: Vec<Code>,
     /// Number of unparseable responses dropped; nonzero means `data` may be incomplete (returned
@@ -98,20 +69,17 @@ impl Response {
     /// <LastUID>]`, RFC 9738, in the tagged `OK` or an untagged `NO`).
     ///
     /// Returns `Some(Some(last_uid))` when reported, or `Some(None)` if `last_uid` was omitted or
-    /// `imap-proto` could not parse the code (e.g., `[MESSAGELIMIT 0 0]`, whose zero values violate
-    /// the spec).
+    /// the code's numbers don't follow the syntax (e.g., `[MESSAGELIMIT 0 0]`, whose zero values
+    /// violate the spec).
     pub fn message_limit(&self) -> Option<Option<u32>> {
         let mut limited = None;
         for code in &self.codes {
             match code {
-                Code::Known(ResponseCode::MessageLimit {
+                Code::MessageLimit {
                     last_uid: Some(last),
                     ..
-                }) => return Some(Some(*last)),
-                Code::Known(ResponseCode::MessageLimit { last_uid: None, .. }) => {
-                    limited = Some(None);
-                }
-                Code::Other(name) if name == "MESSAGELIMIT" => limited = Some(None),
+                } => return Some(Some(*last)),
+                Code::MessageLimit { .. } => limited = Some(None),
                 _ => {}
             }
         }
@@ -124,7 +92,7 @@ enum Step {
     /// Server requested the next command continuation (`+`).
     Continue,
     /// Tagged completion line for the active command.
-    Done(Status, Outcome<'static>),
+    Done(Status, Text),
     Other,
 }
 
@@ -208,10 +176,10 @@ impl Connection {
     pub async fn greeting(&mut self) -> Result<Greeting> {
         let raw = self.next_response(false).await?;
         match parse(&raw) {
-            Some(Data::Data { status, outcome }) => Ok(Greeting {
+            Some(Line::Status { status, text }) => Ok(Greeting {
                 status,
-                text: text(&outcome),
-                code: Code::of(outcome),
+                text: text.shown,
+                code: text.code,
             }),
             _ => Err(Error::Protocol("unexpected greeting".into())),
         }
@@ -267,41 +235,29 @@ impl Connection {
                         "ignoring unexpected continuation request"
                     ),
                 },
-                Step::Done(Status::Ok, outcome) => {
-                    response.codes.extend(Code::of(outcome));
+                Step::Done(Status::Ok, text) => {
+                    response.codes.extend(text.code);
                     return Ok(response);
                 }
-                // Too many messages for the server: nothing was modified (RFC 9738 §3.1).
-                Step::Done(
-                    _,
-                    Outcome {
-                        code: Some(ResponseCode::MessageLimit { limit, .. }),
-                        ..
-                    },
-                ) => {
-                    return Err(Error::MessageLimit {
-                        command: command.name,
-                        limit,
-                    });
-                }
-                Step::Done(
-                    _,
-                    outcome @ Outcome {
-                        code: Some(ResponseCode::BadCharset(_)),
-                        ..
-                    },
-                ) => {
-                    return Err(Error::BadCharset {
-                        command: command.name,
-                        text: text(&outcome),
-                    });
-                }
-                // Includes early rejections before all command segments are sent (e.g., APPEND
-                // rejected before its literal); remaining segments are simply skipped.
-                Step::Done(_, outcome) => {
-                    return Err(Error::Command {
-                        command: command.name,
-                        text: text(&outcome),
+                Step::Done(_, text) => {
+                    let command = command.name;
+                    return Err(match text.code {
+                        // Too many messages for the server: nothing was modified (RFC 9738
+                        // §3.1).
+                        Some(Code::MessageLimit {
+                            limit: Some(limit), ..
+                        }) => Error::MessageLimit { command, limit },
+                        Some(Code::BadCharset) => Error::BadCharset {
+                            command,
+                            text: text.shown,
+                        },
+                        // Includes early rejections before all command segments are sent
+                        // (e.g., APPEND rejected before its literal); remaining segments are
+                        // simply skipped.
+                        _ => Error::Command {
+                            command,
+                            text: text.shown,
+                        },
                     });
                 }
                 Step::Other => {}
@@ -350,10 +306,10 @@ impl Connection {
                 Step::Continue => idling = !done,
                 // Handle servers that end IDLE early with a tagged OK before we send DONE.
                 Step::Done(Status::Ok, _) => return Ok(self.changed),
-                Step::Done(_, outcome) => {
+                Step::Done(_, text) => {
                     return Err(Error::Command {
                         command: "IDLE",
-                        text: text(&outcome),
+                        text: text.shown,
                     });
                 }
                 Step::Other => {}
@@ -382,11 +338,11 @@ impl Connection {
                     };
                     self.write(&[&answer[..], &b"\r\n"[..]]).await?;
                 }
-                Step::Done(Status::Ok, outcome) => {
-                    response.codes.extend(Code::of(outcome));
+                Step::Done(Status::Ok, text) => {
+                    response.codes.extend(text.code);
                     return Ok(response);
                 }
-                Step::Done(_, outcome) => return Err(Error::AuthFailed(text(&outcome))),
+                Step::Done(_, text) => return Err(Error::AuthFailed(text.shown)),
                 Step::Other => {}
             }
         }
@@ -396,13 +352,13 @@ impl Connection {
     /// counting skipped lines, and failing on `BYE`.
     fn step(
         &mut self,
-        raw: &[u8],
+        raw: &Bytes,
         tag: &str,
         command: &'static str,
         response: &mut Response,
         mode: Mode,
     ) -> Result<Step> {
-        let Some(data) = parse(raw) else {
+        let Some(line) = parse(raw) else {
             // Skip a single malformed response (such as a broken BODYSTRUCTURE) instead of killing
             // the session; mark the mailbox changed when watching so callers re-sync flags.
             tracing::warn!(
@@ -417,33 +373,35 @@ impl Connection {
             }
             return Ok(Step::Other);
         };
-        match data {
-            Data::Continue(_) => return Ok(Step::Continue),
-            Data::Done {
+        match line {
+            Line::Continue => return Ok(Step::Continue),
+            Line::Tagged {
                 tag: done,
                 status,
-                outcome,
-            } if done.0 == tag => {
+                text,
+            } if done == tag => {
                 self.out_of_step = false;
-                return Ok(Step::Done(status, outcome));
+                return Ok(Step::Done(status, text));
             }
-            Data::Done { tag, .. } => {
-                tracing::warn!(tag = %tag.0, "ignoring status for an unknown tag");
+            Line::Tagged { tag, .. } => {
+                tracing::warn!(%tag, "ignoring status for an unknown tag");
             }
-            Data::Data { status, outcome } => {
+            Line::Status { status, text } => {
                 match status {
-                    Status::Bye => return Err(Error::Bye(text(&outcome))),
+                    Status::Bye => return Err(Error::Bye(text.shown)),
                     Status::No | Status::Bad => {
-                        tracing::warn!(command, ?status, text = %text(&outcome), "server warning");
+                        tracing::warn!(command, ?status, text = %text.shown, "server warning");
                     }
                     Status::Ok | Status::PreAuth => {}
                 }
-                response.codes.extend(Code::of(outcome));
+                response.codes.extend(text.code);
             }
-            data => {
-                self.track(&data, mode.watches());
+            // Nothing a caller reads.
+            Line::Other => {}
+            line => {
+                self.track(&line, mode.watches());
                 if mode == Mode::Command {
-                    response.data.push(data);
+                    response.data.push(line);
                 }
             }
         }
@@ -489,13 +447,13 @@ impl Connection {
         self.changed_flags.replace(Vec::new())
     }
 
-    fn track(&mut self, data: &Data, watch: bool) {
-        match data {
-            Data::MailboxData(MailboxDatum::Exists(n)) => {
+    fn track(&mut self, line: &Line, watch: bool) {
+        match line {
+            Line::Exists(n) => {
                 self.changed |= self.exists != *n;
                 self.exists = *n;
             }
-            Data::Expunge(seq) => {
+            Line::Expunge(seq) => {
                 self.exists = self.exists.saturating_sub(1);
                 self.changed = true;
                 // Shift sequence numbers above the expunged message down by one.
@@ -508,14 +466,14 @@ impl Connection {
                     changed[i..].iter_mut().for_each(|n| *n -= 1);
                 }
             }
-            Data::Vanished { .. } => {
+            Line::Vanished { .. } => {
                 self.changed = true;
                 // VANISHED reports UIDs rather than sequence numbers, invalidating sequence tracking.
                 if self.changed_flags.as_ref().is_some_and(|c| !c.is_empty()) {
                     self.changed_flags = None;
                 }
             }
-            Data::Fetch(seq, _) if watch => {
+            Line::Fetch { seq, .. } if watch => {
                 self.changed = true;
                 if let Some(changed) = &mut self.changed_flags
                     && let Err(i) = changed.binary_search(seq)
@@ -531,14 +489,14 @@ impl Connection {
     }
 
     /// Reads the next complete response, enforcing [`MAX_ANSWER`] when `limited` is `true`.
-    async fn next_response(&mut self, limited: bool) -> Result<Vec<u8>> {
+    async fn next_response(&mut self, limited: bool) -> Result<Bytes> {
         loop {
             if let Some(raw) = self.framer.next() {
                 if limited {
                     self.received = self.received.saturating_add(RESPONSE_COST);
                     self.check_answer()?;
                 }
-                return Ok(raw);
+                return Ok(raw.into());
             }
             match tokio::time::timeout(self.timeout, self.read()).await {
                 Ok(result) => result?,
@@ -561,10 +519,10 @@ impl Connection {
     }
 
     /// Reads the next complete response without an I/O timeout for `IDLE`. Cancel-safe.
-    async fn next_response_untimed(&mut self) -> Result<Vec<u8>> {
+    async fn next_response_untimed(&mut self) -> Result<Bytes> {
         loop {
             if let Some(raw) = self.framer.next() {
-                return Ok(raw);
+                return Ok(raw.into());
             }
             self.read().await?;
         }
@@ -600,46 +558,13 @@ impl Connection {
     }
 }
 
-/// Parses `raw` if `imap-proto` consumes all bytes, falling back to [`capability_data`].
-fn parse(raw: &[u8]) -> Option<Data> {
-    let data = match imap_proto::Response::parse(raw) {
-        Ok((&[], response)) => Some(response.into_owned()),
-        _ => capability_data(raw),
-    };
-    #[cfg(any(test, feature = "parser-check"))]
-    super::parse::check::agrees(raw, data.as_ref());
-    data
-}
-
-/// Parses `* CAPABILITY …` when `imap-proto` rejects lists omitting `IMAP4rev1` (such as
-/// IMAP4rev2-only servers, RFC 9051). See also `[CAPABILITY …]` in [`Code::of`].
-fn capability_data(raw: &[u8]) -> Option<Data> {
-    let line = std::str::from_utf8(raw).ok()?.strip_suffix("\r\n")?;
-    let (star, rest) = line.split_at_checked(13)?;
-    star.eq_ignore_ascii_case("* CAPABILITY ")
-        .then(|| Data::Capabilities(capabilities(rest)))
-}
-
-/// Parses a space-separated capability list.
-fn capabilities(list: &str) -> Vec<Capability<'static>> {
-    list.split(' ')
-        .filter(|c| !c.is_empty())
-        .map(|c| match c.split_at_checked(5) {
-            _ if c.eq_ignore_ascii_case("IMAP4rev1") => Capability::Imap4rev1,
-            Some((auth, mechanism)) if auth.eq_ignore_ascii_case("AUTH=") => {
-                Capability::Auth(mechanism.to_owned().into())
-            }
-            _ => Capability::Atom(c.to_owned().into()),
-        })
-        .collect()
-}
-
-fn text(outcome: &Outcome<'_>) -> String {
-    outcome
-        .information
-        .as_deref()
-        .unwrap_or_default()
-        .to_owned()
+/// Parses `raw`, one complete response. In tests `imap-proto` reads it too, and the two must
+/// agree (#598).
+fn parse(raw: &Bytes) -> Option<Line> {
+    let line = super::parse::parse(raw);
+    #[cfg(feature = "parser-check")]
+    super::parse::check::agrees(raw);
+    line
 }
 
 #[cfg(test)]
@@ -862,10 +787,7 @@ mod tests {
         let mut conn = Connection::new(Box::new(ours), Duration::from_secs(10));
         let greeting = conn.greeting().await.unwrap();
         assert_eq!(greeting.text, "QQMail XMIMAP4Server ready");
-        assert!(matches!(
-            greeting.code,
-            Some(Code::Known(ResponseCode::Capabilities(_)))
-        ));
+        assert!(matches!(greeting.code, Some(Code::Capability(_))));
     }
 
     #[tokio::test]
@@ -886,10 +808,27 @@ mod tests {
             codes,
             [
                 r#"Other("NOMODSEQ")"#,
-                "Known(UidNext(4))",
-                "Known(ReadOnly)"
+                "UidNext(4)",
+                r#"Other("READ-ONLY")"#
             ]
         );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_response_of_an_unknown_kind_is_passed_over() {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(async move {
+            let mut theirs = BufReader::new(theirs);
+            let mut command = String::new();
+            theirs.read_line(&mut command).await.unwrap();
+            let answer = "* XEXTENSION ((unbalanced\r\n* 5 EXISTS\r\nC1 OK done\r\n";
+            theirs.get_mut().write_all(answer.as_bytes()).await.unwrap();
+        });
+        let mut conn = Connection::new(Box::new(ours), Duration::from_secs(10));
+        // `execute` fails where a response couldn't be read.
+        let response = conn.execute(Command::new("NOOP")).await.unwrap();
+        assert_eq!(response.data, [Line::Exists(5)]);
         server.await.unwrap();
     }
 
@@ -902,7 +841,9 @@ mod tests {
                 // Unchanged EXISTS count (sent by NetEase on flag updates).
                 "* 5 EXISTS\r\nC1 OK done\r\n",
                 "* 3 FETCH (FLAGS (\\Seen))\r\n* 1 EXPUNGE\r\nC2 OK done\r\n",
+                // A kind we don't read says nothing; a FETCH we can't read may hide a change.
                 "* GARBLED (((\r\nC3 OK done\r\n",
+                "* 3 FETCH (((\r\nC4 OK done\r\n",
             ];
             for answer in answers {
                 let mut command = String::new();
@@ -921,6 +862,9 @@ mod tests {
         assert_eq!(conn.take_changed_flags(), Some(vec![2]));
 
         conn.mailbox_opened(4);
+        assert!(!conn.noop().await.unwrap());
+        assert_eq!(conn.take_changed_flags(), Some(Vec::new()));
+
         assert!(conn.noop().await.unwrap());
         assert_eq!(conn.take_changed_flags(), None);
         server.await.unwrap();

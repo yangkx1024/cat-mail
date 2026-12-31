@@ -1,42 +1,59 @@
-//! Compares this parser with `imap-proto` while the connection still runs on the latter
-//! (#598): whatever `imap-proto` reads, this parser must read the same way.
+//! Compares this parser with `imap-proto`, which the connection ran on before (#598):
+//! whatever `imap-proto` reads, this parser must read the same way.
 //!
-//! The connection calls [`agrees`] for every response in a test build, so each test against
-//! the fake servers and Dovecot checks the parser on what it receives. This goes away with
-//! `imap-proto`.
+//! The connection calls [`agrees`] for every response when the `parser-check` feature is on,
+//! as it is in tests, so each test against the fake servers and Dovecot checks the parser on
+//! what it receives. This goes away with `imap-proto`.
 
+use bytes::Bytes;
 use imap_proto::{
-    AttributeValue, Capability, MailboxDatum, MessageSection, NameAttribute, Outcome, Response,
+    AttributeValue, BodyContentCommon, BodyContentSinglePart, BodyParams, BodyStructure,
+    Capability, ContentEncoding, MailboxDatum, MessageSection, NameAttribute, Outcome, Response,
     ResponseCode, SectionPath, StatusAttribute,
 };
 
 use super::{Code, Item, Line, Listed, Section, SectionKind, Status, Text, lossy, names};
 use crate::mime::{Leaf, MimeNode, Params};
 
-/// Panics if this parser reads `raw` differently from what `imap-proto` made of it. Where
-/// `imap-proto` gave up, this parser may go further.
-pub(crate) fn agrees(raw: &[u8], theirs: Option<&Response<'_>>) {
-    let Some(theirs) = theirs else {
-        return;
+/// Panics if this parser reads `raw` differently from `imap-proto`. Where `imap-proto` gives
+/// up, this parser may go further, and nothing is compared: the result says whether it was.
+pub(crate) fn agrees(raw: &Bytes) -> bool {
+    // The commit of `imap-proto` we pin panics on this one.
+    if raw
+        .windows(16)
+        .any(|window| window.eq_ignore_ascii_case(b"INTERNALDATE NIL"))
+    {
+        return false;
+    }
+    let Ok((&[], theirs)) = Response::parse(raw) else {
+        return false;
     };
-    let theirs = translated(raw, theirs);
+    let theirs = translated(raw, &theirs);
     let ours = super::parse(raw).map(folded);
     assert!(
         ours.as_ref() == Some(&theirs),
         "the parsers disagree on {:?}\n  ours: {ours:?}\n  imap-proto: {theirs:?}",
         String::from_utf8_lossy(&raw[..raw.len().min(4096)]),
     );
+    true
 }
 
 /// Folds what the two parsers may differ in without it mattering: `imap-proto` upper-cases
-/// the names it knows and turns bytes that aren't UTF-8 into U+FFFD.
+/// the names it knows and turns bytes that aren't UTF-8 into U+FFFD. The text is compared
+/// without its code.
 fn folded(line: Line) -> Line {
-    let text = |text: Text| Text {
-        after_code: text.after_code,
-        code: text.code.map(|code| match code {
-            Code::Capability(names) => Code::Capability(upper(names)),
-            code => code,
-        }),
+    let text = |text: Text| {
+        let code_length = match text.code {
+            Some(Code::Other(_)) => super::code(text.shown.as_bytes()).map_or(0, |(_, n)| n),
+            _ => 0,
+        };
+        Text {
+            shown: text.shown.get(code_length..).unwrap_or_default().to_owned(),
+            code: text.code.map(|code| match code {
+                Code::Capability(names) => Code::Capability(upper(names)),
+                code => code,
+            }),
+        }
     };
     match line {
         Line::Tagged {
@@ -202,7 +219,7 @@ fn text_of(outcome: &Outcome<'_>) -> Text {
     };
     Text {
         code,
-        after_code: text.to_owned(),
+        shown: text.to_owned(),
     }
 }
 
@@ -223,7 +240,10 @@ fn code_of(code: &ResponseCode<'_>) -> Code {
             destination: uid_set_of(destination),
         },
         ResponseCode::BadCharset(_) => Code::BadCharset,
-        ResponseCode::MessageLimit { last_uid, .. } => Code::MessageLimit(*last_uid),
+        ResponseCode::MessageLimit { limit, last_uid } => Code::MessageLimit {
+            limit: Some(*limit),
+            last_uid: *last_uid,
+        },
         ResponseCode::Alert => other("ALERT"),
         ResponseCode::Parse => other("PARSE"),
         ResponseCode::PermanentFlags(_) => other("PERMANENTFLAGS"),
@@ -254,7 +274,10 @@ fn unknown_code(information: &str) -> (Option<Code>, &str) {
         // zero in `MESSAGELIMIT`.
         "CAPABILITY" => Code::Capability(upper(names(arguments.as_bytes()))),
         "BADCHARSET" => Code::BadCharset,
-        "MESSAGELIMIT" => Code::MessageLimit(None),
+        "MESSAGELIMIT" => Code::MessageLimit {
+            limit: None,
+            last_uid: None,
+        },
         name => Code::Other(name.to_owned()),
     };
     (Some(code), after.strip_prefix(' ').unwrap_or(after))
@@ -299,10 +322,10 @@ fn item_of(item: &AttributeValue<'_>) -> Option<Item> {
         AttributeValue::ModSeq(modseq) => Item::ModSeq(*modseq),
         AttributeValue::BodySection { section, data, .. } => Item::Body {
             section: section_of(section.as_ref()),
-            data: data.as_ref().map(|data| data.to_vec()),
+            data: data.as_ref().map(|data| Bytes::copy_from_slice(data)),
         },
         AttributeValue::BodyStructure(structure) => {
-            Item::Structure(folded_node(crate::imap::body::mime_node(structure)))
+            Item::Structure(folded_node(mime_node(structure)))
         }
         AttributeValue::Preview(preview) => {
             Item::Preview(preview.as_ref().map(|preview| preview.to_string()))
@@ -331,4 +354,54 @@ fn section_of(section: Option<&SectionPath>) -> Section {
             kind: of.as_ref().map(kind),
         },
     }
+}
+
+fn mime_node(structure: &BodyStructure<'_>) -> MimeNode {
+    match structure {
+        BodyStructure::Multipart { common, bodies, .. } => MimeNode::Multipart {
+            subtype: bytes(&common.ty.subtype),
+            children: bodies.iter().map(mime_node).collect(),
+        },
+        BodyStructure::Basic { common, other, .. }
+        | BodyStructure::Text { common, other, .. }
+        | BodyStructure::Message { common, other, .. } => MimeNode::Leaf(leaf(common, other)),
+    }
+}
+
+fn leaf(common: &BodyContentCommon<'_>, other: &BodyContentSinglePart<'_>) -> Leaf {
+    Leaf {
+        media_type: bytes(&common.ty.ty),
+        subtype: bytes(&common.ty.subtype),
+        params: pairs(&common.ty.params),
+        content_id: other.id.as_deref().map(bytes),
+        encoding: encoding(&other.transfer_encoding).as_bytes().to_vec(),
+        size: other.octets,
+        disposition: common
+            .disposition
+            .as_ref()
+            .map(|d| (bytes(&d.ty), pairs(&d.params))),
+    }
+}
+
+fn encoding<'a>(encoding: &'a ContentEncoding<'_>) -> &'a str {
+    match encoding {
+        ContentEncoding::SevenBit => "7BIT",
+        ContentEncoding::EightBit => "8BIT",
+        ContentEncoding::Binary => "BINARY",
+        ContentEncoding::Base64 => "BASE64",
+        ContentEncoding::QuotedPrintable => "QUOTED-PRINTABLE",
+        ContentEncoding::Other(other) => other,
+    }
+}
+
+fn bytes(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+fn pairs(params: &BodyParams<'_>) -> Params {
+    params
+        .iter()
+        .flatten()
+        .map(|(k, v)| (bytes(k), bytes(v)))
+        .collect()
 }

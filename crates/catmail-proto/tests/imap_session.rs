@@ -427,9 +427,32 @@ async fn mailbox_names_with_line_breaks_go_as_literals() {
 }
 
 #[tokio::test]
+async fn a_message_without_a_date_is_still_fetched() {
+    // `INTERNALDATE NIL` isn't in the syntax; a server that sends it has no date to give.
+    let mut state = sample_state();
+    state.faults.no_internal_date = vec![2];
+    let fake = FakeImap::start(state).await;
+    let mut session = login(&fake).await;
+    session.examine("INBOX").await.unwrap();
+    let start = fake.state().log.len();
+
+    let messages = session
+        .fetch_summaries(&[1, 2], Items::Standard)
+        .await
+        .unwrap();
+    let dates: Vec<(u32, bool)> = messages
+        .iter()
+        .map(|m| (m.state.uid, m.internal_date.is_some()))
+        .collect();
+    assert_eq!(dates, [(1, true), (2, false)]);
+    // Nothing was lost on the way, so nothing is asked for again.
+    assert_eq!(fake.commands_since(start).len(), 1);
+}
+
+#[tokio::test]
 async fn malformed_requested_items_make_answers_incomplete() {
-    // `imap-proto` parses malformed known items as unknown extensions, so a missing
-    // requested item still makes the response incomplete.
+    // The parser leaves out an item it can't read, and the missing item makes the answer
+    // incomplete.
     let mut state = sample_state();
     state.faults.broken_flags = vec![2];
     state.faults.broken_bodystructure = vec![2];
@@ -487,7 +510,7 @@ async fn a_malformed_bodystructure_is_asked_for_again_without() {
 
 #[tokio::test]
 async fn servers_with_only_imap4rev2() {
-    // imap-proto's CAPABILITY parser insists on IMAP4rev1.
+    // A capability list doesn't have to hold IMAP4rev1.
     for auth_plain in [false, true] {
         let mut state = sample_state();
         state.faults.imap4rev2_only = true;

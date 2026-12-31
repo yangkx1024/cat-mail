@@ -1,5 +1,5 @@
 //! Frames raw server byte streams into complete IMAP responses (lines plus any announced
-//! literals) for `imap-proto`.
+//! literals) for the parser.
 
 use std::collections::VecDeque;
 
@@ -40,7 +40,7 @@ impl Framer {
     /// Buffers incoming server bytes into complete responses.
     ///
     /// Preserves literal bytes verbatim so announced lengths stay accurate, and normalizes bare LF
-    /// line endings to CRLF for `imap-proto`.
+    /// line endings to CRLF for the parser.
     pub fn push(&mut self, mut input: &[u8]) -> Result<(), TooLarge> {
         while !input.is_empty() {
             if self.literal > 0 {

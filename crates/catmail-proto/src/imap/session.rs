@@ -5,15 +5,11 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use catmail_types::{Address, FlagState, Flags, FolderRole, GmailLabel, Security, ServerConfig};
-use imap_proto::rfc4315::UidSetMember;
-use imap_proto::{
-    AttributeValue, Capability, MailboxDatum, MessageSection, NameAttribute, ResponseCode,
-    SectionPath, Status, StatusAttribute,
-};
 use secrecy::ExposeSecret;
 
 use super::command::{Command, Literals};
-use super::connection::{Code, Connection, Data, Response};
+use super::connection::{Connection, Response};
+use super::parse::{Code, Item, Line, Listed, Section, SectionKind, Status};
 use super::{
     Capabilities, ChangedFlags, Error, FetchedMessage, Items, ListedMailbox, MailboxStatus, Result,
     UidStatus, utf7,
@@ -86,7 +82,7 @@ impl Session {
         // Before STARTTLS, the greeting may be tampered with; this only affects text-search selection.
         let greeted = TextSearch::of_greeting(&greeting.text);
         let mut caps = match greeting.code {
-            Some(Code::Known(ResponseCode::Capabilities(caps))) => capabilities(&caps),
+            Some(Code::Capability(caps)) => caps.into_iter().collect(),
             _ => Capabilities::default(),
         };
         let authenticated = match greeting.status {
@@ -222,27 +218,22 @@ impl Session {
             .await?;
         let mut mailboxes = Vec::new();
         for data in response.data {
-            let Data::MailboxData(MailboxDatum::List(list)) = data else {
+            let Line::List(list) = data else {
                 continue;
             };
             // INBOX is case-insensitive; all other names keep the server's exact spelling.
             let raw_name = if list.name.eq_ignore_ascii_case("INBOX") {
                 "INBOX".to_owned()
             } else {
-                list.name.into_owned()
+                list.name.clone()
             };
-            let selectable = selectable(&list.name_attributes);
-            let special_use = list.name_attributes.iter().find_map(special_use);
             mailboxes.push(ListedMailbox {
                 name: utf7::decode(&raw_name).unwrap_or_else(|| raw_name.clone()),
                 raw_name,
-                delimiter: list.delimiter.and_then(|d| d.chars().next()),
-                selectable,
-                inferiors: !list
-                    .name_attributes
-                    .iter()
-                    .any(|a| matches!(a, NameAttribute::NoInferiors)),
-                special_use,
+                delimiter: list.delimiter,
+                selectable: selectable(&list),
+                inferiors: !list.has("\\Noinferiors"),
+                special_use: list.attributes.iter().find_map(|a| special_use(a)),
             });
         }
         if !mailboxes.iter().any(|m| m.raw_name == "INBOX") && self.has_inbox().await? {
@@ -294,9 +285,9 @@ impl Session {
             (None, None, None, false);
         for code in &response.codes {
             match code {
-                Code::Known(ResponseCode::UidValidity(v)) => uidvalidity = Some(*v),
-                Code::Known(ResponseCode::UidNext(n)) => uidnext = Some(*n),
-                Code::Known(ResponseCode::HighestModSeq(m)) => highest_modseq = Some(*m),
+                Code::UidValidity(v) => uidvalidity = Some(*v),
+                Code::UidNext(n) => uidnext = Some(*n),
+                Code::HighestModSeq(m) => highest_modseq = Some(*m),
                 Code::Other(name) if name == "NOMODSEQ" => no_modseq = true,
                 _ => {}
             }
@@ -306,7 +297,7 @@ impl Session {
             .data
             .iter()
             .filter_map(|d| match d {
-                Data::MailboxData(MailboxDatum::Exists(n)) => Some(*n),
+                Line::Exists(n) => Some(*n),
                 _ => None,
             })
             .next_back();
@@ -531,16 +522,15 @@ impl Session {
         let response = self.conn.execute(command).await?;
         let mut found = UidStatus::default();
         for data in &response.data {
-            let Data::MailboxData(MailboxDatum::Status { status, .. }) = data else {
+            let Line::MailboxStatus {
+                uidvalidity,
+                uidnext,
+            } = data
+            else {
                 continue;
             };
-            for item in status {
-                match item {
-                    StatusAttribute::UidValidity(v) => found.uidvalidity = Some(*v),
-                    StatusAttribute::UidNext(n) => found.uidnext = Some(*n),
-                    _ => {}
-                }
-            }
+            found.uidvalidity = uidvalidity.or(found.uidvalidity);
+            found.uidnext = uidnext.or(found.uidnext);
         }
         Ok(found)
     }
@@ -705,7 +695,7 @@ impl Session {
         let command = command.literal(message)?;
         let response = self.conn.execute(command).await?;
         Ok(response.codes.iter().find_map(|code| match code {
-            Code::Known(ResponseCode::AppendUid(uidvalidity, uids)) => {
+            Code::AppendUid { uidvalidity, uids } => {
                 expand(uids).next().map(|uid| (*uidvalidity, uid))
             }
             _ => None,
@@ -791,7 +781,7 @@ impl Session {
             .data
             .into_iter()
             .filter_map(|d| match d {
-                Data::MailboxData(MailboxDatum::Search(uids)) => Some(uids),
+                Line::Search(uids) => Some(uids),
                 _ => None,
             })
             .flatten()
@@ -829,7 +819,7 @@ impl Session {
                 .into_iter()
                 .map(|(uid, items)| {
                     let from = items.into_iter().find_map(|item| match item {
-                        AttributeValue::BodySection { data, .. } => {
+                        Item::Body { data, .. } => {
                             Some(parse_headers(data.as_deref().unwrap_or_default(), &[]).from)
                         }
                         _ => None,
@@ -908,7 +898,7 @@ impl Session {
             .into_iter()
             .filter_map(|(uid, m)| {
                 // We always ask for BODYSTRUCTURE when `optional` is true, so `None` means
-                // imap-proto failed to parse it and treated it as an unknown item.
+                // that the parser couldn't read it and left it out.
                 let has_attachments = match m.has_attachments {
                     Some(has) => has,
                     None if optional => {
@@ -1031,21 +1021,19 @@ impl Session {
     pub async fn fetch_raw(&mut self, uid: u32) -> Result<Option<Vec<u8>>> {
         let items = self.fetch_one(uid, "BODY.PEEK[]").await?;
         let data = requested(items, |item| match item {
-            AttributeValue::BodySection {
-                section: None,
-                data,
-                ..
-            } => Some(data),
+            Item::Body { section, data } if section == Section::default() => Some(data),
             _ => None,
         })?;
-        Ok(data.flatten().map(|d| d.into_owned()))
+        // No second copy of the message: the response's buffer has no other owner by now,
+        // and the vector takes it over.
+        Ok(data.flatten().map(Vec::from))
     }
 
     /// Fetches the MIME structure for `uid`, or `None` if the mailbox has no such UID.
     pub async fn fetch_structure(&mut self, uid: u32) -> Result<Option<MimeNode>> {
         let items = self.fetch_one(uid, "BODYSTRUCTURE").await?;
         requested(items, |item| match item {
-            AttributeValue::BodyStructure(structure) => Some(super::body::mime_node(&structure)),
+            Item::Structure(structure) => Some(structure),
             _ => None,
         })
     }
@@ -1088,7 +1076,7 @@ impl Session {
             return Ok(Some(HashMap::new()));
         }
         let suffix = if mime { ".MIME" } else { "" };
-        let kind = mime.then_some(MessageSection::Mime);
+        let kind = mime.then_some(SectionKind::Mime);
         let items = sections
             .iter()
             .map(|section| Ok(format!("BODY.PEEK[{}{suffix}]", part(section)?)))
@@ -1099,14 +1087,14 @@ impl Session {
         };
         let mut found = HashMap::new();
         for item in fetched {
-            if let AttributeValue::BodySection {
-                section: Some(SectionPath::Part(numbers, got)),
+            if let Item::Body {
+                section: Section { part, kind: got },
                 data,
-                ..
             } = item
                 && got == kind
+                && !part.is_empty()
             {
-                let section = numbers
+                let section = part
                     .iter()
                     .map(|n| n.to_string())
                     .collect::<Vec<_>>()
@@ -1121,7 +1109,7 @@ impl Session {
         Ok(Some(
             found
                 .into_iter()
-                .filter_map(|(section, data)| Some((section, data?.into_owned())))
+                .filter_map(|(section, data)| Some((section, data?.into())))
                 .collect(),
         ))
     }
@@ -1186,11 +1174,7 @@ impl Session {
     ///
     /// Returns `None` if the server sent no data for `uid`. Fails strictly if any body part fails
     /// to parse.
-    async fn fetch_one(
-        &mut self,
-        uid: u32,
-        items: &str,
-    ) -> Result<Option<Vec<AttributeValue<'static>>>> {
+    async fn fetch_one(&mut self, uid: u32, items: &str) -> Result<Option<Vec<Item>>> {
         if uid == 0 {
             return Err(Error::Protocol("UID 0".into()));
         }
@@ -1326,12 +1310,9 @@ fn system_flags(flags: Flags) -> String {
 
 /// Expands a server UID set into individual UIDs in server order.
 ///
-/// Ranges iterate between their endpoints (`imap-proto` normalizes the smaller endpoint first).
-fn expand(set: &[UidSetMember]) -> impl Iterator<Item = u32> + '_ {
-    set.iter().flat_map(|member| match member {
-        UidSetMember::Uid(uid) => *uid..=*uid,
-        UidSetMember::UidRange(range) => range.clone(),
-    })
+/// Ranges iterate upwards, whichever end the server wrote first.
+fn expand(set: &[RangeInclusive<u32>]) -> impl Iterator<Item = u32> + '_ {
+    set.iter().cloned().flatten()
 }
 
 /// Merges `COPYUID` responses across batches of one `COPY` or `MOVE` (see
@@ -1358,17 +1339,19 @@ fn copy_uids(answers: &[Response], requested: usize) -> Option<CopyUid> {
 /// exceed `requested`.
 fn copy_uid(response: &Response, requested: usize) -> Option<CopyUid> {
     response.codes.iter().find_map(|code| {
-        let Code::Known(ResponseCode::CopyUid(uidvalidity, source, destination)) = code else {
+        let Code::CopyUid {
+            uidvalidity,
+            source,
+            destination,
+        } = code
+        else {
             return None;
         };
         // Endpoints come from the server: count without expanding so `1:4294967295` does not
         // allocate gigabytes. Copied UIDs cannot exceed `requested`.
-        let count = |set: &[UidSetMember]| {
+        let count = |set: &[RangeInclusive<u32>]| {
             set.iter()
-                .map(|member| match member {
-                    UidSetMember::Uid(_) => 1,
-                    UidSetMember::UidRange(r) => u64::from(r.end() - r.start()) + 1,
-                })
+                .map(|r| u64::from(r.end() - r.start()) + 1)
                 .sum::<u64>()
         };
         let n = count(source);
@@ -1393,7 +1376,7 @@ fn part(section: &str) -> Result<&str> {
 
 /// Sentinel error used when an `OK` `FETCH` response omits a requested item.
 ///
-/// `imap-proto` turns malformed items into unknown items, so a missing item signals a parse failure.
+/// The parser leaves out an item it can't read, so a missing item signals a parse failure.
 const INCOMPLETE_FETCH: Error = Error::Incomplete("UID FETCH");
 
 /// Extracts the requested item `pick` from a single-message fetch (see [`Session::fetch_one`]).
@@ -1401,8 +1384,8 @@ const INCOMPLETE_FETCH: Error = Error::Incomplete("UID FETCH");
 /// Returns `Ok(None)` if no response arrived for the message, or `Err(INCOMPLETE_FETCH)` if the
 /// expected item is missing.
 fn requested<T>(
-    items: Option<Vec<AttributeValue<'static>>>,
-    pick: impl FnMut(AttributeValue<'static>) -> Option<T>,
+    items: Option<Vec<Item>>,
+    pick: impl FnMut(Item) -> Option<T>,
 ) -> Result<Option<T>> {
     match items {
         None => Ok(None),
@@ -1428,26 +1411,18 @@ async fn request_capabilities(conn: &mut Connection) -> Result<Capabilities> {
 
 fn capabilities_in(response: &Response) -> Option<Capabilities> {
     let from_data = response.data.iter().find_map(|d| match d {
-        Data::Capabilities(caps) => Some(caps),
+        Line::Capability(caps) => Some(caps),
         _ => None,
     });
     let from_code = || {
         response.codes.iter().find_map(|c| match c {
-            Code::Known(ResponseCode::Capabilities(caps)) => Some(caps),
+            Code::Capability(caps) => Some(caps),
             _ => None,
         })
     };
-    from_data.or_else(from_code).map(|caps| capabilities(caps))
-}
-
-fn capabilities(caps: &[Capability<'_>]) -> Capabilities {
-    caps.iter()
-        .map(|c| match c {
-            Capability::Imap4rev1 => "IMAP4rev1".to_owned(),
-            Capability::Auth(mechanism) => format!("AUTH={mechanism}"),
-            Capability::Atom(atom) => atom.to_string(),
-        })
-        .collect()
+    from_data
+        .or_else(from_code)
+        .map(|caps| caps.iter().collect())
 }
 
 /// Combined `FETCH` attributes for one UID.
@@ -1502,21 +1477,19 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
             let mut structure = None;
             for item in items {
                 match item {
-                    AttributeValue::Flags(flags) => m.flags = Some(convert_flags(&flags)),
-                    AttributeValue::ModSeq(v) => m.modseq = Some(v),
-                    AttributeValue::InternalDate(d) => m.internal_date = internal_date(&d),
-                    AttributeValue::Rfc822Size(n) => m.size = Some(n),
-                    AttributeValue::BodyStructure(bs) => {
-                        structure = Some(super::body::mime_node(&bs));
-                    }
-                    AttributeValue::BodySection { data, .. } => headers = Some(data),
-                    AttributeValue::GmailMsgId(id) => m.gm_msgid = Some(id),
-                    AttributeValue::GmailThrId(id) => m.gm_thrid = Some(id),
-                    AttributeValue::GmailLabels(labels) => {
+                    Item::Flags(flags) => m.flags = Some(convert_flags(&flags)),
+                    Item::ModSeq(v) => m.modseq = Some(v),
+                    Item::InternalDate(d) => m.internal_date = internal_date(&d),
+                    Item::Size(n) => m.size = Some(n),
+                    Item::Structure(node) => structure = Some(node),
+                    Item::Body { data, .. } => headers = Some(data),
+                    Item::GmailMsgId(id) => m.gm_msgid = Some(id),
+                    Item::GmailThrId(id) => m.gm_thrid = Some(id),
+                    Item::GmailLabels(labels) => {
                         m.labels = Some(labels.iter().filter_map(|l| gmail_label(l)).collect());
                     }
-                    AttributeValue::Preview(preview) => m.preview = preview.map(Cow::into_owned),
-                    _ => {}
+                    Item::Preview(preview) => m.preview = preview,
+                    Item::Uid(_) => {}
                 }
             }
             m.has_attachments = structure.as_ref().map(MimeNode::has_attachments);
@@ -1541,17 +1514,14 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
 /// A server may split a message's attributes across multiple responses (RFC 9051 §7.5.2) or
 /// repeat them, so later values follow earlier ones. Responses without a UID are unsolicited
 /// updates for other messages and are ignored.
-fn group_fetches(
-    response: Response,
-    wanted: impl Fn(u32) -> bool,
-) -> BTreeMap<u32, Vec<AttributeValue<'static>>> {
-    let mut grouped: BTreeMap<u32, Vec<AttributeValue<'static>>> = BTreeMap::new();
+fn group_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u32, Vec<Item>> {
+    let mut grouped: BTreeMap<u32, Vec<Item>> = BTreeMap::new();
     for data in response.data {
-        let Data::Fetch(_, items) = data else {
+        let Line::Fetch { items, .. } = data else {
             continue;
         };
         let Some(uid) = items.iter().find_map(|item| match item {
-            AttributeValue::Uid(uid) => Some(*uid),
+            Item::Uid(uid) => Some(*uid),
             _ => None,
         }) else {
             continue;
@@ -1564,29 +1534,28 @@ fn group_fetches(
 }
 
 /// Returns `false` for `\Noselect` or `\NonExistent` hierarchy nodes.
-fn selectable(attributes: &[NameAttribute<'_>]) -> bool {
-    !attributes.iter().any(|a| match a {
-        NameAttribute::NoSelect => true,
-        NameAttribute::Extension(other) => other.eq_ignore_ascii_case("\\NonExistent"),
-        _ => false,
-    })
+fn selectable(list: &Listed) -> bool {
+    !list.has("\\Noselect") && !list.has("\\NonExistent")
 }
 
-/// Maps a `SPECIAL-USE` attribute (RFC 6154, plus `\Important` from RFC 8457) to a [`FolderRole`].
-fn special_use(attribute: &NameAttribute<'_>) -> Option<FolderRole> {
-    Some(match attribute {
-        NameAttribute::All => FolderRole::All,
-        NameAttribute::Archive => FolderRole::Archive,
-        NameAttribute::Drafts => FolderRole::Drafts,
-        NameAttribute::Flagged => FolderRole::Flagged,
-        NameAttribute::Junk => FolderRole::Junk,
-        NameAttribute::Sent => FolderRole::Sent,
-        NameAttribute::Trash => FolderRole::Trash,
-        NameAttribute::Extension(other) if other.eq_ignore_ascii_case("\\Important") => {
-            FolderRole::Important
-        }
-        _ => return None,
-    })
+/// The `SPECIAL-USE` attributes (RFC 6154, plus `\Important` from RFC 8457) and their roles.
+const SPECIAL_USE: [(&str, FolderRole); 8] = [
+    ("\\All", FolderRole::All),
+    ("\\Archive", FolderRole::Archive),
+    ("\\Drafts", FolderRole::Drafts),
+    ("\\Flagged", FolderRole::Flagged),
+    ("\\Junk", FolderRole::Junk),
+    ("\\Sent", FolderRole::Sent),
+    ("\\Trash", FolderRole::Trash),
+    ("\\Important", FolderRole::Important),
+];
+
+/// Maps a `SPECIAL-USE` attribute to a [`FolderRole`].
+fn special_use(attribute: &str) -> Option<FolderRole> {
+    SPECIAL_USE
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(attribute))
+        .map(|(_, role)| *role)
 }
 
 /// Maps mailbox roles to Gmail system label names in `X-GM-LABELS`.
@@ -1711,6 +1680,8 @@ fn sequence_set(ranges: &[RangeInclusive<u32>]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
+
     use super::*;
 
     #[test]
@@ -1771,17 +1742,16 @@ mod tests {
     #[test]
     fn list_attributes() {
         let attributes = |line: &[u8]| {
-            let Ok((_, imap_proto::Response::MailboxData(MailboxDatum::List(list)))) =
-                imap_proto::Response::parse(line)
+            let Some(Line::List(list)) = crate::imap::parse::parse(&Bytes::copy_from_slice(line))
             else {
                 panic!("not a LIST");
             };
             let roles: Vec<_> = list
-                .name_attributes
+                .attributes
                 .iter()
-                .filter_map(special_use)
+                .filter_map(|a| special_use(a))
                 .collect();
-            (selectable(&list.name_attributes), roles)
+            (selectable(&list), roles)
         };
         assert_eq!(
             attributes(b"* LIST (\\HasNoChildren \\All) \"/\" a\r\n"),
@@ -1810,14 +1780,15 @@ mod tests {
     #[test]
     fn gmail_labels_by_role_or_name() {
         let labels = |line: &[u8]| {
-            let Ok((_, imap_proto::Response::Fetch(_, items))) = imap_proto::Response::parse(line)
+            let Some(Line::Fetch { items, .. }) =
+                crate::imap::parse::parse(&Bytes::copy_from_slice(line))
             else {
                 panic!("not a FETCH");
             };
             items
                 .iter()
                 .find_map(|i| match i {
-                    AttributeValue::GmailLabels(labels) => Some(
+                    Item::GmailLabels(labels) => Some(
                         labels
                             .iter()
                             .filter_map(|l| gmail_label(l))

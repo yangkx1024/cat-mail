@@ -1,14 +1,9 @@
-//! IMAP client with custom command encoding and connection management, using `imap-proto` for
-//! response parsing.
+//! IMAP client: our own command encoding, connection management and response parsing.
 
-mod body;
 mod command;
 mod connection;
 mod error;
 mod framing;
-// Not in use yet: the connection still runs on `imap-proto`, and checks this parser against
-// it in test builds (#598).
-#[cfg(any(test, feature = "parser-check"))]
 mod parse;
 mod session;
 mod types;

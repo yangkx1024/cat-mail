@@ -312,6 +312,8 @@ pub struct Faults {
     pub broken_bodystructure: Vec<u32>,
     /// Send `FLAGS NIL` for these UIDs on every `FETCH`.
     pub broken_flags: Vec<u32>,
+    /// Send `INTERNALDATE NIL` for these UIDs on every `FETCH`.
+    pub no_internal_date: Vec<u32>,
     /// Advertise `IMAP4rev2` (RFC 9051) instead of `IMAP4rev1`.
     pub imap4rev2_only: bool,
     /// Advertise `UIDPLUS` and include `APPENDUID` in `APPEND` responses.
@@ -470,6 +472,7 @@ impl Default for Faults {
             split_fetch: false,
             broken_bodystructure: Vec::new(),
             broken_flags: Vec::new(),
+            no_internal_date: Vec::new(),
             imap4rev2_only: false,
             uidplus: true,
             reject_appends: 0,
@@ -1357,7 +1360,7 @@ async fn handle(
                 }
                 (None, None) => {
                     if st.faults.garble_noop {
-                        out += "* GARBLED (((\r\n";
+                        out += GARBLED;
                     }
                     if let (Some(mb), Some(view)) = (session.mailbox(&st), &mut session.view) {
                         out += &view.catch_up(View::of(mb));
@@ -1553,7 +1556,7 @@ async fn handle(
                         return Ok(Next::Close);
                     }
                     if std::mem::take(&mut st.faults.garble_append) {
-                        out += "* GARBLED (((\r\n";
+                        out += GARBLED;
                     }
                     let code = if st.faults.uidplus {
                         format!("[APPENDUID {} {uid}] ", st.mailboxes[i].uidvalidity)
@@ -1938,7 +1941,7 @@ async fn idle(
         return Ok(Next::Continue);
     }
     if faults.garble_idle {
-        io.get_mut().write_all(b"* GARBLED (((\r\n").await?;
+        io.get_mut().write_all(GARBLED.as_bytes()).await?;
         io.get_mut().flush().await?;
     }
     loop {
@@ -2391,7 +2394,9 @@ fn fetch(
             responses.push(fetch_response(i + 1, &parts));
             parts.truncate(1);
         }
-        if wants("INTERNALDATE") {
+        if wants("INTERNALDATE") && faults.no_internal_date.contains(&msg.uid) {
+            parts.push(b"INTERNALDATE NIL".to_vec());
+        } else if wants("INTERNALDATE") {
             parts.push(format!("INTERNALDATE \"{}\"", msg.internal_date).into_bytes());
         }
         if wants("RFC822.SIZE") {
@@ -2549,9 +2554,13 @@ fn header_item(items: &[String]) -> Option<&String> {
     })
 }
 
+/// A response the client can't read: one of a kind it reads that doesn't follow the syntax.
+/// A kind it doesn't know would say nothing to it and be passed over.
+const GARBLED: &str = "* 1 FETCH (((\r\n";
+
 /// Applies [`Faults::garble`] and [`Faults::omit`] to an outgoing response.
 fn garble(state: &mut ServerState, out: Vec<u8>) -> Vec<u8> {
-    let out = replace_line(&mut state.faults.garble, out, b"* GARBLED (((\r\n");
+    let out = replace_line(&mut state.faults.garble, out, GARBLED.as_bytes());
     replace_line(&mut state.faults.omit, out, b"")
 }
 

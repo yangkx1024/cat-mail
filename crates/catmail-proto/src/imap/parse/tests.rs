@@ -2,6 +2,10 @@ use super::corpus::{OURS, SHARED};
 use super::*;
 use crate::mime::{Leaf, MimeNode};
 
+fn parse(raw: &[u8]) -> Option<Line> {
+    super::parse(&Bytes::copy_from_slice(raw))
+}
+
 fn fetch(raw: &[u8]) -> Vec<Item> {
     match parse(raw) {
         Some(Line::Fetch { items, .. }) => items,
@@ -24,14 +28,15 @@ fn leaf(node: MimeNode) -> Leaf {
     }
 }
 
+#[cfg(feature = "parser-check")]
 #[test]
 fn reads_what_imap_proto_reads_the_same_way() {
     for raw in SHARED {
-        let theirs = match imap_proto::Response::parse(raw) {
-            Ok((&[], response)) => response,
-            _ => panic!("imap-proto doesn't read {:?}", String::from_utf8_lossy(raw)),
-        };
-        check::agrees(raw, Some(&theirs));
+        assert!(
+            check::agrees(&Bytes::copy_from_slice(raw)),
+            "imap-proto doesn't read {:?}",
+            String::from_utf8_lossy(raw)
+        );
     }
 }
 
@@ -50,13 +55,20 @@ fn text_with_and_without_its_code() {
         panic!("not tagged");
     };
     assert_eq!((tag.as_str(), status), ("C3", Status::No));
+    // A code this client doesn't read stays in what people see.
     assert_eq!(text.code, Some(Code::Other("AUTHENTICATIONFAILED".into())));
-    assert_eq!(text.after_code, "Invalid credentials");
+    assert_eq!(text.shown, "[AUTHENTICATIONFAILED] Invalid credentials");
+
+    let Some(Line::Status { text, .. }) = parse(b"* OK [UIDNEXT 4] Predicted next UID\r\n") else {
+        panic!("not a status");
+    };
+    assert_eq!(text.code, Some(Code::UidNext(4)));
+    assert_eq!(text.shown, "Predicted next UID");
 
     let Some(Line::Status { text, .. }) = parse(b"* OK [oops\r\n") else {
         panic!("not a status");
     };
-    assert_eq!((text.after_code.as_str(), &text.code), ("[oops", &None));
+    assert_eq!((text.shown.as_str(), &text.code), ("[oops", &None));
 }
 
 #[test]
@@ -90,7 +102,10 @@ fn codes_this_client_acts_on() {
     );
     assert_eq!(
         code(b"C1 OK [MESSAGELIMIT 1000 23221] partial\r\n"),
-        Some(Code::MessageLimit(Some(23221)))
+        Some(Code::MessageLimit {
+            limit: Some(1000),
+            last_uid: Some(23221),
+        })
     );
     // Zeros aren't allowed (RFC 9738); the name still says that the server stopped.
     for raw in [
@@ -98,7 +113,13 @@ fn codes_this_client_acts_on() {
         b"C1 OK [MESSAGELIMIT 1000 0] partial\r\n",
         b"C1 OK [MESSAGELIMIT] partial\r\n",
     ] {
-        assert_eq!(code(raw), Some(Code::MessageLimit(None)));
+        assert_eq!(
+            code(raw),
+            Some(Code::MessageLimit {
+                limit: None,
+                last_uid: None,
+            })
+        );
     }
     assert_eq!(
         code(b"* OK [UIDVALIDITY x] ?\r\n"),
@@ -263,6 +284,24 @@ fn sections() {
 }
 
 #[test]
+fn a_body_is_not_copied_out_of_its_response() {
+    let raw = Bytes::from(b"* 1 FETCH (UID 7 BODY[] {5}\r\nhello)\r\n".to_vec());
+    let buffer = raw.as_ptr();
+    let Some(Line::Fetch { items, .. }) = super::parse(&raw) else {
+        panic!("not a FETCH");
+    };
+    drop(raw);
+    let body = items.into_iter().find_map(|item| match item {
+        Item::Body { data, .. } => data,
+        _ => None,
+    });
+    // With the response gone the body owns the buffer, and a vector takes it over.
+    let body = Vec::from(body.unwrap());
+    assert_eq!(body, b"hello");
+    assert_eq!(body.as_ptr(), buffer);
+}
+
+#[test]
 fn gmail_labels_in_any_string_form() {
     assert_eq!(
         fetch(b"* 1 FETCH (UID 4 X-GM-LABELS ({5}\r\na \"b\" \"\\\\Inbox\" \\Sent Work \"x\\\"y\"))\r\n"),
@@ -358,21 +397,16 @@ fn nesting_too_deep_drops_the_structure_alone() {
 
 #[test]
 fn a_bracket_inside_parentheses_does_not_end_the_code() {
-    let Some(Line::Status { text, .. }) =
-        parse(b"* OK [PERMANENTFLAGS (\\Seen OIB-Seen-[Gmail]/All \\*)] Limited\r\n")
-    else {
-        panic!("not a status");
-    };
-    assert_eq!(text.code, Some(Code::Other("PERMANENTFLAGS".into())));
-    assert_eq!(text.after_code, "Limited");
+    let text = b"[PERMANENTFLAGS (\\Seen OIB-Seen-[Gmail]/All \\*)] Limited";
+    let (code, length) = super::code(text).unwrap();
+    assert_eq!(code, Code::Other("PERMANENTFLAGS".into()));
+    assert_eq!(&text[length..], b"Limited");
     // Parentheses that never close are read once, not once for each of them.
-    let mut open = b"* OK [X ".to_vec();
+    let mut open = b"[X ".to_vec();
     open.extend(b"(".repeat(1_000_000));
-    open.extend(b"] text\r\n");
-    let Some(Line::Status { text, .. }) = parse(&open) else {
-        panic!("not a status");
-    };
-    assert_eq!(text.after_code, "text");
+    open.extend(b"] text");
+    let (_, length) = super::code(&open).unwrap();
+    assert_eq!(&open[length..], b"text");
 }
 
 /// Cuts every response short at each byte, and changes each byte in turn: whatever comes
