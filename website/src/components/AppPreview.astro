@@ -8,16 +8,27 @@ import zhTwLight from '../assets/screenshots/preview-zh-tw-light.png';
 import zhTwDark from '../assets/screenshots/preview-zh-tw-dark.png';
 import jaLight from '../assets/screenshots/preview-ja-light.png';
 import jaDark from '../assets/screenshots/preview-ja-dark.png';
+import koLight from '../assets/screenshots/preview-ko-light.png';
+import koDark from '../assets/screenshots/preview-ko-dark.png';
+import esLight from '../assets/screenshots/preview-es-light.png';
+import esDark from '../assets/screenshots/preview-es-dark.png';
+import frLight from '../assets/screenshots/preview-fr-light.png';
+import frDark from '../assets/screenshots/preview-fr-dark.png';
+import deLight from '../assets/screenshots/preview-de-light.png';
+import deDark from '../assets/screenshots/preview-de-dark.png';
 
-// The app in the page's language, by Starlight's locale (`root` is English). Locales without
-// their own screenshot fall back to the English one, matching `routeData.ts`.
-const shots =
-	{
-		root: { light: enLight, dark: enDark },
-		'zh-cn': { light: zhCnLight, dark: zhCnDark },
-		'zh-tw': { light: zhTwLight, dark: zhTwDark },
-		ja: { light: jaLight, dark: jaDark },
-	}[Astro.locals.starlightRoute.locale ?? 'root'] ?? { light: enLight, dark: enDark };
+// The app in the page's language, by Starlight's locale (`root` is English).
+const shots = {
+	root: { light: enLight, dark: enDark },
+	'zh-cn': { light: zhCnLight, dark: zhCnDark },
+	'zh-tw': { light: zhTwLight, dark: zhTwDark },
+	ja: { light: jaLight, dark: jaDark },
+	ko: { light: koLight, dark: koDark },
+	es: { light: esLight, dark: esDark },
+	fr: { light: frLight, dark: frDark },
+	de: { light: deLight, dark: deDark },
+}[Astro.locals.starlightRoute.locale ?? 'root'];
+if (!shots) throw new Error(`no screenshots for ${Astro.locals.starlightRoute.locale}`);
 const alt = Astro.locals.t('cm.preview.alt');
 ---
 
