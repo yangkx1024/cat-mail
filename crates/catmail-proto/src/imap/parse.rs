@@ -79,17 +79,8 @@ pub(crate) type UidSet = Vec<RangeInclusive<u32>>;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Text {
     pub code: Option<Code>,
-    /// The text with the code as the server wrote it.
-    whole: String,
-    /// Where the text after the code starts in `whole`.
-    after_code: usize,
-}
-
-impl Text {
     /// The text for people, after the code.
-    pub fn after_code(&self) -> &str {
-        self.whole.get(self.after_code..).unwrap_or_default()
-    }
+    pub after_code: String,
 }
 
 /// A response code (RFC 3501 §7.1).
@@ -112,12 +103,9 @@ pub(crate) enum Code {
         destination: UidSet,
     },
     BadCharset,
-    /// The server stopped at its limit of messages for one command (RFC 9738). `last_uid`
-    /// is the lowest UID it got to.
-    MessageLimit {
-        limit: u32,
-        last_uid: Option<u32>,
-    },
+    /// The server stopped at its limit of messages for one command (RFC 9738), with the
+    /// lowest UID it got to if it names one.
+    MessageLimit(Option<u32>),
     /// Any other code, or one of the above with arguments that don't follow its syntax, by
     /// its upper-cased name.
     Other(String),
@@ -167,12 +155,12 @@ fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
         let text = text(r)?;
         return Ok(Line::Status { status, text });
     }
-    let line = match keyword.as_str() {
-        "CAPABILITY" => Line::Capability(names(r.remainder())),
-        "LIST" => Line::List(listed(r)?),
-        "STATUS" => mailbox_status(r)?,
-        "SEARCH" => Line::Search(search(r)?),
-        "VANISHED" => vanished(r)?,
+    let line = match keyword.as_slice() {
+        b"CAPABILITY" => Line::Capability(names(r.remainder())),
+        b"LIST" => Line::List(listed(r)?),
+        b"STATUS" => mailbox_status(r)?,
+        b"SEARCH" => Line::Search(search(r)?),
+        b"VANISHED" => vanished(r)?,
         _ => return Ok(Line::Other),
     };
     end(r)?;
@@ -183,10 +171,10 @@ fn untagged(r: &mut Reader<'_>) -> Parsed<Line> {
 fn numbered(r: &mut Reader<'_>) -> Parsed<Line> {
     let number = r.number()?;
     r.space()?;
-    let line = match keyword(r)?.as_str() {
-        "EXISTS" => Line::Exists(number),
-        "EXPUNGE" => Line::Expunge(number),
-        "FETCH" => {
+    let line = match keyword(r)?.as_slice() {
+        b"EXISTS" => Line::Exists(number),
+        b"EXPUNGE" => Line::Expunge(number),
+        b"FETCH" => {
             r.space()?;
             Line::Fetch {
                 seq: number,
@@ -200,17 +188,17 @@ fn numbered(r: &mut Reader<'_>) -> Parsed<Line> {
 }
 
 /// Takes the response's upper-cased keyword.
-fn keyword(r: &mut Reader<'_>) -> Parsed<String> {
-    Ok(lossy(r.word()?).to_ascii_uppercase())
+fn keyword(r: &mut Reader<'_>) -> Parsed<Vec<u8>> {
+    Ok(r.word()?.to_ascii_uppercase())
 }
 
-fn status(keyword: &str) -> Option<Status> {
+fn status(keyword: &[u8]) -> Option<Status> {
     Some(match keyword {
-        "OK" => Status::Ok,
-        "NO" => Status::No,
-        "BAD" => Status::Bad,
-        "PREAUTH" => Status::PreAuth,
-        "BYE" => Status::Bye,
+        b"OK" => Status::Ok,
+        b"NO" => Status::No,
+        b"BAD" => Status::Bad,
+        b"PREAUTH" => Status::PreAuth,
+        b"BYE" => Status::Bye,
         _ => return None,
     })
 }
@@ -228,15 +216,12 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
     if !r.is_empty() {
         r.expect(b' ')?;
     }
-    let whole = lossy(r.remainder());
-    let (code, after_code) = match code(whole.as_bytes()) {
-        Some((code, length)) => (Some(code), length),
-        None => (None, 0),
-    };
+    let whole = r.remainder();
+    let (code, length) = code(whole).unzip();
+    let after_code = whole.get(length.unwrap_or(0)..).unwrap_or_default();
     Ok(Text {
         code,
-        whole,
-        after_code,
+        after_code: lossy(after_code),
     })
 }
 
@@ -245,54 +230,52 @@ fn text(r: &mut Reader<'_>) -> Parsed<Text> {
 fn code(text: &[u8]) -> Option<(Code, usize)> {
     let mut r = Reader::new(text);
     r.expect(b'[').ok()?;
-    let name = lossy(r.take_while(|byte| !matches!(byte, b' ' | b']'))).to_ascii_uppercase();
+    let mut arguments = Reader::new(r.code());
+    r.expect(b']').ok()?;
+    r.eat(b' ');
+    let name = arguments
+        .take_while(|byte| byte != b' ')
+        .to_ascii_uppercase();
     if name.is_empty() {
         return None;
     }
-    let mut arguments = r;
     let code = match known_code(&name, &mut arguments) {
-        Ok(code) if arguments.peek() == Some(b']') => {
-            r = arguments;
-            code
-        }
-        _ => {
-            r.skip_code_arguments();
-            Code::Other(name)
-        }
+        Ok(code) if arguments.is_empty() => code,
+        _ => Code::Other(lossy(&name)),
     };
-    r.expect(b']').ok()?;
-    r.eat(b' ');
     Some((code, text.len() - r.remainder().len()))
 }
 
-/// Parses the arguments of the code called `name`, up to the closing bracket.
-fn known_code(name: &str, r: &mut Reader<'_>) -> Parsed<Code> {
+/// Parses the arguments of the code called `name`: all of `r`.
+fn known_code(name: &[u8], r: &mut Reader<'_>) -> Parsed<Code> {
     Ok(match name {
         // Without asking for `IMAP4rev1` among them: a server may only have IMAP4rev2.
-        "CAPABILITY" => Code::Capability(names(r.take_while(|byte| byte != b']'))),
-        "UIDVALIDITY" => Code::UidValidity(argument(r)?),
-        "UIDNEXT" => Code::UidNext(argument(r)?),
-        "HIGHESTMODSEQ" => Code::HighestModSeq(argument(r)?),
-        "APPENDUID" => Code::AppendUid {
+        b"CAPABILITY" => Code::Capability(names(r.remainder())),
+        b"UIDVALIDITY" => Code::UidValidity(argument(r)?),
+        b"UIDNEXT" => Code::UidNext(argument(r)?),
+        b"HIGHESTMODSEQ" => Code::HighestModSeq(argument(r)?),
+        b"APPENDUID" => Code::AppendUid {
             uidvalidity: argument(r)?,
             uids: uid_set_argument(r)?,
         },
-        "COPYUID" => Code::CopyUid {
+        b"COPYUID" => Code::CopyUid {
             uidvalidity: argument(r)?,
             source: uid_set_argument(r)?,
             destination: uid_set_argument(r)?,
         },
-        "BADCHARSET" => {
-            r.skip_code_arguments();
+        b"BADCHARSET" => {
+            r.remainder();
             Code::BadCharset
         }
-        "MESSAGELIMIT" => Code::MessageLimit {
-            limit: nonzero(argument(r)?)?,
-            last_uid: match r.peek() {
-                Some(b' ') => Some(nonzero(argument(r)?)?),
-                _ => None,
-            },
-        },
+        b"MESSAGELIMIT" => {
+            // Zeros aren't allowed (RFC 9738), but the name alone says that it stopped.
+            let last_uid = r.attempt(|r| {
+                nonzero(argument(r)?)?;
+                nonzero(argument(r)?)
+            });
+            r.remainder();
+            Code::MessageLimit(last_uid.ok())
+        }
         _ => return Err(Malformed),
     })
 }
@@ -367,9 +350,9 @@ fn mailbox_status(r: &mut Reader<'_>) -> Parsed<Line> {
         r.space()?;
         let mut value = *r;
         let number = value.number().ok().filter(|_| value.at_boundary());
-        match (name.as_str(), number) {
-            ("UIDVALIDITY", Some(number)) => uidvalidity = Some(number),
-            ("UIDNEXT", Some(number)) => uidnext = Some(number),
+        match (name.as_slice(), number) {
+            (b"UIDVALIDITY", Some(number)) => uidvalidity = Some(number),
+            (b"UIDNEXT", Some(number)) => uidnext = Some(number),
             _ => {}
         }
         r.skip_value()

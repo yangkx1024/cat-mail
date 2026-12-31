@@ -32,8 +32,7 @@ pub(crate) fn agrees(raw: &[u8], theirs: Option<&Response<'_>>) {
 /// the names it knows and turns bytes that aren't UTF-8 into U+FFFD.
 fn folded(line: Line) -> Line {
     let text = |text: Text| Text {
-        whole: text.after_code().to_owned(),
-        after_code: 0,
+        after_code: text.after_code,
         code: text.code.map(|code| match code {
             Code::Capability(names) => Code::Capability(upper(names)),
             code => code,
@@ -203,8 +202,7 @@ fn text_of(outcome: &Outcome<'_>) -> Text {
     };
     Text {
         code,
-        whole: text.to_owned(),
-        after_code: 0,
+        after_code: text.to_owned(),
     }
 }
 
@@ -225,10 +223,7 @@ fn code_of(code: &ResponseCode<'_>) -> Code {
             destination: uid_set_of(destination),
         },
         ResponseCode::BadCharset(_) => Code::BadCharset,
-        ResponseCode::MessageLimit { limit, last_uid } => Code::MessageLimit {
-            limit: *limit,
-            last_uid: *last_uid,
-        },
+        ResponseCode::MessageLimit { last_uid, .. } => Code::MessageLimit(*last_uid),
         ResponseCode::Alert => other("ALERT"),
         ResponseCode::Parse => other("PARSE"),
         ResponseCode::PermanentFlags(_) => other("PERMANENTFLAGS"),
@@ -255,9 +250,11 @@ fn unknown_code(information: &str) -> (Option<Code>, &str) {
         return (None, information);
     }
     let code = match name.to_ascii_uppercase().as_str() {
-        // `imap-proto` wants `IMAP4rev1` among them, and a charset in `BADCHARSET ()`.
+        // `imap-proto` wants `IMAP4rev1` among them, a charset in `BADCHARSET ()`, and no
+        // zero in `MESSAGELIMIT`.
         "CAPABILITY" => Code::Capability(upper(names(arguments.as_bytes()))),
         "BADCHARSET" => Code::BadCharset,
+        "MESSAGELIMIT" => Code::MessageLimit(None),
         name => Code::Other(name.to_owned()),
     };
     (Some(code), after.strip_prefix(' ').unwrap_or(after))

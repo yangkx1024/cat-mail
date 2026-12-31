@@ -74,86 +74,73 @@ impl Section {
     }
 }
 
-/// The items whose name takes a section in brackets, which may hold spaces
-/// (`BODY[HEADER.FIELDS (FROM)]`). In any other name a bracket is one more byte.
-const SECTIONED: [&[u8]; 3] = [b"BODY", b"BINARY", b"BINARY.SIZE"];
-
 /// Parses the parenthesized list of items.
 ///
 /// An item this client doesn't ask for is skipped. So is one it does ask for whose value
 /// doesn't follow the syntax (`FLAGS NIL`, a broken `BODYSTRUCTURE`): the caller, which
 /// knows what it asked for, sees that it is missing, and the other items are still good.
 pub(super) fn items(r: &mut Reader<'_>) -> Parsed<Vec<Item>> {
-    r.expect(b'(')?;
-    let mut items = Vec::new();
-    loop {
-        r.spaces();
-        if r.eat(b')') {
-            return Ok(items);
+    let items = r.list(|r| {
+        let name = r
+            .take_while(|byte| !matches!(byte, b' ' | b'[' | b'(' | b')' | b'\r' | b'\n'))
+            .to_ascii_uppercase();
+        if name.is_empty() {
+            return Err(Malformed);
         }
-        let start = *r;
-        let name = r.take_while(|byte| !matches!(byte, b' ' | b'[' | b'(' | b')' | b'\r' | b'\n'));
-        let sectioned = SECTIONED
-            .iter()
-            .any(|known| name.eq_ignore_ascii_case(known));
-        let (name, section) = if sectioned && r.eat(b'[') {
-            let section = r.take_while(|byte| !matches!(byte, b']' | b'\r' | b'\n'));
-            r.expect(b']')?;
-            (name, Some(section))
-        } else {
-            *r = start;
-            (r.word()?, None)
+        // A section may hold spaces: `BODY[HEADER.FIELDS (FROM)]`.
+        let section = match r.eat(b'[') {
+            true => {
+                let section = r.take_while(|byte| !matches!(byte, b']' | b'\r' | b'\n'));
+                r.expect(b']')?;
+                Some(section)
+            }
+            false => None,
         };
-        let name = lossy(name).to_ascii_uppercase();
         // Where a partial fetch starts. This client asks for none.
         if r.eat(b'<') {
             r.number::<u64>()?;
             r.expect(b'>')?;
         }
         r.space()?;
-        let mut value = *r;
-        match item(&name, section, &mut value) {
-            Ok(item) if value.at_boundary() => {
-                *r = value;
-                items.extend(item);
-            }
-            _ => {
-                r.skip_value()?;
-                if !r.at_boundary() {
-                    return Err(Malformed);
-                }
-            }
+        let parsed = r.attempt(|r| {
+            let item = item(&name, section, r)?;
+            r.at_boundary().then_some(item).ok_or(Malformed)
+        });
+        match parsed {
+            Ok(item) => Ok(item),
+            Err(Malformed) => r.skip_value().map(|()| None),
         }
-    }
+    })?;
+    Ok(items.into_iter().flatten().collect())
 }
 
 /// Parses the value of the item called `name`. `Ok(None)` is a value that says nothing.
-fn item(name: &str, section: Option<&[u8]>, r: &mut Reader<'_>) -> Parsed<Option<Item>> {
+fn item(name: &[u8], section: Option<&[u8]>, r: &mut Reader<'_>) -> Parsed<Option<Item>> {
     Ok(Some(match (name, section) {
-        ("BODY", Some(section)) => Item::Body {
+        (b"BODY", Some(section)) => Item::Body {
             section: Section::parse(section)?,
             data: r.nstring()?.map(Cow::into_owned),
         },
         (_, Some(_)) => return Err(Malformed),
-        ("BODYSTRUCTURE", _) => Item::Structure(structure::body(r)?),
-        ("UID", _) => Item::Uid(r.number()?),
-        ("FLAGS", _) => Item::Flags(r.list(|r| r.word().map(lossy))?),
+        (b"BODYSTRUCTURE", _) => Item::Structure(structure::body(r)?),
+        (b"UID", _) => Item::Uid(r.number()?),
+        (b"FLAGS", _) => Item::Flags(r.list(|r| r.word().map(lossy))?),
         // `NIL` isn't in the syntax; a server that sends it has no date.
-        ("INTERNALDATE", _) => match r.nstring()? {
+        (b"INTERNALDATE", _) => match r.nstring()? {
             Some(date) => Item::InternalDate(lossy(&date)),
             None => return Ok(None),
         },
-        ("RFC822.SIZE", _) => Item::Size(r.number()?),
-        ("MODSEQ", _) => {
+        (b"RFC822.SIZE", _) => Item::Size(r.number()?),
+        (b"MODSEQ", _) => {
             r.expect(b'(')?;
             let modseq = r.number()?;
             r.expect(b')')?;
             Item::ModSeq(modseq)
         }
-        ("PREVIEW", _) => Item::Preview(r.nstring()?.map(|preview| lossy(&preview))),
-        ("X-GM-MSGID", _) => Item::GmailMsgId(r.number()?),
-        ("X-GM-THRID", _) => Item::GmailThrId(r.number()?),
-        ("X-GM-LABELS", _) => Item::GmailLabels(r.list(|r| Ok(lossy(&r.astring()?)))?),
+        (b"PREVIEW", _) => Item::Preview(r.nstring()?.map(|preview| lossy(&preview))),
+        (b"X-GM-MSGID", _) => Item::GmailMsgId(r.number()?),
+        (b"X-GM-THRID", _) => Item::GmailThrId(r.number()?),
+        (b"X-GM-LABELS", _) => Item::GmailLabels(r.list(|r| Ok(lossy(&r.astring()?)))?),
         _ => return Err(Malformed),
     }))
 }

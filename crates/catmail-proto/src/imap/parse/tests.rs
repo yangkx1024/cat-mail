@@ -51,12 +51,12 @@ fn text_with_and_without_its_code() {
     };
     assert_eq!((tag.as_str(), status), ("C3", Status::No));
     assert_eq!(text.code, Some(Code::Other("AUTHENTICATIONFAILED".into())));
-    assert_eq!(text.after_code(), "Invalid credentials");
+    assert_eq!(text.after_code, "Invalid credentials");
 
     let Some(Line::Status { text, .. }) = parse(b"* OK [oops\r\n") else {
         panic!("not a status");
     };
-    assert_eq!((text.after_code(), &text.code), ("[oops", &None));
+    assert_eq!((text.after_code.as_str(), &text.code), ("[oops", &None));
 }
 
 #[test]
@@ -90,10 +90,7 @@ fn codes_this_client_acts_on() {
     );
     assert_eq!(
         code(b"C1 OK [MESSAGELIMIT 1000 23221] partial\r\n"),
-        Some(Code::MessageLimit {
-            limit: 1000,
-            last_uid: Some(23221),
-        })
+        Some(Code::MessageLimit(Some(23221)))
     );
     // Zeros aren't allowed (RFC 9738); the name still says that the server stopped.
     for raw in [
@@ -101,7 +98,7 @@ fn codes_this_client_acts_on() {
         b"C1 OK [MESSAGELIMIT 1000 0] partial\r\n",
         b"C1 OK [MESSAGELIMIT] partial\r\n",
     ] {
-        assert_eq!(code(raw), Some(Code::Other("MESSAGELIMIT".into())));
+        assert_eq!(code(raw), Some(Code::MessageLimit(None)));
     }
     assert_eq!(
         code(b"* OK [UIDVALIDITY x] ?\r\n"),
@@ -367,7 +364,7 @@ fn a_bracket_inside_parentheses_does_not_end_the_code() {
         panic!("not a status");
     };
     assert_eq!(text.code, Some(Code::Other("PERMANENTFLAGS".into())));
-    assert_eq!(text.after_code(), "Limited");
+    assert_eq!(text.after_code, "Limited");
     // Parentheses that never close are read once, not once for each of them.
     let mut open = b"* OK [X ".to_vec();
     open.extend(b"(".repeat(1_000_000));
@@ -375,14 +372,14 @@ fn a_bracket_inside_parentheses_does_not_end_the_code() {
     let Some(Line::Status { text, .. }) = parse(&open) else {
         panic!("not a status");
     };
-    assert_eq!(text.after_code(), "text");
+    assert_eq!(text.after_code, "text");
 }
 
 /// Cuts every response short at each byte, and changes each byte in turn: whatever comes
 /// out, the parser must return instead of panicking.
 #[test]
 fn damaged_responses_never_panic() {
-    const SWAPS: &[u8] = b"()[]{}<>\"\\ \r\n~0919999999999NIL*+\x00\xff";
+    const SWAPS: &[u8] = b"()[]{}<>\"\\ \r\n~019NIL*+\x00\xff";
     for raw in SHARED.iter().chain(OURS) {
         for end in 0..raw.len() {
             parse(&raw[..end]);

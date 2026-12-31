@@ -24,12 +24,13 @@ fn node(r: &mut Reader<'_>, depth: usize) -> Parsed<MimeNode> {
         loop {
             children.push(node(r, depth)?);
             // The parts follow each other with nothing between them.
-            let mut ahead = *r;
-            ahead.spaces();
-            if ahead.peek() != Some(b'(') {
+            let another = r.attempt(|r| {
+                r.spaces();
+                (r.peek() == Some(b'(')).then_some(()).ok_or(Malformed)
+            });
+            if another.is_err() {
                 break;
             }
-            *r = ahead;
         }
         r.space()?;
         MimeNode::Multipart {
@@ -39,10 +40,9 @@ fn node(r: &mut Reader<'_>, depth: usize) -> Parsed<MimeNode> {
     } else {
         let first = r.string()?.into_owned();
         r.spaces();
-        let mut ahead = *r;
         if r.at_string() {
             MimeNode::Leaf(leaf(first, r)?)
-        } else if r.peek() == Some(b'(') || ahead.nil() {
+        } else if r.peek() == Some(b'(') || r.nil() {
             // Gmail describes a broken attached message as a multipart with no parts:
             // `("MIXED" ("BOUNDARY" "x") NIL NIL)`. The parameters tell it from a part
             // that stops after its type.
@@ -110,18 +110,12 @@ fn leaf(media_type: Vec<u8>, r: &mut Reader<'_>) -> Parsed<Leaf> {
     }
 
     // The MD5 comes before the disposition; each may be missing along with all after it.
-    let mut ahead = *r;
-    if ahead.space().is_ok() && ahead.nstring().is_ok() && ahead.at_boundary() {
-        *r = ahead;
-    }
-    let mut ahead = *r;
-    let disposition = match disposition(&mut ahead) {
-        Ok(disposition) => {
-            *r = ahead;
-            disposition
-        }
-        Err(Malformed) => None,
-    };
+    let _ = r.attempt(|r| {
+        r.space()?;
+        r.nstring()?;
+        r.at_boundary().then_some(()).ok_or(Malformed)
+    });
+    let disposition = r.attempt(disposition).unwrap_or(None);
 
     Ok(Leaf {
         media_type,

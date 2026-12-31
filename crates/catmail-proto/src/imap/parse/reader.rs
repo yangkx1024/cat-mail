@@ -136,36 +136,42 @@ impl<'a> Reader<'a> {
         self.string().map(Some)
     }
 
+    /// Runs `parse` and moves on only if it succeeds: after a failure the cursor is where
+    /// it was.
+    pub fn attempt<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        let mut ahead = *self;
+        let parsed = parse(&mut ahead)?;
+        *self = ahead;
+        Ok(parsed)
+    }
+
     /// Takes a string or a bare word. A brace that announces no literal starts a word.
     pub fn astring(&mut self) -> Parsed<Cow<'a, [u8]>> {
-        let mut string = *self;
-        match string.string() {
-            Ok(taken) => {
-                *self = string;
-                Ok(taken)
-            }
-            Err(Malformed) if self.peek() == Some(b'"') => Err(Malformed),
-            Err(Malformed) => self.word().map(Cow::Borrowed),
+        match self.attempt(Self::string) {
+            Err(Malformed) if self.peek() != Some(b'"') => self.word().map(Cow::Borrowed),
+            string => string,
         }
     }
 
     /// Takes `NIL` if it stands by itself (`NILS` is a word).
     pub fn nil(&mut self) -> bool {
-        let mut ahead = *self;
-        let found = ahead.eat_word("NIL") && ahead.at_boundary();
-        if found {
-            *self = ahead;
-        }
-        found
+        self.attempt(|r| {
+            (r.eat_word("NIL") && r.at_boundary())
+                .then_some(())
+                .ok_or(Malformed)
+        })
+        .is_ok()
     }
 
     fn quoted(&mut self) -> Parsed<Cow<'a, [u8]>> {
         self.expect(b'"')?;
-        let plain = self.take_while(|byte| !matches!(byte, b'"' | b'\\' | b'\r' | b'\n'));
+        let plain =
+            |r: &mut Self| r.take_while(|byte| !matches!(byte, b'"' | b'\\' | b'\r' | b'\n'));
+        let start = plain(self);
         if self.eat(b'"') {
-            return Ok(Cow::Borrowed(plain));
+            return Ok(Cow::Borrowed(start));
         }
-        let mut unescaped = plain.to_vec();
+        let mut unescaped = start.to_vec();
         loop {
             match self.advance(1)?[0] {
                 b'"' => return Ok(Cow::Owned(unescaped)),
@@ -176,9 +182,9 @@ impl<'a> Reader<'a> {
                     // lone backslash, which is kept as it came.
                     other => unescaped.extend([b'\\', other]),
                 },
-                b'\r' | b'\n' => return Err(Malformed),
-                byte => unescaped.push(byte),
+                _ => return Err(Malformed),
             }
+            unescaped.extend_from_slice(plain(self));
         }
     }
 
@@ -219,24 +225,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Skips the arguments of a response code, up to its closing bracket. A bracket inside
+    /// Takes what a response code holds, up to its closing bracket. A bracket inside
     /// parentheses isn't the one: a flag in `PERMANENTFLAGS` may hold it
     /// (`OIB-Seen-[Gmail]/All` was seen).
-    pub fn skip_code_arguments(&mut self) {
+    pub fn code(&mut self) -> &'a [u8] {
+        let start = self.rest;
         loop {
             self.take_while(|byte| !matches!(byte, b']' | b'('));
-            let mut list = *self;
             if self.peek() != Some(b'(') {
-                return;
+                break;
             }
-            if list.skip_list().is_err() {
+            if self.attempt(Self::skip_list).is_err() {
                 // Parentheses that don't close: the first bracket it is. Looking once keeps
                 // a line of nothing but `(` from being read over and over.
                 self.take_while(|byte| byte != b']');
-                return;
+                break;
             }
-            *self = list;
         }
+        &start[..start.len() - self.rest.len()]
     }
 
     /// Skips a parenthesized list and everything nested in it. Counts the depth instead of
@@ -245,25 +251,13 @@ impl<'a> Reader<'a> {
         self.expect(b'(')?;
         let mut depth = 1usize;
         while depth > 0 {
-            match self.peek().ok_or(Malformed)? {
-                b'"' | b'{' | b'~' => {
-                    // A brace that announces nothing is an ordinary byte.
-                    let mut ahead = *self;
-                    match ahead.string() {
-                        Ok(_) => *self = ahead,
-                        Err(Malformed) if self.peek() == Some(b'"') => return Err(Malformed),
-                        Err(Malformed) => self.rest = self.rest.get(1..).unwrap_or_default(),
-                    }
-                }
-                b'\r' | b'\n' => return Err(Malformed),
-                byte => {
-                    self.advance(1)?;
-                    match byte {
-                        b'(' => depth += 1,
-                        b')' => depth -= 1,
-                        _ => {}
-                    }
-                }
+            self.spaces();
+            if self.eat(b'(') {
+                depth += 1;
+            } else if self.eat(b')') {
+                depth -= 1;
+            } else {
+                self.astring()?;
             }
         }
         Ok(())
