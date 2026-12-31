@@ -630,10 +630,12 @@ async fn unparsable_lines_make_authoritative_answers_fail() {
 
 #[tokio::test]
 async fn examine_requires_a_complete_answer() {
-    for (garble, omit, expect_incomplete) in [
-        (Some(" EXISTS"), None, true),
-        (None, Some(" EXISTS"), false),
-        (None, Some("UIDVALIDITY"), false),
+    // Unreadable or not there at all: either way the server did open the mailbox, so the
+    // answer is incomplete, not refused.
+    for (garble, omit) in [
+        (Some(" EXISTS"), None),
+        (None, Some(" EXISTS")),
+        (None, Some("UIDVALIDITY")),
     ] {
         let mut state = sample_state();
         state.faults.garble = garble.map(String::from);
@@ -641,11 +643,7 @@ async fn examine_requires_a_complete_answer() {
         let fake = FakeImap::start(state).await;
         let mut session = login(&fake).await;
         let err = session.examine("INBOX").await.unwrap_err();
-        if expect_incomplete {
-            assert!(matches!(err, Error::Incomplete("EXAMINE")), "{err:?}");
-        } else {
-            assert!(matches!(err, Error::Command { .. }), "{err:?}");
-        }
+        assert!(matches!(err, Error::Incomplete("EXAMINE")), "{err:?}");
         assert!(!err.is_fatal(), "only this folder fails");
         // Clear selection state so mailbox-dependent commands cannot run on stale state.
         assert!(session.uid_search_all().await.is_err());
