@@ -829,6 +829,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn search_results_in_another_form_are_not_an_empty_search() {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(async move {
+            let mut theirs = BufReader::new(theirs);
+            let mut command = String::new();
+            theirs.read_line(&mut command).await.unwrap();
+            let answer = "* ESEARCH (TAG \"C1\") UID ALL 1:3\r\nC1 OK done\r\n";
+            theirs.get_mut().write_all(answer.as_bytes()).await.unwrap();
+        });
+        let mut conn = Connection::new(Box::new(ours), Duration::from_secs(10));
+        // An empty answer would make every stored message look expunged.
+        let command = Command::new("UID SEARCH").raw("ALL");
+        let err = conn.execute(command).await.unwrap_err();
+        assert!(matches!(err, Error::Incomplete("UID SEARCH")), "{err:?}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn noop_tracks_changes_flags_and_malformed_lines() {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let server = tokio::spawn(async move {

@@ -224,6 +224,12 @@ fn what_does_not_follow_the_syntax_is_no_response() {
         b"* 4294967296 EXISTS\r\n",
         b"* 3 EXISTS 4\r\n",
         b"* SEARCH 1 x\r\n",
+        // Only `(MODSEQ n)` may follow the numbers, and nothing may follow it.
+        b"* SEARCH 1 (2 3)\r\n",
+        b"* SEARCH 1 (MODSEQ 5) 2\r\n",
+        b"* SEARCH 1 (MODSEQ)\r\n",
+        // Results in a form this client doesn't ask for must not look like none.
+        b"* ESEARCH (TAG \"C1\") UID ALL 1:3\r\n",
         b"* SEARCH 4294967296\r\n",
         b"* LIST (\\Noselect) \"/\"\r\n",
         b"* LIST \\Noselect \"/\" a\r\n",

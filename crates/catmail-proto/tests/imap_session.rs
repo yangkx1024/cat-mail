@@ -587,6 +587,17 @@ async fn unparsable_lines_make_authoritative_answers_fail() {
     session.examine("INBOX").await.unwrap();
     check(session.uid_search_all().await.unwrap_err(), "UID SEARCH");
 
+    // Left out: the mailbox has messages, so a search for all of them can't find none.
+    // A search that may well find nothing is taken at its word.
+    let mut state = sample_state();
+    state.faults.omit = Some("* SEARCH".into());
+    let fake = FakeImap::start(state).await;
+    let mut session = login(&fake).await;
+    session.examine("INBOX").await.unwrap();
+    check(session.uid_search_all().await.unwrap_err(), "UID SEARCH");
+    fake.state().faults.omit = Some("* SEARCH".into());
+    assert!(session.uid_search_from(1).await.unwrap().is_empty());
+
     let (_fake, mut session) = garbled("FETCH (UID 2 FLAGS").await;
     session.examine("INBOX").await.unwrap();
     check(

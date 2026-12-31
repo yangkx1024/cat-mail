@@ -17,7 +17,7 @@ IMAP 这一层都是 `catmail-proto` 自己写的，底层可以是任意 `Async
 
 解析器拿到的是分帧之后的一条完整响应（一行加上它声明的 literal），读成 `Line`。它只读这个客户端用得到的东西：
 
-- **用不到的那一类响应不算错。** 例如服务器发来 `* NAMESPACE …` 或某个扩展的响应，读成 `Line::Other`，里面的内容不解析，连接层直接略过。
+- **用不到的那一类响应不算错。** 例如服务器发来 `* NAMESPACE …` 或某个扩展的响应，读成 `Line::Other`，里面的内容不解析，连接层直接略过。例外是 `* ESEARCH`（RFC 4731）：它是搜索结果的另一种写法，我们从不请求，也不读；略过它会让搜索看起来什么都没找到，同步会把本地的邮件当成已删除，所以它算读不出来。
 - **FETCH 里用不到的项直接跳过**，嵌套多深都可以（`ENVELOPE`、`EMAILID`）。
 - **用得到的项格式坏了，只丢这一项。** 例如 `FLAGS NIL` 或只有类型的 `BODYSTRUCTURE ("TEXT")`：这一项不出现在结果里，同一条响应的其他项照常读出来。调用方知道自己请求了什么，缺了就是 `Incomplete`，见下面的“请求过的 FETCH 项必须都在”。
 - **用得到的那一类响应整体格式不对，才算读不出来**（例如括号不配对的 `* 3 FETCH (((`），由连接层计数。
@@ -130,7 +130,7 @@ VANISHED、FETCH）、`stop` 完成或过了 `max`，然后发 DONE、等 tagged
   是给不支持 IDLE 的服务器用的 NOOP 轮询，同样返回打开以来是否报告过变化；连接池等只需保活的地方用
   `Session::noop`，不看答复里的变化、也不做下面的 UID 查询。IDLE 和 `poll` 本身不发 FETCH，所以它们
   答复里的 FETCH（以及无法解析的行）都按变化处理；其余命令里的 FETCH 不算（那通常是自己的 FETCH 的答复），
-  别的客户端同时改的 flags 要等下一次同步。同一份 EXISTS 也让 SEARCH 知道文件夹是否已空。
+  别的客户端同时改的 flags 要等下一次同步。同一份 EXISTS 也让 SEARCH 知道文件夹是否已空：空的不发 SEARCH；不空而 `UID SEARCH ALL` 一个 UID 都没给（服务器漏了 `* SEARCH`，或者发了空的），返回 `Incomplete`，否则同步会把本地的邮件都当成已删除。别的搜索本来就可能什么都找不到，照结果用。
 - **flags 变了的邮件。** IDLE 和 `poll` 期间的 FETCH 记下序号，随后的 EXPUNGE 让它们跟着前移（被删的那封去掉）。
   序号下一个 EXPUNGE 就可能变，而之后的下一条命令就可能带来 EXPUNGE，所以 `Session::idle` 和 `Session::poll`
   在结束时立即用 `FETCH <序号> (UID)` 换成 UID：按序号的 FETCH 期间服务器不许发 EXPUNGE

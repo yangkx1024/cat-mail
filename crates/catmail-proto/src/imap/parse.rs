@@ -199,6 +199,9 @@ fn untagged(r: &mut Reader<'_>, raw: &Bytes) -> Parsed<Line> {
         b"LIST" => Line::List(listed(r)?),
         b"STATUS" => mailbox_status(r)?,
         b"SEARCH" => Line::Search(search(r)?),
+        // The results of a search in the form of RFC 4731, which this client never asks
+        // for. Passed over, they would look like a search that found nothing.
+        b"ESEARCH" => return Err(Malformed),
         b"VANISHED" => vanished(r)?,
         _ => return Ok(Line::Other),
     };
@@ -415,7 +418,7 @@ fn search(r: &mut Reader<'_>) -> Parsed<Vec<u32>> {
         r.spaces();
         match r.peek() {
             None => return Ok(found),
-            Some(b'(') => r.skip_value()?,
+            Some(b'(') => break,
             Some(_) => {
                 found.push(r.number()?);
                 if !r.at_boundary() {
@@ -424,6 +427,15 @@ fn search(r: &mut Reader<'_>) -> Parsed<Vec<u32>> {
             }
         }
     }
+    // Nothing else may stand in parentheses: skipped, it could hide results.
+    r.expect(b'(')?;
+    if !r.eat_word("MODSEQ") {
+        return Err(Malformed);
+    }
+    r.space()?;
+    r.number::<u64>()?;
+    r.expect(b')')?;
+    Ok(found)
 }
 
 /// Parses what follows `* VANISHED`.

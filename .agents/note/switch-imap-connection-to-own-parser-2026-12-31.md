@@ -19,6 +19,7 @@
 
 - **类型直接用解析器的，不再包一层。** `connection.rs` 原来有自己的 `Data`（imap-proto 的 `Response`）和 `Code`（`Known` / `Other`），现在 `Response::data` 是 `Vec<Line>`，`codes` 是解析器的 `Code`。`body.rs`（把 imap-proto 的 BODYSTRUCTURE 换成 `MimeNode`）删掉，解析器直接给出 `MimeNode`。
 - **不读的那一类响应不进 `Response::data`，也不算读不出来。** 只有我们读的那一类响应格式不对才计入 `skipped`。假服务器的“乱码行”因此不再是 `* GARBLED (((`（现在是一类不认识的响应，不代表“丢了一行”）：`Faults::garble` 保留被替换那一行是哪一类，只把后面弄坏（`* LIST (((`、`* 3 EXISTS (((`）；NOOP、APPEND、IDLE 里凭空多出的那一行是 `* 1 FETCH (((`。
+- **搜索结果不能被悄悄弄丢。** 略过不认识的响应有一个后果：`* ESEARCH`（RFC 4731，搜索结果的另一种写法，我们从不请求）被略过后，搜索看起来什么都没找到，同步会把本地邮件当成已删除。所以 `ESEARCH` 算读不出来；`* SEARCH` 后面的括号只认 `(MODSEQ n)`。另外，邮箱不空而 `UID SEARCH ALL` 一个 UID 都没给时返回 `Incomplete`（main 上原来也没有这个检查）。放弃的方案：每次搜索都要求有一条 `* SEARCH`。按 Message-ID 查这类搜索本来就常常没有结果，而服务器没有结果时发不发这一行，没能确认。清点类的搜索（`ALL`、`UID *`、`UID <集合>`）和查找类分开核对，留给单独的 issue。
 - **正文用 `Bytes`，不另分配。** `BODY[…]` 的 literal 是响应缓冲区的一段切片。`fetch_raw` 返回 `Vec<u8>` 时响应已经释放，缓冲区只剩这一个持有者，`Vec::from` 直接接管它，不再分配（字节在缓冲区里往前挪一次）。分帧时给 literal 之后的行尾多留了 64 字节，否则 30 MB 的缓冲区会为最后一个 `)` 翻倍。`fetch_parts` 一次取几个部分，各自复制：不复制的话一个小部分会占住整块缓冲区。放弃的方案：让 `Item` 借用缓冲区（生命周期要一路带到 `Response`，而 `Response` 要跨 `.await` 保存）。
 - **给人看的文字由连接层决定。** 解析器的 `Text` 留着带响应码的原文和响应码之后的部分。错误信息（`Command`、`AuthFailed`、`Bye`）用原文，`[ALERT]`、`[OVERQUOTA]` 这类码对用户有用；问候语和 `BadCharset` 用响应码之后的部分。放弃的方案：解析器按“这个码有没有自己的变体”决定去不去掉（以后加一个变体就悄悄改了错误文字）；照 imap-proto 认识的那份名单决定（那份名单和我们无关）。
 - **`Code::MessageLimit` 带回上限。** 第一步的清理里把它减成了只有 `last_uid`，但 `NO [MESSAGELIMIT 500]` 里的 500 是连接层要用的（按它重新分段）。现在是 `MessageLimit(Option<Limit>)`，`Limit` 里是上限和可选的 `last_uid`；数不合规时是 `None`，名字本身仍然说明服务器停了。

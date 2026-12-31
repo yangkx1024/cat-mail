@@ -722,8 +722,18 @@ impl Session {
     }
 
     /// Returns all UIDs in the selected mailbox in ascending order.
+    ///
+    /// Fails with [`Error::Incomplete`] if the server names none while the mailbox has
+    /// messages (it left the `SEARCH` response out, or sent an empty one): the caller takes
+    /// every message that is missing here for expunged.
     pub async fn uid_search_all(&mut self) -> Result<Vec<u32>> {
-        self.uid_search(Command::new("UID SEARCH").raw("ALL")).await
+        let uids = self
+            .uid_search(Command::new("UID SEARCH").raw("ALL"))
+            .await?;
+        if uids.is_empty() && self.selected_exists()? > 0 {
+            return Err(Error::Incomplete("UID SEARCH"));
+        }
+        Ok(uids)
     }
 
     /// Returns ascending UIDs `>= first` in the selected mailbox.
