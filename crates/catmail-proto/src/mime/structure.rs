@@ -379,6 +379,9 @@ fn names_a_file(param: &[u8]) -> bool {
 /// nothing marks as changed. So a name of ASCII and U+0080 to U+00FF alone is turned back
 /// into bytes, and read as UTF-8 or in the first of `encodings` that reads them whole. A name
 /// that really is in these characters seldom reads: `é.pdf` is no GBK and no UTF-8.
+///
+/// Charsets of one byte a character are left out: they read nearly any bytes, so that they
+/// read these says nothing. `café.pdf` beside text in windows-1251 would become `cafй.pdf`.
 fn written_name(value: &[u8], encodings: &[&'static Encoding]) -> Option<String> {
     let sent = std::str::from_utf8(value).ok()?;
     if sent.is_ascii() || !mem::is_str_latin1(sent) {
@@ -390,6 +393,7 @@ fn written_name(value: &[u8], encodings: &[&'static Encoding]) -> Option<String>
     }
     encodings
         .iter()
+        .filter(|e| !e.is_single_byte())
         .find_map(|e| e.decode_without_bom_handling_and_without_replacement(&bytes))
         .map(Cow::into_owned)
 }
@@ -714,6 +718,27 @@ mod tests {
         assert_eq!(
             names_beside_text(b"gbk", "\u{b1}\u{a8}报.pdf".as_bytes()),
             both("\u{b1}\u{a8}报.pdf")
+        );
+    }
+
+    #[test]
+    fn a_charset_that_reads_any_bytes_tells_nothing_about_a_name() {
+        // E9 is "й" in windows-1251, as nearly every byte is some letter there.
+        let name = "café.pdf";
+        assert_eq!(
+            names_beside_text(b"windows-1251", name.as_bytes()),
+            both(name)
+        );
+        // So "отчет.pdf" in raw windows-1251 bytes, sent as Latin-1, stays as it came.
+        let sent = "\u{ee}\u{f2}\u{f7}\u{e5}\u{f2}.pdf";
+        assert_eq!(
+            names_beside_text(b"windows-1251", sent.as_bytes()),
+            both(sent)
+        );
+        // The bytes themselves, as other servers send them, are read as before.
+        assert_eq!(
+            names_beside_text(b"windows-1251", b"\xee\xf2\xf7\xe5\xf2.pdf"),
+            both("отчет.pdf")
         );
     }
 
