@@ -16,6 +16,7 @@ mod ids;
 mod message;
 mod ops;
 mod outbox;
+mod part;
 mod rule;
 mod search;
 mod subject;
@@ -47,6 +48,7 @@ pub use message::{
 };
 pub use ops::{ChangeReport, OpKind, OpStatus, PendingOp, ReplayCounts, ReplayReport};
 pub use outbox::{FlushReport, OutboxEntry, OutboxStatus};
+pub use part::PartPath;
 pub use rule::{
     BlockedSender, Destination, MAX_RULE_DRAFTS, Rule, RuleActions, RuleApplied, RuleCriteria,
     RuleId, RuleOutcome, RulePreview, RuleProblem, RuleSpec, RuleState, parse_size, rule_folders,

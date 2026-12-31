@@ -4,7 +4,9 @@ use std::future::Future;
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
-use catmail_types::{Address, FlagState, Flags, FolderRole, GmailLabel, Security, ServerConfig};
+use catmail_types::{
+    Address, FlagState, Flags, FolderRole, GmailLabel, PartPath, Security, ServerConfig,
+};
 use secrecy::ExposeSecret;
 
 use super::command::{Command, Literals};
@@ -846,9 +848,10 @@ impl Session {
         let uids: Vec<u32> = group_fetches(self.conn.execute(numbered).await?, |_| true)
             .into_keys()
             .collect();
+        let asked = format!("UID {}", Section::peek_header_fields(&["FROM"]));
         let from = self
             .uid_fetch_all(&uid_ranges(&uids), Answer::Lossy, |set| {
-                uid_fetch(set, "UID BODY.PEEK[HEADER.FIELDS (FROM)]")
+                uid_fetch(set, &asked)
             })
             .await?;
         let wanted: HashSet<u32> = uids.into_iter().collect();
@@ -857,7 +860,7 @@ impl Session {
                 .into_iter()
                 .map(|(uid, items)| {
                     let from = items.into_iter().find_map(|item| match item {
-                        Item::Body { data, .. } => {
+                        Item::Body { section, data } if section == Section::header() => {
                             Some(parse_headers(data.as_deref().unwrap_or_default(), &[]).from)
                         }
                         _ => None,
@@ -907,8 +910,8 @@ impl Session {
             return Ok((Vec::new(), 0));
         }
         let mut asked = format!(
-            "UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})]",
-            SUMMARY_HEADER_FIELDS.join(" ")
+            "UID FLAGS INTERNALDATE RFC822.SIZE {}",
+            Section::peek_header_fields(SUMMARY_HEADER_FIELDS)
         );
         if optional {
             asked.push_str(" BODYSTRUCTURE");
@@ -1059,9 +1062,10 @@ impl Session {
 
     /// Fetches the complete raw message for `uid`, or `None` if the mailbox has no such UID.
     pub async fn fetch_raw(&mut self, uid: u32) -> Result<Option<Vec<u8>>> {
-        let items = self.fetch_one(uid, "BODY.PEEK[]").await?;
+        let whole = Section::default();
+        let items = self.fetch_one(uid, &whole.peek()).await?;
         let data = requested(items, |item| match item {
-            Item::Body { section, data } if section == Section::default() => Some(data),
+            Item::Body { section, data } if section == whole => Some(data),
             _ => None,
         })?;
         // No second buffer for the message: the response's has no other owner by now, and
@@ -1078,7 +1082,7 @@ impl Session {
         })
     }
 
-    /// Fetches transfer-encoded body parts by section (e.g. `1.2`) for `uid`, or `None` if no
+    /// Fetches the transfer-encoded parts `sections` (e.g. `1.2`) of `uid`, or `None` if no
     /// such message exists.
     ///
     /// Omits sections that return no data. If `sections` is empty, sends no command and returns
@@ -1086,47 +1090,41 @@ impl Session {
     pub async fn fetch_sections(
         &mut self,
         uid: u32,
-        sections: &[String],
-    ) -> Result<Option<HashMap<String, Vec<u8>>>> {
+        sections: &[PartPath],
+    ) -> Result<Option<HashMap<PartPath, Vec<u8>>>> {
         // IMAP FETCH requires a non-empty item list.
         if sections.is_empty() {
             return Ok(Some(HashMap::new()));
         }
         let items = sections
             .iter()
-            .map(|section| Ok(format!("BODY.PEEK[{}]", part(section)?)))
-            .collect::<Result<Vec<_>>>()?
+            .map(|part| Section::of(part.clone()).peek())
+            .collect::<Vec<_>>()
             .join(" ");
         let Some(fetched) = self.fetch_one(uid, &items).await? else {
             return Ok(None);
         };
-        let mut found = HashMap::new();
+        let mut answered = HashMap::new();
         for item in fetched {
             if let Item::Body {
                 section: Section { part, kind: None },
                 data,
             } = item
             {
-                let section = part
-                    .iter()
-                    .map(|n| n.to_string())
-                    .collect::<Vec<_>>()
-                    .join(".");
-                found.insert(section, data);
+                answered.insert(part, data);
             }
         }
-        // Every requested section must appear in the response (even as NIL); otherwise parsing failed.
-        if sections.iter().any(|s| !found.contains_key(s)) {
-            return Err(INCOMPLETE_FETCH);
-        }
-        Ok(Some(
-            found
-                .into_iter()
+        let mut found = HashMap::new();
+        for part in sections {
+            // Every requested section must appear in the response (even as NIL); otherwise parsing failed.
+            let data = answered.get(part).ok_or(INCOMPLETE_FETCH)?;
+            if let Some(data) = data {
                 // Copied: the parts share the response's buffer, and one of them would take
                 // all of it over.
-                .filter_map(|(section, data)| Some((section, data?.to_vec())))
-                .collect(),
-        ))
+                found.insert(part.clone(), data.to_vec());
+            }
+        }
+        Ok(Some(found))
     }
 
     /// Runs a `UID FETCH` across `ranges` (normalized by [`merge_ranges`]), building commands
@@ -1413,17 +1411,6 @@ fn copy_uid(response: &Response, requested: usize) -> Option<CopyUid> {
     })
 }
 
-/// Validates and returns a dot-separated body part specifier such as `1.2`.
-fn part(section: &str) -> Result<&str> {
-    let valid = section
-        .split('.')
-        .all(|n| n.parse::<u32>().is_ok_and(|n| n > 0) && n.bytes().all(|b| b.is_ascii_digit()));
-    if !valid {
-        return Err(Error::Protocol(format!("invalid body section `{section}`")));
-    }
-    Ok(section)
-}
-
 /// Sentinel error used when a search's answer doesn't hold up against what is known of the
 /// mailbox.
 const INCOMPLETE_SEARCH: Error = Error::Incomplete("UID SEARCH");
@@ -1535,6 +1522,7 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
             // Parse headers after BODYSTRUCTURE so text charsets are available as hints.
             let mut headers = None;
             let mut structure = None;
+            let header = Section::header();
             for item in items {
                 match item {
                     Item::Flags(flags) => m.flags = Some(convert_flags(&flags)),
@@ -1542,7 +1530,9 @@ fn merge_fetches(response: Response, wanted: impl Fn(u32) -> bool) -> BTreeMap<u
                     Item::InternalDate(d) => m.internal_date = internal_date(&d),
                     Item::Size(n) => m.size = Some(n),
                     Item::Structure(node) => structure = Some(*node),
-                    Item::Body { data, .. } => headers = Some(data),
+                    Item::Body { section, data } if section == header => headers = Some(data),
+                    // Not asked for.
+                    Item::Body { .. } => {}
                     Item::GmailMsgId(id) => m.gm_msgid = Some(id),
                     Item::GmailThrId(id) => m.gm_thrid = Some(id),
                     Item::GmailLabels(labels) => {
@@ -1832,6 +1822,30 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_takes_its_header_from_the_header_section_only() {
+        let subject = |line: &[u8]| {
+            let line = crate::imap::parse::parse(&Bytes::copy_from_slice(line)).unwrap();
+            let response = Response {
+                data: vec![line],
+                ..Response::default()
+            };
+            let merged = merge_fetches(response, |_| true).remove(&4).unwrap();
+            merged.headers.map(|headers| headers.subject)
+        };
+        assert_eq!(
+            subject(
+                b"* 1 FETCH (UID 4 BODY[HEADER.FIELDS (SUBJECT)] {15}\r\nSubject: Hi\r\n\r\n \
+                  BODY[1] {15}\r\nSubject: No\r\n\r\n)\r\n"
+            ),
+            Some(Some("Hi".into()))
+        );
+        assert_eq!(
+            subject(b"* 1 FETCH (UID 4 BODY[] {15}\r\nSubject: No\r\n\r\n)\r\n"),
+            None
+        );
+    }
+
+    #[test]
     fn system_labels_are_those_of_the_shared_roles() {
         let roles = SYSTEM_LABELS.map(|(role, _)| role);
         assert_eq!(roles, GmailLabel::SYSTEM_ROLES);
@@ -1874,13 +1888,5 @@ mod tests {
             ]
         );
         assert_eq!(labels(b"* 1 FETCH (UID 4 X-GM-LABELS ())\r\n"), []);
-    }
-
-    #[test]
-    fn body_sections_must_be_part_numbers() {
-        assert_eq!(part("1.2").unwrap(), "1.2");
-        for bad in ["", "0", "1.", "1.x", "1.HEADER", "+1", "1]"] {
-            assert!(part(bad).is_err(), "{bad:?}");
-        }
     }
 }

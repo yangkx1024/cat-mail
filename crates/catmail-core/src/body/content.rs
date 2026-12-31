@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use catmail_proto::mime::{self, Content};
 use catmail_store::{NewAttachment, NewBody};
+use catmail_types::PartPath;
 
 use crate::Result;
 use crate::engine::storage::Storage;
@@ -31,11 +32,11 @@ impl Fetched {
 /// Large message fetched piecemeal by MIME section.
 pub(crate) struct Parts {
     structure: mime::MimeNode,
-    text: HashMap<String, Vec<u8>>,
+    text: HashMap<PartPath, Vec<u8>>,
 }
 
 impl Parts {
-    pub fn new(structure: mime::MimeNode, text: HashMap<String, Vec<u8>>) -> Self {
+    pub fn new(structure: mime::MimeNode, text: HashMap<PartPath, Vec<u8>>) -> Self {
         Self { structure, text }
     }
 }
