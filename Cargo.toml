@@ -136,7 +136,7 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 keyring-core = "1.1.1"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 windows-native-keyring-store = "1.1.0"
-zbus-secret-service-keyring-store = { version = "2.1.0", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2.1.1", features = ["crypto-rust"] }
 # glibc's malloc_trim, which hands what the windows freed back to the system.
 libc = "0.2.191"
 # Builds outgoing messages; the same family as mail-parser. Without `gethostname`:
@@ -284,7 +284,7 @@ windows = { version = "0.62", features = [
 zip = { version = "9", default-features = false }
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
 # (the keyring), on its own runtime.
-zbus = { version = "6.11.1", default-features = false, features = ["default-rt", "proxy", "tracing"] }
+zbus = { version = "6.12.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
 
 # Dependencies a little optimized in dev builds and tests (our crates stay at 0, for
 # quick rebuilds and debugging). Unoptimized, catmail-gui's unwind tables outgrew what
