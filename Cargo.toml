@@ -284,7 +284,7 @@ windows = { version = "0.62", features = [
 zip = { version = "9", default-features = false }
 # Opening at login in the Flatpak (the Background portal). The zbus already in the tree
 # (the keyring), on its own runtime.
-zbus = { version = "6.11.1", default-features = false, features = ["default-rt", "proxy", "tracing"] }
+zbus = { version = "6.12.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
 
 # Dependencies a little optimized in dev builds and tests (our crates stay at 0, for
 # quick rebuilds and debugging). Unoptimized, catmail-gui's unwind tables outgrew what
