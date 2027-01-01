@@ -136,7 +136,7 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 keyring-core = "1.1.1"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 windows-native-keyring-store = "1.1.0"
-zbus-secret-service-keyring-store = { version = "2.1.0", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2.1.1", features = ["crypto-rust"] }
 # glibc's malloc_trim, which hands what the windows freed back to the system.
 libc = "0.2.191"
 # Builds outgoing messages; the same family as mail-parser. Without `gethostname`:
