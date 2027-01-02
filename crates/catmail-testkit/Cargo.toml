@@ -18,5 +18,9 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 
+[dev-dependencies]
+# The `sample-servers` example reads its mail from a JSON file.
+serde_json.workspace = true
+
 [lints]
 workspace = true

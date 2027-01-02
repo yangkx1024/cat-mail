@@ -86,6 +86,21 @@
             env = linkWithMold;
           };
 
+          # The default shell plus what website/screenshots/capture.py runs catmail-gui in:
+          # a headless compositor, and a session bus and keyring of its own. The unwrapped
+          # sway, as the wrapper would start a session bus around it.
+          screenshots = pkgs.mkShell {
+            inputsFrom = [ default ];
+            packages = with pkgs; [
+              sway-unwrapped
+              grim
+              dbus
+              gnome-keyring
+            ];
+            inherit (default) RUST_SRC_PATH LD_LIBRARY_PATH;
+            env = linkWithMold;
+          };
+
           # The servers alone, for CI's test job: it builds with its own toolchain, and
           # the default shell's korsai, built from source, would not be ready in time.
           servers = pkgs.mkShell { packages = servers; };
