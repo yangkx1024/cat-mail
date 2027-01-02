@@ -218,12 +218,17 @@ impl Sideways {
             self.at.with(|s| s.scrolls())
                 && (self.active.get() || self.over.get() || self.drag.get().is_some())
         });
+        // The bar starts hidden, so only one that was shown fades out: a fade from nothing to
+        // nothing would still run its frames for as long, each time a web view is built.
+        let was = stored(false);
         effect(move || {
-            if shown.get() {
+            let now = shown.get();
+            if now {
                 self.opacity.set(1.0);
-            } else {
+            } else if was.get() {
                 drop(self.opacity.timing(0.0, FADE, Easing::Linear));
             }
+            was.replace(now);
         });
         let thumb = move || {
             self.at

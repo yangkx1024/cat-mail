@@ -5,12 +5,19 @@
 //!   own client and temp data directory.
 //! - Scopes selectors with [`TestWindow::at`] when multiple windows are open.
 
+mod accounts;
+mod agents;
+mod attachments;
 mod backup;
 mod drafts;
 mod folders;
+mod gmail;
 mod layout;
+mod marking;
+mod outbox;
 mod reading;
 mod rules;
+mod sending;
 mod settings;
 mod sign_in;
 mod updates;
@@ -258,6 +265,19 @@ impl TestMail {
     /// Launches the headless app with an optional simulated OS `locale` and waits for INBOX.
     pub fn open_with_locale(&self, locale: Option<&str>) -> (Desktop, TestWindow) {
         let (mut desktop, main) = self.open_window_with_locale(locale);
+        let last = INBOX.last().unwrap().0;
+        desktop
+            .app
+            .wait_for_within(&main.at(last), WAIT)
+            .unwrap_or_else(|e| panic!("{e}"));
+        (desktop, main)
+    }
+
+    /// Like [`open`](Self::open), on a clock that only the test moves
+    /// ([`Desktop::start_on_held_clock`]).
+    pub fn open_on_held_clock(&self) -> (Desktop, TestWindow) {
+        let mut desktop = Desktop::start_on_held_clock(self.client.clone(), parts(), &self.turn);
+        let main = desktop.window(crate::shell::APP_NAME);
         let last = INBOX.last().unwrap().0;
         desktop
             .app

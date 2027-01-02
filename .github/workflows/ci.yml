@@ -214,5 +214,12 @@ jobs:
           grep '^export ' dovecot.log | sed 's/^export //' | tr ' ' '\n' >> "$GITHUB_ENV"
           echo "CATMAIL_TESTENV_REQUIRED=1" >> "$GITHUB_ENV" # fail instead of skipping
 
+      # nextest runs every test in a process of its own, several at once. The window tests
+      # of catmail-gui share one engine per process, so under `cargo test` they wait for
+      # each other behind a lock, and took most of this step.
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: cargo-nextest@0.9.155
+
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo nextest run --workspace --locked

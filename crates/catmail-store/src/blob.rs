@@ -418,18 +418,24 @@ mod tests {
         let blobs = BlobStore::open(dir.path()).unwrap();
         let hash = blobs.put_bytes(b"hello").unwrap();
 
-        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        File::options()
-            .write(true)
-            .open(blobs.path(&hash))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+        // From memory, which looks for the blob first, and from a reader, which finds it
+        // there once the content is hashed.
+        let puts: [fn(&BlobStore) -> io::Result<BlobHash>; 2] =
+            [|b| b.put_bytes(b"hello"), |b| b.put(&b"hello"[..])];
+        for put in puts {
+            let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            File::options()
+                .write(true)
+                .open(blobs.path(&hash))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
 
-        assert_eq!(blobs.put_bytes(b"hello").unwrap(), hash);
-        let mtime = fs::metadata(blobs.path(&hash)).unwrap().modified().unwrap();
-        assert!(mtime > old + std::time::Duration::from_secs(86_400));
-        assert_eq!(fs::read(blobs.path(&hash)).unwrap(), b"hello");
+            assert_eq!(put(&blobs).unwrap(), hash);
+            let mtime = fs::metadata(blobs.path(&hash)).unwrap().modified().unwrap();
+            assert!(mtime > old + std::time::Duration::from_secs(86_400));
+            assert_eq!(fs::read(blobs.path(&hash)).unwrap(), b"hello");
+        }
     }
 
     #[test]

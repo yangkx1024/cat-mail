@@ -1166,6 +1166,40 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_is_never_changed_to_file_into_another_accounts_folder() {
+        let fx = setup();
+        let other = test_util::account(&fx.store, "other@example.com");
+        let flags = spec(criteria(|c| c.subject = "x".into()), |a| a.flag = true);
+        // `Shopping` is the first account's.
+        let theirs = spec(criteria(|c| c.subject = "x".into()), |a| {
+            a.folder = Some(fx.f["Shopping"])
+        });
+        let (rule, draft) = fx
+            .store
+            .write(|db| {
+                let rule = db.rules().create(other, &flags)?;
+                Ok((rule, db.rules().draft(other, &flags, "agent", None)?))
+            })
+            .unwrap();
+        let refused = [
+            fx.store.write(|db| db.rules().update(rule.id, &theirs)),
+            fx.store
+                .write(|db| db.rules().draft(other, &theirs, "agent", None)),
+            fx.store
+                .write(|db| db.rules().draft(other, &theirs, "agent", Some(rule.id))),
+            fx.store
+                .write(|db| db.rules().update_draft(draft.id, "agent", &theirs)),
+            fx.store
+                .write(|db| db.rules().activate(draft.id, draft.revision, Some(&theirs))),
+        ];
+        for refused in refused {
+            assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+        }
+        let kept = fx.store.read(|db| db.rules().list(Some(other))).unwrap();
+        assert_eq!(kept, [rule, draft]);
+    }
+
+    #[test]
     fn gmail_rules_change_labels() {
         let store = test_util::store();
         let (account, f) = test_util::gmail(&store);

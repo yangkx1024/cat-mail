@@ -3,19 +3,17 @@
 //! uploads) as well as replies and forwards that quote originals and copy attachments or
 //! inline images.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::{
+    Env, NETEASE_OVER_LIMIT, addr, drain, env, env_built, eventually, large_message, sparse,
+    synced_env, to_bob,
+};
 use catmail_core::{
     Draft, DraftBody, DraftChanges, DraftContent, DraftId, ErrorKind, Forwarding,
     MailClientBuilder, MessageId, QuoteHead, ReplayReport, SyncSchedule,
 };
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
-use common::{
-    Env, NETEASE_OVER_LIMIT, addr, drain, env, env_built, eventually, large_message, sparse,
-    synced_env, to_bob,
-};
 use mail_parser::MessageParser;
 use tokio::sync::Semaphore;
 
@@ -52,7 +50,7 @@ impl Env {
         self.fake.state().received("APPEND")
     }
 
-    async fn on_server(&self, id: DraftId) -> bool {
+    async fn uploaded(&self, id: DraftId) -> bool {
         self.client.get_draft(id).await.unwrap().unwrap().on_server
     }
 }
@@ -94,7 +92,7 @@ async fn server_drafts_from_other_clients_are_listed_without_local_copies() {
     env.replay().await;
     env.client.sync_account(env.account).await.unwrap();
     // The uploaded copy is shown by its editable local row, not listed again as a message.
-    assert!(env.on_server(id).await);
+    assert!(env.uploaded(id).await);
     assert_eq!(env.messages("Drafts").await.len(), 2);
     let both = (vec!["Local".into()], vec!["From phone".into()]);
     assert_eq!(env.drafts_listed().await, both);
@@ -130,7 +128,7 @@ async fn a_draft_deleted_or_sent_is_not_listed_as_another_clients() {
 async fn each_change_replaces_the_copy_on_the_server() {
     let env = synced_env(state()).await;
     let id = env.draft("one").await;
-    assert!(!env.on_server(id).await);
+    assert!(!env.uploaded(id).await);
 
     let report = env.replay().await;
     assert_eq!((report.drafts_uploaded, report.drafts_failed), (1, 0));
@@ -149,7 +147,7 @@ async fn each_change_replaces_the_copy_on_the_server() {
         Some("dave@example.com"),
         "a draft keeps its Bcc"
     );
-    assert!(env.on_server(id).await);
+    assert!(env.uploaded(id).await);
 
     // Nothing changed: nothing to do, no connection needed.
     let connections = env.fake.state().connections;
@@ -157,7 +155,7 @@ async fn each_change_replaces_the_copy_on_the_server() {
     assert_eq!(env.fake.state().connections, connections);
 
     env.edit(id, content("two")).await.unwrap();
-    assert!(!env.on_server(id).await);
+    assert!(!env.uploaded(id).await);
     env.replay().await;
     assert_eq!(
         subjects(&env.server_drafts()),
@@ -270,7 +268,7 @@ async fn a_draft_sent_from_another_account_moves_there() {
         .await
         .unwrap();
     assert_eq!((moved.account_id, moved.identity), (bob, senders[1].id));
-    let changed: Vec<_> = common::drain(&mut events)
+    let changed: Vec<_> = crate::common::drain(&mut events)
         .into_iter()
         .filter(|e| matches!(e, catmail_core::Event::DraftsChanged { .. }))
         .collect();
@@ -406,7 +404,7 @@ async fn a_lost_append_answer_leaves_one_copy() {
         env.replay().await;
         if !uidplus {
             // Found by its Message-ID instead.
-            assert!(env.on_server(id).await);
+            assert!(env.uploaded(id).await);
         }
 
         // Server stores the draft, then drops the connection before responding. Replay
@@ -427,7 +425,7 @@ async fn a_lost_append_answer_leaves_one_copy() {
             ["two"],
             "uidplus: {uidplus}"
         );
-        assert!(env.on_server(id).await);
+        assert!(env.uploaded(id).await);
         assert_eq!(env.appends(), 2);
     }
 }
@@ -460,7 +458,7 @@ async fn a_draft_edited_before_its_lost_upload_is_settled_keeps_the_latest() {
     let report = env.replay().await;
     assert_eq!((report.drafts_uploaded, report.drafts_failed), (1, 0));
     assert_eq!(subjects(&env.server_drafts()), ["three"]);
-    assert!(env.on_server(id).await);
+    assert!(env.uploaded(id).await);
     assert_eq!(env.appends(), 3);
 }
 
@@ -537,7 +535,7 @@ async fn refused_uploads_before_a_lost_connection_are_reported() {
             report.error.map(|e| e.transient),
             (!retried).then_some(true)
         );
-        assert_eq!(env.on_server(id).await, retried);
+        assert_eq!(env.uploaded(id).await, retried);
     }
 }
 
@@ -548,15 +546,15 @@ async fn without_a_drafts_folder_drafts_stay_local() {
     let connections = env.fake.state().connections;
     assert_eq!(env.replay().await, ReplayReport::default());
     assert_eq!(env.fake.state().connections, connections);
-    assert!(!env.on_server(id).await);
+    assert!(!env.uploaded(id).await);
 
     // Unsynced, the account knows of no Drafts folder yet either.
     let env = env_unsynced().await;
     let id = env.draft("one").await;
     env.replay().await;
-    assert!(!env.on_server(id).await);
+    assert!(!env.uploaded(id).await);
     env.client.sync_account(env.account).await.unwrap();
-    assert!(env.on_server(id).await, "the sync uploads it");
+    assert!(env.uploaded(id).await, "the sync uploads it");
     assert_eq!(env.server_drafts().len(), 1);
 }
 
@@ -573,9 +571,9 @@ async fn a_rebuilt_drafts_folder_keeps_one_copy() {
 
     // The sync finds the copy under its new UID rather than uploading another.
     env.client.sync_account(env.account).await.unwrap();
-    assert!(!env.on_server(id).await);
+    assert!(!env.uploaded(id).await);
     env.replay().await;
-    assert!(env.on_server(id).await);
+    assert!(env.uploaded(id).await);
     assert_eq!(subjects(&env.server_drafts()), ["one"]);
     assert_eq!(env.appends(), 1);
 
@@ -652,7 +650,7 @@ async fn an_append_answer_not_read_in_full_is_still_settled() {
     let id = env.draft("one").await;
     let report = env.replay().await;
     assert_eq!((report.drafts_uploaded, report.drafts_failed), (1, 0));
-    assert!(env.on_server(id).await);
+    assert!(env.uploaded(id).await);
 
     // So the next change replaces that copy rather than leaving it behind.
     env.edit(id, content("two")).await.unwrap();
@@ -715,7 +713,7 @@ async fn a_reply_quoting_a_nul_doesnt_stop_the_sync() {
 
     let report = env.replay().await;
     assert_eq!((report.drafts_uploaded, report.drafts_failed), (1, 0));
-    assert!(env.on_server(draft.id).await);
+    assert!(env.uploaded(draft.id).await);
     env.client.sync_account(env.account).await.unwrap();
 
     // Nor can it be typed in.
@@ -1438,7 +1436,7 @@ async fn background_sync_waits_for_a_draft_to_settle() {
     // The server has the copy before the upload is recorded here: without UIDPLUS the
     // engine still searches for its UID first.
     eventually("the draft on the server", async || {
-        subjects(&env.server_drafts()) == ["one"] && env.on_server(id).await
+        subjects(&env.server_drafts()) == ["one"] && env.uploaded(id).await
     })
     .await;
     assert_eq!(env.appends(), 1, "uploaded once, when it settled");
@@ -1468,7 +1466,7 @@ async fn a_draft_that_settles_during_a_sync_is_uploaded_after_it() {
         .await;
     tokio::time::sleep_until(settled).await;
     gate.add_permits(Semaphore::MAX_PERMITS);
-    eventually("the draft on the server", async || env.on_server(id).await).await;
+    eventually("the draft on the server", async || env.uploaded(id).await).await;
     assert_eq!(subjects(&env.server_drafts()), ["one"]);
 }
 
@@ -1545,7 +1543,7 @@ async fn uploads_asked_for_dont_wait_for_a_draft_to_settle() {
     let id = env.draft("one").await;
     let report = env.replay().await;
     assert_eq!(report.drafts_uploaded, 1);
-    assert!(env.on_server(id).await);
+    assert!(env.uploaded(id).await);
 
     env.edit(id, content("two")).await.unwrap();
     env.client.sync_account(env.account).await.unwrap();
@@ -1649,11 +1647,11 @@ SGVsbG8=\r\n\
 
     // The first change replaces it.
     env.retitle(draft.id, "Edited from catmail").await;
-    assert!(!env.on_server(draft.id).await);
+    assert!(!env.uploaded(draft.id).await);
     env.replay().await;
     assert_eq!(subjects(&env.server_drafts()), ["Edited from catmail"]);
     assert!(env.messages("Drafts").await.is_empty());
-    assert!(env.on_server(draft.id).await);
+    assert!(env.uploaded(draft.id).await);
     let uploaded = env.fake.state().mailbox_mut("Drafts").messages[0]
         .raw
         .clone();
@@ -1921,10 +1919,10 @@ async fn a_server_draft_whose_message_is_gone_is_uploaded() {
     let draft = env.client.import_server_draft(message).await.unwrap().draft;
     env.fake.state().mailbox_mut("Drafts").expunge(original);
     env.client.sync_account(env.account).await.unwrap();
-    assert!(!env.on_server(draft.id).await);
+    assert!(!env.uploaded(draft.id).await);
 
     env.replay().await;
-    assert!(env.on_server(draft.id).await);
+    assert!(env.uploaded(draft.id).await);
     assert_eq!(subjects(&env.server_drafts()), ["From phone"]);
     assert_eq!(env.appends(), 1);
 }

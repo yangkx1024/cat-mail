@@ -74,8 +74,10 @@ fn escape_pressed_twice_still_lays_the_list_out_alone() {
     assert_ne!(app.screen().layout("text:Quarterly report").unwrap(), alone);
     // Pressing Escape twice while the pane slides out still restores the wide single-line list.
     app.press_keys(&["escape", "escape"]).unwrap();
-    app.wait(std::time::Duration::from_secs(1)).unwrap();
-    assert_eq!(app.screen().layout("text:Quarterly report").unwrap(), alone);
+    app.wait_until("the list is laid out alone again", WAIT, |screen| {
+        screen.layout("text:Quarterly report").unwrap() == alone
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
     assert!(!app.shows("No Message Selected"));
 }
 
@@ -193,12 +195,12 @@ fn a_notification_scrolls_to_the_oldest_message(mail: &TestMail, mut desktop: De
     let app = &mut desktop.app;
     app.wait_for_within(&format!("id:reader >> text:{oldest}"), WAIT)
         .unwrap();
-    app.wait(std::time::Duration::from_secs(1)).unwrap();
-    let row = app.screen().layout(&in_list).unwrap();
-    assert!(
-        row.as_ref().is_some_and(|row| !row.hidden && !row.clipped),
-        "{row:?}"
-    );
+    let shown = |screen: &nsh_testing::Screen| {
+        let row = screen.layout(&in_list).unwrap();
+        row.is_some_and(|row| !row.hidden && !row.clipped)
+    };
+    app.wait_until("the list scrolled to its row", WAIT, shown)
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[test]
@@ -557,7 +559,8 @@ fn a_message_dropped_on_its_own_folder_stays() {
     let way = way_onto(app, row, folder);
     app.drag(row, way, nsh_testing::DragOptions::default())
         .unwrap();
-    app.wait(std::time::Duration::from_millis(500)).unwrap();
+    // A move is on the server some 10 ms after the drop (the test above waits for one).
+    app.wait(std::time::Duration::from_millis(150)).unwrap();
     assert_eq!(mail.on_server("INBOX").len(), 3);
     assert!(app.screen().shows("Quarterly report"));
 }

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::testenv::{add_account, open_client, run_tag, sent_copies};
+use super::testenv::{add_account, open_client, run_tag, sent_copies};
 use catmail_core::{
     AccountId, Address, DeleteMode, DraftBody, DraftChanges, DraftContent, Flags, FolderRole,
     ListQuery, MailClient, MessageSummary, OutboxStatus, SearchQuery, Security, ServerConfig,
@@ -75,7 +75,7 @@ fn added(report: &SyncReport, name: &str) -> (u32, u32, u32) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn syncs_against_dovecot() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let (server, maildir) = (env.imap, env.maildir);
@@ -491,7 +491,7 @@ async fn check_bodies(client: &MailClient, inbox: &[MessageSummary]) {
 /// mailbox so fixture folders stay untouched.
 #[tokio::test(flavor = "multi_thread")]
 async fn new_mail_is_pushed_by_dovecot() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let maildir = user_maildir(&env.maildir, "push");
@@ -554,7 +554,7 @@ async fn new_mail_is_pushed_by_dovecot() {
 /// isolated `drafts` user mailbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn drafts_are_kept_in_dovecots_drafts_folder() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -616,7 +616,7 @@ async fn drafts_are_kept_in_dovecots_drafts_folder() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn folders_are_created_renamed_and_deleted_on_dovecot() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -688,7 +688,7 @@ async fn folders_are_created_renamed_and_deleted_on_dovecot() {
 /// read, using the isolated `prefetch` user mailbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn bodies_are_prefetched_from_dovecot() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let maildir = user_maildir(&env.maildir, "prefetch");
@@ -768,7 +768,7 @@ async fn bodies_are_prefetched_from_dovecot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bodies_not_downloaded_are_searched_on_dovecot() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();

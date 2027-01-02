@@ -485,6 +485,10 @@ fn order(mail: &TestMail) -> Vec<String> {
     rules.into_iter().map(|r| r.spec.criteria.from).collect()
 }
 
+/// How long a drop that must move nothing is given to show that it did: a drop that moves a
+/// rule shows within a few milliseconds, the line of one held with the step that holds it.
+const NOTHING_MOVED: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Where a drag of the title of the rule from `from` goes to end `below` the middle of
 /// the row of the rule from `onto` (above it when negative). A row's menu button sits at
 /// the middle of its height.
@@ -569,10 +573,10 @@ fn a_line_shows_where_a_dragged_rule_would_go_and_only_where_it_would_move() {
     let way = way_to_row(app, "dave", "bob", 6.0);
     app.drag_and_hold("text:From dave", way, DragOptions::default())
         .unwrap();
-    app.wait(std::time::Duration::from_millis(300)).unwrap();
+    app.wait(NOTHING_MOVED).unwrap();
     assert!(gap(app).is_none());
     app.drop_held().unwrap();
-    app.wait(std::time::Duration::from_millis(300)).unwrap();
+    app.wait(NOTHING_MOVED).unwrap();
     assert_eq!(order(&mail), ["bob", "dave", "carol"]);
 }
 
@@ -591,7 +595,7 @@ fn escape_ends_a_drag_of_a_rule_and_leaves_settings_open() {
     assert!(app.screen().shows("From bob"), "Escape closed Settings");
     // Letting go afterwards drops nothing.
     let _ = app.drop_held();
-    app.wait(std::time::Duration::from_millis(300)).unwrap();
+    app.wait(NOTHING_MOVED).unwrap();
     assert_eq!(order(&mail), ["bob", "carol", "dave"]);
     assert!(app.screen().shows("From bob"));
 }

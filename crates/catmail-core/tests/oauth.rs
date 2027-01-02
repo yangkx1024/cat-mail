@@ -2,18 +2,16 @@
 //! endpoint and fake IMAP/SMTP servers, driving the browser redirect manually via
 //! `approve`.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::common::{counts, to_bob};
 use catmail_core::test_support::{OAuthFakes, PERSONAL_TENANT, TestSecrets};
 use catmail_core::{
     AccountAuth, AccountId, Error, ErrorKind, MailClient, OAuthGrant, OAuthProvider, OutboxStatus,
     SignIn, Verify,
 };
 use catmail_testkit::{FakeImap, FakeMailbox, FakeSmtp, browse, form_value};
-use common::{counts, to_bob};
 use tokio::net::TcpStream;
 
 /// The login name in the fake ID token.
@@ -46,7 +44,7 @@ async fn oauth_env(provider: OAuthProvider) -> OAuthEnv {
     let smtp = FakeSmtp::start(OAuthFakes::smtp()).await;
     let oauth = OAuthFakes::start(provider).await;
     let (client, secrets, dir) =
-        common::client(|b| oauth.sign_in_against(b, fake.port(), smtp.port()));
+        crate::common::client(|b| oauth.sign_in_against(b, fake.port(), smtp.port()));
     OAuthEnv {
         fake,
         smtp,
@@ -61,7 +59,7 @@ impl OAuthEnv {
     /// Closes the client and opens it again: the access token it kept in memory is gone.
     async fn reopen(&mut self) {
         let (oauth, ports) = (&self.oauth, (self.fake.port(), self.smtp.port()));
-        common::reopen(&mut self.client, &self.secrets, |b| {
+        crate::common::reopen(&mut self.client, &self.secrets, |b| {
             oauth.sign_in_against(b, ports.0, ports.1)
         })
         .await;
@@ -247,7 +245,7 @@ async fn the_browser_comes_back_without_a_code() {
     let back = env.oauth.endpoint.approve(sign_in.url());
     let port: u16 = back.split([':', '/']).nth(4).unwrap().parse().unwrap();
     drop(sign_in);
-    common::eventually("the listener to close", async || {
+    crate::common::eventually("the listener to close", async || {
         TcpStream::connect(("127.0.0.1", port)).await.is_err()
     })
     .await;
@@ -428,7 +426,7 @@ async fn a_removal_stops_a_refresh_under_way() {
         let client = env.client.clone();
         async move { client.sync_account(account).await }
     });
-    common::eventually("the token to be refreshed", async || {
+    crate::common::eventually("the token to be refreshed", async || {
         env.oauth.endpoint.state().requests.len() > requests
     })
     .await;
@@ -450,7 +448,7 @@ async fn finish_given_up_on_while_trading_the_code_can_be_waited_for_again() {
         .unwrap();
     let back = env.oauth.endpoint.approve(sign_in.url());
     let page = tokio::spawn(async move { browse(&back).await });
-    common::eventually("the code to be traded", async || {
+    crate::common::eventually("the code to be traded", async || {
         !env.oauth.endpoint.state().requests.is_empty()
     })
     .await;

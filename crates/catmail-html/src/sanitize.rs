@@ -614,6 +614,62 @@ mod tests {
     }
 
     #[test]
+    fn script_urls_are_removed_however_they_are_written() {
+        for dirty in [
+            "<a href=\"JavaScript:alert(1)\">a</a>",
+            "<a href=\" javascript:alert(1)\">a</a>",
+            "<a href=\"java\tscript:alert(1)\">a</a>",
+            "<a href=\"java&#10;script:alert(1)\">a</a>",
+            "<a href=\"&#106;avascript:alert(1)\">a</a>",
+            "<a href=\"&#x6A;avascript&colon;alert(1)\">a</a>",
+            "<a href=\"&#1;javascript:alert(1)\">a</a>",
+            "<a href=\"vbscript:msgbox(1)\">a</a>",
+            "<a href=\"file:///etc/passwd\">a</a>",
+            "<a href=\"//t.example/\">a</a>",
+            "<img src=\"javascript:alert(1)\">",
+            "<img src=\"vbscript:msgbox(1)\">",
+            "<table background=\"javascript:alert(1)\"><tr><td>a</td></tr></table>",
+        ] {
+            let clean = sanitize_html(dirty);
+            for gone in ["href", "src", "background", "script", "alert", "t.example"] {
+                assert!(!clean.contains(gone), "{gone} survived {dirty}: {clean}");
+            }
+        }
+    }
+
+    /// The tags are ammonia's to know, and a later `add_tags` or a new default of its
+    /// could let one of these in: each loads something, runs something or redirects.
+    #[test]
+    fn elements_that_load_or_run_something_are_removed() {
+        for dirty in [
+            "<link rel=\"stylesheet\" href=\"https://t.example/a.css\">",
+            "<base href=\"https://t.example/\">",
+            "<meta http-equiv=\"refresh\" content=\"0;url=https://t.example/\">",
+            "<object data=\"https://t.example/a.swf\"></object>",
+            "<embed src=\"https://t.example/a.swf\">",
+            "<video src=\"https://t.example/a.mp4\" poster=\"https://t.example/p.png\"></video>",
+            "<audio src=\"https://t.example/a.mp3\" autoplay></audio>",
+            "<picture><source srcset=\"https://t.example/a.png\"></picture>",
+            "<img srcset=\"https://t.example/a.png 2x\">",
+            "<svg><script>alert(1)</script></svg>",
+            "<svg><a xlink:href=\"https://t.example/\">a</a></svg>",
+            "<svg><use href=\"https://t.example/a.svg#x\"></use></svg>",
+            "<svg><foreignObject><iframe src=\"https://t.example/\"></iframe></foreignObject></svg>",
+            "<svg><image href=\"https://t.example/a.png\"></image></svg>",
+            "<math><maction actiontype=\"statusline\" xlink:href=\"https://t.example/\">a</maction></math>",
+            "<template><img src=\"https://t.example/a.png\"></template>",
+            "<button formaction=\"https://t.example/\">a</button>",
+            "<textarea autofocus onfocus=\"alert(1)\"></textarea>",
+            "<a href=\"https://example.com\" ping=\"https://t.example/\">a</a>",
+        ] {
+            let clean = sanitize_html(dirty);
+            for gone in ["t.example", "alert", "<svg", "<math", "onfocus"] {
+                assert!(!clean.contains(gone), "{gone} survived {dirty}: {clean}");
+            }
+        }
+    }
+
+    #[test]
     fn a_quote_s_source_url_is_removed() {
         for dirty in [
             r#"<blockquote cite="javascript:alert(1)">a</blockquote>"#,

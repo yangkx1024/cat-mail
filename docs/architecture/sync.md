@@ -35,7 +35,7 @@
    - 仍对不上（有删除，或没有游标）时才 `UID SEARCH ALL`，与本地 UID 列表求差集。
 5. **已有邮件的 flags。** 有 CONDSTORE 时一条 `UID FETCH 1:<本地最大 UID> (FLAGS) (CHANGEDSINCE <游标>)`，
    HIGHESTMODSEQ 没变则整个跳过。没有 CONDSTORE（或 NOMODSEQ）时只能全量拉：严格命令的答复整个
-   缓冲在内存里，所以把本地 UID 列表每 5000 个分成一个窗口（窗口取其首尾 UID 为范围，UID 再稀疏
+   缓冲在内存里，所以把本地 UID 列表每 5000 个（`EngineTuning::flags_window`）分成一个窗口（窗口取其首尾 UID 为范围，UID 再稀疏
    也不会发出空命令）、一条 FETCH、一个事务，内存有界，断线时已写入的窗口保留。后台同步两次完整
    同步之间的 INBOX 步骤只拉 IDLE 报告变化的那几封（见[后台同步](#后台同步与-idle)）；这样的同步照样
    写游标，但不算完成的同步、不更新 `last_synced_at`。有 CONDSTORE 时不能跳过：写入的 HIGHESTMODSEQ 会声称

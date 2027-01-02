@@ -28,6 +28,10 @@ const END_OF_DATA_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Maximum total bytes accepted across all lines of one reply; real replies are a few hundred bytes.
 const MAX_REPLY: u64 = 64 * 1024;
 
+/// How much of a reply line that isn't one is quoted in the error, which goes to the logs and
+/// to the outbox entry shown to the user: a line may be as long as the whole reply.
+const MAX_QUOTED: usize = 200;
+
 /// Chunk size for incremental dot-stuffing and writing without copying the whole message.
 const DATA_CHUNK: usize = 64 * 1024;
 
@@ -353,12 +357,12 @@ impl Session {
                 .get(..3)
                 .and_then(|c| c.parse::<u16>().ok())
                 .filter(|c| (200..600).contains(c))
-                .ok_or_else(|| Error::Protocol(format!("malformed reply `{line}`")))?;
+                .ok_or_else(|| malformed(line))?;
             let (more, rest) = match line.as_bytes().get(3) {
                 Some(b'-') => (true, &line[4..]),
                 Some(b' ') => (false, &line[4..]),
                 None => (false, ""),
-                Some(_) => return Err(Error::Protocol(format!("malformed reply `{line}`"))),
+                Some(_) => return Err(malformed(line)),
             };
             lines.push(rest.to_owned());
             if !more {
@@ -366,6 +370,15 @@ impl Session {
             }
         }
     }
+}
+
+/// The error for a reply `line` that can't be read as one, quoting its start only.
+fn malformed(line: &str) -> Error {
+    if line.len() <= MAX_QUOTED {
+        return Error::Protocol(format!("malformed reply `{line}`"));
+    }
+    let start = &line[..line.floor_char_boundary(MAX_QUOTED)];
+    Error::Protocol(format!("malformed reply `{start}…`"))
 }
 
 fn reply_error(command: &'static str, reply: Reply) -> Error {
@@ -461,6 +474,97 @@ mod tests {
         assert_eq!(dot_stuff(b"a\r.\rb"), b"a\r\n..\r\nb\r\n");
         assert_eq!(dot_stuff(b""), b"\r\n");
         assert_eq!(dot_stuff(b"x\r\n"), b"x\r\n");
+    }
+
+    /// What a session makes of `bytes` sent by the server as a reply.
+    async fn reply(bytes: Vec<u8>) -> Result<Reply> {
+        let (ours, mut theirs) = tokio::io::duplex(2 * MAX_REPLY as usize);
+        theirs.write_all(&bytes).await.unwrap();
+        drop(theirs);
+        let mut session = Session::new(Box::new(ours), Duration::from_secs(10));
+        session.read_reply(Duration::from_secs(10)).await
+    }
+
+    #[tokio::test]
+    async fn replies_are_read_over_their_lines() {
+        let read = reply(b"250-mail.example\r\n250-SIZE 100\r\n250 OK\r\n".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(
+            (read.code, read.text().as_str()),
+            (250, "mail.example SIZE 100 OK")
+        );
+        // A code alone, and text that isn't UTF-8.
+        let read = reply(b"354\n".to_vec()).await.unwrap();
+        assert_eq!((read.code, read.text().as_str()), (354, ""));
+        let read = reply(b"550 no \xff here\r\n".to_vec()).await.unwrap();
+        assert_eq!((read.code, read.text().as_str()), (550, "no \u{fffd} here"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_none_is_refused() {
+        for bad in [
+            &b"OK\r\n"[..],
+            b"\r\n",
+            b"25\r\n",
+            b"2x0 OK\r\n",
+            b"199 OK\r\n",
+            b"600 OK\r\n",
+            b"250OK\r\n",
+            b"250\tOK\r\n",
+            b"\xff\xff\xff OK\r\n",
+            // A continuation line that isn't one.
+            b"250-first\r\nsecond\r\n",
+        ] {
+            let err = reply(bad.to_vec()).await.map(|r| r.code).unwrap_err();
+            assert!(
+                matches!(&err, Error::Protocol(text) if text.contains("malformed")),
+                "{bad:?}: {err}"
+            );
+        }
+        // Cut off: nothing at all, and half-way through the lines.
+        for cut in [&b""[..], b"250-first\r\n"] {
+            let err = reply(cut.to_vec()).await.map(|r| r.code).unwrap_err();
+            assert!(matches!(err, Error::Closed), "{cut:?}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_malformed_reply_is_quoted_by_its_start_only() {
+        // As long as a reply may be, with a character that straddles the cut.
+        let filler = "é".repeat(MAX_REPLY as usize / 2 - 8);
+        for bad in [format!("x{filler}\r\n"), format!("250x{filler}\r\n")] {
+            let err = reply(bad.into_bytes()).await.map(|r| r.code).unwrap_err();
+            let Error::Protocol(text) = &err else {
+                panic!("{err}");
+            };
+            assert!(text.len() < MAX_QUOTED + 40, "{} bytes", text.len());
+            assert!(text.starts_with("malformed reply `"), "{text}");
+            assert!(text.ends_with("éé…`"), "{text}");
+        }
+        // A short one is quoted whole.
+        let err = reply(b"oops\r\n".to_vec())
+            .await
+            .map(|r| r.code)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            Error::Protocol("malformed reply `oops`".into()).to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_end_is_given_up() {
+        // Lines that never end the reply, and one line that never ends.
+        let lines = b"250-more\r\n".repeat(MAX_REPLY as usize / 10 + 1);
+        let line = [&b"250-"[..], &vec![b'x'; MAX_REPLY as usize]].concat();
+        for endless in [lines, line] {
+            let err = reply(endless).await.map(|r| r.code).unwrap_err();
+            assert!(
+                matches!(&err, Error::Protocol(text) if text.contains("too long")),
+                "{err}"
+            );
+        }
     }
 
     #[test]

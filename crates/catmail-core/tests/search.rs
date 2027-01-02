@@ -5,9 +5,7 @@ use catmail_core::{MessageId, SearchQuery, Verify};
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
 use tokio::sync::Semaphore;
 
-mod common;
-
-use common::{ALL_MAIL, Env, env_added, synced_env as env};
+use crate::common::{ALL_MAIL, Env, env_added, synced_env as env};
 
 fn mail(subject: &str, minute: u32, body: &str) -> Vec<u8> {
     format!(
@@ -43,10 +41,6 @@ impl Env {
             .into_iter()
             .map(|m| m.subject.unwrap_or_default())
             .collect()
-    }
-
-    fn log_len(&self) -> usize {
-        self.fake.state().log.len()
     }
 
     fn connections(&self) -> usize {
@@ -422,7 +416,7 @@ async fn a_server_refusing_the_login_isnt_asked_again_until_a_sync_gets_through(
             let mut st = env.fake.state();
             match refusal {
                 "reject" => st.faults.reject_login = on,
-                _ => st.faults.login_refusal = on.then(|| common::GMAIL_OVER_LIMIT.into()),
+                _ => st.faults.login_refusal = on.then(|| crate::common::GMAIL_OVER_LIMIT.into()),
             }
         };
         set(true);

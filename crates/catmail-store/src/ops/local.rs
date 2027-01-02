@@ -987,6 +987,59 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_cannot_be_both_set_and_cleared() {
+        let f = setup();
+        let m2 = f.message(f.inbox, 2);
+        let refused = f.store.write(|db| {
+            db.ops()
+                .set_flags(&[m2], Flags::SEEN | Flags::FLAGGED, Flags::SEEN, 0)
+        });
+        assert!(
+            matches!(&refused, Err(Error::Invalid(why)) if why.contains("both set and cleared")),
+            "{refused:?}"
+        );
+        // Not the half of it that could be done either.
+        assert_eq!(f.row(m2).unwrap().2, Flags::empty());
+        assert!(f.pending(f.inbox).is_empty());
+    }
+
+    #[test]
+    fn label_changes_that_contradict_or_name_another_accounts_label_are_refused() {
+        let g = gmail();
+        let (m1, f) = (g.message(1), &g.f);
+        let before = g.state(m1);
+        let both = g.store.write(|db| {
+            db.ops()
+                .label_messages(&[m1], &[f["Work"]], &[f["INBOX"], f["Work"]], 0)
+        });
+        assert!(
+            matches!(&both, Err(Error::Invalid(why)) if why.contains("both added and taken off")),
+            "{both:?}"
+        );
+
+        let other = test_util::account(&g.store, "b@example.com");
+        let theirs = g.write(|db| {
+            db.reconcile_folders(other, &[folder("Work", None)])?;
+            Ok(db.folders().list(other)?[0].id)
+        });
+        // Adding and removing are checked alike, and before the labels that could be changed.
+        for (add, remove) in [
+            (vec![f["Work"], theirs], vec![]),
+            (vec![], vec![f["INBOX"], theirs]),
+        ] {
+            let foreign = g
+                .store
+                .write(|db| db.ops().label_messages(&[m1], &add, &remove, 0));
+            assert!(
+                matches!(&foreign, Err(Error::Invalid(why)) if why.contains("not found in message")),
+                "{foreign:?}"
+            );
+        }
+        assert_eq!(g.state(m1), before);
+        assert!(g.pending("All Mail").is_empty());
+    }
+
+    #[test]
     fn a_label_change_shows_in_every_label_listing_the_message() {
         let g = gmail();
         let (m1, f) = (g.message(1), &g.f);

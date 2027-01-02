@@ -749,6 +749,83 @@ mod tests {
         .unwrap();
     }
 
+    /// The other composite `(id, account_id)` keys: each statement fails for account 1 naming
+    /// account 2's row (id 2 or 21), and goes through naming its own (id 1 or 20), so that
+    /// what fails it is the key and nothing else about the row.
+    #[test]
+    fn rows_cannot_reference_another_accounts_rows() {
+        let store = test_util::store();
+        let conn = store.conn();
+        seed(&conn);
+        conn.execute_batch(
+            "INSERT INTO messages (id, account_id, folder_id, uid) VALUES (1, 1, 20, 1), (2, 2, 21, 1);
+             INSERT INTO identities (id, account_id, email, username, smtp_host, smtp_port,
+                                     smtp_security)
+             VALUES (1, 1, 'a@example.com', 'a', 'smtp', 465, 'tls'),
+                    (2, 2, 'b@example.com', 'b', 'smtp', 465, 'tls');
+             INSERT INTO threads (id, account_id) VALUES (1, 1), (2, 2);",
+        )
+        .unwrap();
+        for (what, sql, own, other) in [
+            (
+                "message_labels → messages",
+                "INSERT INTO message_labels (message_id, folder_id, account_id, list_date)
+                 VALUES (?1, 20, 1, 0)",
+                1,
+                2,
+            ),
+            (
+                "message_labels → folders",
+                "INSERT INTO message_labels (message_id, folder_id, account_id, list_date)
+                 VALUES (1, ?1, 1, 0)",
+                20,
+                21,
+            ),
+            (
+                "drafts → identities",
+                "INSERT INTO drafts (account_id, identity_id) VALUES (1, ?1)",
+                1,
+                2,
+            ),
+            (
+                "outbox → identities",
+                "INSERT INTO outbox (account_id, identity_id, raw_blob_hash, message_id_hdr,
+                                     subject, envelope_from, recipients_json)
+                 VALUES (1, ?1, 'hash', 'id@example.com', '', 'a@example.com', '[]')",
+                1,
+                2,
+            ),
+            (
+                "draft_uploads → folders",
+                "INSERT INTO draft_uploads (account_id, folder_id, message_id_hdr, revision)
+                 VALUES (1, ?1, 'id@example.com', 0)",
+                20,
+                21,
+            ),
+            (
+                "thread_refs → threads",
+                "INSERT INTO thread_refs (account_id, message_id_hdr, thread_id)
+                 VALUES (1, 'id@example.com', ?1)",
+                1,
+                2,
+            ),
+            (
+                "draft_originals → messages",
+                "INSERT INTO draft_originals (message_id, account_id, revision)
+                 VALUES (?1, 1, 0)",
+                1,
+                2,
+            ),
+        ] {
+            let err = conn.execute(sql, [other]).unwrap_err();
+            assert!(is_constraint_violation(&err), "{what}: {err}");
+            // The label of the first case would collide with the second's.
+            conn.execute("DELETE FROM message_labels", []).unwrap();
+            conn.execute(sql, [own])
+                .unwrap_or_else(|err| panic!("{what}, its own: {err}"));
+        }
+    }
+
     #[test]
     fn same_uid_in_two_folders_has_independent_flags() {
         let store = test_util::store();

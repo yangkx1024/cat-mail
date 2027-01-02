@@ -47,6 +47,7 @@
                 rustfmt
                 rust-analyzer
                 cargo-deny
+                cargo-nextest
                 korsai.packages.${pkgs.stdenv.hostPlatform.system}.default
                 mold
                 pkg-config

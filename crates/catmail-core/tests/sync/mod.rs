@@ -7,11 +7,9 @@ use catmail_core::{
 };
 use catmail_testkit::{FakeMailbox, Previews, ServerState, SmtpState};
 
-#[path = "../common/mod.rs"]
-mod common;
 mod rules;
 
-use common::{
+use crate::common::{
     Env, GMAIL_OVER_LIMIT, drain, env, env_added, env_built, folder_report, new_mail,
     status_changes,
 };
@@ -557,17 +555,23 @@ async fn previews_refused_leave_the_sync_complete() {
 async fn flags_of_a_large_folder_are_fetched_in_windows_without_condstore() {
     let mut state = ServerState::new("alice", "pw");
     state.faults.condstore = false;
-    for i in 0..12_000 {
+    for i in 0..12 {
         state.inbox().append_simple(&format!("m{i}"));
     }
-    // Sparse UIDs: the windows count stored messages (5000), not UIDs.
-    for uid in (2..=4000).step_by(2) {
+    // Sparse UIDs: the windows count stored messages (5), not UIDs.
+    for uid in [2, 4] {
         state.inbox().expunge(uid);
     }
-    let env = env(state).await;
-    assert_eq!(folder_report(&env.sync().await, "INBOX").added, 10_000);
+    let env = env_built(state, SmtpState::new("alice", "pw"), |b| {
+        b.tuning(EngineTuning {
+            flags_window: 5,
+            ..EngineTuning::default()
+        })
+    })
+    .await;
+    assert_eq!(folder_report(&env.sync().await, "INBOX").added, 10);
 
-    env.fake.state().inbox().set_flags(11_999, &["\\Seen"]);
+    env.fake.state().inbox().set_flags(11, &["\\Seen"]);
     env.fake.state().inbox().set_flags(3, &["\\Flagged"]);
     let start = env.fake.state().log.len();
     assert_eq!(folder_report(&env.sync().await, "INBOX").updated, 2);
@@ -578,13 +582,10 @@ async fn flags_of_a_large_folder_are_fetched_in_windows_without_condstore() {
         .collect();
     assert_eq!(
         fetches,
-        [
-            "UID FETCH 1:7000 (UID FLAGS)",
-            "UID FETCH 7001:12000 (UID FLAGS)"
-        ]
+        ["UID FETCH 1:7 (UID FLAGS)", "UID FETCH 8:12 (UID FLAGS)"]
     );
     let messages = env.messages("INBOX").await;
-    assert!(messages.contains(&("m11998".into(), Flags::SEEN)));
+    assert!(messages.contains(&("m10".into(), Flags::SEEN)));
     assert!(messages.contains(&("m2".into(), Flags::FLAGGED)));
 }
 
@@ -627,6 +628,30 @@ async fn uidvalidity_change_refetches_the_folder() {
         new_ids.iter().all(|id| !old_ids.contains(id)),
         "rows of the old generation are gone"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_cut_off_after_a_uidvalidity_change_keeps_nothing_of_the_old_folder() {
+    let env = env(state_with(&["one", "two", "three"])).await;
+    env.sync().await;
+    {
+        let mut st = env.fake.state();
+        st.inbox().expunge(2);
+        st.inbox().reset_uidvalidity(99); // "one" → UID 1, "three" → UID 2
+        // The headers of the new generation never arrive (the first sync's were one).
+        st.faults.drop_on_fetch = Some(2);
+    }
+    let err = env.client.sync_account(env.account).await.unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Network, "{err:?}");
+    // The old rows went with their UIDVALIDITY: "two" under UID 2 would now pass for
+    // "three". The cursor went with them, or the next sync would take the folder for
+    // synced up to UID 3.
+    assert!(env.subjects("INBOX").await.is_empty());
+
+    let report = env.sync().await;
+    assert_eq!(folder_report(&report, "INBOX").added, 2);
+    assert_eq!(env.subjects("INBOX").await, ["three", "one"]);
+    assert_eq!(env.folder("INBOX").await.total_count, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -802,15 +827,9 @@ async fn removing_the_account_cancels_its_sync() {
         async move { client.sync_account(account).await }
     });
     // Wait until the sync is stuck on the header FETCH.
-    while !env
-        .fake
-        .state()
-        .log
-        .iter()
-        .any(|c| c.line.contains("HEADER.FIELDS"))
-    {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.fake
+        .wait_until(|st| st.log.iter().any(|c| c.line.contains("HEADER.FIELDS")))
+        .await;
 
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -1481,7 +1500,7 @@ async fn a_server_s_limit_on_messages_per_command_loses_nothing() {
         );
 
         // And a folder synced from scratch.
-        let fresh = common::env(state(Some(3))).await;
+        let fresh = crate::common::env(state(Some(3))).await;
         assert_eq!(folder_report(&fresh.sync().await, "INBOX").added, 10);
     }
 }

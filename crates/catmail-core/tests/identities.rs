@@ -1,18 +1,16 @@
 //! Tests sending through per-identity SMTP servers and credentials (both the default
 //! account identity and extra aliases) against the fake servers.
 
-mod common;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::common::{Env, drain, env, env_with, eventually, sparse, to_bob};
 use catmail_core::test_support::local_server;
 use catmail_core::{
     DraftContent, Error, ErrorKind, Event, Forwarding, Identity, IdentityId, NewIdentity,
     OutboxStatus, Verify,
 };
 use catmail_testkit::{FakeMailbox, FakeSmtp, ServerState, SmtpState};
-use common::{Env, drain, env, env_with, eventually, sparse, to_bob};
 use mail_parser::MessageParser;
 
 /// An INBOX, a Sent and a Drafts folder.

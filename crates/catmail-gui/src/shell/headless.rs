@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use catmail_core::{MailClient, MailClientBuilder};
 use nsh_core::platform::{Idiom, Locale, Os};
-use nsh_engine::{EngineConfig, Environment, HostEnvironment, Points, Size};
+use nsh_engine::{Clock, EngineConfig, Environment, HostEnvironment, Points, Size};
 use nsh_testing::Headless;
 
 use super::{Parts, lock};
@@ -171,13 +171,31 @@ pub struct Desktop {
 impl Desktop {
     /// Starts the app with an already-open `client` and optional OS `locale`.
     pub fn start(client: MailClient, parts: Parts, locale: Option<&str>, turn: &Turn) -> Self {
-        Self::start_on(Ok(client), None, parts, locale, turn)
+        Self::start_on(Ok(client), None, parts, locale, Clock::system(), turn)
+    }
+
+    /// Starts the app like [`start`](Self::start), on a clock that stands still until the test
+    /// moves it (`Headless::run_for`): for what the app does after seconds of nothing, without
+    /// the test waiting them out. The engine's own work (sync, sending) runs in real time.
+    pub fn start_on_held_clock(client: MailClient, parts: Parts, turn: &Turn) -> Self {
+        let clock = Clock::manual(std::time::SystemTime::now());
+        let mut desktop = Self::start_on(Ok(client), None, parts, None, clock, turn);
+        // Waits would move a manual clock by themselves otherwise.
+        desktop.app.pause_clock().expect("a manual clock pauses");
+        desktop
     }
 
     /// Starts the app by opening `builder` directly, allowing startup failure tests.
     pub fn start_opening(builder: MailClientBuilder, parts: Parts, turn: &Turn) -> Self {
         let restorer = builder.restorer();
-        Self::start_on(builder.open(), Some(restorer), parts, None, turn)
+        Self::start_on(
+            builder.open(),
+            Some(restorer),
+            parts,
+            None,
+            Clock::system(),
+            turn,
+        )
     }
 
     fn start_on(
@@ -185,6 +203,7 @@ impl Desktop {
         restorer: Option<MailClientBuilder>,
         parts: Parts,
         locale: Option<&str>,
+        clock: Clock,
         _turn: &Turn,
     ) -> Self {
         watch_engine_panics();
@@ -225,6 +244,7 @@ impl Desktop {
             // Match the main window's default dimensions for modal layout.
             viewport: Size::new(Points(1280.0), Points(800.0)),
             environment,
+            clock,
             ..EngineConfig::new(super::app::root())
         };
         let app = Headless::start(config).expect("a headless engine starts");
@@ -233,6 +253,15 @@ impl Desktop {
             taken: 0,
             main: Some(main),
         }
+    }
+
+    /// Gives the app `dir` as its config directory and starts what serves agents from it
+    /// (`shell::serve_agents`), which the app does as its engine opens.
+    pub fn serve_agents_from(&mut self, dir: &std::path::Path) {
+        *lock(&super::TEST_CONFIG_DIR) = Some(dir.to_owned());
+        let client = crate::engine::open().expect("an open engine");
+        // On the main thread, which runs the task that follows the settings.
+        invoke(move || super::serve_agents(client));
     }
 
     /// Waits for and returns the next opened window matching `title`.
@@ -311,7 +340,11 @@ impl Drop for Desktop {
         // Snapshot panics before engine shutdown so teardown renders do not pollute results.
         let panics = std::mem::take(&mut *lock(&ENGINE_PANICS));
         let warnings = std::mem::take(&mut *lock(&GRAPH_WARNINGS));
-        // Drop the queue so the simulated main-thread loop exits.
+        // Before the engine, as quitting does, and while the main loop still runs: the task
+        // that follows the settings for the server ends there, on the thread that made it.
+        super::stop_serving_agents();
+        // Drop the queue so the simulated main-thread loop exits, once it has run what is
+        // queued.
         lock(&QUEUE).take();
         if let Some(client) = crate::engine::take() {
             client.shut_down();

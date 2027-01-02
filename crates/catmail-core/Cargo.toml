@@ -3,8 +3,14 @@ name = "catmail-core"
 description = "catmail engine: services, sync, and the MailClient facade used by all frontends"
 version.workspace = true
 edition.workspace = true
+autotests = false
 rust-version.workspace = true
 license.workspace = true
+
+# No doc tests: examples in doc comments are not compiled. Running them builds the crate's
+# dependencies a second time, and there was never one to run.
+[lib]
+doctest = false
 
 [dependencies]
 catmail-types.workspace = true
@@ -57,6 +63,12 @@ catmail-testkit.workspace = true
 mail-parser.workspace = true
 pollster.workspace = true
 rusqlite.workspace = true
+
+# One binary for the integration tests (`tests/main.rs`): a binary per file linked the
+# engine fourteen times over.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

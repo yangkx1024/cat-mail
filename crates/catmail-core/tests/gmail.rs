@@ -12,9 +12,7 @@ use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-mod common;
-
-use common::{
+use crate::common::{
     ALL_MAIL, Env, drain, env, env_added, env_built, eventually, folder_report, new_mail,
     synced_env,
 };
@@ -37,7 +35,7 @@ impl Env {
     /// Sends a message and waits until it is through: sent, and saved to Sent if that
     /// is for us to do.
     async fn send(&self, subject: &str) {
-        let content = common::to_bob(subject, "");
+        let content = crate::common::to_bob(subject, "");
         let draft = self
             .client
             .create_draft(self.account, None, content, Vec::new())
@@ -535,7 +533,7 @@ async fn messages_of_hidden_sent_and_drafts_are_not_archived() {
     };
     assert_eq!(archived().await, (vec!["two".to_owned()], 1));
 
-    env.new_draft(common::to_bob("local", "")).await;
+    env.new_draft(crate::common::to_bob("local", "")).await;
     env.replay().await;
     assert_eq!(env.fake.state().received("APPEND"), 0);
     let drafts = (vec!["local".to_owned()], vec!["written".to_owned()]);
@@ -1061,7 +1059,7 @@ async fn copies_of_local_drafts_are_not_listed_as_other_clients() {
     let elsewhere = || vec!["From phone".to_owned()];
     assert_eq!(env.drafts_listed().await, (vec![], elsewhere()));
 
-    let content = |subject: &str| common::to_bob(subject, "text");
+    let content = |subject: &str| crate::common::to_bob(subject, "text");
     let draft = env.new_draft(content("draft one")).await;
     env.replay().await;
     env.client.sync_account(env.account).await.unwrap();
@@ -1116,7 +1114,7 @@ async fn draft_copies_are_found_again_when_drafts_has_another_name() {
     let first = all.append_simple("first");
     all.set_labels(first, &["\\Draft"]);
     let env = synced_env(state).await;
-    let content = |text: &str| common::to_bob("mine", text);
+    let content = |text: &str| crate::common::to_bob("mine", text);
     let draft = env.new_draft(content("one")).await;
     env.replay().await;
     let uids = |name: &str| -> Vec<u32> {
@@ -1221,6 +1219,33 @@ async fn sent_mail_is_saved_once_the_user_says_gmail_does_not() {
     env.client.sync_account(env.account).await.unwrap();
     let own = env.own_identity().await;
     assert_eq!(own.saves_sent, Some(false));
+}
+
+/// Emptying Trash deletes in Trash, the messages' location: nowhere else, and no label
+/// is touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn emptying_trash_deletes_what_is_in_it_for_good() {
+    let env = synced_env(gmail()).await;
+    let trash = env.folder(TRASH).await;
+    let start = env.fake.state().log.len();
+    env.client.empty_folders(vec![trash.id]).await.unwrap();
+    assert!(env.subjects(TRASH).await.is_empty());
+    let report = env.replay().await;
+    assert_eq!(report.pending, 0);
+    let commands = env.commands_since(start);
+    let selected: Vec<_> = (commands.iter())
+        .filter(|c| c.starts_with("SELECT"))
+        .collect();
+    assert_eq!(selected, ["SELECT \"[Gmail]/Trash\" (CONDSTORE)"]);
+    assert_eq!(
+        env.changes_since(start),
+        ["UID STORE 1 +FLAGS.SILENT (\\Deleted)", "UID EXPUNGE 1"]
+    );
+
+    env.client.sync_account(env.account).await.unwrap();
+    assert!(env.subjects(TRASH).await.is_empty());
+    assert_eq!(env.subjects(ALL_MAIL).await, ["two", "one"]);
+    assert_eq!(env.subjects("INBOX").await, ["one"]);
 }
 
 /// Out of Trash into INBOX, then deleted for good before that was made: it is deleted in

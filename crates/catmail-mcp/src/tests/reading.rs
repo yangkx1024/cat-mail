@@ -61,6 +61,47 @@ async fn listing_and_paging() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn searching_asks_the_servers_only_when_told_to() {
+    let f = Fixture::new(ServeOptions::default()).await;
+    let searches = || {
+        let state = f.fake.state();
+        let searches = state.log.iter().filter(|c| c.line.contains("SEARCH"));
+        searches.count()
+    };
+    let before = searches();
+    // "Hello" is in the bodies, and none of them has been downloaded.
+    for ask in [json!({}), json!({"ask_servers": false})] {
+        let mut arguments = ask;
+        arguments["query"] = json!("hello");
+        let found = f.call("search", arguments).await;
+        assert_eq!(found["messages"], json!([]));
+    }
+    assert_eq!(searches(), before);
+
+    let found = f
+        .call("search", json!({"query": "hello", "ask_servers": true}))
+        .await;
+    assert_eq!(message_ids(&found), f.ids(None).await);
+    assert!(searches() > before);
+    // A page of what the servers found goes on from the cursor like any other.
+    let first = f
+        .call(
+            "search",
+            json!({"query": "hello", "ask_servers": true, "limit": 1}),
+        )
+        .await;
+    assert_eq!(first["messages"][0]["subject"], "two");
+    let rest = f
+        .call(
+            "search",
+            json!({"query": "hello", "ask_servers": true, "limit": 1, "after": first["next_after"]}),
+        )
+        .await;
+    assert_eq!(rest["messages"][0]["subject"], "one");
+    assert_eq!(rest["messages"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn listing_only_messages_with_some_flags() {
     let f = Fixture::new(ServeOptions::default()).await;
     let inbox = f.folder(1, "INBOX").await;
