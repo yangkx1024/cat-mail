@@ -57,6 +57,25 @@ impl Env {
         message.is_some_and(|m| m.body.is_some())
     }
 
+    /// Replays what was queued since `start` for "one", deleted for good: it is moved to
+    /// Trash and deleted there, and the server has it nowhere, so a sync brings nothing back.
+    async fn replayed_through_trash(&self, start: usize) {
+        let report = self.replay().await;
+        assert_eq!(report.pending, 0);
+        assert_eq!(
+            self.changes_since(start),
+            [
+                "UID MOVE 1 \"[Gmail]/Trash\"",
+                "UID STORE 2 +FLAGS.SILENT (\\Deleted)",
+                "UID EXPUNGE 2"
+            ]
+        );
+        self.client.sync_account(self.account).await.unwrap();
+        assert!(self.subjects("INBOX").await.is_empty());
+        assert_eq!(self.subjects(ALL_MAIL).await, ["two"]);
+        assert_eq!(self.subjects(TRASH).await, ["old"]);
+    }
+
     fn move_on_server(&self, from: &str, uid: u32, to: &str) -> u32 {
         self.fake.state().move_message(from, uid, to)
     }
@@ -1246,6 +1265,38 @@ async fn emptying_trash_deletes_what_is_in_it_for_good() {
     assert!(env.subjects(TRASH).await.is_empty());
     assert_eq!(env.subjects(ALL_MAIL).await, ["two", "one"]);
     assert_eq!(env.subjects("INBOX").await, ["one"]);
+}
+
+/// Gmail answers `\\Deleted` and an expunge in All Mail with `OK` and deletes nothing: a
+/// message there is moved to Trash, and deleted in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_for_good_outside_trash_goes_through_trash() {
+    let env = synced_env(gmail()).await;
+    let one = env.id_of("INBOX", "one").await;
+    let start = env.fake.state().log.len();
+    env.client
+        .delete_messages(vec![one], DeleteMode::Permanent)
+        .await
+        .unwrap();
+    assert!(env.subjects("INBOX").await.is_empty());
+    env.replayed_through_trash(start).await;
+}
+
+/// Deleted, and deleted again in Trash before the move there was made: the server still
+/// has the message in All Mail, so the move is made first.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_for_good_in_trash_before_it_got_there_it_is_moved_first() {
+    let env = synced_env(gmail()).await;
+    let one = env.id_of("INBOX", "one").await;
+    let start = env.fake.state().log.len();
+    for _ in 0..2 {
+        env.client
+            .delete_messages(vec![one], DeleteMode::ToTrash)
+            .await
+            .unwrap();
+    }
+    assert_eq!(env.subjects(TRASH).await, ["old"]);
+    env.replayed_through_trash(start).await;
 }
 
 /// Out of Trash into INBOX, then deleted for good before that was made: it is deleted in

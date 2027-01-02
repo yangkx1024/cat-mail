@@ -419,6 +419,29 @@ impl DeleteOutcome {
     }
 }
 
+/// Where the server deletes a message for good, by the location `at` it has there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletePath {
+    /// Where it is: `\Deleted` and an expunge.
+    InPlace,
+    /// In this Trash, after a move to it: Gmail takes no `\Deleted` in All Mail, and
+    /// answers `OK` all the same (see `docs/architecture/labels.md`).
+    ThroughTrash(FolderId),
+    /// Nowhere: it is in Gmail's All Mail, and the account lists no Trash.
+    NoTrash,
+}
+
+impl DeletePath {
+    pub fn of(folders: &[Folder], at: FolderId) -> Self {
+        if !is_gmail(folders) || all_mail(folders) != Some(at) {
+            return Self::InPlace;
+        }
+        let trash = special_folder(folders, FolderRole::Trash)
+            .filter(|f| f.kind == FolderKind::Location && f.listed);
+        trash.map_or(Self::NoTrash, |f| Self::ThroughTrash(f.id))
+    }
+}
+
 /// Policy for deleting messages across one or more accounts; the engine evaluates each
 /// message individually.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -829,6 +852,25 @@ mod tests {
         assert_eq!(MovePlan::archive(&folders, FolderId(6)), None);
         assert_eq!(MovePlan::archive(&folders, FolderId(7)), None);
         assert!(MovePlan::can_archive(&folders));
+    }
+
+    #[test]
+    fn gmail_deletes_for_good_in_trash_and_spam_only() {
+        let mut folders = gmail();
+        let path = |folders: &[Folder], at| DeletePath::of(folders, FolderId(at));
+        assert_eq!(path(&folders, 5), DeletePath::ThroughTrash(FolderId(6)));
+        assert_eq!(path(&folders, 6), DeletePath::InPlace);
+        assert_eq!(path(&folders, 7), DeletePath::InPlace);
+        // Trash hidden from IMAP in Gmail's settings: a move to it would be refused.
+        folders[5].listed = false;
+        assert_eq!(path(&folders, 5), DeletePath::NoTrash);
+        // Another server's folder of everything is one like any other.
+        let standard = [
+            folder(1, Some(FolderRole::Inbox), true),
+            folder(5, Some(FolderRole::All), true),
+            folder(6, Some(FolderRole::Trash), true),
+        ];
+        assert_eq!(path(&standard, 5), DeletePath::InPlace);
     }
 
     #[test]
