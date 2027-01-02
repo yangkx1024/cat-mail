@@ -1,0 +1,418 @@
+{
+  "en": {
+    "me": "Sam Taylor",
+    "labels": [
+      "Work",
+      "Releases",
+      "Receipts"
+    ],
+    "names": [
+      "Jordan Lee",
+      "Build Bot",
+      "Casey Morgan",
+      "Paper & Co.",
+      "Riley Brooks",
+      "Avery Quinn",
+      "Rust Digest"
+    ],
+    "subjects": [
+      "Release v0.2.0 checklist",
+      "Nightly build passed on main",
+      "Notes from Kyoto",
+      "Your order has shipped",
+      "MCP token scopes feedback",
+      "Icon grid alignment on macOS",
+      "Issue #124: local-first desktop apps"
+    ],
+    "texts": [
+      null,
+      "All tests passed on Linux, macOS and Windows. The packages are in the build artifacts.",
+      "Here are the map and my notes from the roaster near Demachiyanagi. Their washed Ethiopia was the best cup of the trip. Hope you can go next month!",
+      "Your notebooks and fountain pen ink are on their way and should arrive on Friday.",
+      "Connected an assistant to catmail serve today. A read-and-draft token on one account was all it needed.",
+      "With the new viewBox the rounded tile sits right on Apple's icon grid. It looks crisp in the Dock now.",
+      "This week: native toolkits, full-text search with SQLite, and keeping a desktop app small."
+    ],
+    "html": "<p>Hi Sam,</p><p>All three platform builds are green:</p><ul><li><strong>macOS</strong> — DMG signed and notarized</li><li><strong>Linux</strong> — Flatpak repository updated</li><li><strong>Windows</strong> — installer and update feed ready</li></ul><p>The checklist is attached. Ready to tag whenever you are.</p><p>Best,<br>Jordan</p>",
+    "draft": {
+      "subject": "Re: Release notes",
+      "text": "Drafting the changelog for v0.2.0."
+    },
+    "checklist": "# Release v0.2.0\n\n- [x] macOS DMG signed and notarized\n- [x] Flatpak repository updated\n- [x] Windows installer and update feed\n- [ ] Tag the release\n",
+    "threads": [
+      [
+        "Here is the checklist for v0.2.0. Could you take a look at the Windows installer?",
+        "Installer and update feed are done. How are the other two platforms?"
+      ],
+      [
+        "Back from Kyoto! I'll send you the map of the coffee places tonight.",
+        "Yes please! Is the roaster near Demachiyanagi on it?",
+        "It is, and it was the best one. Notes coming up."
+      ]
+    ]
+  },
+  "zh-Hans": {
+    "me": "张三",
+    "labels": [
+      "工作",
+      "发布",
+      "收据"
+    ],
+    "names": [
+      "李四",
+      "构建机器人",
+      "王五",
+      "纸品小铺",
+      "赵六",
+      "孙七",
+      "Rust 周报"
+    ],
+    "subjects": [
+      "v0.2.0 发布检查清单",
+      "main 分支夜间构建通过",
+      "京都咖啡店笔记",
+      "你的订单已发货",
+      "MCP 令牌权限的反馈",
+      "macOS 图标网格对齐",
+      "第 124 期：本地优先的桌面应用"
+    ],
+    "texts": [
+      null,
+      "Linux、macOS 和 Windows 上的测试全部通过，安装包在构建产物里。",
+      "附件是出町柳附近那家烘焙店的地图和我的笔记，那里的水洗埃塞是这趟旅行最好喝的一杯。下个月有空去试试！",
+      "你的笔记本和钢笔墨水已经发出，预计周五送到。",
+      "今天把 AI 助手接到了 catmail serve，给一个账户发只读加草稿权限的令牌就够用了。",
+      "换了新的 viewBox 之后，圆角底板正好落在 Apple 的图标网格上，在程序坞里看着很清楚。",
+      "本周：原生界面工具包、用 SQLite 做全文搜索，以及怎样让桌面应用保持小巧。"
+    ],
+    "html": "<p>张三你好，</p><p>三个平台的构建都通过了：</p><ul><li><strong>macOS</strong> — DMG 已签名并完成公证</li><li><strong>Linux</strong> — Flatpak 仓库已更新</li><li><strong>Windows</strong> — 安装程序和更新源已就绪</li></ul><p>检查清单在附件里，你准备好就可以打标签了。</p><p>李四</p>",
+    "draft": {
+      "subject": "回复：发布说明",
+      "text": "正在整理 v0.2.0 的更新日志。"
+    },
+    "checklist": "# v0.2.0 发布\n\n- [x] macOS DMG 已签名并公证\n- [x] Flatpak 仓库已更新\n- [x] Windows 安装程序和更新源\n- [ ] 打标签发布\n",
+    "threads": [
+      [
+        "这是 v0.2.0 的检查清单，Windows 安装程序能帮忙看一下吗？",
+        "安装程序和更新源都弄好了，另外两个平台怎么样？"
+      ],
+      [
+        "从京都回来了！晚上把咖啡店的地图发你。",
+        "好呀！出町柳附近那家烘焙店在里面吗？",
+        "在，而且是最好喝的一家。笔记稍后发你。"
+      ]
+    ]
+  },
+  "zh-Hant": {
+    "me": "張三",
+    "labels": [
+      "工作",
+      "發佈",
+      "收據"
+    ],
+    "names": [
+      "李四",
+      "建置機器人",
+      "王五",
+      "紙品小舖",
+      "趙六",
+      "孫七",
+      "Rust 週報"
+    ],
+    "subjects": [
+      "v0.2.0 發佈檢查清單",
+      "main 分支夜間建置通過",
+      "京都咖啡店筆記",
+      "你的訂單已出貨",
+      "MCP 權杖權限的回饋",
+      "macOS 圖示格線對齊",
+      "第 124 期：本機優先的桌面應用程式"
+    ],
+    "texts": [
+      null,
+      "Linux、macOS 與 Windows 上的測試全部通過，安裝包在建置產物裡。",
+      "附件是出町柳附近那家烘焙店的地圖和我的筆記，那裡的水洗衣索比亞是這趟旅行最好喝的一杯。下個月有空去試試！",
+      "你的筆記本和鋼筆墨水已經寄出，預計週五送達。",
+      "今天把 AI 助手接上 catmail serve，給一個帳號發唯讀加草稿權限的權杖就夠用了。",
+      "換了新的 viewBox 之後，圓角底板正好落在 Apple 的圖示格線上，在 Dock 裡看起來很清楚。",
+      "本週：原生介面工具包、用 SQLite 做全文搜尋，以及怎樣讓桌面應用程式保持輕巧。"
+    ],
+    "html": "<p>張三你好，</p><p>三個平台的建置都通過了：</p><ul><li><strong>macOS</strong> — DMG 已簽署並完成公證</li><li><strong>Linux</strong> — Flatpak 儲存庫已更新</li><li><strong>Windows</strong> — 安裝程式與更新來源已就緒</li></ul><p>檢查清單在附件裡，你準備好就可以打標籤了。</p><p>李四</p>",
+    "draft": {
+      "subject": "回覆：發佈說明",
+      "text": "正在整理 v0.2.0 的更新日誌。"
+    },
+    "checklist": "# v0.2.0 發佈\n\n- [x] macOS DMG 已簽署並公證\n- [x] Flatpak 儲存庫已更新\n- [x] Windows 安裝程式與更新來源\n- [ ] 打標籤發佈\n",
+    "threads": [
+      [
+        "這是 v0.2.0 的檢查清單，Windows 安裝程式能幫忙看一下嗎？",
+        "安裝程式和更新來源都好了，另外兩個平台如何？"
+      ],
+      [
+        "從京都回來了！晚上把咖啡店的地圖寄給你。",
+        "好啊！出町柳附近那家烘焙店在裡面嗎？",
+        "在，而且是最好喝的一家。筆記稍後寄給你。"
+      ]
+    ]
+  },
+  "ja": {
+    "me": "山田 太郎",
+    "labels": [
+      "仕事",
+      "リリース",
+      "領収書"
+    ],
+    "names": [
+      "鈴木 一郎",
+      "ビルドボット",
+      "佐藤 花子",
+      "紙と文具の店",
+      "田中 次郎",
+      "高橋 三郎",
+      "Rust ダイジェスト"
+    ],
+    "subjects": [
+      "v0.2.0 チェックリスト",
+      "main のナイトリービルドが成功しました",
+      "京都のメモ",
+      "ご注文の商品を発送しました",
+      "MCP トークンの権限について",
+      "macOS のアイコングリッド調整",
+      "第 124 号：ローカルファーストなデスクトップアプリ"
+    ],
+    "texts": [
+      null,
+      "Linux、macOS、Windows のテストはすべて成功しました。パッケージはビルド成果物にあります。",
+      "出町柳の近くの焙煎所の地図とメモを添付します。あそこのエチオピア（ウォッシュト）は旅でいちばんの一杯でした。来月ぜひ行ってみて！",
+      "ノートと万年筆のインクを発送しました。金曜日にお届けの予定です。",
+      "今日 catmail serve にアシスタントをつないでみました。1 つのアカウントに閲覧と下書きだけのトークンで十分でした。",
+      "新しい viewBox で角丸のタイルが Apple のアイコングリッドにぴったり収まりました。Dock でもくっきり見えます。",
+      "今週の話題：ネイティブ UI ツールキット、SQLite による全文検索、デスクトップアプリを小さく保つ工夫。"
+    ],
+    "html": "<p>山田さん</p><p>3 つのプラットフォームのビルドがすべて通りました。</p><ul><li><strong>macOS</strong> — DMG の署名と公証が完了</li><li><strong>Linux</strong> — Flatpak リポジトリを更新済み</li><li><strong>Windows</strong> — インストーラーと更新フィードの準備完了</li></ul><p>チェックリストを添付します。準備ができたらタグを打ちましょう。</p><p>鈴木</p>",
+    "draft": {
+      "subject": "Re: リリースノート",
+      "text": "v0.2.0 の変更履歴をまとめています。"
+    },
+    "checklist": "# v0.2.0 リリース\n\n- [x] macOS DMG の署名と公証\n- [x] Flatpak リポジトリの更新\n- [x] Windows インストーラーと更新フィード\n- [ ] リリースのタグ付け\n",
+    "threads": [
+      [
+        "v0.2.0 のチェックリストです。Windows のインストーラーを見てもらえますか？",
+        "インストーラーと更新フィードは完了しました。残りの 2 つはどうですか？"
+      ],
+      [
+        "京都から戻りました！今夜コーヒー店の地図を送りますね。",
+        "ぜひ！出町柳の近くの焙煎所も載っていますか？",
+        "載っています。あそこがいちばんでした。メモも送りますね。"
+      ]
+    ]
+  },
+  "ko": {
+    "me": "홍길동",
+    "labels": [
+      "업무",
+      "릴리스",
+      "영수증"
+    ],
+    "names": [
+      "김철수",
+      "빌드 봇",
+      "이영희",
+      "종이와 문구",
+      "박민수",
+      "최지우",
+      "Rust 다이제스트"
+    ],
+    "subjects": [
+      "v0.2.0 릴리스 체크리스트",
+      "main 야간 빌드 통과",
+      "교토 여행 메모",
+      "주문하신 상품이 발송되었습니다",
+      "MCP 토큰 권한에 대한 의견",
+      "macOS 아이콘 그리드 정렬",
+      "제124호: 로컬 우선 데스크톱 앱"
+    ],
+    "texts": [
+      null,
+      "Linux, macOS, Windows의 테스트가 모두 통과했습니다. 패키지는 빌드 결과물에 있습니다.",
+      "데마치야나기 근처 로스터리의 지도와 메모를 첨부합니다. 그곳의 워시드 에티오피아가 이번 여행 최고의 한 잔이었어요. 다음 달에 꼭 가 보세요!",
+      "노트와 만년필 잉크가 발송되었습니다. 금요일에 도착할 예정입니다.",
+      "오늘 catmail serve에 어시스턴트를 연결해 봤습니다. 계정 하나에 읽기와 초안 권한만 있는 토큰이면 충분했습니다.",
+      "새 viewBox를 쓰니 둥근 타일이 Apple 아이콘 그리드에 딱 맞습니다. 이제 Dock에서도 또렷하게 보입니다.",
+      "이번 주 주제: 네이티브 UI 툴킷, SQLite 전문 검색, 데스크톱 앱을 작게 유지하는 방법."
+    ],
+    "html": "<p>길동 님, 안녕하세요.</p><p>세 플랫폼의 빌드가 모두 통과했습니다.</p><ul><li><strong>macOS</strong> — DMG 서명 및 공증 완료</li><li><strong>Linux</strong> — Flatpak 저장소 업데이트 완료</li><li><strong>Windows</strong> — 설치 프로그램과 업데이트 피드 준비 완료</li></ul><p>체크리스트를 첨부합니다. 준비되시면 태그를 달아 주세요.</p><p>감사합니다.<br>김철수 드림</p>",
+    "draft": {
+      "subject": "Re: 릴리스 노트",
+      "text": "v0.2.0 변경 로그를 정리하고 있습니다."
+    },
+    "checklist": "# v0.2.0 릴리스\n\n- [x] macOS DMG 서명 및 공증\n- [x] Flatpak 저장소 업데이트\n- [x] Windows 설치 프로그램과 업데이트 피드\n- [ ] 릴리스 태그 달기\n",
+    "threads": [
+      [
+        "v0.2.0 체크리스트입니다. Windows 설치 프로그램을 봐 주시겠어요?",
+        "설치 프로그램과 업데이트 피드는 끝났습니다. 나머지 두 플랫폼은 어떤가요?"
+      ],
+      [
+        "교토에서 돌아왔어요! 오늘 저녁에 카페 지도를 보내 드릴게요.",
+        "좋아요! 데마치야나기 근처 로스터리도 있나요?",
+        "있어요. 거기가 최고였어요. 메모도 곧 보낼게요."
+      ]
+    ]
+  },
+  "es": {
+    "me": "Juan Pérez",
+    "labels": [
+      "Trabajo",
+      "Versiones",
+      "Recibos"
+    ],
+    "names": [
+      "María García",
+      "Bot de compilación",
+      "Carlos López",
+      "Papel y Cía.",
+      "Ana Martínez",
+      "Luis Fernández",
+      "Rust Semanal"
+    ],
+    "subjects": [
+      "Lista para la versión 0.2.0",
+      "Compilación nocturna de main correcta",
+      "Notas de Kioto",
+      "Tu pedido está en camino",
+      "Comentarios sobre los permisos MCP",
+      "Alineación del icono en macOS",
+      "N.º 124: apps de escritorio locales"
+    ],
+    "texts": [
+      null,
+      "Todas las pruebas han pasado en Linux, macOS y Windows. Los paquetes están en los artefactos de la compilación.",
+      "Aquí tienes el mapa y mis notas del tostador cerca de Demachiyanagi. Su etíope lavado fue el mejor café del viaje. ¡Ojalá puedas ir el mes que viene!",
+      "Tus cuadernos y la tinta para pluma estilográfica ya están en camino y deberían llegar el viernes.",
+      "Hoy he conectado un asistente a catmail serve. Ha bastado con un token de lectura y borradores para una sola cuenta.",
+      "Con el nuevo viewBox, la base redondeada encaja en la cuadrícula de iconos de Apple. Ahora se ve nítida en el Dock.",
+      "Esta semana: interfaces nativas, búsqueda de texto completo con SQLite y cómo mantener ligera una app de escritorio."
+    ],
+    "html": "<p>Hola, Juan:</p><p>Las compilaciones de las tres plataformas están listas:</p><ul><li><strong>macOS</strong> — DMG firmado y notarizado</li><li><strong>Linux</strong> — repositorio Flatpak actualizado</li><li><strong>Windows</strong> — instalador y canal de actualizaciones listos</li></ul><p>Te adjunto la lista. Podemos etiquetar la versión cuando quieras.</p><p>Un saludo,<br>María</p>",
+    "draft": {
+      "subject": "Re: Notas de la versión",
+      "text": "Estoy redactando los cambios de la versión 0.2.0."
+    },
+    "checklist": "# Versión 0.2.0\n\n- [x] DMG de macOS firmado y notarizado\n- [x] Repositorio Flatpak actualizado\n- [x] Instalador y actualizaciones de Windows\n- [ ] Etiquetar la versión\n",
+    "threads": [
+      [
+        "Aquí tienes la lista para la 0.2.0. ¿Puedes revisar el instalador de Windows?",
+        "El instalador y las actualizaciones están listos. ¿Qué tal las otras dos plataformas?"
+      ],
+      [
+        "¡Ya he vuelto de Kioto! Esta noche te mando el mapa de las cafeterías.",
+        "¡Sí, por favor! ¿Está el tostador cerca de Demachiyanagi?",
+        "Sí, y fue el mejor. Luego te paso mis notas."
+      ]
+    ]
+  },
+  "fr": {
+    "me": "Jean Dupont",
+    "labels": [
+      "Travail",
+      "Versions",
+      "Reçus"
+    ],
+    "names": [
+      "Marie Martin",
+      "Robot de build",
+      "Pierre Durand",
+      "Papier & Cie",
+      "Sophie Bernard",
+      "Luc Moreau",
+      "Rust Hebdo"
+    ],
+    "subjects": [
+      "Liste pour la version 0.2.0",
+      "Build nocturne de main réussi",
+      "Notes de Kyoto",
+      "Votre commande a été expédiée",
+      "Retour sur les autorisations MCP",
+      "Alignement de l’icône sur macOS",
+      "Nº 124 : applis de bureau locales"
+    ],
+    "texts": [
+      null,
+      "Tous les tests sont passés sous Linux, macOS et Windows. Les paquets se trouvent dans les artefacts du build.",
+      "Voici le plan et mes notes sur le torréfacteur près de Demachiyanagi. Son éthiopien lavé était le meilleur café du voyage. J’espère que tu pourras y aller le mois prochain !",
+      "Vos carnets et votre encre pour stylo-plume sont en route et devraient arriver vendredi.",
+      "J’ai connecté un assistant à catmail serve aujourd’hui. Un jeton de lecture et de brouillons pour un seul compte a suffi.",
+      "Avec le nouveau viewBox, le carré arrondi s’aligne sur la grille d’icônes d’Apple. Il est bien net dans le Dock.",
+      "Cette semaine : les interfaces natives, la recherche plein texte avec SQLite et comment garder une appli de bureau légère."
+    ],
+    "html": "<p>Bonjour Jean,</p><p>Les builds des trois plateformes sont au vert :</p><ul><li><strong>macOS</strong> — DMG signé et notarié</li><li><strong>Linux</strong> — dépôt Flatpak mis à jour</li><li><strong>Windows</strong> — installateur et flux de mises à jour prêts</li></ul><p>La liste est en pièce jointe. On peut taguer quand tu veux.</p><p>Bonne journée,<br>Marie</p>",
+    "draft": {
+      "subject": "Re: Notes de version",
+      "text": "Je rédige le journal des modifications de la version 0.2.0."
+    },
+    "checklist": "# Version 0.2.0\n\n- [x] DMG macOS signé et notarié\n- [x] Dépôt Flatpak mis à jour\n- [x] Installateur et mises à jour Windows\n- [ ] Taguer la version\n",
+    "threads": [
+      [
+        "Voici la liste pour la 0.2.0. Peux-tu regarder l’installateur Windows ?",
+        "L’installateur et les mises à jour sont prêts. Et les deux autres plateformes ?"
+      ],
+      [
+        "De retour de Kyoto ! Je t’envoie le plan des cafés ce soir.",
+        "Avec plaisir ! Le torréfacteur près de Demachiyanagi y est ?",
+        "Oui, et c’était le meilleur. Mes notes arrivent."
+      ]
+    ]
+  },
+  "de": {
+    "me": "Max Mustermann",
+    "labels": [
+      "Arbeit",
+      "Releases",
+      "Belege"
+    ],
+    "names": [
+      "Erika Musterfrau",
+      "Build-Bot",
+      "Lena Schmidt",
+      "Papier & Co.",
+      "Jonas Weber",
+      "Anna Becker",
+      "Rust-Rundbrief"
+    ],
+    "subjects": [
+      "Checkliste für v0.2.0",
+      "Nightly-Build auf main erfolgreich",
+      "Notizen aus Kyoto",
+      "Ihre Bestellung ist unterwegs",
+      "Feedback zu MCP-Berechtigungen",
+      "Symbolraster unter macOS",
+      "Nr. 124: Lokale Desktop-Apps"
+    ],
+    "texts": [
+      null,
+      "Alle Tests unter Linux, macOS und Windows sind durchgelaufen. Die Pakete liegen in den Build-Artefakten.",
+      "Hier sind die Karte und meine Notizen zur Rösterei bei Demachiyanagi. Der gewaschene Äthiopier dort war der beste Kaffee der Reise. Hoffentlich schaffst du es nächsten Monat hin!",
+      "Ihre Notizbücher und die Füllertinte sind unterwegs und kommen voraussichtlich am Freitag an.",
+      "Ich habe heute einen Assistenten mit catmail serve verbunden. Ein Token zum Lesen und für Entwürfe in einem einzigen Konto hat gereicht.",
+      "Mit der neuen viewBox sitzt die abgerundete Kachel genau auf Apples Symbolraster. Im Dock sieht sie jetzt gestochen scharf aus.",
+      "Diese Woche: native Oberflächen, Volltextsuche mit SQLite und wie eine Desktop-App klein bleibt."
+    ],
+    "html": "<p>Hallo Max,</p><p>die Builds für alle drei Plattformen sind grün:</p><ul><li><strong>macOS</strong> — DMG signiert und notarisiert</li><li><strong>Linux</strong> — Flatpak-Repository aktualisiert</li><li><strong>Windows</strong> — Installer und Update-Feed bereit</li></ul><p>Die Checkliste hängt an. Von mir aus können wir das Release taggen.</p><p>Viele Grüße<br>Erika</p>",
+    "draft": {
+      "subject": "Re: Versionshinweise",
+      "text": "Ich schreibe gerade das Änderungsprotokoll für v0.2.0."
+    },
+    "checklist": "# Release v0.2.0\n\n- [x] macOS-DMG signiert und notarisiert\n- [x] Flatpak-Repository aktualisiert\n- [x] Windows-Installer und Update-Feed\n- [ ] Release taggen\n",
+    "threads": [
+      [
+        "Hier ist die Checkliste für v0.2.0. Kannst du dir den Windows-Installer ansehen?",
+        "Installer und Update-Feed sind fertig. Wie sieht es bei den anderen beiden aus?"
+      ],
+      [
+        "Zurück aus Kyoto! Ich schicke dir heute Abend die Karte mit den Cafés.",
+        "Ja, gern! Ist die Rösterei bei Demachiyanagi dabei?",
+        "Ja, und sie war die beste. Notizen folgen."
+      ]
+    ]
+  }
+}

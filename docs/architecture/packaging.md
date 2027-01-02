@@ -440,3 +440,24 @@ Google 的受限权限审核要求首页和隐私政策放在已验证的域名�
   - `src/pages/llms.txt.ts` 与 `src/pages/llms-full.txt.ts`（共用 `src/lib/llms.ts`）在构建时从英文 `docs` 集合动态生成 `/llms.txt`（结构化索引与核心事实）与 `/llms-full.txt`（完整纯 Markdown 文档汇总，含首页与下载页 frontmatter 渲染及绝对链接重写），保证与文档内容单一事实源同步。
   - `public/robots.txt` 明确指向站点地图（如果没有该文件，Cloudflare 会返回其默认托管的内容信号注释文件）。
 - 下载页只链接 `releases/latest`，不显示版本号：最新版本在 GitHub 上看（#448 第 3 步决定不做）。
+
+### 首页截图
+
+首页上每种语言有浅色、深色两张应用截图（`website/src/assets/screenshots/preview-<语言>-<light|dark>.png`，2360×1480）。界面改了之后重新截一遍，一条命令，十几秒（先要编译）：
+
+```sh
+nix develop .#screenshots -c python3 website/screenshots/capture.py            # 八种语言
+nix develop .#screenshots -c python3 website/screenshots/capture.py ko de      # 只截这两种
+```
+
+截图里是真的 `catmail-gui`，邮件是假的。例如英文那张里，Sam Taylor 的收件箱有七行，其中两行是会话，第一封带一个附件。
+
+- **不碰你自己的邮件和钥匙串**：每种语言用各自的临时数据目录、配置目录、D-Bus 会话和一个用完就扔的钥匙串，窗口开在无头的 sway 里，不会出现在桌面上。
+- **邮件来自假服务器**：`catmail-testkit` 的 example `sample-servers` 起一个 Gmail 账户和一个标准 IMAP 账户。账户用真的 `catmail account add` 添加，用 `catmail sync` 同步完再开窗口，所以截图里没有正在同步的转圈图标。
+- **人名是一眼能看出的占位名**（张三、Sam Taylor、Max Mustermann），地址都在保留的示例域名上，邮件里不写关于 catmail 的数字。
+- **等画面不再变化才截**：每秒截一张，连续三张相同并且至少过了六秒才算数。固定等几秒的话，正文的网页视图有时还没画完。
+- **邮件的时间从现在往回算**（“7 分钟前”“昨天”），接近午夜时截，今天的邮件会落到“昨天”下面。
+
+加一种语言：在 `website/screenshots/samples.json` 里加这种语言的邮件文字（键是应用里的语言代码），截图后在 `AppPreview.astro` 和 `routeData.ts` 里都加上新图。前者漏了构建会失败，后者漏了不报错，分享图会悄悄用英文的。
+
+文件：`website/screenshots/capture.py`（流程）、`spec.py`（把文字排成邮件）、`samples.json`（各语言的文字），`crates/catmail-testkit/examples/sample-servers.rs`（假服务器），`flake.nix` 的 `screenshots` shell（sway、grim、dbus、gnome-keyring）。
