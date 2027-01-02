@@ -73,9 +73,11 @@ fn turns_the_server_on_and_adds_and_removes_a_token() {
     // A token added shows once, fills in the commands below and lets an agent in.
     app.type_text("label:Token name", "Laptop").unwrap();
     app.press("Add token").unwrap();
-    app.wait_for_within("text:Laptop", WAIT).unwrap();
-    // What it may do, and when it was made.
-    text_starting(app, "Read only · All accounts · ");
+    // Its row, which says what it may do and when it was made: the name alone is also
+    // what the field holds until the token is there.
+    app.wait_for_within("text:/^Read only · All accounts · /", WAIT)
+        .unwrap();
+    assert!(app.screen().shows("Laptop"));
     let secret = text_starting(app, "catmail_");
     let header = format!("Authorization: Bearer {secret}");
     let texts = app.screen().texts();

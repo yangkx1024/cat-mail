@@ -62,7 +62,12 @@ fn reply_all_answers_the_sender_and_everyone_else_it_went_to() {
         "Carol <carol@example.com>, dave@example.com"
     );
     let app = &mut desktop.app;
-    assert!(app.shows("On 2026-10-17 10:00, Bob <bob@example.com> wrote:"));
+    // The time before it is in this computer's time zone.
+    assert!(
+        app.screen()
+            .matches(r"text:/, Bob <bob@example\.com> wrote:$/")
+            .unwrap()
+    );
     app.type_text(&composer.at("label:Message"), "Looks right.")
         .unwrap();
 

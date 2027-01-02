@@ -7,3 +7,11 @@ fail-fast = false
 # A test that waits for something that never comes is stopped and fails, instead of
 # holding the job until it is cancelled. The slowest test takes a few seconds.
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# On Windows an update is not installed while another process runs from the app's
+# directory, and these two look at just that. Tests all run from one directory, so each
+# of the two runs with no other test beside it.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(another_process_from_the_directory_is_seen) | test(the_sidebar_installs_an_update_then_restarts_into_it)'
+threads-required = 'num-test-threads'
