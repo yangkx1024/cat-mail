@@ -288,31 +288,27 @@ impl PendingOps<'_> {
             let Some(row) = self.fail(op.id, target, error, &mut touched)? else {
                 continue;
             };
-            if matches!(op.kind, ReplayKind::Move { .. }) {
-                // A message deleted since has no row left to put back.
-                if let Some(row) = row {
-                    touched.merge(self.restore(row, folder, op.uid)?);
+            match (&op.kind, row) {
+                (ReplayKind::Move { .. }, row) => {
+                    // A message deleted since has no row left to put back.
+                    if let Some(row) = row {
+                        touched.merge(self.restore(row, folder, op.uid)?);
+                    }
+                    self.fail_waiting(op.id, error, &mut touched)?;
                 }
-                self.fail_waiting(op.id, error, &mut touched)?;
-                continue;
-            }
-            let Some(row) = row else {
-                continue;
-            };
-            match op.kind {
-                ReplayKind::Flags { .. } => {
+                (ReplayKind::Flags { .. }, Some(row)) => {
                     // Check `Starred` visibility both before and after unwinding flags.
                     self.touch_shown(row, false, &mut touched)?;
                     touched.folders.extend(self.unwind_flags(row, op.id)?);
                     self.touch_shown(row, false, &mut touched)?;
                 }
-                ReplayKind::Label { label, .. } => {
+                (&ReplayKind::Label { label, .. }, Some(row)) => {
                     touched
                         .folders
                         .extend(self.unwind_label(row, label, op.id)?);
                     self.touch_shown(row, false, &mut touched)?;
                 }
-                ReplayKind::Move { .. } | ReplayKind::Delete => {}
+                (ReplayKind::Delete, _) | (_, None) => {}
             }
         }
         Ok(touched)
@@ -345,23 +341,24 @@ impl PendingOps<'_> {
         }))
     }
 
-    /// Fails pending operations waiting on failed move `moved` (`after_op`), since they were
-    /// meant for the destination: label changes, and the delete of a message Gmail only
+    /// Fails every pending operation waiting on failed move `moved` (`after_op`), since it
+    /// was meant for the destination: a label change, or the delete of a message Gmail only
     /// deletes in Trash, which would do nothing where the message still is.
     fn fail_waiting(&self, moved: PendingOpId, error: &str, touched: &mut Touched) -> Result<()> {
         let waiting: Vec<(PendingOpId, Option<FolderId>)> = self
             .conn
             .prepare_cached(
                 "SELECT id, target_folder_id FROM pending_ops
-                 WHERE after_op = ?1 AND kind IN ('label', 'delete') AND status = 'pending'
+                 WHERE after_op = ?1 AND status = 'pending'
                  ORDER BY id",
             )?
             .query_map([moved.0], |r| {
-                let label: Option<i64> = r.get(1)?;
-                Ok((PendingOpId(r.get(0)?), label.map(FolderId)))
+                let target: Option<i64> = r.get(1)?;
+                Ok((PendingOpId(r.get(0)?), target.map(FolderId)))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        // Unwind oldest first so each label op sees the state left by preceding ones.
+        // Unwind oldest first so each label op sees the state left by preceding ones. Only a
+        // label change has a target, and a row left to undo it on.
         for (id, label) in waiting {
             let row = self.fail(id, label, error, touched)?.flatten();
             if let (Some(row), Some(label)) = (row, label) {
@@ -1110,8 +1107,7 @@ mod tests {
         let touched = g.write(|db| db.ops().failed(f["All Mail"], &ops, "NO"));
         assert_eq!(touched.refused, BTreeSet::from([g.account]));
         assert!(g.pending("All Mail").is_empty());
-        let ops = g.store.read(|db| db.ops().list(None)).unwrap();
-        let kinds: Vec<_> = ops.iter().map(|op| (op.kind, op.status)).collect();
+        let kinds: Vec<_> = g.ops().iter().map(|op| (op.kind, op.status)).collect();
         assert_eq!(
             kinds,
             [

@@ -2195,8 +2195,9 @@ fn gmail_change(
                 on && !labels && has(&values, "\\Deleted") && !st.mailboxes[selected].is_location();
             let drafts = st.mailboxes[selected].has_attribute("\\Drafts");
             // All Mail takes no `\Deleted`: the answer is `OK`, and the flag isn't set.
-            let kept = Some(selected) == st.all_mail_index();
-            values.retain(|flag| labels || !kept || !flag.eq_ignore_ascii_case("\\Deleted"));
+            if !labels && Some(selected) == st.all_mail_index() {
+                values.retain(|flag| !flag.eq_ignore_ascii_case("\\Deleted"));
+            }
             for &(_, msgid) in &chosen {
                 if labels {
                     for label in &values {

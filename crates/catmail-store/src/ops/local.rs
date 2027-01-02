@@ -337,14 +337,7 @@ impl PendingOps<'_> {
                 }
                 op
             }
-            None => self.insert(
-                m.account,
-                server,
-                OpKind::Move { to: trash },
-                None,
-                None,
-                now,
-            )?,
+            None => self.queue(m, OpKind::Move { to: trash }, now)?,
         };
         touched.ops.insert(moving);
         self.insert(m.account, server, OpKind::Delete, None, Some(moving), now)
@@ -1131,7 +1124,7 @@ mod tests {
         });
         // Do not run `+\Inbox` in `Trash` first, because Gmail would move the message out of `Trash`.
         assert_eq!(g.pending("Trash"), [(2, OpKind::Delete)]);
-        assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 1);
+        assert_eq!(g.ops().len(), 1);
     }
 
     /// Gmail takes no `\Deleted` in All Mail: the message goes to Trash, and is deleted there.
@@ -1179,7 +1172,7 @@ mod tests {
             [(1, OpKind::Move { to: f["Trash"] })]
         );
         // The move, and the delete: `-\Inbox` in Trash went with the message.
-        assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 2);
+        assert_eq!(g.ops().len(), 2);
         let ops = g.replay_ops("All Mail");
         g.write(|db| {
             db.ops().moved(
@@ -1210,7 +1203,7 @@ mod tests {
             g.pending("All Mail"),
             [(1, OpKind::Move { to: f["Trash"] })]
         );
-        assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 2);
+        assert_eq!(g.ops().len(), 2);
     }
 
     #[test]
@@ -1229,7 +1222,7 @@ mod tests {
             .write(|db| db.ops().delete_messages(&[m1], DeleteMode::Permanent, 0));
         assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
         assert_eq!(g.state(m1).0, "All Mail");
-        assert!(g.store.read(|db| db.ops().list(None)).unwrap().is_empty());
+        assert!(g.ops().is_empty());
     }
 
     #[test]

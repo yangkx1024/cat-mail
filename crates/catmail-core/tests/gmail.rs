@@ -57,6 +57,25 @@ impl Env {
         message.is_some_and(|m| m.body.is_some())
     }
 
+    /// Replays what was queued since `start` for "one", deleted for good: it is moved to
+    /// Trash and deleted there, and the server has it nowhere, so a sync brings nothing back.
+    async fn replayed_through_trash(&self, start: usize) {
+        let report = self.replay().await;
+        assert_eq!(report.pending, 0);
+        assert_eq!(
+            self.changes_since(start),
+            [
+                "UID MOVE 1 \"[Gmail]/Trash\"",
+                "UID STORE 2 +FLAGS.SILENT (\\Deleted)",
+                "UID EXPUNGE 2"
+            ]
+        );
+        self.client.sync_account(self.account).await.unwrap();
+        assert!(self.subjects("INBOX").await.is_empty());
+        assert_eq!(self.subjects(ALL_MAIL).await, ["two"]);
+        assert_eq!(self.subjects(TRASH).await, ["old"]);
+    }
+
     fn move_on_server(&self, from: &str, uid: u32, to: &str) -> u32 {
         self.fake.state().move_message(from, uid, to)
     }
@@ -1260,22 +1279,7 @@ async fn deleting_for_good_outside_trash_goes_through_trash() {
         .await
         .unwrap();
     assert!(env.subjects("INBOX").await.is_empty());
-    let report = env.replay().await;
-    assert_eq!(report.pending, 0);
-    assert_eq!(
-        env.changes_since(start),
-        [
-            "UID MOVE 1 \"[Gmail]/Trash\"",
-            "UID STORE 2 +FLAGS.SILENT (\\Deleted)",
-            "UID EXPUNGE 2"
-        ]
-    );
-
-    // The server has it nowhere: a sync brings nothing back.
-    env.client.sync_account(env.account).await.unwrap();
-    assert!(env.subjects("INBOX").await.is_empty());
-    assert_eq!(env.subjects(ALL_MAIL).await, ["two"]);
-    assert_eq!(env.subjects(TRASH).await, ["old"]);
+    env.replayed_through_trash(start).await;
 }
 
 /// Deleted, and deleted again in Trash before the move there was made: the server still
@@ -1292,21 +1296,7 @@ async fn deleted_for_good_in_trash_before_it_got_there_it_is_moved_first() {
             .unwrap();
     }
     assert_eq!(env.subjects(TRASH).await, ["old"]);
-    let report = env.replay().await;
-    assert_eq!(report.pending, 0);
-    assert_eq!(
-        env.changes_since(start),
-        [
-            "UID MOVE 1 \"[Gmail]/Trash\"",
-            "UID STORE 2 +FLAGS.SILENT (\\Deleted)",
-            "UID EXPUNGE 2"
-        ]
-    );
-
-    env.client.sync_account(env.account).await.unwrap();
-    assert!(env.subjects("INBOX").await.is_empty());
-    assert_eq!(env.subjects(ALL_MAIL).await, ["two"]);
-    assert_eq!(env.subjects(TRASH).await, ["old"]);
+    env.replayed_through_trash(start).await;
 }
 
 /// Out of Trash into INBOX, then deleted for good before that was made: it is deleted in

@@ -412,6 +412,10 @@ mod fixtures {
                 .unwrap()
         }
 
+        pub(super) fn ops(&self) -> Vec<PendingOp> {
+            self.store.read(|db| db.ops().list(None)).unwrap()
+        }
+
         /// Returns `(uid, op_kind)` pairs for pending replay operations in `folder`.
         pub(super) fn pending(&self, folder: &str) -> Vec<(u32, OpKind)> {
             self.replay_ops(folder)
