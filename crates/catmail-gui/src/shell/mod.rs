@@ -199,7 +199,14 @@ pub(super) fn appearance(settings: &Settings) -> Appearance {
 
 /// Dedicated MCP server host (`catmail_frontend::settings::mcp::Host`) running on its own
 /// thread from engine startup until application shutdown when enabled by settings.
-static MCP: Mutex<Option<mcp::Host>> = Mutex::new(None);
+static MCP: Mutex<Option<Serving>> = Mutex::new(None);
+
+/// The MCP server's host, and what ends the task that keeps it to the settings once the
+/// host is stopped: dropped with it.
+struct Serving {
+    host: mcp::Host,
+    _stopped: oneshot::Sender<()>,
+}
 
 /// Latest status reported by the MCP server host, watched by views.
 static MCP_STATUS: Watched<mcp::Status> = Watched::new(mcp::Status::Off);
@@ -232,11 +239,12 @@ fn serve_agents(client: MailClient) {
         return;
     };
     // Subscribe before reading settings so changes during startup are not missed.
-    let (_, mut changes) = follow_settings();
+    let (_, changes) = follow_settings();
+    let (_stopped, stopped) = oneshot::channel();
     match mcp::Host::start(client, tokens, mcp_said) {
         Ok(host) => {
             host.want(&mcp_settings());
-            *lock(&MCP) = Some(host);
+            *lock(&MCP) = Some(Serving { host, _stopped });
         }
         Err(e) => {
             tracing::error!(error = %e, "couldn't start the MCP server's thread");
@@ -246,11 +254,14 @@ fn serve_agents(client: MailClient) {
         }
     }
     spawn(async move {
+        // Until the host is stopped: the settings outlive it, and would go on telling a
+        // task that has no host to tell.
+        let mut changes = changes.take_until(stopped);
         while changes.next().await.is_some() {
             // Read current settings rather than the event payload so out-of-order updates
             // converge to the latest state; the host ignores duplicate configs.
-            if let Some(host) = &*lock(&MCP) {
-                host.want(&mcp_settings());
+            if let Some(serving) = &*lock(&MCP) {
+                serving.host.want(&mcp_settings());
             }
         }
     });
@@ -258,9 +269,9 @@ fn serve_agents(client: MailClient) {
 
 /// Stops the MCP server before shutting down the engine so in-flight requests finish cleanly.
 fn stop_serving_agents() {
-    let host = lock(&MCP).take();
-    if let Some(host) = host {
-        host.shut_down();
+    let serving = lock(&MCP).take();
+    if let Some(serving) = serving {
+        serving.host.shut_down();
     }
 }
 

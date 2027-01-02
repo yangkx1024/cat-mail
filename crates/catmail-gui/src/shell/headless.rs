@@ -97,41 +97,12 @@ fn run_main_loop(jobs: mpsc::Receiver<Job>) {
     }
 }
 
-/// A main-thread task on its way to the main loop to be run. Only the thread that spawned
-/// it may run or drop it, and one that waits on what outlives its test (the settings) is
-/// woken after that thread is gone: any other thread leaves it where it is.
-struct Homebound {
-    task: Option<async_task::Runnable>,
-    home: std::thread::ThreadId,
-}
-
-impl Homebound {
-    fn run(mut self) {
-        if std::thread::current().id() == self.home
-            && let Some(task) = self.task.take()
-        {
-            task.run();
-        }
-    }
-}
-
-impl Drop for Homebound {
-    fn drop(&mut self) {
-        if std::thread::current().id() != self.home {
-            std::mem::forget(self.task.take());
-        }
-    }
-}
-
 /// Spawns `future` on the simulated main-thread loop from the main thread.
 pub fn spawn(future: impl Future<Output = ()> + 'static) {
-    let home = std::thread::current().id();
-    let (runnable, task) = async_task::spawn_local(future, move |task: async_task::Runnable| {
-        let task = Homebound {
-            task: Some(task),
-            home,
-        };
-        invoke(move || task.run());
+    let (runnable, task) = async_task::spawn_local(future, |runnable: async_task::Runnable| {
+        invoke(move || {
+            runnable.run();
+        });
     });
     runnable.schedule();
     task.detach();
@@ -369,10 +340,12 @@ impl Drop for Desktop {
         // Snapshot panics before engine shutdown so teardown renders do not pollute results.
         let panics = std::mem::take(&mut *lock(&ENGINE_PANICS));
         let warnings = std::mem::take(&mut *lock(&GRAPH_WARNINGS));
-        // Drop the queue so the simulated main-thread loop exits.
-        lock(&QUEUE).take();
-        // Before the engine, as quitting does.
+        // Before the engine, as quitting does, and while the main loop still runs: the task
+        // that follows the settings for the server ends there, on the thread that made it.
         super::stop_serving_agents();
+        // Drop the queue so the simulated main-thread loop exits, once it has run what is
+        // queued.
+        lock(&QUEUE).take();
         if let Some(client) = crate::engine::take() {
             client.shut_down();
         }
