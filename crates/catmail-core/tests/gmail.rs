@@ -1248,6 +1248,67 @@ async fn emptying_trash_deletes_what_is_in_it_for_good() {
     assert_eq!(env.subjects("INBOX").await, ["one"]);
 }
 
+/// Gmail answers `\\Deleted` and an expunge in All Mail with `OK` and deletes nothing: a
+/// message there is moved to Trash, and deleted in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_for_good_outside_trash_goes_through_trash() {
+    let env = synced_env(gmail()).await;
+    let one = env.id_of("INBOX", "one").await;
+    let start = env.fake.state().log.len();
+    env.client
+        .delete_messages(vec![one], DeleteMode::Permanent)
+        .await
+        .unwrap();
+    assert!(env.subjects("INBOX").await.is_empty());
+    let report = env.replay().await;
+    assert_eq!(report.pending, 0);
+    assert_eq!(
+        env.changes_since(start),
+        [
+            "UID MOVE 1 \"[Gmail]/Trash\"",
+            "UID STORE 2 +FLAGS.SILENT (\\Deleted)",
+            "UID EXPUNGE 2"
+        ]
+    );
+
+    // The server has it nowhere: a sync brings nothing back.
+    env.client.sync_account(env.account).await.unwrap();
+    assert!(env.subjects("INBOX").await.is_empty());
+    assert_eq!(env.subjects(ALL_MAIL).await, ["two"]);
+    assert_eq!(env.subjects(TRASH).await, ["old"]);
+}
+
+/// Deleted, and deleted again in Trash before the move there was made: the server still
+/// has the message in All Mail, so the move is made first.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_for_good_in_trash_before_it_got_there_it_is_moved_first() {
+    let env = synced_env(gmail()).await;
+    let one = env.id_of("INBOX", "one").await;
+    let start = env.fake.state().log.len();
+    for _ in 0..2 {
+        env.client
+            .delete_messages(vec![one], DeleteMode::ToTrash)
+            .await
+            .unwrap();
+    }
+    assert_eq!(env.subjects(TRASH).await, ["old"]);
+    let report = env.replay().await;
+    assert_eq!(report.pending, 0);
+    assert_eq!(
+        env.changes_since(start),
+        [
+            "UID MOVE 1 \"[Gmail]/Trash\"",
+            "UID STORE 2 +FLAGS.SILENT (\\Deleted)",
+            "UID EXPUNGE 2"
+        ]
+    );
+
+    env.client.sync_account(env.account).await.unwrap();
+    assert!(env.subjects("INBOX").await.is_empty());
+    assert_eq!(env.subjects(ALL_MAIL).await, ["two"]);
+    assert_eq!(env.subjects(TRASH).await, ["old"]);
+}
+
 /// Out of Trash into INBOX, then deleted for good before that was made: it is deleted in
 /// Trash, without `\\Inbox` added there first, which on Gmail takes it out of Trash.
 #[tokio::test(flavor = "multi_thread")]

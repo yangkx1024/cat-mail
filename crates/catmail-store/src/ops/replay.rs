@@ -118,8 +118,9 @@ impl PendingOps<'_> {
     /// Ordering only matters between multiple flag changes or label changes on the same
     /// message, so operations run in per-message rounds (first change per message, then second,
     /// and so on). Each message has at most one pending move or delete (subsequent moves/deletes
-    /// rewrite it). Label changes queued after a pending move wait on `after_op` and follow the
-    /// message to its destination.
+    /// rewrite it), or a move to Trash with the delete that waits for it (Gmail deletes nothing
+    /// in All Mail). Label changes queued after a pending move wait on `after_op` too, and
+    /// follow the message to its destination.
     ///
     /// For repeated changes to the same `(uid, label)`, only the final operation runs; earlier
     /// operations sit in [`ReplayOp::superseded`] and settle alongside it. Because all label
@@ -287,6 +288,17 @@ impl PendingOps<'_> {
             let Some(row) = self.fail(op.id, target, error, &mut touched)? else {
                 continue;
             };
+            if matches!(op.kind, ReplayKind::Move { .. }) {
+                // A message deleted since has no row left to put back.
+                if let Some(row) = row {
+                    touched.merge(self.restore(row, folder, op.uid)?);
+                }
+                self.fail_waiting(op.id, error, &mut touched)?;
+                continue;
+            }
+            let Some(row) = row else {
+                continue;
+            };
             match op.kind {
                 ReplayKind::Flags { .. } => {
                     // Check `Starred` visibility both before and after unwinding flags.
@@ -300,25 +312,22 @@ impl PendingOps<'_> {
                         .extend(self.unwind_label(row, label, op.id)?);
                     self.touch_shown(row, false, &mut touched)?;
                 }
-                ReplayKind::Move { .. } => {
-                    touched.merge(self.restore(row, folder, op.uid)?);
-                    self.fail_waiting(op.id, error, &mut touched)?;
-                }
-                ReplayKind::Delete => {}
+                ReplayKind::Move { .. } | ReplayKind::Delete => {}
             }
         }
         Ok(touched)
     }
 
-    /// Marks pending operation `id` (matching `target`) as failed, adds its account to
-    /// `touched.refused`, and returns its `MessageId` if present.
+    /// Marks pending operation `id` (matching `target`) as failed and adds its account to
+    /// `touched.refused`. Returns `None` if it wasn't failed (changed or settled since), else
+    /// the message row it has, if any.
     fn fail(
         &self,
         id: PendingOpId,
         target: Option<FolderId>,
         error: &str,
         touched: &mut Touched,
-    ) -> Result<Option<MessageId>> {
+    ) -> Result<Option<Option<MessageId>>> {
         let failed: Option<(i64, Option<i64>)> = self
             .conn
             .prepare_cached(
@@ -330,29 +339,32 @@ impl PendingOps<'_> {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
-        Ok(failed.and_then(|(account, row)| {
+        Ok(failed.map(|(account, row)| {
             touched.refused.insert(AccountId(account));
             row.map(MessageId)
         }))
     }
 
-    /// Fails pending label operations waiting on failed move `moved` (`after_op`), since
-    /// they were meant for the destination.
+    /// Fails pending operations waiting on failed move `moved` (`after_op`), since they were
+    /// meant for the destination: label changes, and the delete of a message Gmail only
+    /// deletes in Trash, which would do nothing where the message still is.
     fn fail_waiting(&self, moved: PendingOpId, error: &str, touched: &mut Touched) -> Result<()> {
-        let waiting: Vec<(PendingOpId, FolderId)> = self
+        let waiting: Vec<(PendingOpId, Option<FolderId>)> = self
             .conn
             .prepare_cached(
                 "SELECT id, target_folder_id FROM pending_ops
-                 WHERE after_op = ?1 AND kind = 'label' AND status = 'pending'
+                 WHERE after_op = ?1 AND kind IN ('label', 'delete') AND status = 'pending'
                  ORDER BY id",
             )?
             .query_map([moved.0], |r| {
-                Ok((PendingOpId(r.get(0)?), FolderId(r.get(1)?)))
+                let label: Option<i64> = r.get(1)?;
+                Ok((PendingOpId(r.get(0)?), label.map(FolderId)))
             })?
             .collect::<rusqlite::Result<_>>()?;
         // Unwind oldest first so each label op sees the state left by preceding ones.
         for (id, label) in waiting {
-            if let Some(row) = self.fail(id, Some(label), error, touched)? {
+            let row = self.fail(id, label, error, touched)?.flatten();
+            if let (Some(row), Some(label)) = (row, label) {
                 touched.folders.extend(self.unwind_label(row, label, id)?);
             }
         }
@@ -1085,6 +1097,28 @@ mod tests {
             .filter(|op| op.status == OpStatus::Failed)
             .count();
         assert_eq!(failed, 3);
+    }
+
+    /// The delete that waits for a refused move to Trash would do nothing in All Mail, where
+    /// the message still is, and be settled as made.
+    #[test]
+    fn a_delete_fails_with_the_move_to_trash_it_waits_for() {
+        let g = gmail();
+        let (m1, f) = (g.message(1), &g.f);
+        g.write(|db| db.ops().delete_messages(&[m1], DeleteMode::Permanent, 0));
+        let ops = g.replay_ops("All Mail");
+        let touched = g.write(|db| db.ops().failed(f["All Mail"], &ops, "NO"));
+        assert_eq!(touched.refused, BTreeSet::from([g.account]));
+        assert!(g.pending("All Mail").is_empty());
+        let ops = g.store.read(|db| db.ops().list(None)).unwrap();
+        let kinds: Vec<_> = ops.iter().map(|op| (op.kind, op.status)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (OpKind::Move { to: f["Trash"] }, OpStatus::Failed),
+                (OpKind::Delete, OpStatus::Failed)
+            ]
+        );
     }
 
     #[test]

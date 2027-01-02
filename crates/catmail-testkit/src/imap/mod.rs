@@ -617,7 +617,8 @@ impl ServerState {
     /// in a label mailbox are overwritten. Commands on a label mailbox act on the underlying
     /// message in its storage location: flags are shared, `\Deleted` removes only the label
     /// (except in Drafts, where it expunges the message), and moving between locations
-    /// preserves `X-GM-MSGID`.
+    /// preserves `X-GM-MSGID`. All Mail takes no `\Deleted`, so nothing is expunged in it:
+    /// a message is deleted for good in Trash or Spam.
     pub fn gmail(username: &str, password: &str) -> Self {
         let mut state = Self::new(username, password);
         state.gmail = true;
@@ -2183,7 +2184,7 @@ fn gmail_change(
     let mut out = String::new();
     let answer = match command {
         "UID STORE" => {
-            let (item, values) = store_args(args);
+            let (item, mut values) = store_args(args);
             let on = item.starts_with('+');
             let labels = item
                 .trim_start_matches(['+', '-'])
@@ -2193,6 +2194,9 @@ fn gmail_change(
             let deletes =
                 on && !labels && has(&values, "\\Deleted") && !st.mailboxes[selected].is_location();
             let drafts = st.mailboxes[selected].has_attribute("\\Drafts");
+            // All Mail takes no `\Deleted`: the answer is `OK`, and the flag isn't set.
+            let kept = Some(selected) == st.all_mail_index();
+            values.retain(|flag| labels || !kept || !flag.eq_ignore_ascii_case("\\Deleted"));
             for &(_, msgid) in &chosen {
                 if labels {
                     for label in &values {

@@ -3,8 +3,8 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use catmail_types::{
-    AccountId, DeleteMode, DeleteOutcome, Flags, Folder, FolderId, FolderKind, FolderRole,
-    MessageId, MovePlan, OpKind, PendingOpId, Unmovable,
+    AccountId, DeleteMode, DeleteOutcome, DeletePath, Flags, Folder, FolderId, FolderKind,
+    FolderRole, MessageId, MovePlan, OpKind, PendingOpId, Unmovable,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -233,7 +233,7 @@ impl PendingOps<'_> {
 
     /// Moves `messages` to `Trash` or deletes them permanently according to `mode` and
     /// [`DeleteOutcome`]. Fails atomically if `mode` forbids permanent deletion when a message
-    /// cannot move to `Trash`.
+    /// cannot move to `Trash`, or if the server has no place to delete one in ([`DeletePath`]).
     pub fn delete_messages(
         &self,
         messages: &[MessageId],
@@ -245,8 +245,8 @@ impl PendingOps<'_> {
         for &id in messages {
             let m = self.local(id)?;
             touched.folders.insert((m.account, m.folder));
+            let folders = self.folders_of(&mut folders, m.account)?;
             if mode != DeleteMode::Permanent {
-                let folders = self.folders_of(&mut folders, m.account)?;
                 match DeleteOutcome::of(folders, m.folder) {
                     DeleteOutcome::ToTrash(trash) => {
                         // On Gmail, moving to `Trash` also removes `\Inbox`.
@@ -273,22 +273,36 @@ impl PendingOps<'_> {
                     DeleteOutcome::NoTrash | DeleteOutcome::Permanent => {}
                 }
             }
-            let op = match m.moving {
-                // Move never reached the server: delete at the source UID and drop any label ops
-                // waiting on that move (for example, `+\Inbox` in `Trash` would pull it out first).
-                Some(op) => {
+            // Label ops waiting on a move of it are dropped with it (`+\Inbox` in `Trash`, for
+            // example, would pull it out before it is deleted there).
+            if let Some(op) = m.moving {
+                self.conn
+                    .prepare_cached("DELETE FROM pending_ops WHERE after_op = ?1")?
+                    .execute([op.0])?;
+            }
+            let path = m.server.map(|at| (at, DeletePath::of(folders, at.0)));
+            let op = match (path, m.moving) {
+                (Some((at, DeletePath::ThroughTrash(trash))), _) => {
+                    self.delete_through(&m, at, trash, now, &mut touched)?
+                }
+                (Some((_, DeletePath::NoTrash)), _) => {
+                    return Err(Error::Invalid(
+                        "Gmail deletes a message for good only in Trash, and the account \
+                         shows none"
+                            .into(),
+                    ));
+                }
+                // Move never reached the server: delete at the source UID.
+                (_, Some(op)) => {
                     self.conn
                         .prepare_cached(
                             "UPDATE pending_ops SET kind = 'delete', target_folder_id = NULL
                              WHERE id = ?1",
                         )?
                         .execute([op.0])?;
-                    self.conn
-                        .prepare_cached("DELETE FROM pending_ops WHERE after_op = ?1")?
-                        .execute([op.0])?;
                     op
                 }
-                None => self.queue(&m, OpKind::Delete, now)?,
+                (_, None) => self.queue(&m, OpKind::Delete, now)?,
             };
             touched.ops.insert(op);
             self.touch_shown(id, false, &mut touched)?;
@@ -297,6 +311,43 @@ impl PendingOps<'_> {
                 .execute([id.0])?;
         }
         Ok(touched)
+    }
+
+    /// Queues the permanent delete of `m`, which the server has at `server` in Gmail's All
+    /// Mail, where it takes no `\Deleted` ([`DeletePath`]): a move to `trash`, and a delete
+    /// that waits for it and follows it there. Returns the delete.
+    fn delete_through(
+        &self,
+        m: &Local,
+        server: (FolderId, u32, u32),
+        trash: FolderId,
+        now: i64,
+        touched: &mut Touched,
+    ) -> Result<PendingOpId> {
+        let moving = match m.moving {
+            Some(op) => {
+                // On its way to Trash or Spam already, and deleted for good in either. One back
+                // to All Mail, which replay would resolve locally, goes to Trash instead.
+                if m.folder == server.0 {
+                    self.conn
+                        .prepare_cached(
+                            "UPDATE pending_ops SET target_folder_id = ?2 WHERE id = ?1",
+                        )?
+                        .execute(params![op.0, trash.0])?;
+                }
+                op
+            }
+            None => self.insert(
+                m.account,
+                server,
+                OpKind::Move { to: trash },
+                None,
+                None,
+                now,
+            )?,
+        };
+        touched.ops.insert(moving);
+        self.insert(m.account, server, OpKind::Delete, None, Some(moving), now)
     }
 
     /// Permanently deletes every message located in `folders`, each of which must be a Junk
@@ -1081,6 +1132,104 @@ mod tests {
         // Do not run `+\Inbox` in `Trash` first, because Gmail would move the message out of `Trash`.
         assert_eq!(g.pending("Trash"), [(2, OpKind::Delete)]);
         assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 1);
+    }
+
+    /// Gmail takes no `\Deleted` in All Mail: the message goes to Trash, and is deleted there.
+    #[test]
+    fn a_message_in_all_mail_is_deleted_for_good_through_trash() {
+        let g = gmail();
+        let (m1, f) = (g.message(1), &g.f);
+        g.write(|db| db.ops().delete_messages(&[m1], DeleteMode::Permanent, 0));
+        assert_eq!(g.count("INBOX"), (0, 0));
+        assert_eq!(g.count("All Mail"), (0, 0));
+        // The delete waits for the move, and follows the message to where it lands.
+        assert_eq!(
+            g.pending("All Mail"),
+            [(1, OpKind::Move { to: f["Trash"] })]
+        );
+        assert!(g.pending("Trash").is_empty());
+        let ops = g.replay_ops("All Mail");
+        g.write(|db| {
+            db.ops().moved(
+                f["All Mail"],
+                1,
+                f["Trash"],
+                &ops,
+                Some(&moved(1, &[(1, 11)])),
+            )
+        });
+        assert!(g.pending("All Mail").is_empty());
+        assert_eq!(g.pending("Trash"), [(11, OpKind::Delete)]);
+        assert_eq!(g.count("Trash"), (1, 1));
+    }
+
+    /// Deleted, and deleted again in Trash before the move there was made: the server still
+    /// has it in All Mail, so the move is kept and the delete waits for it.
+    #[test]
+    fn deleted_for_good_before_its_move_to_trash_is_made_it_is_moved_first() {
+        let g = gmail();
+        let (m1, f) = (g.message(1), &g.f);
+        g.write(|db| {
+            db.ops().delete_messages(&[m1], DeleteMode::ToTrash, 0)?;
+            db.ops().delete_messages(&[m1], DeleteMode::ToTrash, 0)
+        });
+        assert_eq!(g.count("Trash"), (1, 1));
+        assert_eq!(
+            g.pending("All Mail"),
+            [(1, OpKind::Move { to: f["Trash"] })]
+        );
+        // The move, and the delete: `-\Inbox` in Trash went with the message.
+        assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 2);
+        let ops = g.replay_ops("All Mail");
+        g.write(|db| {
+            db.ops().moved(
+                f["All Mail"],
+                1,
+                f["Trash"],
+                &ops,
+                Some(&moved(1, &[(1, 11)])),
+            )
+        });
+        assert_eq!(g.pending("Trash"), [(11, OpKind::Delete)]);
+        assert_eq!(g.count("Trash"), (1, 1));
+    }
+
+    /// A move back to All Mail, not made yet, would be resolved without asking the server,
+    /// and the delete after it would be one in All Mail.
+    #[test]
+    fn deleted_for_good_while_moved_back_out_of_trash_it_goes_to_trash() {
+        let g = gmail();
+        let (m1, f) = (g.message(1), &g.f);
+        g.write(|db| {
+            db.ops().delete_messages(&[m1], DeleteMode::ToTrash, 0)?;
+            db.ops()
+                .move_messages(&[m1], Some(f["Trash"]), f["INBOX"], 0)?;
+            db.ops().delete_messages(&[m1], DeleteMode::Permanent, 0)
+        });
+        assert_eq!(
+            g.pending("All Mail"),
+            [(1, OpKind::Move { to: f["Trash"] })]
+        );
+        assert_eq!(g.store.read(|db| db.ops().list(None)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn nothing_is_deleted_for_good_in_all_mail_without_a_trash_to_move_it_to() {
+        let g = gmail();
+        let (m1, f) = (g.message(1), &g.f);
+        g.write(|db| {
+            db.conn.execute(
+                "UPDATE folders SET listed = 0 WHERE id = ?1",
+                [f["Trash"].0],
+            )?;
+            Ok(())
+        });
+        let refused = g
+            .store
+            .write(|db| db.ops().delete_messages(&[m1], DeleteMode::Permanent, 0));
+        assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+        assert_eq!(g.state(m1).0, "All Mail");
+        assert!(g.store.read(|db| db.ops().list(None)).unwrap().is_empty());
     }
 
     #[test]
