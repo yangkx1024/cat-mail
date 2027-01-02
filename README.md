@@ -70,7 +70,7 @@ Downloads, installation guides, and documentation are on the project website ([E
 ```sh
 nix develop
 cargo build --release           # outputs: target/release/catmail, target/release/catmail-gui
-cargo test --workspace
+cargo nextest run --workspace   # cargo-nextest; `cargo test --workspace` runs the same tests, several times slower
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo fmt --all
@@ -79,15 +79,15 @@ cargo deny check
 
 Without Nix, install the `stable` toolchain specified in `rust-toolchain.toml` along with the GTK 4 and WebKitGTK 6.0 (2.42+) development packages (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml) for package names).
 
-- **macOS**: The flake has no macOS dev shell. Install the toolchain named in `rust-toolchain.toml` and `cargo-deny`, then run the `cargo` commands above directly (Xcode is also required to build `.dmg` packages).
+- **macOS**: The flake has no macOS dev shell. Install the toolchain named in `rust-toolchain.toml` and `cargo-deny` and `cargo-nextest`, then run the `cargo` commands above directly (Xcode is also required to build `.dmg` packages).
 
-- **Windows**: Install the MSVC toolchain named in `rust-toolchain.toml` and `cargo-deny`, then run the `cargo` commands above directly—no extra system libraries are needed.
+- **Windows**: Install the MSVC toolchain named in `rust-toolchain.toml` and `cargo-deny` and `cargo-nextest`, then run the `cargo` commands above directly—no extra system libraries are needed.
 
 To run protocol tests against a real Dovecot and mailpit (Linux, non-root):
 
 ```sh
 nix develop .#testenv -c testenv/dovecot/run.sh   # run the printed export commands in another terminal, then:
-cargo test -p catmail-core --test dovecot --test submission
+cargo nextest run -p catmail-core dovecot::
 ```
 
 ## Contributing

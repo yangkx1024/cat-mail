@@ -1,17 +1,15 @@
 //! Tests drafts, the outbox, and saving sent copies against the fake IMAP and SMTP
 //! servers.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::common::{Env, addr, drain, env, env_with, eventually, files, sparse, status_changes};
 use catmail_core::{
     Address, DraftBody, DraftContent, Error, ErrorKind, Event, Forwarding, IdentityId, ListQuery,
     MessageId, NewFile, OutboxEntry, OutboxStatus, RecvError, Verify,
 };
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
-use common::{Env, addr, drain, env, env_with, eventually, files, sparse, status_changes};
 use mail_parser::MessageParser;
 use tokio::sync::Semaphore;
 
@@ -727,7 +725,7 @@ async fn sent_folder_is_found_without_a_sync_and_optional() {
     assert_eq!(env.sent_folder().len(), 1);
 
     // No Sent folder at all: sending is all there is to do.
-    let env = common::env(ServerState::new("alice", "pw")).await;
+    let env = crate::common::env(ServerState::new("alice", "pw")).await;
     env.queue("hi").await;
     assert_eq!(env.flush().await, [(OutboxStatus::Done, 1)]);
     assert!(
@@ -1346,6 +1344,34 @@ async fn background_sending_needs_no_flush() {
     // Saved right after.
     eventually("saving to Sent", async || env.outbox().await.is_empty()).await;
     assert_eq!(env.sent_folder().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_sending_leaves_a_lost_confirmation_alone() {
+    let mut smtp = SmtpState::new("alice", "pw");
+    smtp.faults.drop_after_data = 1;
+    let mut env = env_with(state(), smtp, true).await;
+    let mut events = env.client.subscribe();
+    let lost = env.queue("once").await;
+    eventually("the first attempt", async || {
+        env.outbox().await[0].status == OutboxStatus::Unknown
+    })
+    .await;
+
+    // What wakes the worker to send again: mail queued after it, and a restart.
+    let later = env.queue("later").await;
+    wait_for_sent(&mut events, later.id).await;
+    env.reopen(|b| b.send_in_background(true)).await;
+    let mut events = env.client.subscribe();
+    let last = env.queue("last").await;
+    wait_for_sent(&mut events, last.id).await;
+
+    assert_eq!(env.delivered(), 3, "each of them once");
+    let unknown: Vec<_> = (env.outbox().await.into_iter())
+        .filter(|e| e.status == OutboxStatus::Unknown)
+        .map(|e| (e.id, e.attempts))
+        .collect();
+    assert_eq!(unknown, [(lost.id, 1)]);
 }
 
 /// Sending in the background, a message queued and postponed after the server was busy,

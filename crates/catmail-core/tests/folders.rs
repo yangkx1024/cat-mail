@@ -4,9 +4,7 @@
 use catmail_core::{Error, Event, Flags, FolderKind, FolderRole, UnifiedFolder};
 use catmail_testkit::{FakeMailbox, ServerState};
 
-mod common;
-
-use common::{Env, drain, synced_env};
+use crate::common::{Env, drain, synced_env};
 
 /// INBOX with "hello", and Projects with "plan".
 fn state() -> ServerState {

@@ -206,9 +206,7 @@ static MCP_STATUS: Watched<mcp::Status> = Watched::new(mcp::Status::Off);
 
 /// Returns the MCP bearer-token store in the config directory, or `None` if unavailable.
 pub fn tokens() -> Option<mcp::Tokens> {
-    FILE.get()?
-        .as_ref()
-        .map(|file| mcp::Tokens::new(file.dir()))
+    config_dir().map(mcp::Tokens::new)
 }
 
 /// Returns the current MCP status and a stream of status updates.

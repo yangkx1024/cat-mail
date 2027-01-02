@@ -165,6 +165,7 @@ fn connecting(secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Printed;
 
     #[test]
     fn tokens_are_added_listed_and_removed() {
@@ -191,6 +192,81 @@ mod tests {
         let e = mcp(&tokens, McpCommand::Token(rm()), true).unwrap_err();
         assert!(e.to_string().contains("no token named"));
         assert!(tokens.list().unwrap().is_empty());
+    }
+
+    /// The status line the server on `port` answers an MCP `initialize` from `secret` with.
+    fn status_for(port: u16, secret: &str) -> String {
+        use std::io::{Read, Write};
+
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+        let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let timeout = Some(std::time::Duration::from_secs(30));
+        stream.set_read_timeout(timeout).unwrap();
+        write!(
+            stream,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {secret}\r\n\
+             Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        answer.lines().next().unwrap_or_default().to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn serve_answers_the_tokens_there_are_until_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, _) = crate::test_support::client(&dir.path().join("data"));
+        let tokens = Tokens::new(dir.path().join("config"));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let printed = Printed::default();
+        let serving = tokio::spawn(printed.during({
+            let (client, tokens) = (client.clone(), tokens.clone());
+            async move {
+                // Port 0: whichever is free, as the line it prints says.
+                let stopped = async { stopped.await.unwrap() };
+                serve(&client, tokens, Serve { port: 0 }, stopped).await
+            }
+        }));
+        let started = std::time::Instant::now();
+        let port: u16 = loop {
+            let said = printed.err();
+            let url = said.lines().find_map(|line| {
+                let line = line.strip_prefix("Serving MCP on http://127.0.0.1:")?;
+                line.strip_suffix("/mcp; press Ctrl-C to stop")
+            });
+            if let Some(port) = url {
+                break port.parse().unwrap();
+            }
+            assert!(!serving.is_finished(), "{said}");
+            assert!(started.elapsed().as_secs() < 60, "not serving: {said}");
+            tokio::task::yield_now().await;
+        };
+        assert!(printed.err().starts_with("No MCP tokens yet"));
+        assert_eq!(printed.out(), "");
+
+        let status = |secret: String| async move {
+            tokio::task::spawn_blocking(move || status_for(port, &secret))
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            status("catmail_none".into()).await,
+            "HTTP/1.1 401 Unauthorized"
+        );
+        // A token added while it runs is taken at once.
+        let access = Access {
+            tier: Tier::Read,
+            accounts: None,
+        };
+        let secret = tokens.add("laptop", access).unwrap().secret;
+        assert_eq!(status(secret.clone()).await, "HTTP/1.1 200 OK");
+
+        stop.send(()).unwrap();
+        serving.await.unwrap().unwrap();
     }
 
     #[test]

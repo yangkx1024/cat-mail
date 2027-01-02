@@ -7,9 +7,7 @@ use catmail_core::{
 };
 use catmail_testkit::{FakeMailbox, ServerState};
 
-mod common;
-
-use common::{Env, GMAIL_OVER_LIMIT, copied, drain, synced_env};
+use crate::common::{Env, GMAIL_OVER_LIMIT, copied, drain, synced_env};
 
 /// INBOX with "one", "two", "three" (UIDs 1..=3), plus Archive and Trash.
 fn state() -> ServerState {

@@ -45,10 +45,6 @@ use crate::engine::status::Activity;
 use crate::task::{lock, now};
 use crate::{Error, Result, body::prefetch, engine::connection, engine::events};
 
-/// Maximum stored messages per flags `FETCH` and transaction on servers without
-/// `CONDSTORE`, keeping the response size bounded in memory.
-const FLAGS_WINDOW: usize = 5000;
-
 pub(crate) async fn sync_account(engine: Arc<Engine>, account_id: AccountId) -> Result<SyncReport> {
     let began = Instant::now();
     // `run` acquires the sync permit folder-by-folder.
@@ -791,16 +787,17 @@ async fn sync_folder(
     if count > report.removed && !unchanged {
         let since = status.highest_modseq.and(modseq);
         // Without CHANGEDSINCE, fetch flags in windows so memory stays bounded.
+        let window = engine.settings().tuning.flags_window;
         let windows: Vec<Vec<RangeInclusive<u32>>> = match (since, changed_flags) {
             (Some(_), _) => vec![vec![RangeInclusive::new(1, max_uid)]],
             (None, ChangedFlags::Uids(uids)) if !all_flags => uids
-                .chunks(FLAGS_WINDOW)
+                .chunks(window)
                 .map(|w| w.iter().map(|&uid| uid..=uid).collect())
                 .collect(),
             (None, _) => engine
                 .read(move |db| db.messages().uids(id))
                 .await?
-                .chunks(FLAGS_WINDOW)
+                .chunks(window)
                 .map(|w| vec![RangeInclusive::new(w[0], w[w.len() - 1])])
                 .collect(),
         };

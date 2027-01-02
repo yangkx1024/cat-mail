@@ -43,7 +43,8 @@ fn backup_of(
 #[test]
 fn a_note_hovered_in_the_settings_still_expires_after_they_close() {
     let mail = TestMail::start();
-    let (mut desktop, _main) = mail.open();
+    // The clock is the test's to move: a note stays for seconds.
+    let (mut desktop, _main) = mail.open_on_held_clock();
     let app = &mut desktop.app;
     let dir = tempfile::tempdir().unwrap();
     app.on_save_dialog(Some(dir.path().join("mail.catmailbackup")))
@@ -54,12 +55,18 @@ fn a_note_hovered_in_the_settings_still_expires_after_they_close() {
     let note = "text:Backed up to “mail.catmailbackup”";
     app.wait_for_within(&format!("role:dialog >> {note}"), WAIT)
         .unwrap();
+    // Longer than any note stays.
+    let long = std::time::Duration::from_secs(10);
     // Hovering holds the note; closing the settings moves it to the window, where nothing is
     // hovered, so it times out as usual.
     app.hover(note).unwrap();
+    app.run_for(long).unwrap();
+    assert!(app.screen().matches(note).unwrap(), "a hovered note left");
     app.press_key("escape").unwrap();
     app.wait_for_gone("role:dialog", WAIT).unwrap();
     app.hover("Inbox >> nth=0").unwrap();
+    assert!(app.screen().matches(note).unwrap());
+    app.run_for(long).unwrap();
     app.wait_for_gone(note, WAIT).unwrap();
 }
 

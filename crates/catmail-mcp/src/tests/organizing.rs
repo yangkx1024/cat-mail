@@ -129,6 +129,98 @@ async fn labelling_on_gmail() {
     assert_eq!(labelled, [id]);
     let labels = f.fake.state().all_mail().messages[0].labels.clone();
     assert!(labels.iter().any(|l| l == "Work"), "{labels:?}");
+
+    // Taking one off leaves the other on.
+    let inbox = f.folder(1, "INBOX").await;
+    let changed = f
+        .call("label", json!({"messages": [id], "remove": [inbox]}))
+        .await;
+    assert_eq!(changed["not_on_server"], json!([]), "{changed}");
+    assert_eq!(f.ids(Some(inbox)).await, Vec::<i64>::new());
+    assert_eq!(f.ids(Some(work)).await, [id]);
+    let labels = f.fake.state().all_mail().messages[0].labels.clone();
+    assert_eq!(labels, ["Work"]);
+
+    for nothing_to_do in [
+        json!({"messages": [id]}),
+        json!({"messages": [id], "add": [work], "remove": [work]}),
+    ] {
+        let refused = f.call_result("label", nothing_to_do).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    assert_eq!(f.fake.state().all_mail().messages[0].labels, ["Work"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn labelling_is_refused_where_folders_are_not_labels() {
+    let f = Fixture::new(ServeOptions::default()).await;
+    let archive = f.folder(1, "Archive").await;
+    let ids = f.ids(None).await;
+    for labels in [json!({"add": [archive]}), json!({"remove": [archive]})] {
+        let mut arguments = labels;
+        arguments["messages"] = json!(ids);
+        let refused = f.call_result("label", arguments).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(
+            refused["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("not a label"),
+            "{refused}"
+        );
+    }
+    // Nothing was copied or moved for it, nor is anything left to do.
+    let archived = |state: &ServerState| {
+        let archive = state.mailboxes.iter().find(|m| m.name == "Archive");
+        archive.unwrap().messages.len()
+    };
+    assert_eq!(archived(&f.fake.state()), 0);
+    assert_eq!(f.ids(None).await, ids);
+    let pending = f.call("list_pending", json!({})).await;
+    assert_eq!(pending["changes"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_the_server_refused_are_listed_for_their_account() {
+    let f = Fixture::new(ServeOptions::default()).await;
+    let bob_server = FakeImap::start(ServerState::new("bob", "pw")).await;
+    let bob = add_account(&f.client, &bob_server, "bob").await;
+    let id = f.ids(None).await[0];
+    f.fake.state().faults.refuse_changes = Some("[CANNOT] Permission denied".into());
+    let changed = f
+        .call("mark", json!({"messages": [id], "starred": true}))
+        .await;
+
+    let pending = f.call("list_pending", json!({})).await;
+    assert_eq!(pending["changes"], changed["not_on_server"], "{pending}");
+    let change = &pending["changes"][0];
+    assert_eq!(
+        (&change["account"], &change["message"], &change["subject"]),
+        (&json!(1), &json!(id), &json!("two")),
+        "{change}"
+    );
+    assert_eq!(
+        change["change"],
+        json!({"kind": "flags", "add": ["flagged"], "remove": []}),
+    );
+    assert_eq!(change["status"], "failed");
+    let error = change["last_error"].as_str().unwrap();
+    assert!(error.contains("Permission denied"), "{error}");
+
+    let alices = f.call("list_pending", json!({"account": 1})).await;
+    assert_eq!(alices, pending);
+    let bobs = f.call("list_pending", json!({"account": bob})).await;
+    assert_eq!(bobs["changes"], json!([]));
+    // Nor does a token for Bob's account alone see Alice's.
+    let bob_only = f.token(
+        "bob's",
+        Access {
+            tier: Tier::Read,
+            accounts: Some(vec!["bob@example.com".into()]),
+        },
+    );
+    let seen = f.call_as(&bob_only, "list_pending", json!({})).await;
+    assert_eq!(seen["changes"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

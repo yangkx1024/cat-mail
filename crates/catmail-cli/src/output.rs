@@ -48,7 +48,9 @@ pub(crate) fn write_line(line: fmt::Arguments<'_>) -> Result<()> {
     // `cargo test` captures only `print!` / `println!` output, not raw `io::stdout()`.
     #[cfg(test)]
     {
-        println!("{line}");
+        if !crate::test_support::Printed::keep_out(format!("{line}\n").as_bytes()) {
+            println!("{line}");
+        }
         Ok(())
     }
     #[cfg(not(test))]
@@ -57,6 +59,10 @@ pub(crate) fn write_line(line: fmt::Arguments<'_>) -> Result<()> {
 
 /// Writes raw `bytes` (e.g., a raw message or attachment) directly to stdout.
 pub(crate) fn write_bytes(bytes: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    if crate::test_support::Printed::keep_out(bytes) {
+        return Ok(());
+    }
     write_stdout(|stdout| {
         stdout.write_all(bytes)?;
         stdout.flush()
@@ -95,7 +101,9 @@ pub(crate) fn prompt(question: &str) {
 
 fn write_error(text: fmt::Arguments<'_>) {
     #[cfg(test)]
-    eprint!("{text}");
+    if !crate::test_support::Printed::keep_err(&text.to_string()) {
+        eprint!("{text}");
+    }
     // Best-effort stderr write; nothing to report if stderr itself fails.
     #[cfg(not(test))]
     {

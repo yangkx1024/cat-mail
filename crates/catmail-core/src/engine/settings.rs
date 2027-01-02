@@ -41,6 +41,9 @@ pub struct EngineTuning {
     /// Maximum number of queued local changes sent per IMAP command, keeping UID sets
     /// for scattered messages bounded \[500\].
     pub replay_batch: usize,
+    /// Maximum stored messages per flags `FETCH` and transaction on servers without
+    /// `CONDSTORE`, keeping the response size bounded in memory \[5000\].
+    pub flags_window: usize,
     /// Size limit (`RFC822.SIZE`) up to which opened messages are downloaded whole. Larger
     /// messages defer attachments until opened and skip text parts above this limit
     /// [2 MiB].
@@ -60,6 +63,7 @@ impl Default for EngineTuning {
         Self {
             fetch_batch: 200,
             replay_batch: 500,
+            flags_window: 5000,
             whole_message_limit: 2 * 1024 * 1024,
             // Under 5 minutes so quiet connections stay alive as long as the old pool
             // idle cap. Most servers allow much longer (Gmail allows ~30 minutes), while
@@ -77,6 +81,7 @@ impl EngineTuning {
         Self {
             fetch_batch: self.fetch_batch.max(1),
             replay_batch: self.replay_batch.max(1),
+            flags_window: self.flags_window.max(1),
             ..self
         }
     }

@@ -9,9 +9,7 @@ use catmail_core::{Flags, ListQuery, ServerProblem, SyncSchedule, Verify};
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
 use tokio::sync::Semaphore;
 
-mod common;
-
-use common::{Env, GMAIL_OVER_LIMIT, env_added, env_built, eventually, status_changes};
+use crate::common::{Env, GMAIL_OVER_LIMIT, env_added, env_built, eventually, status_changes};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -981,8 +979,9 @@ async fn idle_ending_at_once_every_time_slows_down() {
     };
     let env = watching(state, schedule).await;
     env.wait_for_idle(1).await;
-    // Ten at once, then 50, 100, 200, 400, 800 ms apart, and a second.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Ten at once, then 50, 100, 200, 400, 800 ms apart, and a second: about fourteen
+    // by now. Without the pauses there would be hundreds.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let idles = env.fake.state().received("IDLE");
     assert!(idles <= 20, "INBOX synced in a loop: {idles} IDLEs");
 }
@@ -999,6 +998,9 @@ async fn a_failed_removal_keeps_the_account_in_sync() {
     assert!(env.client.remove_account(env.account).await.is_err());
     env.sql("DROP TRIGGER full_disk;");
     assert!(env.client.get_account(env.account).await.unwrap().is_some());
+    // The row goes before the password: the account that stayed can still log in.
+    assert_eq!(env.secrets.values(), ["pw"]);
+    env.fake.state().drop_open_connections();
 
     env.fake.state().inbox().append_simple("three");
     env.wait_for_subjects("INBOX", &["one", "three", "two"])

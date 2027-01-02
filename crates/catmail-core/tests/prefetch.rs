@@ -5,9 +5,7 @@ use std::time::Duration;
 use catmail_core::{BodyPrefetch, Event, MessageId, SearchQuery};
 use catmail_testkit::{FakeMailbox, ServerState, SmtpState};
 
-mod common;
-
-use common::{Env, GMAIL_OVER_LIMIT, NETEASE_OVER_LIMIT, drain, env_built, eventually};
+use crate::common::{Env, GMAIL_OVER_LIMIT, NETEASE_OVER_LIMIT, drain, env_built, eventually};
 
 /// A message whose body says `word`, the `n`-th of the day: later ones are newer.
 fn mail(word: &str, n: u32) -> Vec<u8> {
@@ -68,12 +66,12 @@ async fn env(state: ServerState, prefetch: BodyPrefetch) -> Env {
 }
 
 impl Env {
-    async fn id(&self, folder: &str, n: u32) -> MessageId {
+    async fn numbered(&self, folder: &str, n: u32) -> MessageId {
         self.id_of(folder, &format!("Message {n}")).await
     }
 
     async fn downloaded(&self, folder: &str, n: u32) -> bool {
-        let id = self.id(folder, n).await;
+        let id = self.numbered(folder, n).await;
         let message = self.client.get_message(id).await.unwrap().unwrap();
         message.body.is_some()
     }
@@ -141,13 +139,13 @@ async fn bodies_are_fetched_once_every_folder_is_synced() {
     // the text, its attachment left on the server until opened.
     let start = env.fake.state().log.len();
     env.client
-        .raw_message(env.id("INBOX", 1).await)
+        .raw_message(env.numbered("INBOX", 1).await)
         .await
         .unwrap();
     assert_eq!(env.commands_since(start), Vec::<String>::new());
     let large = env
         .client
-        .get_message(env.id("INBOX", 2).await)
+        .get_message(env.numbered("INBOX", 2).await)
         .await
         .unwrap()
         .unwrap();
@@ -335,7 +333,7 @@ async fn a_message_the_server_refuses_does_not_hold_up_the_rest() {
     // Opened, it is forgotten.
     env.fake.state().faults.refuse_body_fetch.clear();
     env.client
-        .download_message(env.id("INBOX", 2).await)
+        .download_message(env.numbered("INBOX", 2).await)
         .await
         .unwrap();
     assert_eq!(env.failures(), 0);

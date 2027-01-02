@@ -5,7 +5,7 @@
 //! Tests identify messages by `Message-ID` or run-tagged subjects so the suite can rerun
 //! against the same server instance.
 
-use crate::testenv::{TestEnv, add_account, open_client, run_tag, sent_copies};
+use super::testenv::{TestEnv, add_account, open_client, run_tag, sent_copies};
 use catmail_core::{
     AccountId, Address, DraftBody, DraftContent, ErrorKind, MailClient, OutboxEntry, OutboxStatus,
     ServerConfig, TlsConfig,
@@ -124,7 +124,7 @@ fn emails(summary: &Value, field: &str) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sends_with_starttls_and_saves_to_sent() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let (client, account, _dir) = client(&env, &env.starttls, "sender").await;
@@ -177,7 +177,7 @@ async fn sends_with_starttls_and_saves_to_sent() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sends_with_implicit_tls() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let (client, account, _dir) = client(&env, &env.tls, "sender").await;
@@ -188,7 +188,7 @@ async fn sends_with_implicit_tls() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_recipient_stops_the_whole_message() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let (client, account, _dir) = client(&env, &env.starttls, "sender").await;
@@ -207,7 +207,7 @@ async fn refused_recipient_stops_the_whole_message() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn message_over_the_size_limit_is_not_sent() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let (client, account, _dir) = client(&env, &env.starttls, "sender").await;
@@ -222,7 +222,7 @@ async fn message_over_the_size_limit_is_not_sent() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_password_holds_the_message_and_is_reported() {
-    let Some(env) = crate::testenv::testenv() else {
+    let Some(env) = super::testenv::testenv() else {
         return;
     };
     let (client, account, _dir) = client(&env, &env.starttls, "wrong").await;

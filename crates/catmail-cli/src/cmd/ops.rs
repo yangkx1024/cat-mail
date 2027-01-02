@@ -387,9 +387,10 @@ pub(crate) async fn save_to_server(client: &MailClient, account: AccountId) {
 mod tests {
     use catmail_core::ListQuery;
     use catmail_testkit::{FakeImap, FakeMailbox, ServerState};
+    use serde_json::json;
 
     use super::*;
-    use crate::test_support::{add_synced, synced};
+    use crate::test_support::{add_synced, printed, printed_json, synced};
 
     /// Starts a fake IMAP server synced with INBOX (`"one"`, `"two"`) and `Archive`,
     /// returning the client, account ID, and INBOX message IDs.
@@ -529,5 +530,190 @@ mod tests {
         let err = mark(&client, flag, false).await.unwrap_err();
         assert_eq!(crate::exit::outcome(&err), Outcome::Failed, "{err:#}");
         assert!(err.to_string().contains("refused 1 change"), "{err:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_changes_are_listed_and_flushed() {
+        let (fake, _dir, client, account, ids) = synced_inbox().await;
+        let list = async |json| ops(&client, OpsCommand::List, json).await;
+        assert_eq!(
+            printed(list(false)).await,
+            "No changes waiting for the server.\n"
+        );
+        assert_eq!(printed_json(list(true)).await["ops"], json!([]));
+
+        // The connection goes as the change arrives: it stays queued.
+        fake.state().faults.drop_before_change = true;
+        let flag = Mark {
+            ids: ids.clone(),
+            read: false,
+            unread: false,
+            flag: true,
+            unflag: false,
+        };
+        let err = mark(&client, flag, false).await.unwrap_err();
+        assert_eq!(crate::exit::outcome(&err), Outcome::Queued, "{err:#}");
+
+        let text = printed(list(false)).await;
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            rows[0],
+            [
+                "ID", "STATUS", "CHANGE", "FOLDER", "SUBJECT", "LAST", "ERROR"
+            ]
+        );
+        assert_eq!(rows.len(), 3, "{text}");
+        // In the order they were queued: the messages as listed, newest first.
+        for (row, subject) in rows[1..].iter().zip(["two", "one"]) {
+            assert_eq!(row[1..5], ["pending", "+flagged", "INBOX", subject]);
+        }
+        let listed = printed_json(list(true)).await;
+        let queued = listed["ops"].as_array().unwrap();
+        assert_eq!(queued.len(), 2, "{listed}");
+        for op in queued {
+            assert_eq!(op["account"], account.0);
+            assert_eq!(op["status"], "pending");
+            assert_eq!(
+                op["change"],
+                json!({"kind": "flags", "add": ["flagged"], "remove": []})
+            );
+            assert!(ids.contains(&op["message"].as_i64().unwrap()), "{op}");
+        }
+        assert!(
+            fake.state()
+                .inbox()
+                .messages
+                .iter()
+                .all(|m| m.flags.is_empty())
+        );
+
+        let flushed = printed_json(ops(&client, OpsCommand::Flush, true)).await;
+        let replayed = &flushed["accounts"][0];
+        assert_eq!(
+            (
+                &replayed["account"],
+                &replayed["applied"],
+                &replayed["pending"]
+            ),
+            (&json!(account.0), &json!(2), &json!(0)),
+            "{flushed}"
+        );
+        assert!(
+            fake.state()
+                .inbox()
+                .messages
+                .iter()
+                .all(|m| m.flags == ["\\Flagged"])
+        );
+        assert_eq!(printed_json(list(true)).await["ops"], json!([]));
+        // With nothing left to do a flush says nothing.
+        assert_eq!(printed(ops(&client, OpsCommand::Flush, false)).await, "");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_change_is_listed_until_dismissed() {
+        let (fake, _dir, client, _, ids) = synced_inbox().await;
+        fake.state().faults.refuse_changes = Some("[CANNOT] Permission denied".into());
+        let flag = Mark {
+            ids: ids[..1].to_vec(),
+            read: false,
+            unread: false,
+            flag: true,
+            unflag: false,
+        };
+        let err = mark(&client, flag, false).await.unwrap_err();
+        assert_eq!(crate::exit::outcome(&err), Outcome::Failed, "{err:#}");
+
+        let list = async |json| ops(&client, OpsCommand::List, json).await;
+        let listed = printed_json(list(true)).await;
+        let refused = &listed["ops"][0];
+        assert_eq!(refused["status"], "failed", "{listed}");
+        assert_eq!(refused["message"], ids[0]);
+        let id = refused["id"].as_i64().unwrap();
+        let text = printed(list(false)).await;
+        let row = text.lines().nth(1).unwrap();
+        assert!(row.starts_with(&format!("{id} ")), "{text}");
+        assert!(row.contains("failed") && row.contains("+flagged"), "{text}");
+        assert!(row.contains("Permission denied"), "{text}");
+        // A flush doesn't try it again.
+        fake.state().faults.refuse_changes = None;
+        assert_eq!(printed(ops(&client, OpsCommand::Flush, false)).await, "");
+        assert_eq!(printed_json(list(true)).await, listed);
+        assert!(
+            fake.state()
+                .inbox()
+                .messages
+                .iter()
+                .all(|m| m.flags.is_empty())
+        );
+
+        let dismiss = |json| ops(&client, OpsCommand::Dismiss { ids: vec![id] }, json);
+        assert_eq!(
+            printed(dismiss(false)).await,
+            format!("Dismissed change {id}.\n")
+        );
+        assert_eq!(printed_json(list(true)).await["ops"], json!([]));
+        // It is gone: there is nothing to dismiss twice.
+        assert!(dismiss(true).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn labels_are_put_on_and_taken_off_by_name() {
+        let mut state = ServerState::gmail("alice", "pw");
+        let uid = state.all_mail().append_simple("hello");
+        state.all_mail().set_labels(uid, &["\\Inbox"]);
+        state.mailboxes.push(FakeMailbox::new("Work"));
+        let fake = FakeImap::start(state).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (client, account) = synced(&fake, dir.path()).await;
+        let ids = inbox_ids(&client, account).await;
+        let labels = |add: &[&str], remove: &[&str]| Label {
+            ids: ids.clone(),
+            add: add.iter().map(|name| name.to_string()).collect(),
+            remove: remove.iter().map(|name| name.to_string()).collect(),
+        };
+        let on_server = || fake.state().all_mail().messages[0].labels.clone();
+
+        // A name that is no folder of the account stops it before anything is changed.
+        let err = label(&client, labels(&["Work", "Nowhere"], &["INBOX"]), false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no folder `Nowhere`"), "{err}");
+        assert_eq!(on_server(), ["\\Inbox"]);
+        assert!(client.list_pending(None).await.unwrap().is_empty());
+
+        let changed = printed_json(label(&client, labels(&["Work"], &["INBOX"]), true)).await;
+        assert_eq!(changed["accounts"][0]["applied"], 2, "{changed}");
+        assert_eq!(on_server(), ["Work"]);
+        assert!(inbox_ids(&client, account).await.is_empty());
+        let work = client.find_folder(account, "Work").await.unwrap().unwrap();
+        let in_work = client.list_messages(work.id, ListQuery::new(10)).await;
+        assert_eq!(in_work.unwrap()[0].id.0, ids[0]);
+        // Done without a word when it isn't JSON that is asked for.
+        assert_eq!(
+            printed(label(&client, labels(&[], &["Work"]), false)).await,
+            ""
+        );
+        assert_eq!(on_server(), Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn folders_that_are_not_labels_are_not_put_on() {
+        let (fake, _dir, client, account, ids) = synced_inbox().await;
+        let to_archive = Label {
+            ids: ids.clone(),
+            add: vec!["Archive".into()],
+            remove: Vec::new(),
+        };
+        let err = label(&client, to_archive, false).await.unwrap_err();
+        assert!(err.to_string().contains("not a label"), "{err}");
+        assert_eq!(inbox_ids(&client, account).await, ids);
+        assert!(client.list_pending(None).await.unwrap().is_empty());
+        let state = fake.state();
+        let archive = state.mailboxes.iter().find(|m| m.name == "Archive");
+        assert!(archive.unwrap().messages.is_empty());
     }
 }

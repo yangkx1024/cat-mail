@@ -48,7 +48,7 @@ fn rule(
 
 impl Env {
     /// Subjects of the server's mailbox, in UID order.
-    fn on_server(&self, mailbox: &str) -> Vec<String> {
+    fn server_subjects(&self, mailbox: &str) -> Vec<String> {
         let st = self.fake.state();
         let mailbox = st.mailboxes.iter().find(|m| m.name == mailbox).unwrap();
         mailbox
@@ -117,10 +117,10 @@ async fn arriving_mail_is_sorted_and_only_the_rest_is_news() {
     assert_eq!(env.subjects("Archive").await, ["Your bill"]);
     assert_eq!(env.subjects("Junk").await, ["Win"]);
     // Made on the server by the same sync.
-    assert_eq!(env.on_server("Shopping"), ["Deals"]);
-    assert_eq!(env.on_server("Archive"), ["Your bill"]);
-    assert_eq!(env.on_server("Junk"), ["Win"]);
-    assert_eq!(env.on_server("INBOX"), ["one", "Hello"]);
+    assert_eq!(env.server_subjects("Shopping"), ["Deals"]);
+    assert_eq!(env.server_subjects("Archive"), ["Your bill"]);
+    assert_eq!(env.server_subjects("Junk"), ["Win"]);
+    assert_eq!(env.server_subjects("INBOX"), ["one", "Hello"]);
     let rules = c.rules(Some(env.account)).await.unwrap();
     let hits: Vec<u64> = rules.iter().map(|r| r.hits).collect();
     assert_eq!(hits, [1, 1]);
@@ -605,9 +605,13 @@ async fn a_rule_turned_off_during_the_sync_does_nothing() {
         let (client, account) = (env.client.clone(), env.account);
         async move { client.sync_account(account).await }
     });
-    while !(env.commands_since(start).iter()).any(|c| c.contains("BODY.PEEK[")) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.fake
+        .wait_until(|st| {
+            st.log[start..]
+                .iter()
+                .any(|c| c.line.contains("BODY.PEEK["))
+        })
+        .await;
     c.set_rule_enabled(archiving.id, false).await.unwrap();
     gate.add_permits(10);
     sync.await.unwrap().unwrap();
@@ -784,9 +788,9 @@ async fn a_draft_activated_but_not_applied_is_active() {
         let client = c.clone();
         async move { (client.activate_rule(draft.id, draft.revision, None, true)).await }
     });
-    while !(env.commands_since(start).iter()).any(|c| c.starts_with("UID SEARCH CHARSET")) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.fake
+        .wait_until(|st| (st.log[start..].iter()).any(|c| c.line.contains("UID SEARCH CHARSET")))
+        .await;
     let mut read = spec;
     read.actions = RuleActions {
         mark_read: true,
@@ -886,7 +890,7 @@ async fn blocking_a_sender_moves_the_message_to_junk() {
     assert_eq!(blocked[0].address, "spam@bad.example");
     assert_eq!(env.subjects("Junk").await, ["Win"]);
     env.replay().await;
-    assert_eq!(env.on_server("Junk"), ["Win"]);
+    assert_eq!(env.server_subjects("Junk"), ["Win"]);
     assert!(
         env.client
             .unblock_address("SPAM@bad.example".into())
@@ -966,8 +970,8 @@ async fn rules_apply_to_inbox_as_the_server_has_it() {
     let applied = c.apply_rule(rule.id).await.unwrap();
     assert_eq!(applied.messages, 0);
     env.replay().await;
-    assert!(env.on_server("[Gmail]/Trash").is_empty());
-    assert_eq!(env.on_server(ALL_MAIL), ["Deal"]);
+    assert!(env.server_subjects("[Gmail]/Trash").is_empty());
+    assert_eq!(env.server_subjects(ALL_MAIL), ["Deal"]);
     assert!(env.subjects("INBOX").await.is_empty());
 }
 
@@ -990,8 +994,8 @@ async fn mail_arriving_as_a_rule_is_applied_is_sorted_on_the_server_too() {
     // no replay is asked for, so that sync makes the move itself.
     let applied = c.apply_rule(rule.id).await.unwrap();
     assert_eq!(applied.messages, 0);
-    assert_eq!(env.on_server("Shopping"), ["Deals"]);
-    assert_eq!(env.on_server("INBOX"), ["one"]);
+    assert_eq!(env.server_subjects("Shopping"), ["Deals"]);
+    assert_eq!(env.server_subjects("INBOX"), ["one"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

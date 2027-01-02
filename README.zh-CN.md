@@ -70,7 +70,7 @@
 ```sh
 nix develop
 cargo build --release           # 产物：target/release/catmail、target/release/catmail-gui
-cargo test --workspace
+cargo nextest run --workspace   # cargo-nextest；`cargo test --workspace` 跑的是同样的测试，慢几倍
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo fmt --all
@@ -79,15 +79,15 @@ cargo deny check
 
 不用 Nix 时，安装 `rust-toolchain.toml` 指定的 `stable` 工具链，以及 GTK 4 与 WebKitGTK 6.0（2.42 及以上）开发包（包名见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）。
 
-- **macOS**：flake 不提供 macOS dev shell；安装 `rust-toolchain.toml` 指定的工具链和 `cargo-deny` 后，直接运行上面的 `cargo` 命令即可（打包 `.dmg` 另需 Xcode）。
+- **macOS**：flake 不提供 macOS dev shell；安装 `rust-toolchain.toml` 指定的工具链和 `cargo-deny`、`cargo-nextest` 后，直接运行上面的 `cargo` 命令即可（打包 `.dmg` 另需 Xcode）。
 
-- **Windows**：安装 `rust-toolchain.toml` 指定的 MSVC 工具链和 `cargo-deny` 后，直接运行上面的 `cargo` 命令即可，无需额外的系统库。
+- **Windows**：安装 `rust-toolchain.toml` 指定的 MSVC 工具链和 `cargo-deny`、`cargo-nextest` 后，直接运行上面的 `cargo` 命令即可，无需额外的系统库。
 
 对真实的 Dovecot 和 mailpit 运行协议测试（Linux，不能以 root 运行）：
 
 ```sh
 nix develop .#testenv -c testenv/dovecot/run.sh   # 在另一个终端执行它打印的 export，然后：
-cargo test -p catmail-core --test dovecot --test submission
+cargo nextest run -p catmail-core dovecot::
 ```
 
 ## 参与贡献

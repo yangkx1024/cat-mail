@@ -8,9 +8,7 @@ use std::time::{Duration, SystemTime};
 use catmail_core::{EngineTuning, Error, Event, Flags, Message, MessageId, SearchQuery};
 use catmail_testkit::{FakeHttp, Reply, ServerState, SmtpState, response};
 
-mod common;
-
-use common::{
+use crate::common::{
     Env, NETEASE_OVER_LIMIT, drain, env_built, eventually, files, large_message, synced_env as env,
 };
 
@@ -27,10 +25,6 @@ impl Env {
             )
             .unwrap();
         MessageId(id)
-    }
-
-    fn log_len(&self) -> usize {
-        self.fake.state().log.len()
     }
 
     async fn search(&self, text: &str) -> Vec<String> {
@@ -678,15 +672,11 @@ async fn retries_on_a_new_connection_when_every_idle_one_died() {
             a.and(b)
         }
     });
-    while env
-        .commands_since(0)
-        .iter()
-        .filter(|c| c.contains("BODY.PEEK[]"))
-        .count()
-        < 2
-    {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let whole = |st: &ServerState| {
+        let fetches = st.log.iter().filter(|c| c.line.contains("BODY.PEEK[]"));
+        fetches.count()
+    };
+    env.fake.wait_until(|st| whole(st) >= 2).await;
     gate.add_permits(2);
     downloads.await.unwrap().unwrap();
     assert_eq!(env.fake.state().connections, connections + 2);
@@ -1020,13 +1010,9 @@ async fn removing_the_account_cancels_a_download() {
         async move { client.download_message(id).await }
     });
     // Let it reach the hanging FETCH.
-    while !env
-        .commands_since(0)
-        .iter()
-        .any(|c| c.contains("BODY.PEEK[]"))
-    {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    env.fake
+        .wait_until(|st| st.log.iter().any(|c| c.line.contains("BODY.PEEK[]")))
+        .await;
     tokio::time::timeout(
         Duration::from_secs(5),
         env.client.remove_account(env.account),

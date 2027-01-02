@@ -26,7 +26,7 @@ tell the person you are working for to open one. Keep each pull request to one c
 On Linux the toolchain comes from the Nix flake. Run cargo through it:
 
 ```sh
-nix develop -c cargo test --workspace
+nix develop -c cargo nextest run --workspace
 nix develop -c cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" nix develop -c cargo doc --workspace --no-deps
 nix develop -c cargo fmt --all
@@ -35,9 +35,14 @@ nix develop -c cargo deny check   # after changing dependencies
 
 Flakes only see git-tracked files: `git add -N` new files before `nix develop`.
 
+Tests run with [cargo-nextest](https://nexte.st) (`.config/nextest.toml`), here and in CI:
+a process per test, several at once. `cargo test --workspace` runs the same tests several
+times slower, as catmail-gui's window tests then wait for each other. One test:
+`cargo nextest run -p catmail-core <part of its name>`.
+
 The flake has no macOS shell. On macOS run cargo directly (the same commands without
 `nix develop -c`), with the toolchain `rust-toolchain.toml` names (rustup picks it up) and
-`cargo-deny` installed; the GUI needs nothing else.
+`cargo-deny` and `cargo-nextest` installed; the GUI needs nothing else.
 
 Before reporting work as done, `cargo fmt`, `clippy -D warnings`, `cargo doc` with
 `-D warnings` and the full test suite must pass. Say so explicitly if any of them could
