@@ -20,8 +20,10 @@ The review also listed what no test covered; the larger gaps are filled here.
 - Tests run with `cargo nextest run`, in CI and in the docs. Each test is a process of its
   own, so the window tests no longer wait for each other: the whole suite runs in about
   8 s on a 16-core machine. `cargo test --workspace` still works and runs the same tests.
-  Doc tests are run by `cargo test --doc` (there are none today; nextest would skip one
-  added later).
+  nextest runs no doc tests. There was none, and running them as a step of their own
+  (`cargo test --doc`) built the dependencies a second time: 79 s on Linux, 189 s on
+  Windows, for nothing. The library crates now say `doctest = false`, so an example in a
+  doc comment is plainly not compiled, under `cargo test` either.
 - nextest stops a test after two minutes (`.config/nextest.toml`), so a wait that never
   ends fails the test instead of holding the job.
 - catmail-core's integration tests are one binary (`tests/main.rs`, a module per file)

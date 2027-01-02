@@ -186,7 +186,9 @@ schema change is a new numbered file, listed in `MIGRATIONS` in `catmail-store/s
 ## Conventions
 
 - Rust 2024 edition; `thiserror` in libraries, `anyhow` only in binaries; `tracing` for logs.
-- Unit tests sit next to the code (`#[cfg(test)] mod tests`). A bug fix comes with a test
+- Unit tests sit next to the code (`#[cfg(test)] mod tests`). There are no doc tests
+  (`doctest = false` in each library crate): an example in a doc comment isn't compiled,
+  so test what it shows in a unit test. A bug fix comes with a test
   that fails without the fix.
 - Match the surrounding code's comment density and naming. Comments explain *why*.
 - In doc comments, format items compiled only on specific OSes (behind `cfg`) as inline code

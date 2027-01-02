@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+# No doc tests: examples in doc comments are not compiled. Running them builds the crate's
+# dependencies a second time, and there was never one to run.
+[lib]
+doctest = false
+
 [dependencies]
 base64.workspace = true
 bytes.workspace = true

@@ -223,7 +223,3 @@ jobs:
 
       - name: Test
         run: cargo nextest run --workspace --locked
-
-      # nextest doesn't run doc tests.
-      - name: Doc tests
-        run: cargo test --workspace --doc --locked
